@@ -34,7 +34,6 @@ import {
   getActionableBookingWindowForTargetDate
 } from "@/lib/courses/booking-window";
 import { getCourseAlertSupport } from "@/lib/courses/intelligence";
-import { formatDateInputValue } from "@/lib/dates/local-date";
 import { formatObservationDateTime } from "@/lib/dates/observation-date-time";
 import {
   getClerkPublishableKey,
@@ -447,7 +446,7 @@ function DashboardSearchCard({
               searchId={search.id}
               status={search.status}
               windowEnded={windowEnded}
-              initialDate={formatDateInputValue(search.date)}
+              initialDate={date}
               initialStartTime={search.startTime}
               initialEndTime={search.endTime}
               initialUserTimeZone={search.userTimeZone}
@@ -612,10 +611,10 @@ function DashboardSearchCard({
                     {getCompactLocation(preference.course.address)} - {preference.course.timeZone}
                   </p>
                   {facilityCourses.length ? <FacilityCourseRows courses={facilityCourses}
-                    timeFilters={{ date: formatDateInputValue(search.date), startTime: search.startTime, endTime: search.endTime, players: search.players }}
+                    timeFilters={{ date, startTime: search.startTime, endTime: search.endTime, players: search.players }}
                     savedTimes={Object.fromEntries(facilityCourses.map(member => [member.courseId!, search.status === "ACTIVE" ? selectKnownTeeTimes(
                       availableSearchMatches.filter(match => match.courseId === member.courseId).map(match => ({ ...match, holes: match.holes ?? null, priceCents: match.priceCents ?? null, lastConfirmedAt: match.lastConfirmedAt ?? match.lastSeenAt })),
-                      member.timeZone, formatDateInputValue(search.date), now) : []]))}
+                      member.timeZone, date, now) : []]))}
                     savedStatuses={Object.fromEntries(search.preferences.map(member => {
                     const status = courseStatusById.get(member.courseId)!;
                     const probe = search.probes.find(probe => probe.courseId === member.courseId);
@@ -696,7 +695,9 @@ function AlertSettings({ search }: { search: DashboardSearches[number] }) {
 }
 
 function formatDashboardDate(date: Date) {
-  return date.toLocaleDateString(undefined, {
+  // The database stores a calendar day at UTC midnight, not a local tee time.
+  return date.toLocaleDateString("en-US", {
+    timeZone: "UTC",
     weekday: "short",
     month: "short",
     day: "numeric"
@@ -884,7 +885,7 @@ function SimulatorDashboardCard({ search, canManage, coursePhotos, ownerEmailSta
             </p>
           </div>
           {canManage ? <SearchStatusActions mode="SIMULATOR" searchId={search.id} windowEnded={ended} status={search.status}
-            initialDate={formatDateInputValue(search.date)} initialStartTime={search.startTime} initialEndTime={search.endTime} initialUserTimeZone={search.userTimeZone}
+            initialDate={date} initialStartTime={search.startTime} initialEndTime={search.endTime} initialUserTimeZone={search.userTimeZone}
             initialPlayers={search.players} initialRequestedLayoutHoles={null}
             initialAdditionalEmails={search.additionalEmails} initialCheckStatus={search.checkStatus} initialScheduleVersion={search.scheduleVersion}
             initialLastCheckedAt={search.lastCheckedAt?.toISOString() ?? null} initialNextCheckAt={search.nextCheckAt?.toISOString() ?? null}

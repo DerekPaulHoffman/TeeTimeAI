@@ -86,6 +86,16 @@ describe("dashboard course and simulator presentation", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
+  it.each(["GOLF", "SIMULATOR"] as const)("preserves the saved calendar day at UTC midnight for %s", async (mode) => {
+    const search = fixture(mode, "Calendar Test");
+    search.date = new Date("2026-10-10T00:00:00.000Z");
+    search.userTimeZone = "America/Phoenix";
+    vi.mocked(listTeeSearchesForUser).mockResolvedValue([search] as unknown as Awaited<ReturnType<typeof listTeeSearchesForUser>>);
+    const dom = document.createElement("div");
+    dom.innerHTML = renderToStaticMarkup(await DashboardPage());
+    expect(dom.querySelector(".dashboard-settings")?.textContent).toContain("Sat, Oct 10");
+  });
+
   it("labels a simulator's end-of-date midnight as 12:00 AM", async () => {
     const search = fixture("SIMULATOR", "Midnight Simulator");
     search.endTime = "24:00";

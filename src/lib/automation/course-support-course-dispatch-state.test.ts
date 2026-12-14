@@ -282,6 +282,18 @@ describe("durable course dispatch state and transaction boundaries", () => {
     expect(store.transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: "Serializable" }));
   });
 
+  it("counts another parent's same-tick reservation without offering it to the wrong launcher", async () => {
+    populate(1);
+    const first = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
+    expect(first.launchItems).toHaveLength(1);
+    const overlapping = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha, now });
+    expect(overlapping.reservedCount).toBe(1);
+    expect(overlapping.launchItems).toEqual([]);
+    const original = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
+    expect(original.launchItems).toEqual(first.launchItems);
+    expect(store.runs).toHaveLength(1);
+  });
+
   it("does not refill a replayed tick after its reservations were cancelled", async () => {
     populate(5);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, maxStarts: 5 });
