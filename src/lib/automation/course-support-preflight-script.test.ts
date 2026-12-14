@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -334,14 +337,13 @@ describe("course support preflight process launch", () => {
 });
 
 describe("course support preflight generated Prisma parity", () => {
+  const checkout = "C:\\prepared-responder";
+  const scalarFields = Object.fromEntries(
+    requiredCourseSupportIncidentScalarFields.map((field) => [field, field])
+  );
+
   it("accepts a generated client with every required incident scalar field", () => {
-    const result = inspectGeneratedPrismaClient("C:\\prepared-responder", () => ({
-      Prisma: {
-        CourseSupportIncidentScalarFieldEnum: Object.fromEntries(
-          requiredCourseSupportIncidentScalarFields.map((field) => [field, field])
-        )
-      }
-    }), () => "model Current {}");
+    const result = inspectGeneratedPrismaClient(checkout, () => scalarFields, () => "model Current {}");
 
     expect(result).toEqual({
       status: "current",
@@ -354,14 +356,9 @@ describe("course support preflight generated Prisma parity", () => {
 
   it("fails closed when attemptLedger is missing from the generated client", () => {
     expect(requiredCourseSupportIncidentScalarFields).toContain("attemptLedger");
-    const result = inspectGeneratedPrismaClient("C:\\prepared-responder", () => ({
-      Prisma: {
-        CourseSupportIncidentScalarFieldEnum: {
-          cycle: "cycle",
-          status: "status"
-        }
-      }
-    }), () => "model Current {}");
+    const result = inspectGeneratedPrismaClient(
+      checkout, () => ({ cycle: "cycle", status: "status" }), () => "model Current {}"
+    );
 
     expect(generatedPrismaSetupRequiredResult(result)).toEqual({
       outcome: "setup_required",
@@ -396,14 +393,56 @@ describe("course support preflight generated Prisma parity", () => {
   it("detects a new reader enum despite unchanged legacy fields, then accepts regenerated schema", () => {
     const current = "enum LocalReaderJobPurpose {\n  AVAILABILITY\n  OFFICIAL_SOURCE_DISCOVERY\n}\n";
     let generated = "enum LocalReaderJobPurpose {\n  AVAILABILITY\n}\n";
-    const loadClient = () => ({ Prisma: { CourseSupportIncidentScalarFieldEnum: Object.fromEntries(
-      requiredCourseSupportIncidentScalarFields.map(field => [field, field])) } });
     const readSchema = (path: string) => path.includes("node_modules") ? generated : current;
-    const stale = inspectGeneratedPrismaClient("C:\\prepared-responder", loadClient, readSchema);
+    const stale = inspectGeneratedPrismaClient(checkout, () => scalarFields, readSchema);
     expect(stale).toMatchObject({ status: "stale", missingScalarFieldCount: 0, schemaMatches: false });
     expect(generatedPrismaSetupRequiredResult(stale)).toMatchObject({ failureClass: "STALE_GENERATED_PRISMA_CLIENT" });
     generated = current.replace(/\n/g, "\r\n");
-    expect(inspectGeneratedPrismaClient("C:\\prepared-responder", loadClient, readSchema)).toMatchObject({ status: "current", schemaMatches: true });
+    expect(inspectGeneratedPrismaClient(checkout, () => scalarFields, readSchema)).toMatchObject({
+      status: "current", schemaMatches: true
+    });
+  });
+
+  it("accepts column alignment differences while preserving escaped strings and comments", () => {
+    const source = '  name  String @default("Course \\"A\\"  // Public") // keep  note';
+    let generated = source.replace("name  String ", "name    String     ");
+    const readSchema = (path: string) => path.includes("node_modules")
+      ? "model Course {\n" + generated + "\n}\n"
+      : "model Course {\r\n" + source + "\r\n}\r\n";
+
+    expect(inspectGeneratedPrismaClient(checkout, () => scalarFields, readSchema)).toMatchObject({
+      status: "current", schemaMatches: true
+    });
+    generated = generated.replace("  // Public", " // Public");
+    expect(inspectGeneratedPrismaClient(checkout, () => scalarFields, readSchema)).toMatchObject({
+      status: "stale", schemaMatches: false
+    });
+    generated = source.replace("keep  note", "keep note");
+    expect(inspectGeneratedPrismaClient(checkout, () => scalarFields, readSchema)).toMatchObject({
+      status: "stale", schemaMatches: false
+    });
+  });
+
+  it("rechecks the regenerated runtime even if the first load found missing fields", () => {
+    const tempCheckout = mkdtempSync(join(tmpdir(), "course-preflight-prisma-"));
+    try {
+      const packageDir = join(tempCheckout, "node_modules", "@prisma", "client");
+      mkdirSync(packageDir, { recursive: true });
+      const clientFile = join(packageDir, "index.js");
+      writeFileSync(clientFile, "exports.Prisma = {};");
+      const inspect = (directory: string) =>
+        inspectGeneratedPrismaClient(directory, undefined, () => "model Current {}");
+      const regenerate = vi.fn(() => {
+        const prisma = { CourseSupportIncidentScalarFieldEnum: scalarFields };
+        writeFileSync(clientFile, "exports.Prisma = " + JSON.stringify(prisma) + ";");
+        return true;
+      });
+
+      expect(prepareGeneratedPrismaClient(tempCheckout, inspect, regenerate)).toMatchObject({ status: "current" });
+      expect(regenerate).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(tempCheckout, { recursive: true, force: true });
+    }
   });
 });
 

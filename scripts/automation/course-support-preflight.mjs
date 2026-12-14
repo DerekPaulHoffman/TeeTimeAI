@@ -40,20 +40,17 @@ export const requiredCourseSupportIncidentScalarFields = Object.freeze([
 
 export function inspectGeneratedPrismaClient(
   checkout,
-  loadClient = loadPrismaClientFromCheckout,
+  loadScalarFields = loadPrismaScalarFieldsFromCheckout,
   readSchema = readFileSync
 ) {
   try {
-    const client = loadClient(checkout);
-    const scalarFields = client?.Prisma?.CourseSupportIncidentScalarFieldEnum;
+    const scalarFields = loadScalarFields(checkout);
     const missingScalarFieldCount = requiredCourseSupportIncidentScalarFields.filter(
       (field) => scalarFields?.[field] !== field
     ).length;
-    // A few legacy fields do not prove that newly added models, fields or enum
-    // values are usable. Compare the actual generator input across Git pulls.
-    const normalizeSchema = value => value.toString().replace(/\r\n/g, "\n").trim();
-    const schemaMatches = normalizeSchema(readSchema(resolve(checkout, "prisma", "schema.prisma"))) ===
-      normalizeSchema(readSchema(resolve(checkout, "node_modules", ".prisma", "client", "schema.prisma")));
+    const sourceSchema = readSchema(resolve(checkout, "prisma", "schema.prisma"));
+    const generatedSchema = readSchema(resolve(checkout, "node_modules", ".prisma", "client", "schema.prisma"));
+    const schemaMatches = normalizePrismaSchema(sourceSchema) === normalizePrismaSchema(generatedSchema);
 
     return {
       status: missingScalarFieldCount === 0 && schemaMatches ? "current" : "stale",
@@ -67,6 +64,13 @@ export function inspectGeneratedPrismaClient(
       requiredScalarFieldCount: requiredCourseSupportIncidentScalarFields.length
     };
   }
+}
+
+function normalizePrismaSchema(schema) {
+  // Prisma aligns columns during generation. Keep quoted values, comments, and
+  // token boundaries intact so the full schema comparison still catches drift.
+  return schema.toString().replace(/\r\n/g, "\n").trim()
+    .replace(/("(?:[^"\\\n]|\\.)*"|\/\/[^\n]*)|[ \t]+/gu, (_match, preserved) => preserved ?? " ");
 }
 
 export function generatedPrismaSetupRequiredResult(inspection) {
@@ -584,9 +588,26 @@ function npmInvocation(args, platform = process.platform, commandInterpreter = p
   return { command: "npm", args };
 }
 
-function loadPrismaClientFromCheckout(checkout) {
-  const requireFromCheckout = createRequire(resolve(checkout, "package.json"));
-  return requireFromCheckout("@prisma/client");
+function loadPrismaScalarFieldsFromCheckout(checkout) {
+  // Inspect each build in a fresh process so a repair cannot reuse a stale
+  // generated module from Node's require cache.
+  const result = spawnSync(process.execPath, [
+    "-e",
+    `const { createRequire } = require("node:module");
+     const { Prisma } = createRequire(process.argv[1])("@prisma/client");
+     process.stdout.write(JSON.stringify(Prisma?.CourseSupportIncidentScalarFieldEnum ?? {}));`,
+    resolve(checkout, "package.json")
+  ], {
+    cwd: checkout,
+    encoding: "utf8",
+    timeout: 10_000,
+    windowsHide: true,
+    shell: false,
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+
+  if (result.error || result.status !== 0) throw new Error("Generated Prisma client inspection failed.");
+  return JSON.parse(result.stdout);
 }
 
 function loadPlaywrightFromCheckout(checkout) {
