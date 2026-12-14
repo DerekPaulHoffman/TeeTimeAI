@@ -51,9 +51,11 @@ import { evaluateMonitoringGate } from "@/lib/automation/policy";
 import { isAutomationHumanReviewProofCurrentOrPrior } from "@/lib/automation/course-monitoring-playbook";
 import { hasDurableAutomationStalledEndpointProof } from "@/lib/customer-monitoring-status";
 import {
+  describeCourseCoverage,
   getDashboardAlertSummary,
   getDashboardCourseStatus
 } from "@/lib/searches/dashboard-alert-summary";
+import { COURSE_SETUP_WARNING_MS, readCourseSetupStartedAt } from "@/lib/searches/course-setup-deadline";
 import { listTeeSearchesForUser } from "@/lib/searches/service";
 import { SearchEmailDeliveryInProgressError } from "@/lib/users/pending-email";
 import { formatCourseDistance } from "@/lib/email/course-facts";
@@ -260,6 +262,7 @@ function DashboardSearchCard({
   const date = search.date.toISOString().slice(0, 10);
   const windowEnded = notificationWindowEnded(date, search.endTime, search.preferences.map(preference => preference.course.timeZone), now);
   const pendingSetupDeadline = nextPendingSetupDeadline(search, now);
+  const setupStartedAt = readCourseSetupStartedAt(search);
   const availableSearchMatches = search.matches.filter(
     (match) =>
       match.availabilityStatus === "AVAILABLE" &&
@@ -300,6 +303,7 @@ function DashboardSearchCard({
       },
       monitoring: {
         alertStatus: search.status,
+        setupStartedAt,
         setupDeadlineAt: preference.setupDeadlineAt,
         setupDeadlineReached: preference.setupDeadlineReached,
         now,
@@ -341,6 +345,20 @@ function DashboardSearchCard({
     });
     return [course.id, courseStatus] as const;
   }));
+  const currentStatuses = [...courseStatusById.values()];
+  const active = search.status === "ACTIVE" && !windowEnded;
+  const hasUnverified = currentStatuses.some(course => ["pending", "unavailable"].includes(course.tone));
+  const warningAt = setupStartedAt.getTime() + COURSE_SETUP_WARNING_MS;
+  const delayed = active && search.nextCheckAt && search.checkStatus === "WAITING" &&
+    search.nextCheckAt.getTime() + COURSE_SETUP_WARNING_MS <= now.getTime();
+  const coverage = active && !delayed ? describeCourseCoverage(currentStatuses) : null;
+  const refreshAt = active ? Math.min(
+    pendingSetupDeadline ? Date.parse(pendingSetupDeadline) : Infinity,
+    hasUnverified && warningAt > now.getTime() ? warningAt : Infinity,
+    search.nextCheckAt && search.nextCheckAt > now ? search.nextCheckAt.getTime() + 5_000 : Infinity,
+    search.nextCheckAt && !delayed && search.checkStatus === "WAITING"
+      ? search.nextCheckAt.getTime() + COURSE_SETUP_WARNING_MS : Infinity,
+  ) : Infinity;
   const summary = getDashboardAlertSummary({
     alertStatus: search.status,
     qualifyingMatchCount: availableSearchMatches.length,
@@ -366,7 +384,14 @@ function DashboardSearchCard({
           <div className="dashboard-alert-summary-copy">
             <strong>{search.status === "PAUSED" ? "Notifications paused" : search.status === "COMPLETED" ? "Notification ended" : search.status === "CANCELLED" ? "Notification cancelled" : summary.headline}</strong>
             {search.preferences.length > 1 ? <span className="dashboard-group-label">Group alert · {search.preferences.map(preference => preference.course.name).join(", ")}</span> : null}
+            {delayed ? <strong>Checks are overdue. Use the official site for current times.</strong> : null}
+            {coverage && (hasUnverified || currentStatuses.length > 1) ? <strong>{coverage}</strong> : null}
             {summary.coverageNotice ? <span>{summary.coverageNotice}</span> : null}
+            {active && hasUnverified && pendingSetupDeadline ? <span>
+              Check the official site now. Setup result by {formatObservationDateTime(new Date(pendingSetupDeadline), search.userTimeZone)}.
+            </span> : null}
+            {active && search.checkStatus === "WAITING" && search.nextCheckAt && search.nextCheckAt > now ?
+              <span>Next check {formatObservationDateTime(search.nextCheckAt, search.userTimeZone)}</span> : null}
             <AlertSettings search={search} />
             <span className={`dashboard-email-status${ownerEmailState === "NOT_SENT" ? " dashboard-email-not-sent" : ""}`}>
               <Mail aria-hidden="true" size={12} />
@@ -435,8 +460,8 @@ function DashboardSearchCard({
               initialScheduleVersion={search.scheduleVersion}
               initialLastCheckedAt={search.lastCheckedAt?.toISOString() ?? null}
               initialNextCheckAt={search.nextCheckAt?.toISOString() ?? null}
-              availabilityRefreshAt={pendingSetupDeadline}
-              availabilityRefreshDelayMs={pendingSetupDeadline ? Date.parse(pendingSetupDeadline) - now.getTime() : undefined}
+              availabilityRefreshAt={Number.isFinite(refreshAt) ? new Date(refreshAt).toISOString() : null}
+              availabilityRefreshDelayMs={Number.isFinite(refreshAt) ? refreshAt - now.getTime() : undefined}
               initialCoursePreferences={search.preferences.map((preference) => ({
                 id: preference.id,
                 courseName: preference.course.name,

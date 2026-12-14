@@ -1053,19 +1053,33 @@ async function checkSearch(
           note: "Official HTTP discovery did not produce a runnable typed adapter.",
         });
       }
+      // The delivery validator requires evidence for each reported outcome
+      // on this search. A shared incident alone cannot substantiate a status.
+      // Record the waiting state without claiming a provider read or a slot.
+      const recordWaitingForSupport = async (message: string, nextAction: string) => {
+        await recordCourseProbeIfChanged({
+          searchId: search.id,
+          courseId: course.id,
+          observedAtOrAfter: customerEndpointStartedAt,
+          automationRunId,
+          runtimeVersion,
+          outcome: "NEEDS_ADAPTER",
+          message,
+          rawSummary: { nextAction },
+        });
+        courseResults.push({
+          ...buildPlaybookPendingCourseReport(course, message),
+          outcome: "NEEDS_ADAPTER",
+          supportStatus: course.supportIncident?.status === "NEEDS_HUMAN"
+            ? "NEEDS_HUMAN_REVIEW" : "IN_OPERATOR_QUEUE",
+        });
+      };
       if (
         playbookRuntime?.assessment.nextStage === "RENDERED_BROWSER_DISCOVERY"
       ) {
-        courseResults.push(
-          {
-            ...buildPlaybookPendingCourseReport(
-              course,
-              "A signed-out rendered-browser review is the next monitoring step.",
-            ),
-            // This stage awaits the responder; no provider check is running.
-            // Keep the customer's setup status factual while it is queued.
-            outcome: "NEEDS_ADAPTER",
-          },
+        await recordWaitingForSupport(
+          "A signed-out rendered-browser review is the next monitoring step.",
+          "RENDERED_BROWSER_DISCOVERY",
         );
         return;
       }
@@ -1095,33 +1109,19 @@ async function checkSearch(
           skipReason: "NO_LOCAL_READER_CAPABILITY",
           note: "No verified local-reader capability exists for this booking page.",
         });
-        courseResults.push({
-          ...buildPlaybookPendingCourseReport(
-            course,
-            "Manual review is needed because no verified public-page reader is available.",
-          ),
-          outcome: "NEEDS_ADAPTER",
-          supportStatus:
-            course.supportIncident?.status === "NEEDS_HUMAN"
-              ? "NEEDS_HUMAN_REVIEW"
-              : "IN_OPERATOR_QUEUE",
-        });
+        await recordWaitingForSupport(
+          "Manual review is needed because no verified public-page reader is available.",
+          "NO_LOCAL_READER_CAPABILITY",
+        );
         return;
       }
       if (
         playbookRuntime?.assessment.nextStage === "INDEPENDENT_CONFIRMATION"
       ) {
-        courseResults.push({
-          ...buildPlaybookPendingCourseReport(
-            course,
-            "An independent signed-out confirmation is required before monitoring can be finalized.",
-          ),
-          outcome: "NEEDS_ADAPTER",
-          supportStatus:
-            course.supportIncident?.status === "NEEDS_HUMAN"
-              ? "NEEDS_HUMAN_REVIEW"
-              : "IN_OPERATOR_QUEUE",
-        });
+        await recordWaitingForSupport(
+          "An independent signed-out confirmation is required before monitoring can be finalized.",
+          "INDEPENDENT_CONFIRMATION",
+        );
         return;
       }
 

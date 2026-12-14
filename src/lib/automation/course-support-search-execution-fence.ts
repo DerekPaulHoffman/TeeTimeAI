@@ -204,6 +204,24 @@ export async function loadCourseSupportSearchExecutionFence(
   client: CourseSupportSearchExecutionFenceClient,
   input: CourseSupportSearchExecutionFenceInput,
 ) {
+  return loadExecutionState(client, input, true);
+}
+
+// Expired-demand closeout only needs the membership, schedule and lease
+// checks that determine "settled". Never return a partial evidence snapshot
+// to a caller that could persist it or use it to certify monitoring.
+export async function isEndedDemandExecutionSettled(
+  client: CourseSupportSearchExecutionFenceClient,
+  input: CourseSupportSearchExecutionFenceInput,
+) {
+  return (await loadExecutionState(client, input, false)).snapshot.settled;
+}
+
+async function loadExecutionState(
+  client: CourseSupportSearchExecutionFenceClient,
+  input: CourseSupportSearchExecutionFenceInput,
+  includeEvidence: boolean,
+) {
   const courseIds = [...new Set(input.courseIds)].sort();
   const postDispatchFloor =
     getCourseSupportPostDispatchFloor(input) ?? new Date(0);
@@ -245,7 +263,7 @@ export async function loadCourseSupportSearchExecutionFence(
               rank: true,
             },
           },
-          probes: {
+          probes: includeEvidence ? {
             where: {
               observedAt: { gte: postDispatchFloor },
             },
@@ -263,11 +281,16 @@ export async function loadCourseSupportSearchExecutionFence(
               rawSummary: true,
               runtimeVersion: true,
             },
-          },
+          } : false,
         },
       },
     },
   })) as CourseSupportSearchExecutionFenceDispatch[];
+  if (!includeEvidence) {
+    for (const dispatch of dispatches) {
+      if (dispatch.teeSearch) dispatch.teeSearch = { ...dispatch.teeSearch, probes: [] };
+    }
+  }
   if (
     dispatches.some(
       (dispatch) =>

@@ -1,6 +1,7 @@
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 
 export const COURSE_SETUP_TARGET_MS = 15 * 60 * 1000;
+export const COURSE_SETUP_WARNING_MS = 2 * 60 * 1000;
 
 type CourseSetupClock = { setupStartedAt?: Date | null; createdAt: Date };
 

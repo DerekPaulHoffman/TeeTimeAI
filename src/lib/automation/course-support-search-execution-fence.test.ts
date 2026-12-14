@@ -7,6 +7,7 @@ import {
   CourseSupportSearchExecutionFenceRetryError,
   courseSupportSearchExecutionFenceMatches,
   getCourseSupportSearchExecutionMayHaveStartedCourseRefs,
+  isEndedDemandExecutionSettled,
   loadCourseSupportSearchExecutionFence,
   lockCourseSupportSearchExecutionFenceRows,
   persistCourseSupportSearchExecutionFence,
@@ -111,6 +112,31 @@ function snapshot(
 }
 
 describe("course-support search execution fence", () => {
+  it("checks expired demand without fetching provider history and keeps every execution guard", async () => {
+    const input = {
+      batchId: "batch-1", courseIds: ["course-1"],
+      expectedSearches: [{ searchRef: "a".repeat(64), scheduleVersion: 7 }],
+      recheckDispatchKey: "dispatch-1", recheckDispatchStartedAt: dispatchedAt,
+      recheckDispatchedAt: dispatchedAt, now,
+    };
+    const row = dispatch();
+    const search = row.teeSearch!;
+    search.status = "COMPLETED";
+    const findMany = vi.fn().mockImplementation(async () => [{ ...row, teeSearch: { ...search, probes: undefined } }]);
+    const client = { courseSupportBatchSearch: { findMany } } as never;
+    expect(await isEndedDemandExecutionSettled(client, input)).toBe(true);
+    expect(findMany.mock.calls[0][0].select.teeSearch.select.probes).toBe(false);
+    search.checkLeaseToken = "busy";
+    expect(await isEndedDemandExecutionSettled(client, input)).toBe(false);
+    search.checkLeaseToken = null;
+    search.recheckRequestedAt = now;
+    expect(await isEndedDemandExecutionSettled(client, input)).toBe(false);
+    search.recheckRequestedAt = null;
+    expect(await isEndedDemandExecutionSettled(client, { ...input, expectedSearches: [] })).toBe(false);
+    search.mode = "SIMULATOR";
+    expect(await isEndedDemandExecutionSettled(client, input)).toBe(false);
+  });
+
   it("does not accept a hybrid simulator check as outdoor remediation execution", () => {
     const row = dispatch();
     row.teeSearch!.mode = "SIMULATOR";

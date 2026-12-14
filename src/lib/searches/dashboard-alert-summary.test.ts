@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  describeCourseCoverage,
   getDashboardAlertSummary,
   getDashboardCourseStatus,
   type DashboardCourseStatus
@@ -8,6 +9,21 @@ import {
 import type { DashboardMonitoringVerdictInput } from "./dashboard-monitoring-verdict";
 
 const checkedAt = new Date("2026-09-30T06:30:00.000Z");
+
+it("warns at two minutes without masking a healthy course or implying a course is full", () => {
+  const status = (seconds: number) => courseStatus(undefined, {}, {
+    setupStartedAt: checkedAt,
+    setupDeadlineAt: new Date(checkedAt.getTime() + 900_000),
+    now: new Date(checkedAt.getTime() + seconds * 1000)
+  });
+  expect(status(119).tone).toBe("pending");
+  expect(status(120).detail).toContain("official site now");
+  expect(status(120).tone).toBe("unavailable");
+  expect(status(900).label).toBe("Automatic availability not confirmed");
+  expect(describeCourseCoverage([status(120)])).toMatch(/^No courses confirmed/);
+  expect(describeCourseCoverage([courseStatus("NO_MATCH"), courseStatus("MATCH_FOUND", { qualifyingMatchCount: 2 }),
+    status(120), status(120), status(120)])).toBe("Watching 2 of 5 courses");
+});
 type Outcome = NonNullable<DashboardMonitoringVerdictInput["latestProbe"]>["outcome"];
 
 function courseStatus(

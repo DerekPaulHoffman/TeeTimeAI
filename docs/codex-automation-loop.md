@@ -1,5 +1,12 @@
 # Codex Automation Loop
 
+## Monitoring health and customer timing
+
+- An expired alert can have thousands of historical checks. Only the ended-demand settlement check omits provider history. It still verifies dispatch membership, generation, status, lease and pending work. A monitoring verdict or release verification still requires complete bounded evidence and the original owner.
+- A course awaiting a reader or independent confirmation records its own search-scoped support status. This lets the delivery validator check a mixed report without treating an unchecked course as full or claiming that a provider was read.
+- The operator page flags expired repair leases, discovery jobs queued longer than two minutes and expired discovery workers. These warnings do not transfer ownership or send messages.
+- The outdoor dashboard shows the confirmed course count, the next scheduled check, an official-site fallback after two minutes, and an explicit setup result by the earlier of fifteen minutes or the end of the search window. An overdue check gets a warning. A saved request alone does not establish coverage.
+
 Tee Time Spot uses Postgres as the durable source of user demand, per-search Vercel Workflows for operational checks, a demand-sensitive Codex responder for course-support engineering, and a separate six-hour bounded Codex loop for broad product improvement.
 
 ## Cadence

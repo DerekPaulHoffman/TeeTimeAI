@@ -39,7 +39,7 @@ export function buildSearchSavedMessage(courses: MonitoringCourse[]) {
   const firstTimeLookups = unconfirmed.filter((course) => course.firstTimeLookup);
   const otherUnconfirmed = unconfirmed.filter((course) => !course.firstTimeLookup);
   if (manualOnly.length === 0 && unconfirmed.length === 0 && unavailable.length === 0) {
-    return "You're all set. We'll email you the moment a matching tee time opens up.";
+    return "We’ll check your date and email you when we find a match. You book directly on the official site.";
   }
 
   const details: string[] = [];

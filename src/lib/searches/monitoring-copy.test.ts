@@ -7,7 +7,7 @@ describe("buildSearchSavedMessage", () => {
     expect(buildSearchSavedMessage([
       { name: "Timberlin Golf Course", monitoringSupport: "AUTOMATIC", monitoringReadiness: "READY" }
     ])).toContain(
-      "We'll email you the moment a matching tee time opens up."
+      "We’ll check your date and email you when we find a match."
     );
   });
 

@@ -8943,8 +8943,12 @@ button {
   }
 
   .search-page .figma-course-list .figma-add-button::after {
-    content: "+ Add";
+    content: "Notify";
     font-size: 0.6875rem;
+  }
+
+  .search-page .figma-course-list .figma-add-button:disabled::after {
+    content: "N/A";
   }
 
   .search-page .figma-course-list .figma-add-button.is-added::after {
@@ -10842,6 +10846,37 @@ button {
 .known-tee-times { margin-top: 12px; min-width: 0; }
 .known-tee-times p { font-size: 12px; line-height: 1.5; margin: 6px 0; color: var(--muted); }
 .known-tee-time-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.more-tee-times { display: none; }
+.known-tee-times p.booking-handoff { color: #173f2b; }
+.course-copy .course-coverage { margin: 6px 0; font-size: 12px; line-height: 1.45; color: #774405; }
+.course-copy .course-coverage.is-ready { color: #155d38; font-weight: 650; }
+@media (max-width: 767px) {
+  .known-tee-time-list.is-outdoor[data-expanded="false"] > a:nth-child(n+4) { display: none; }
+  .more-tee-times {
+    display: inline-flex; align-items: center; min-height: 44px; border: 0; padding: 0;
+    font: inherit; font-weight: 650; font-size: 13px; color: #155d38; background: transparent;
+    cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+  }
+}
+@media (max-width: 620px) {
+  .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) {
+    grid-template-areas: "copy" "actions";
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) .course-thumbnail {
+    display: none;
+  }
+  .search-page .figma-course-list .course-row .course-copy { padding: 14px 14px 4px; }
+  .search-page .figma-course-list .course-row .course-actions {
+    flex-direction: row; flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding: 4px 14px 14px;
+  }
+  .search-page .figma-course-list .course-row .course-actions .button-ghost,
+  .search-page .figma-course-list .course-row .course-actions .figma-add-button {
+    font-size: 12px; padding: 0 10px; width: auto; gap: 5px;
+  }
+  .search-page .figma-course-list .course-row .course-actions .figma-add-button::after,
+  .search-page .figma-course-list .course-notify-empty-times { display: none; }
+}
 .known-tee-time { display: inline-flex; align-items: center; justify-content: center; padding: 5px 9px; border: 1px solid #cbdcd0; border-radius: 999px; background: #f2f8f3; color: #16452e; text-decoration: none; min-height: 28px; max-width: 100%; font-size: 12px; line-height: 16px; white-space: nowrap; }
 .known-tee-time:hover { background: #e4f0e7; }
 .known-tee-time:focus-visible { outline: 2px solid #16452e; outline-offset: 3px; }

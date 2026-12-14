@@ -32,6 +32,7 @@ test("shows existing times on course results", async ({ page }) => {
   finishDiscovery!();
   const loading = page.getByRole("status").filter({ hasText: "Checking latest tee times…" });
   await expect(loading).toBeVisible();
+  await expect(page.getByText(/Automatic alerts unconfirmed/)).toBeVisible();
   const spinner = loading.locator(".course-check-spinner");
   await expect(spinner).toBeVisible();
   await expect(spinner).toHaveAttribute("aria-hidden", "true");
@@ -49,11 +50,16 @@ test("shows existing times on course results", async ({ page }) => {
   await expect(times).toBeVisible();
   await expect(times.getByRole("link")).toHaveAttribute("href", "https://example.com/official-booking");
   await expect(times.getByRole("link")).toHaveAttribute("title", /4 spots · 18 holes · \$45\.00/);
-  await expect(times.getByRole("link")).toHaveText("11:00 AM");
+  const date = new URL(times.page().url()).searchParams.get("date");
+  const displayedDate = date ?? (await times.innerText()).match(/\d{4}-\d{2}-\d{2}/)![0];
+  const expectedTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" })
+    .format(new Date(`${displayedDate}T15:00:00Z`));
+  await expect(times.getByRole("link")).toHaveText(expectedTime);
   const pill = await times.getByRole("link").boundingBox();
   expect(pill!.height).toBeLessThanOrEqual(30);
   expect(pill!.width).toBeLessThanOrEqual(100);
   await expect(times).toContainText("You book direct");
+  await expect(page.getByText("$45 · Matching times")).toBeVisible();
   await expect(page.getByRole("button", { name: "Notify me for Public Golf Course" })).toBeVisible();
   await expect(page.getByText("Your courses", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -75,6 +81,42 @@ test("offers notifications when a check has no current times", async ({ page }) 
   await expect(notify).toHaveText("Notify me when new times become available");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: `test-results/empty-times-${test.info().project.name}.png`, fullPage: true });
+});
+
+test("shows live prices and guides mobile golfers through a date-resetting booking page", async ({ page }) => {
+  await page.route("**/api/searches", route => route.abort());
+  await page.route("**/api/analytics/events", route => route.fulfill({ json: {} }));
+  await page.route("**/api/location/geocode?**", route => route.fulfill({ json: { latitude: 41.24, longitude: -73.2 } }));
+  await page.route("**/api/courses/discover?**", route => route.fulfill({ json: { courses: [{
+    courseId: "verified", googlePlaceId: "public", name: "Public Golf Course", timeZone: "America/New_York",
+    monitoringReadiness: "READY", monitoringSupport: "AUTOMATIC", latitude: 41.24, longitude: -73.2
+  }] } }));
+  await page.route("**/api/courses/known-times?**", route => route.fulfill({ json: { courses: {} } }));
+  await page.route("**/api/courses/check-times?**", route => {
+    const date = new URL(route.request().url()).searchParams.get("date");
+    return route.fulfill({ json: { status: "CHECKED", times: Array.from({ length: 10 }, (_, i) => ({
+      startsAt: `${date}T15:${String(i * 5).padStart(2, "0")}:00Z`, availableSpots: 4, holes: 18,
+      priceCents: i ? 11500 : 10500, bookingUrl: "https://foreupsoftware.com/index.php/booking/123#/teetimes",
+      confirmedAt: `${date}T14:55:00Z`
+    })) } });
+  });
+  await page.goto("/search");
+  await page.getByRole("textbox", { name: "Location", exact: true }).fill("Trumbull, CT");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText(/Automatic alerts supported/)).toBeVisible();
+  await expect(page.getByText("$105–$115 · Matching times")).toBeVisible();
+  await expect(page.getByText(/choose the public rate/)).toBeVisible();
+  const list = page.getByRole("region", { name: "Previously checked tee times" });
+  const mobile = page.viewportSize()!.width <= 767;
+  await expect(list.getByRole("link")).toHaveCount(mobile ? 3 : 10);
+  await page.locator(".course-row").screenshot({ path: `test-results/booking-guide-${test.info().project.name}.png` });
+  if (mobile) {
+    await list.getByRole("button", { name: "Show all 10 times" }).click();
+    await expect(list.getByRole("link")).toHaveCount(10);
+    await list.getByRole("button", { name: "Show fewer times" }).click();
+    await expect(list.getByRole("link")).toHaveCount(3);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test("keeps phone-only instructions distinct from a failed availability check", async ({ page }) => {

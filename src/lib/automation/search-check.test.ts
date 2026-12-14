@@ -6050,6 +6050,16 @@ describe("runSearchCheck email cadence", () => {
       message: expect.stringContaining("rendered-browser"),
     });
     expect(result.courseResults[0]?.supportStatus).toBe("IN_OPERATOR_QUEUE");
+    expect(dbMocks.recordCourseProbeIfChanged).toHaveBeenCalledWith(expect.objectContaining({
+      searchId: "search-1",
+      courseId: result.courseResults[0]?.courseId,
+      outcome: "NEEDS_ADAPTER",
+      message: result.courseResults[0]?.message,
+      rawSummary: { nextAction: "RENDERED_BROWSER_DISCOVERY" },
+    }));
+    expect(dbMocks.recordCourseProbeIfChanged.mock.invocationCallOrder[0]).toBeLessThan(
+      deliveryOutboxMocks.prepareSearchEmailDeliveryGroup.mock.invocationCallOrder[0],
+    );
     expect(
       deliveryOutboxMocks.prepareSearchEmailDeliveryGroup.mock.calls.some(
         ([input]) =>

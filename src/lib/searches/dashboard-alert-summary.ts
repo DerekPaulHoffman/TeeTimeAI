@@ -74,6 +74,16 @@ export function getDashboardCourseStatus(input: {
   };
 }
 
+export function describeCourseCoverage(statuses: readonly DashboardCourseStatus[]) {
+  const current = statuses.filter(course => course.tone !== "ended");
+  if (!current.length) return null;
+  const watching = current.filter(course => ["matching", "available", "empty"].includes(course.tone)).length;
+  const scheduled = current.filter(course => course.tone === "scheduled").length;
+  if (scheduled === current.length) return null;
+  return watching ? `Watching ${watching} of ${current.length} ${current.length === 1 ? "course" : "courses"}`
+    : "No courses confirmed for automatic checks yet";
+}
+
 export function getDashboardAlertSummary(input: {
   alertStatus: string;
   qualifyingMatchCount: number;

@@ -14,7 +14,8 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
   simulator?: { startTime: string; endTime: string; durationMinutes: number | null }) {
   const isSimulator = Boolean(simulator);
   const startTime = simulator?.startTime, endTime = simulator?.endTime, durationMinutes = simulator?.durationMinutes;
-  const ids = [...new Set(courseIds)].sort().slice(0, 60).join(",");
+  // Check the top of the displayed list first. Keep the two provider workers bounded.
+  const ids = [...new Set(courseIds)].slice(0, 60).join(",");
   const key = `${ids}|${date}|${isSimulator ? `${startTime}|${endTime}|${durationMinutes}` : players}|${revision}`;
   const [result, setResult] = useState<{ key: string; courses: Record<string, CourseTimeCheck> } | null>(null);
   useEffect(() => {
@@ -33,7 +34,8 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
             ? new URLSearchParams({ offeringId: id, date, startTime: startTime!, endTime: endTime!,
               ...(durationMinutes != null ? { durationMinutes: String(durationMinutes) } : {}) })
             : new URLSearchParams({ courseId: id, date, players: String(players) });
-          const response = await fetch(`/api/courses/${isSimulator ? "check-sessions" : "check-times"}?${params}`, { signal: controller.signal });
+          const signal = isSimulator ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+          const response = await fetch(`/api/courses/${isSimulator ? "check-sessions" : "check-times"}?${params}`, { signal });
           const data = response.ok ? await response.json() : { status: "FAILED", times: [] };
           if (!controller.signal.aborted && Array.isArray(data.facilityCourses)) onFacility?.(id, data.facilityCourses);
           update(id, { status: data.status ?? "FAILED", times: data.times ?? [],
@@ -130,19 +132,28 @@ export function KnownTeeTimes({ times, timeZone, date, startTime, endTime, playe
   showEmpty?: boolean;
   showDetails?: boolean;
 }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const group = [date, startTime, endTime, players, times[0]?.bookingUrl].join("|");
+  const expanded = expandedFor === group;
   const formatter = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
   const zone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(new Date(times[0]?.startsAt ?? `${date}T12:00:00Z`)).find(part => part.type === "timeZoneName")?.value;
   const visible = filterVisibleTeeTimes(times, timeZone, startTime, endTime, players);
   if (!visible.length) return showEmpty ? <p className="course-time-check"><CourseStatusEmoji emoji="🔎" /><span>No matching public tee times found for this date and time window.</span></p> : null;
   return <section className="known-tee-times" aria-label="Previously checked tee times">
     <p><strong><CourseStatusEmoji emoji="⛳" /> {showEmpty ? "Public tee times" : "Previously checked times"}</strong> · {date} · {zone}</p>
-    <div className="known-tee-time-list">{visible.map((time) => <a
+    <div className="known-tee-time-list is-outdoor" data-expanded={expanded}>{visible.map((time) => <a
       key={`${time.startsAt}|${time.holes}`} className="known-tee-time" href={time.bookingUrl} target="_blank" rel="noreferrer"
       title={`${time.availableSpots} spots${time.holes ? ` · ${time.holes} holes` : ""}${time.priceCents !== null ? ` · $${(time.priceCents / 100).toFixed(2)}` : ""}. Last checked ${new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(time.confirmedAt))}. You book direct on the official site.`}
     >
       <strong>{formatter.format(new Date(time.startsAt))}</strong>
       {showDetails ? <span className="facility-time-detail">{time.availableSpots} spots{time.holes ? ` · ${time.holes}-hole round` : ""}{time.priceCents !== null ? ` · $${(time.priceCents / 100).toFixed(2)}` : " · Price unavailable"}</span> : null}
     </a>)}</div>
+    {visible.length > 3 ? <button className="more-tee-times" type="button" aria-expanded={expanded}
+      onClick={() => setExpandedFor(expanded ? null : group)}>
+      {expanded ? "Show fewer times" : `Show all ${visible.length} times`}
+    </button> : null}
+    {visible.some(time => /^https:\/\/(?:www\.)?foreupsoftware\.com\//i.test(time.bookingUrl)) ?
+      <p className="booking-handoff">On the official site, choose the public rate if asked. Check the date is <strong>{new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`))}</strong> and select {players} {players === 1 ? "player" : "players"}.</p> : null}
     <p>Availability can change. You book direct on the official site.</p>
   </section>;
 }

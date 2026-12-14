@@ -460,6 +460,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
     recentAutomationRuns,
     activePublicSearches,
     activeTestSearches,
+    overdueRepairs,
+    delayedDiscovery,
     pendingDeliveries
   ] = await Promise.all([
     prisma.automationWorkerState.findMany({
@@ -494,6 +496,15 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
     }),
     prisma.teeSearch.count({
       where: { status: "ACTIVE", trafficClass: "TEST" }
+    }),
+    prisma.courseSupportBatch.count({
+      where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] }, completedAt: null, leaseExpiresAt: { lt: now } }
+    }),
+    prisma.courseDiscoveryJob.count({
+      where: { OR: [
+        { status: "QUEUED", createdAt: { lt: new Date(now.getTime() - 120_000) } },
+        { status: "RUNNING", leaseExpiresAt: { lt: now } },
+      ] }
     }),
     prisma.searchEmailDelivery.count({
       where: { status: { in: ["PENDING", "SENDING"] } }
@@ -571,6 +582,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
     unresolvedFeedback,
     operations: {
       workers: workerStates,
+      overdueRepairs,
+      delayedDiscovery,
       courseSupportAlert,
       courseSupportCampaign,
       recentRuns: recentAutomationRuns,

@@ -5,7 +5,7 @@ import {
 } from "@/lib/customer-monitoring-status";
 import { getDashboardCourseAction } from "@/lib/searches/dashboard-course-action";
 import type { DashboardDiscoveryStatus } from "@/lib/searches/dashboard-discovery-status";
-import { hasReachedCourseSetupDeadline } from "@/lib/searches/course-setup-deadline";
+import { COURSE_SETUP_WARNING_MS, hasReachedCourseSetupDeadline } from "@/lib/searches/course-setup-deadline";
 
 export type DashboardMonitoringVerdictInput = {
   alertSupport: CourseAlertSupport | null;
@@ -41,6 +41,7 @@ export type DashboardMonitoringVerdictInput = {
   automationStalledAtEndpoint?: boolean | null;
   now?: Date;
   setupDeadlineAt?: Date;
+  setupStartedAt?: Date;
   setupDeadlineReached?: boolean;
   currentMatchCount?: number;
   firstTimeLookup: boolean;
@@ -156,6 +157,16 @@ export function getDashboardMonitoringVerdict(
       label: "Check the official course site",
       detail: "Use the official course site for current availability and booking.",
       emoji: "🌐",
+      icon: "unavailable" as const,
+      className: "is-official-site-only"
+    };
+  }
+
+  if (active && input.setupStartedAt && now.getTime() - input.setupStartedAt.getTime() >= COURSE_SETUP_WARNING_MS) {
+    return {
+      label: "Automatic checks are taking longer than expected",
+      detail: "We haven't verified this course yet. Check the official site now for tee times. Your other courses are checked separately.",
+      emoji: "⏳",
       icon: "unavailable" as const,
       className: "is-official-site-only"
     };

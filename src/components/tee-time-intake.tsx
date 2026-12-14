@@ -364,9 +364,6 @@ function TeeTimeIntakeContent({
     setCourses(update);
     setCourseLookupResults(update);
   }, []);
-  const liveChecks = useCourseTimeChecks(
-    mode === "SIMULATOR" ? [] : [...courses, ...courseLookupResults].flatMap(getFacilityCourses).flatMap(course => course.courseId ? [course.courseId] : []), date, players, checkRevision, updateDetectedFacility,
-  );
   const sessionChecks = useCourseTimeChecks(
     mode === "SIMULATOR" ? [...courses, ...courseLookupResults].flatMap(course => course.offeringId ? [course.offeringId] : []) : [],
     date, 1, checkRevision, undefined, { startTime, endTime, durationMinutes },
@@ -395,6 +392,7 @@ function TeeTimeIntakeContent({
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [createdAlert, setCreatedAlert] = useState<{
     href: "/dashboard" | `/dashboard?created=${string}`;
+    receipt: string;
     message: string;
   } | null>(null);
   const notificationDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -612,6 +610,8 @@ function TeeTimeIntakeContent({
       const bCompatibilityRank = bCompatibility === "unknown" ? 1 : 0;
       return (
         aCompatibilityRank - bCompatibilityRank ||
+        (mode === "OUTDOOR" ? Number(getFacilityCourses(b).some(hasReadyAutomaticMonitoring)) -
+          Number(getFacilityCourses(a).some(hasReadyAutomaticMonitoring)) : 0) ||
         (a.distanceMeters ?? Number.MAX_SAFE_INTEGER) -
           (b.distanceMeters ?? Number.MAX_SAFE_INTEGER)
       );
@@ -621,7 +621,7 @@ function TeeTimeIntakeContent({
       filteredCourses: sortedCourses,
       incompatibleCourseCount: withinRadius.length - compatibleOrUnknown.length
     };
-  }, [courses, requestedLayoutHoles, searchRadiusMiles]);
+  }, [courses, mode, requestedLayoutHoles, searchRadiusMiles]);
   const courseLookupResultIds = useMemo(
     () => new Set(courseLookupResults.map((course) => course.googlePlaceId)),
     [courseLookupResults]
@@ -640,6 +640,10 @@ function TeeTimeIntakeContent({
   );
   const hiddenCourseCount = Math.max(nearbyCourses.length - visibleNearbyCourses.length, 0);
   const displayedCourseCount = displayedCourses.length;
+  const liveChecks = useCourseTimeChecks(
+    mode === "SIMULATOR" ? [] : displayedCourses.flatMap(getFacilityCourses).flatMap(course => course.courseId ? [course.courseId] : []),
+    date, players, checkRevision, updateDetectedFacility,
+  );
   const searchSignature = useMemo(
     () =>
       JSON.stringify({
@@ -1301,6 +1305,7 @@ function TeeTimeIntakeContent({
         href: createdSearchId
           ? `/dashboard?created=${encodeURIComponent(createdSearchId)}`
           : "/dashboard",
+        receipt: `${selected.map(course => course.name).join(", ")} · ${formatAlertDate(date)} · ${formatCompactTimeWindow(startTime, endTime)} local to each course · ${players} ${players === 1 ? "player" : "players"} · ${alertEmail}`,
         message: buildSearchSavedMessage(selected)
       });
       setSelected([]);
@@ -1419,6 +1424,7 @@ function TeeTimeIntakeContent({
               <CircleCheck aria-hidden="true" size={22} />
               <div>
                 <strong>Your alert is created</strong>
+                <p>{createdAlert.receipt}</p>
                 <p>{createdAlert.message}</p>
                 <div className="alert-created-actions">
                   <Link href={createdAlert.href} prefetch={false}>View my alerts</Link>
@@ -1873,9 +1879,14 @@ function CourseResultCard({
     course.layoutHoleCounts,
     course.bookableHoleCounts
   );
+  const manualOnly = !isSimulator && isManualOnlyAlertSupport(course.alertSupport);
+  const ready = hasReadyAutomaticMonitoring(course) && course.publicAccessStatus !== "UNVERIFIED";
+  const visibleTimes = !isSimulator && liveCheck?.status === "CHECKED"
+    ? filterVisibleTeeTimes(liveCheck.times, course.timeZone, timeFilters.startTime, timeFilters.endTime, timeFilters.players)
+    : [];
   const noCurrentTimes = (liveCheck?.status === "CHECKED" && (isSimulator
     ? filterVisibleSimulatorSessions(liveCheck.sessions ?? [], course.timeZone, timeFilters.date, timeFilters.startTime, timeFilters.endTime, timeFilters.durationMinutes).length === 0
-    : filterVisibleTeeTimes(liveCheck.times, course.timeZone, timeFilters.startTime, timeFilters.endTime, timeFilters.players).length === 0)) || liveCheck?.status === "NOT_OPEN";
+    : visibleTimes.length === 0)) || liveCheck?.status === "NOT_OPEN";
   const notifyLabel = noCurrentTimes ? "Notify me when new times become available" : "Notify me";
   const isPublicAccessUnverified = course.publicAccessStatus === "UNVERIFIED";
   const requiresPublicAccessReview =
@@ -1957,7 +1968,8 @@ function CourseResultCard({
             </span>
           ) : null}
           {!isSimulator && !hasFacilityCourses ? <CourseHeadlinePrice
-            estimate={course.priceEstimate}
+            estimate={liveCheck?.status === "CHECKED" ? undefined : course.priceEstimate}
+            livePrices={visibleTimes.flatMap(time => time.priceCents == null ? [] : [time.priceCents])}
             preferredHoleCounts={cardHoleCount ? [cardHoleCount] : undefined}
           /> : null}
         </div>
@@ -1971,6 +1983,12 @@ function CourseResultCard({
         <CourseAddressLink course={course} />
         {hasFacilityCourses ? <FacilityCourseRows courses={course.facilityCourses!} checks={facilityChecks} timeFilters={timeFilters} onNotify={onToggle} signInKey={signInKey} requestedLayoutHoles={requestedLayoutHoles} /> : <>
           {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator /> : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport} /> : <CourseMonitoringStatus course={course} />}
+          {!isSimulator && course.courseId && !manualOnly && !isIncompatible && !requiresPublicAccessReview ? (
+            <p className={ready ? "course-coverage is-ready" : "course-coverage"}>
+              {ready ? "Automatic alerts supported. We’ll verify your date after you save."
+                : "Automatic alerts unconfirmed. Check the official site now. If you save, see your dashboard within 15 minutes for the result."}
+            </p>
+          ) : null}
           {isSimulator ? liveCheck?.status === "CHECKED" && <SimulatorSessions sessions={liveCheck.sessions ?? []} timeZone={course.timeZone} {...timeFilters} /> : course.courseId ? liveCheck?.status === "CHECKED" && <KnownTeeTimes times={liveCheck.times} timeZone={course.timeZone} {...timeFilters} showEmpty /> : <KnownTeeTimes times={knownTimes} timeZone={course.timeZone} {...timeFilters} />}
         </>}
         {!hasFacilityCourses && isIncompatible && requestedLayoutHoles ? (
@@ -2012,6 +2030,8 @@ function CourseResultCard({
             <Flag aria-hidden="true" size={12} />
             Report inaccuracy
           </button>
+        ) : manualOnly ? (
+          <span className="course-time-check-detail">Automatic alerts unavailable</span>
         ) : (
           signInKey ? (
             <DeferredSignInButton
@@ -2036,9 +2056,9 @@ function CourseResultCard({
             </button>
           )
         )}
-        {!hasFacilityCourses && !isIncompatible && !(requiresPublicAccessReview && !isSelected) ? (
+        {!hasFacilityCourses && !isIncompatible && !manualOnly && !(requiresPublicAccessReview && !isSelected) ? (
           <span className="course-notify-caption">
-            when new {isSimulator ? "openings" : "tee times"} <br />become available
+            {!isSimulator && !ready ? "if we can verify automatic checks" : <>when new {isSimulator ? "openings" : "tee times"} <br />become available</>}
           </span>
         ) : null}
       </div>
@@ -2877,11 +2897,19 @@ async function readApiError(response: Response, fallback: string) {
 
 function CourseHeadlinePrice({
   estimate,
+  livePrices,
   preferredHoleCounts
 }: {
   estimate?: CoursePriceEstimate;
+  livePrices?: number[];
   preferredHoleCounts?: readonly number[];
 }) {
+  if (livePrices?.length) {
+    const min = Math.min(...livePrices), max = Math.max(...livePrices);
+    return <span className="figma-course-pill is-price">
+      {min === max ? formatUsd(min) : `${formatUsd(min)}–${formatUsd(max)}`} · Matching times
+    </span>;
+  }
   const headlinePrice = getHeadlineCoursePrice(estimate, preferredHoleCounts);
   if (!headlinePrice) return null;
 
@@ -2898,7 +2926,7 @@ function CourseHeadlinePrice({
       className="figma-course-pill is-price"
       title={observedLabel ? `Last observed official ${headlinePrice.holes}-hole rates from ${observedLabel}` : undefined}
     >
-      <span aria-hidden="true">·</span> {formatPriceRange(headlinePrice.range)}
+      <span aria-hidden="true">·</span> Est. {formatPriceRange(headlinePrice.range)}
     </span>
   );
 }

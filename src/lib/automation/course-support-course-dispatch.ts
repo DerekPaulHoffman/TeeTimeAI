@@ -29,7 +29,7 @@ import {
   isNaturallyCompletedCourseDispatchSource,
   type CourseDispatchSourceRef,
 } from "./course-support-dispatch-intent";
-import { createCourseSupportSearchExecutionFenceInput, readCourseSupportSearchExecutionFence } from "./course-support-search-execution-fence";
+import { createCourseSupportSearchExecutionFenceInput, isEndedDemandExecutionSettled } from "./course-support-search-execution-fence";
 import { acquireCourseMonitoringWriteLockInTransaction, parkCourseSupportIncidentAfterEndedDemand } from "./course-monitoring";
 import { normalizeProviderFamilyKey } from "./provider-capabilities";
 import {
@@ -732,7 +732,7 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
   if ((recheckDispatchKey || recheckDispatchStartedAt || recheckDispatchedAt) &&
       (!recheckDispatchKey || !recheckDispatchStartedAt || !recheckDispatchedAt ||
         recheckDispatchStartedAt > recheckDispatchedAt || recheckDispatchedAt > now)) return true;
-  const [activeSearches, activeCheck, activeLearner, activeVerification, activeReader, activeProvider, execution, monitoring] = await Promise.all([
+  const [activeSearches, activeCheck, activeLearner, activeVerification, activeReader, activeProvider, settled, monitoring] = await Promise.all([
     tx.coursePreference.findMany({ where: { courseId, teeSearch: { status: "ACTIVE", date: { gte: earliestPotentiallyActiveSearchDate(now) } } },
       select: { teeSearch: { select: { date: true, endTime: true, userTimeZone: true } } }, take: ENDED_DEMAND_ACTIVE_SEARCH_READ_LIMIT + 1 }),
     tx.teeSearch.findFirst({ where: { preferences: { some: { courseId } }, OR: [
@@ -746,10 +746,10 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
     ] }, select: { id: true } }),
     tx.providerRequestLease.findFirst({ where: { providerFamilyKey: normalizeProviderFamilyKey(input.providerFamilyKey),
       leaseExpiresAt: { gt: now } }, select: { slot: true } }),
-    readCourseSupportSearchExecutionFence(tx, createCourseSupportSearchExecutionFenceInput({ ...input, courseIds: [courseId] })),
+    isEndedDemandExecutionSettled(tx, createCourseSupportSearchExecutionFenceInput({ ...input, courseIds: [courseId] })),
     tx.courseMonitoringStatus.findUnique({ where: { courseId }, select: { state: true } }),
   ]);
-  return Boolean(activeCheck || activeLearner || activeVerification || activeReader || activeProvider || !execution.settled ||
+  return Boolean(activeCheck || activeLearner || activeVerification || activeReader || activeProvider || !settled ||
     !monitoring || !["UNKNOWN", "DEGRADED_RETRYING", "AUTO_INVESTIGATING", "ENGINEERING_VERIFICATION_NEEDED"].includes(monitoring.state) ||
     activeSearches.length > ENDED_DEMAND_ACTIVE_SEARCH_READ_LIMIT || activeSearches.some(({ teeSearch }) => isSearchWindowActive({
       date: teeSearch.date, endTime: teeSearch.endTime, fallbackTimeZone: teeSearch.userTimeZone, courseTimeZones: [courseTimeZone], now,

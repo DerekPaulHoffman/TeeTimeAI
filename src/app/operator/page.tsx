@@ -143,6 +143,18 @@ function OperatorDashboard({
 
       {phoneNotifications ? <OperatorPhoneNotifications /> : null}
 
+      {overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
+        <aside className="operator-responder-alert" role="alert">
+          <AlertTriangle aria-hidden="true" size={22} />
+          <div>
+            <strong>Course checks need attention</strong>
+            {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
+            {overview.operations.overdueRepairs > 0 ? <span>{overview.operations.overdueRepairs} repair batches have expired leases. Check the original owners before resuming work.</span> : null}
+          </div>
+          <a href="#workers-heading">View worker health</a>
+        </aside>
+      ) : null}
+
       {overview.operations.courseSupportAlert ? (
         <aside className="operator-responder-alert" role="alert">
           <AlertTriangle aria-hidden="true" size={22} />
