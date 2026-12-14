@@ -10869,11 +10869,19 @@ button {
 }
 @media (max-width: 620px) {
   .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) {
+    position: relative;
     grid-template-areas: "copy" "actions";
     grid-template-columns: minmax(0, 1fr);
   }
-  .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) .course-thumbnail {
+  .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) .course-thumbnail-empty {
     display: none;
+  }
+  .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) img.course-thumbnail {
+    position: absolute; inset: 14px 14px auto auto; width: 54px; height: 54px; min-height: 0;
+    border-radius: 10px; object-fit: cover; grid-area: auto;
+  }
+  .search-page .figma-course-list .course-row:has(> img.course-thumbnail) .figma-course-badges {
+    padding-right: 62px; min-height: 54px; align-content: center;
   }
   .search-page .figma-course-list .course-row .course-copy { padding: 14px 14px 4px; }
   .search-page .figma-course-list .course-row .course-actions {
