@@ -291,6 +291,13 @@ describe("durable course dispatch state and transaction boundaries", () => {
     expect(overlapping.launchItems).toEqual([]);
     const original = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     expect(original.launchItems).toEqual(first.launchItems);
+    const assignmentRef = first.launchItems[0].assignmentRef;
+    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    const observer = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha, now });
+    expect(observer.launchItems).toEqual([{ assignmentRef, state: "STARTING" }]);
+    await expect(bindCourseSupportCourseDispatch({ ownerThreadId: "parent-b", assignmentRef, childThreadId: "child-b" }))
+      .rejects.toThrow("assignment is unavailable");
+    expect(store.runs[0].audit.state).toBe("STARTING");
     expect(store.runs).toHaveLength(1);
   });
 

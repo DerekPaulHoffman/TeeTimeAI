@@ -693,11 +693,12 @@ export async function planCourseSupportCourseDispatch(input: {
       continuationEligibleCount: continuation.continuationItems.length,
       expiredSimulatorVerifications,
       fullRepairContinuationItems,
-      // All owners share the tick budget. Only the original parent can start
-      // or bind its reservations, even when two scheduled turns overlap.
+      // Count all owners against the tick budget and keep in-progress work
+      // visible. Only the reserving parent can receive a new launch.
       launchItems: runs.filter((run) => run.parsed?.tickRef === tick &&
-        run.parsed.ownerThreadId === input.ownerThreadId &&
-        (retryOf ? run.parsed.controlledRetryOf === retryOf && Boolean(retryTarget) : !run.parsed.controlledRetryOf) &&
+        (run.parsed.state !== "RESERVED" || run.parsed.ownerThreadId === input.ownerThreadId) &&
+        (retryOf ? run.parsed.controlledRetryOf === retryOf && run.parsed.ownerThreadId === input.ownerThreadId &&
+          Boolean(retryTarget) : !run.parsed.controlledRetryOf) &&
         run.status === "RUNNING" && ["RESERVED", "STARTING", "BOUND"].includes(run.parsed.state))
         .map((run) => ({ assignmentRef: run.parsed!.assignmentRef, state: run.parsed!.state,
           ...(run.parsed!.target.mode === "SIMULATOR" ? { mode: "SIMULATOR" as const } : {}) })),
