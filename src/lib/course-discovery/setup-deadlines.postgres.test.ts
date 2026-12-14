@@ -348,7 +348,8 @@ describe.skipIf(!url)("hosted course setup deadlines with isolated Postgres", ()
     }
   }, 20_000);
 
-  it("hands off a verified opening once while three other courses await support", async () => {
+  it.each(["clear", "expired", "active"] as const)("hands off a verified opening once while three other courses await support (%s sources)", async (source) => {
+    const { beginCourseProviderObservation } = await import("@/lib/automation/provider-execution-marker");
     const { appendAutomationPlaybookEvent } = await import("@/lib/automation/course-monitoring-playbook");
     const { executeScheduledSearchCheck } = await import("@/lib/automation/search-schedule-execution");
     const { createTeeSearchForUser, updateTeeSearchForUser, listTeeSearchesForUser } = await import("@/lib/searches/service");
@@ -408,6 +409,19 @@ describe.skipIf(!url)("hosted course setup deadlines with isolated Postgres", ()
           courseId: course.id, reference: randomUUID(), state: "AUTO_INVESTIGATING", firstDegradedAt: new Date(),
         } });
       }
+      if (source !== "clear") {
+        for (const { courseId } of courses.slice(2)) {
+          const pending = await beginCourseProviderObservation({ courseId, leaseToken: key });
+          expect(pending).not.toBeNull();
+        }
+        if (source === "expired") {
+          const expired = new Date(Date.now() - 60 * 60_000);
+          const changed = await database.providerRequestLease.updateMany({
+            where: { leaseToken: key }, data: { updatedAt: expired, leaseExpiresAt: expired },
+          });
+          expect(changed.count).toBe(3);
+        }
+      }
       const started = performance.now();
       const search = await createTeeSearchForUser(user.id, { mode: "OUTDOOR", date, startTime: "08:00", endTime: "13:00",
         players: 2, userTimeZone: "UTC", cadenceMinutes: 5, alertEmail: user.email, additionalEmails: [], courses }, "TEST", true);
@@ -448,6 +462,7 @@ describe.skipIf(!url)("hosted course setup deadlines with isolated Postgres", ()
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
+      await database.providerRequestLease.deleteMany({ where: { leaseToken: key } });
       const probes = await database.courseProbe.findMany({ where: { teeSearch: { userId: user.id } }, select: { automationRunId: true } });
       await database.user.delete({ where: { id: user.id } });
       await database.course.deleteMany({ where: { id: { in: courses.map(course => course.courseId) } } });

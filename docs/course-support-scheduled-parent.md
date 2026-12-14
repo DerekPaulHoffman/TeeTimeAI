@@ -61,9 +61,40 @@ the actual returned `course_support_preflight_context` and exact
 change environments, create another automation, impersonate an owner, approve
 permission requests, or send email.
 
-For each actual `RESERVED` launch item, create one managed linked worktree from
-current `origin/main` with the supported worktree tool. Wait for its final
-registered path and leave the new worktree **detached and clean**. Do not run a
+Use Git as the supported worktree creation tool. The current Desktop
+tool attaches an existing checkout. It does not have to create it. For each
+actual `RESERVED` item, use the returned context and item unchanged.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if ($launchItem.state -cne 'RESERVED' -or $launchItem.assignmentRef -cnotmatch '^course-assignment-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$') { throw 'Expected the reserved assignment' }
+$sourceRoot = 'C:\dev\TeeTimeAI'
+$common = foreach ($checkout in @($sourceRoot, $preflightContext.selectedCheckout)) {
+  $path = git -C $checkout rev-parse --git-common-dir
+  if ($LASTEXITCODE -ne 0 -or -not $path) { throw 'Missing Git common directory' }
+  if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $checkout $path }
+  (Resolve-Path -LiteralPath $path).Path
+}
+if ($common.Count -ne 2 -or $common[0] -ne $common[1]) { throw 'Mismatched repositories' }
+$workspace = Join-Path "$HOME\.codex\worktrees" ('support-' + $launchItem.assignmentRef.Substring('course-assignment-'.Length))
+if (Test-Path -LiteralPath $workspace) { throw 'Preserve the existing workspace' }
+$workerCheckout = Join-Path $workspace 'TeeTimeAI'
+git -C $sourceRoot worktree add --detach $workerCheckout refs/remotes/origin/main
+if ($LASTEXITCODE -ne 0) { throw 'Worker checkout creation failed' }
+$workerCheckout = (Resolve-Path -LiteralPath $workerCheckout).Path
+$registered = git -C $sourceRoot worktree list --porcelain
+if ($LASTEXITCODE -ne 0 -or $registered -notcontains ('worktree ' + $workerCheckout.Replace('\','/'))) { throw 'Worker checkout registration failed' }
+```
+
+Pass the absolute path to Desktop `attach_worktree` and follow any pending
+operation to its result. Report a missing sidebar link separately. If Desktop
+cannot display the link but Git confirms the registration, continue with that
+same checkout. Never create a replacement. The supervisor independently
+requires a clean detached checkout, the selected repository's common Git
+directory and the exact current main commit. Stop on any Git, identity,
+permission or supervisor failure. A sidebar link cannot prove worker identity.
+
+Leave the new worktree **detached and clean**. Do not run a
 branch-creation or branch-rename command: the deterministic supervisor creates
 its unique `automation/course-support-<assignment UUID>` branch before any
 production start, native preparation or file edits. It never adopts another

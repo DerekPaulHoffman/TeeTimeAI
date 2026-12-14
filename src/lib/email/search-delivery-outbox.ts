@@ -1311,24 +1311,48 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
                 isPendingSetupCourse(statusCourseById.get(courseId)))
             );
           });
-        const safePendingSetupWithoutAvailability =
-          safeSetupWithoutAvailability &&
+        // A pending course has no result to advertise. Another course can
+        // contribute openings only through the locked match checks below.
+        // Inspect both the displayed times and the actual match ownership.
+        const pendingCoursesOnlyForUnresolvedSources =
+          input.kind === "SETUP" &&
           statusReport?.kind === "setup" &&
           input.payload.matchReport === undefined &&
-          unresolvedProviderSources.every(({ courseId }) =>
-            isPendingSetupCourse(statusCourseById.get(courseId)),
-          );
+          statusCourses.length === statusCourseIds.length &&
+          statusCourses.every((course) => {
+            if (!course) return false;
+            const times = course.matchingTimes ?? [];
+            if (!Array.isArray(times) || course.availableMatches !== times.length) return false;
+            if (!times.length) return course.outcome !== "MATCH_FOUND";
+            if (course.outcome !== "MATCH_FOUND") return false;
+            const ids = times.map((time) => optionalString(optionalJsonRecord(time)?.matchId));
+            return new Set(ids).size === times.length &&
+              ids.every((id) => id && matchById.get(id)?.courseId === course.courseId);
+          }) &&
+          unresolvedProviderSources.every(({ courseId }) => {
+            const course = statusCourseById.get(courseId);
+            return (
+              isPendingSetupCourse(course) &&
+              course?.availableMatches === 0 &&
+              (course.matchingTimes === undefined ||
+                (Array.isArray(course.matchingTimes) && course.matchingTimes.length === 0)) &&
+              !initialMatchCourseIds.includes(courseId) &&
+              !matches.some((match) => match.courseId === courseId)
+            );
+          });
+        const safeSetup =
+          safeSetupWithoutAvailability || pendingCoursesOnlyForUnresolvedSources;
         if (
           unresolvedProviderSources.some(
             (source) =>
               !source.terminal &&
-              !safePendingSetupWithoutAvailability &&
+              !pendingCoursesOnlyForUnresolvedSources &&
               !(safeSetupWithoutAvailability && source.setupStatusSafe),
           )
         ) {
           throw new DeliveryProviderSourcePendingError();
         }
-        if (!safeSetupWithoutAvailability) {
+        if (!safeSetup) {
           throw new DeliveryProviderSourceUnresolvedError({
             courseIds,
             matchSources: matchRefs.flatMap((matchRef) => {
