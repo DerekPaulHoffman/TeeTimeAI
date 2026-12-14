@@ -25,6 +25,23 @@ const html = `<html><script>SCHEDULES = ${JSON.stringify(schedules)};</script></
 describe("explicitly unrestricted public Online Booking", () => {
   const online = { ...schedules[0].booking_classes[0], name: "Online Booking", online_booking_protected: "0", block_online_booking: "0", deleted: "0", pass_item_ids: [""] };
   const document = (value: unknown) => `SCHEDULES=${JSON.stringify([{ ...schedules[0], booking_classes: [value] }])};`;
+  it("accepts an explicitly public guest class while excluding protected and membership-only inventory", () => {
+    const guest = { ...online, name: "Guests (Public)" };
+    expect(isStandardForeupPublicClass(guest)).toBe(true);
+    for (const patch of [{ name: "Guests" }, { name: "Adult Pass Holders" }, { online_booking_protected: "1" },
+        { deleted: "1" }, { pass_item_ids: ["123"] }, { block_online_booking: "1" }]) {
+      expect(isStandardForeupPublicClass({ ...guest, ...patch })).toBe(false);
+    }
+  });
+  it("requires both the owner and sheet to corroborate an optional leading article", () => {
+    const entry = { ...schedules[0], title: "The Creek at Qualchan  - 18", course_name: "The Creek at Qualchan ",
+      booking_classes: [online] };
+    const parse = (rows: unknown[]) => parseForeupPublicConfiguration({ bookingUrl, courseName: "Creek at Qualchan Golf Course",
+      html: "SCHEDULES=" + JSON.stringify(rows) + ";" });
+    expect(parse([entry])?.scheduleId).toBe(792);
+    expect(parse([{ ...entry, title: "The Creek at Qualchan - West" }])).toBeNull();
+    expect(parse([entry, entry])).toBeNull();
+  });
   it("selects the sole published weekday public class for the course-local requested date", () => {
     const weekday = { ...online, name: "Public | Monday - Thursday" };
     const weekend = { ...online, name: "Public | Friday, Saturday & Sunday", booking_class_id: "4932" };

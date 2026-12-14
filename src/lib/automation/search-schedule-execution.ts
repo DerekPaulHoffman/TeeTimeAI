@@ -19,6 +19,7 @@ import {
 } from "@/lib/courses/inventory-horizon";
 import { isSyntheticWebsiteTrafficClass } from "@/lib/engagement/traffic-class";
 import { calculateSearchWindowEnd } from "@/lib/automation/date-boundary";
+import { parseCourseLocalDateTime } from "@/lib/tee-times/matching";
 import { getSyntheticMultiCycleExpiresAt } from "@/lib/automation/synthetic-test-window";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
 
@@ -115,6 +116,18 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
               checkStartedAt,
               {
                 supportRetryAt: result.supportRetryAt,
+                // A wake checks every ready course. Pilot rapid polling only
+                // when the whole check succeeded on proven public readers.
+                priorityStartTime: timing.cadenceMinutes === 5 &&
+                  result.outcome === "success" && !result.supportRetryNeeded &&
+                  result.courseResults.length === schedulingCourses.length &&
+                  result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH") &&
+                  schedulingCourses.every(c =>
+                    ["FOREUP", "TEEITUP"].includes(c.providerFamilyKey) &&
+                    ["SERVER_ONLY", "AUTOMATIC"].includes(c.monitoringMode) &&
+                    c.monitoringStatus?.state === "HEALTHY" &&
+                    !c.monitoringStatus.revalidationRequestedAt)
+                  ? timing.startTime : undefined,
                 sleepUntilExpiration:
                   shouldSleepTechnicalFinalSearch(schedulingCourses)
               }
@@ -279,6 +292,7 @@ export function calculateNextCheckAt(
   options?: {
     supportRetryAt?: Date | null;
     sleepUntilExpiration?: boolean;
+    priorityStartTime?: string;
   }
 ) {
   if (now >= searchExpiresAt) {
@@ -327,7 +341,21 @@ export function calculateNextCheckAt(
     );
   }
 
-  const cadenceWakeAt = now.getTime() + cadenceMinutes * 60 * 1000;
+  let cadenceWakeAt = now.getTime() + cadenceMinutes * 60_000;
+  if (options?.priorityStartTime && cadenceMinutes === 5 && courses.length > 0) {
+    const day = date.toISOString().slice(0, 10);
+    const minutes = Math.min(...courses.map((course, index) => {
+      const opening = sourceBackedBookingWindowOpenings[index];
+      if (opening && opening > now) return Infinity;
+      if (opening && now.getTime() - opening.getTime() < 10 * 60_000) return 1;
+      const start = parseCourseLocalDateTime(day + "T" + options.priorityStartTime + ":00", course.timeZone ?? undefined);
+      const hours = (start.getTime() - now.getTime()) / 3_600_000;
+      return hours <= 24 ? 1 : hours <= 72 ? 2 : hours <= 168 ? 5 : 15;
+    }));
+    // Include the time spent reading providers in the interval. Never spin
+    // immediately after a slow check. Exact release wakes still win below.
+    cadenceWakeAt = Math.max(now.getTime() + 30_000, checkStartedAt.getTime() + minutes * 60_000);
+  }
   const nextUsefulWakeAt = Number.isFinite(nextBookingWindowOpening)
     ? Math.min(cadenceWakeAt, nextBookingWindowOpening)
     : cadenceWakeAt;

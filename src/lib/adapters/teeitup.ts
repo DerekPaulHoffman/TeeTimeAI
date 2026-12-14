@@ -2,6 +2,7 @@ import type { TeeTimeSlot } from "@/lib/tee-times/matching";
 import { parseTeeItUpV2PublicSource } from "./teeitup-public-source";
 
 import { fetchWithProviderTimeout, providerHttpError } from "./fetch-with-timeout";
+import { readPublicInventory } from "./public-inventory";
 import {
   getBookingWindowFromEvidence,
   parseBookingReleaseMessage,
@@ -391,15 +392,8 @@ async function fetchFacilitySlots(
   bookingBaseUrl: string, fetchImpl: typeof fetch, publicAlias = alias
 ) {
   const url = buildTeeTimesUrl(date, facilityIds);
-  const response = await fetchWithProviderTimeout(url.toString(), {
-    headers: teeItUpHeaders(alias, bookingBaseUrl, publicAlias)
-  }, fetchImpl);
-
-  if (!response.ok) {
-    throw providerHttpError("TeeItUp tee times", response);
-  }
-
-  const payload = await response.json();
+  const payload = await readPublicInventory("TeeItUp tee times", url.toString(),
+    teeItUpHeaders(alias, bookingBaseUrl, publicAlias), fetchImpl);
   if (!Array.isArray(payload)) throw new Error("TeeItUp returned an invalid response schema");
   return payload as TeeItUpApiDay[];
 }

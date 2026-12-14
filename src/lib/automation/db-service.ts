@@ -37,6 +37,7 @@ import {
   isGenericCourseName,
 } from "@/lib/places/course-identity";
 import { markCompletedLocalReaderProviderObservationConsumedInTransaction } from "@/lib/local-reader/service";
+import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { recordCourseBookingFacts } from "@/lib/pricing/course-booking-facts";
 import type {
   BookableHoleCount,
@@ -3804,7 +3805,7 @@ export type SearchScheduleExpectedState = {
   scheduleVersion: number;
   updatedAt: Date;
   observedAt: Date;
-  checkStatus?: "WAITING" | "QUEUED";
+  checkStatus?: "WAITING" | "QUEUED" | "IDLE";
   workflowRunId?: string | null;
   recoveryDispatchKey?: string;
 };
@@ -3857,6 +3858,10 @@ export async function queueSearchCheck(
           scheduleVersion: expectedState.scheduleVersion,
           updatedAt: expectedState.updatedAt,
           checkStatus: expectedCheckStatus,
+          ...(expectedCheckStatus === "IDLE" ? {
+            trafficClass: "TEST" as const, syntheticMultiCycle: true, lastCheckedAt: null,
+            additionalEmails: { isEmpty: true }, workflowRunId: null,
+          } : {}),
           ...(hasExpectedWorkflowRunId
             ? { workflowRunId: expectedState.workflowRunId }
             : {}),
@@ -4441,6 +4446,30 @@ export async function getSearchScheduleState(
   });
 }
 
+// Only carry forward the method, never a different alert's inventory. An
+// available server adapter is not proof it produced the most recent recovery.
+export async function lastSuccessUsedReader(courseId: string, bookingUrl: string, observedAt: Date) {
+  const courseKey = getLocalReaderCourseKey(bookingUrl);
+  if (!courseKey) return false;
+  const event = await prisma.courseMonitoringEvent.findFirst({
+    where: { courseId, eventType: "CHECK_SUCCEEDED", occurredAt: observedAt },
+    orderBy: { id: "desc" },
+    select: { audit: true },
+  });
+  const audit = event?.audit;
+  if (!audit || typeof audit !== "object" || Array.isArray(audit)) return false;
+  const source = audit.localReaderCanonicalSource;
+  if (!source || typeof source !== "object" || Array.isArray(source) ||
+      typeof source.jobId !== "string" || source.providerObservedAt !== observedAt.toISOString() ||
+      !["AVAILABLE", "NO_AVAILABILITY"].includes(String(source.resultStatus))) return false;
+  const job = await prisma.localReaderJob.findUnique({
+    where: { id: source.jobId, courseId, courseKey, purpose: "ALERT_CHECK", status: "COMPLETED" },
+    select: { bookingUrl: true, targetDate: true, players: true },
+  });
+  // The job URL can include the old check's date and player count.
+  return !!job && job.bookingUrl === getLocalReaderJobUrl(courseKey, job.targetDate, job.players, bookingUrl);
+}
+
 export async function getSearchScheduleTiming(
   searchId: string,
   scheduleVersion: number,
@@ -4457,6 +4486,7 @@ export async function getSearchScheduleTiming(
       durationMinutes: true,
       createdAt: true,
       date: true,
+      startTime: true,
       endTime: true,
       userTimeZone: true,
       cadenceMinutes: true,
@@ -4471,6 +4501,8 @@ export async function getSearchScheduleTiming(
           course: {
             select: {
               timeZone: true,
+              providerFamilyKey: true,
+              monitoringMode: true,
               bookingWindowDaysAhead: true,
               bookingReleaseTimeLocal: true,
               bookingWindowSource: true,

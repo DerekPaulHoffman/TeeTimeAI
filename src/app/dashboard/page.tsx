@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AlertCheckTiming } from "@/components/alert-check-timing";
 import Link from "next/link";
 import { auth } from "@clerk/nextjs/server";
 import {
@@ -348,15 +349,16 @@ function DashboardSearchCard({
   const active = search.status === "ACTIVE" && !windowEnded;
   const hasUnverified = currentStatuses.some(course => ["pending", "unavailable"].includes(course.tone));
   const warningAt = setupStartedAt.getTime() + COURSE_SETUP_WARNING_MS;
-  const delayed = active && search.nextCheckAt && search.checkStatus === "WAITING" &&
+  const waiting = search.checkStatus === "WAITING" || search.checkStatus === "FAILED";
+  const delayed = active && search.nextCheckAt && waiting &&
     search.nextCheckAt.getTime() + COURSE_SETUP_WARNING_MS <= now.getTime();
   const coverage = active && !delayed ? describeCourseCoverage(currentStatuses) : null;
   const refreshAt = active ? Math.min(
     pendingSetupDeadline ? Date.parse(pendingSetupDeadline) : Infinity,
     hasUnverified && warningAt > now.getTime() ? warningAt : Infinity,
     search.nextCheckAt && search.nextCheckAt > now ? search.nextCheckAt.getTime() + 5_000 : Infinity,
-    search.nextCheckAt && !delayed && search.checkStatus === "WAITING"
-      ? search.nextCheckAt.getTime() + COURSE_SETUP_WARNING_MS : Infinity,
+    search.nextCheckAt && !delayed && waiting && search.nextCheckAt <= now
+      ? Math.min(search.nextCheckAt.getTime() + COURSE_SETUP_WARNING_MS, now.getTime() + 15_000) : Infinity,
   ) : Infinity;
   const summary = getDashboardAlertSummary({
     alertStatus: search.status,
@@ -389,8 +391,14 @@ function DashboardSearchCard({
             {active && hasUnverified && pendingSetupDeadline ? <span>
               Check the official site now. Setup result by {formatObservationDateTime(new Date(pendingSetupDeadline), search.userTimeZone)}.
             </span> : null}
-            {active && search.checkStatus === "WAITING" && search.nextCheckAt && search.nextCheckAt > now ?
-              <span>Next check {formatObservationDateTime(search.nextCheckAt, search.userTimeZone)}</span> : null}
+            {active && !delayed && search.checkStatus === "FAILED" ?
+              <span>We couldn’t finish the last check. Use the official site for current times.</span> : null}
+            {active && !delayed && waiting && search.nextCheckAt ?
+              <span><AlertCheckTiming observed={now.getTime()} due={search.nextCheckAt.getTime()}
+                retry={search.checkStatus === "FAILED"} zone={search.userTimeZone} /></span> : null}
+            {active && (search.checkStatus === "CHECKING" || search.checkStatus === "QUEUED") ?
+              <span>{search.checkStatus === "CHECKING" ? "Checking availability now…" :
+                "Waiting to start the next check…"}</span> : null}
             <AlertSettings search={search} />
             <span className={`dashboard-email-status${ownerEmailState === "NOT_SENT" ? " dashboard-email-not-sent" : ""}`}>
               <Mail aria-hidden="true" size={12} />

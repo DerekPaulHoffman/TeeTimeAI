@@ -50,6 +50,13 @@ describe("course runtime cache", () => {
     });
   });
 
+  it("retries empty results in five minutes or less", async () => {
+    await writeCourseRuntimeCache("lookup", [], "course-lookup");
+    await writeCourseRuntimeCache("nearby", [], "course-discovery", { ttlSeconds: 60 });
+    expect(mocks.set).toHaveBeenCalledWith("lookup", [], expect.objectContaining({ ttl: 300 }));
+    expect(mocks.set).toHaveBeenCalledWith("nearby", [], expect.objectContaining({ ttl: 60 }));
+  });
+
   it("groups nearby coordinates and normalized lookup text into stable keys", () => {
     expect(
       getCourseDiscoveryCacheKey({
@@ -58,13 +65,13 @@ describe("course runtime cache", () => {
         radiusMeters: 24140,
         reviewVersion: "reviews-1"
       })
-    ).toBe("discover-v2:reviews-1:41.242:-73.209:24140");
+    ).toBe("discover-v3:reviews-1:41.242:-73.209:24140");
     expect(
       getCourseLookupCacheKey({
         query: "  Bethpage   BLACK ",
         reviewVersion: "reviews-1"
       })
-    ).toBe("lookup-v3:reviews-1:bethpage black:none:none");
+    ).toBe("lookup-v4:reviews-1:bethpage black:none:none");
     expect(getCoursePhotoMetadataCacheKey(" course-1 ")).toBe("photo-metadata-v1:course-1");
   });
 

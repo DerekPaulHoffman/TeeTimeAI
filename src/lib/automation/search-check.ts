@@ -14,6 +14,7 @@ import {
   commitCurrentCourseTeeTimeMatches,
   finishAutomationRun,
   getActiveSearchForAutomation,
+  lastSuccessUsedReader,
   heartbeatSearchCheckLease,
   isSearchCheckLeaseCurrent,
   listAvailableMatchAlerts,
@@ -966,11 +967,12 @@ async function checkSearch(
       // permission to restart unresolved/exhausted investigation work.
       const reuseRestoredLocalReader =
         localReaderEligible &&
-        (!supportedAdapterAvailable || localReaderOnly) &&
         !playbookRuntime &&
         !monitoringPreparationFailed &&
         !monitoringPreparationDeferred &&
-        canReuseRestoredLocalReader(course, customerStatusObservedAt);
+        canReuseRestoredLocalReader(course, customerStatusObservedAt) &&
+        (!supportedAdapterAvailable || localReaderOnly ||
+          await lastSuccessUsedReader(course.id, customerBookingUrl!, course.monitoringStatus!.lastSuccessfulAt!));
       if (playbookRuntime?.assessment.nextStage === "OFFICIAL_IDENTITY") {
         if (
           monitoringGate.disposition === "MANUAL_FINAL" ||

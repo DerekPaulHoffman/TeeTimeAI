@@ -1107,11 +1107,12 @@ function TeeTimeIntakeContent({
       const missWasReported = matches.length === 0
         ? await reportMissingCourseLookup(normalizedQuery)
         : false;
+      if (controller.signal.aborted || modeRef.current !== requestedMode) return;
       setCourseLookupMessage(
         matches.length === 0
           ? missWasReported
-            ? `We couldn't find â€œ${normalizedQuery}â€ yet. We've logged it for review and will look into it.`
-            : `We couldn't find â€œ${normalizedQuery}â€ yet. Try the full course name plus its city or state, or send it through Feedback so we can investigate.`
+            ? `We couldn't find “${normalizedQuery}” yet. We've logged it for review. Try the full name with the town and state.`
+            : `We couldn't find “${normalizedQuery}” yet. Try the full name with the town and state, or use Feedback to let us know.`
           : `${matches.length} ${matches.length === 1 ? "match" : "matches"} found.`
       );
     } catch (error) {
@@ -1294,6 +1295,7 @@ function TeeTimeIntakeContent({
       setSavedSignature(searchSignature);
       const responseBody = (await response.json().catch(() => null)) as {
         search?: { id?: string };
+        schedule?: unknown;
       } | null;
       const createdSearchId = responseBody?.search?.id;
       if (createdSearchId) {
@@ -1306,7 +1308,9 @@ function TeeTimeIntakeContent({
           ? `/dashboard?created=${encodeURIComponent(createdSearchId)}`
           : "/dashboard",
         receipt: `${selected.map(course => course.name).join(", ")} · ${formatAlertDate(date)} · ${formatCompactTimeWindow(startTime, endTime)} local to each course · ${players} ${players === 1 ? "player" : "players"} · ${alertEmail}`,
-        message: buildSearchSavedMessage(selected)
+        message: responseBody?.schedule === null
+          ? "Your alert is saved. The first check is delayed. Follow its progress on your dashboard or check the official site now. You don’t need to save it again."
+          : buildSearchSavedMessage(selected)
       });
       setSelected([]);
       setAdditionalEmailFields([{ id: "additional-recipient-1", value: "" }]);
@@ -1985,8 +1989,13 @@ function CourseResultCard({
           {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator /> : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport} /> : <CourseMonitoringStatus course={course} />}
           {!isSimulator && course.courseId && !manualOnly && !isIncompatible && !requiresPublicAccessReview ? (
             <p className={ready ? "course-coverage is-ready" : "course-coverage"}>
-              {ready ? "Automatic alerts supported. We’ll verify your date after you save."
-                : "Automatic alerts unconfirmed. Check the official site now. If you save, see your dashboard within 15 minutes for the result."}
+              <strong>{ready ? "Automatic alerts supported" :
+                course.monitoringReadiness === "UNAVAILABLE" || course.monitoringReadiness === "TEMPORARILY_UNAVAILABLE"
+                  ? "Check directly with the course" : "Automatic alerts unconfirmed"}</strong>
+              {ready ? "We’ll check your date when you save." :
+                course.monitoringReadiness === "UNAVAILABLE" || course.monitoringReadiness === "TEMPORARILY_UNAVAILABLE"
+                  ? "We can’t confirm alerts right now. Use the official site for current times."
+                  : "Save to verify this course. Check your dashboard within 15 minutes for the result."}
             </p>
           ) : null}
           {isSimulator ? liveCheck?.status === "CHECKED" && <SimulatorSessions sessions={liveCheck.sessions ?? []} timeZone={course.timeZone} {...timeFilters} /> : course.courseId ? liveCheck?.status === "CHECKED" && <KnownTeeTimes times={liveCheck.times} timeZone={course.timeZone} {...timeFilters} showEmpty /> : <KnownTeeTimes times={knownTimes} timeZone={course.timeZone} {...timeFilters} />}

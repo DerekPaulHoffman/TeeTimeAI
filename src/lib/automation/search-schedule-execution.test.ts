@@ -24,6 +24,43 @@ const SOURCE_BACKED_BOOKING_WINDOW = {
   bookingWindowEvidenceUrl: "https://example.com/official-booking"
 };
 
+describe("priority outdoor monitoring", () => {
+  const date = new Date("2026-07-20T00:00:00Z");
+  const course = { timeZone: "America/Phoenix", providerFamilyKey: "FOREUP",
+    monitoringMode: "AUTOMATIC", monitoringStatus: { state: "HEALTHY" } };
+  it.each([[24, 1], [25, 2], [72, 2], [73, 5], [168, 5], [169, 15]])(
+    "schedules %i hours before the local start at %i minutes including execution", (hours, minutes) => {
+      const started = new Date(Date.parse("2026-07-20T15:00:00Z") - hours * 3_600_000);
+      const now = new Date(started.getTime() + 8_000);
+      expect(calculateNextCheckAt(date, 5, now, undefined, [course], false, started,
+        { priorityStartTime: "08:00" })?.getTime()).toBe(started.getTime() + minutes * 60_000);
+    });
+  it("sleeps until release and checks every minute for its first ten minutes", () => {
+    const release = new Date("2026-07-13T15:00:00Z");
+    const scheduled = { ...course, ...SOURCE_BACKED_BOOKING_WINDOW,
+      bookingWindowDaysAhead: 7, bookingReleaseTimeLocal: "08:00" };
+    const wake = (offset: number) => calculateNextCheckAt(date, 5,
+      new Date(release.getTime() + offset), undefined, [scheduled], false, undefined,
+      { priorityStartTime: "08:00" })?.getTime();
+    expect(wake(-900_000)).toBe(release.getTime());
+    expect(wake(0)).toBe(release.getTime() + 60_000);
+    expect(wake(600_000)).toBe(release.getTime() + 900_000);
+  });
+  it.each([["HEALTHY", "FOREUP", "NO_MATCH", 1], ["HEALTHY", "TEEITUP", "MATCH_FOUND", 1],
+    ["DEGRADED_RETRYING", "FOREUP", "NO_MATCH", 5], ["HEALTHY", "CHRONOGOLF", "NO_MATCH", 5],
+    ["HEALTHY", "FOREUP", "FETCH_FAILED", 5]] as const)(
+    "limits acceleration to healthy supported checks (%s, %s, %s)", async (state, providerFamilyKey, outcome, minutes) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
+      dbMocks.getSearchScheduleTiming.mockResolvedValue({ date, startTime: "08:00", endTime: "13:00",
+        userTimeZone: course.timeZone, cadenceMinutes: 5, trafficClass: "PUBLIC",
+        preferences: [{ course: { ...course, providerFamilyKey, monitoringStatus: { state } } }] });
+      runSearchCheck.mockResolvedValue({ outcome: "success", courseResults: [{ outcome }], availableMatches: 0, newlyAlertedMatches: 0 });
+      const result = await executeScheduledSearchCheck("search-1", 3);
+      expect(result.nextCheckAt).toBe(new Date(Date.now() + minutes * 60_000).toISOString());
+    });
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   dbMocks.claimScheduledSearchCheck.mockResolvedValue({

@@ -279,6 +279,63 @@ describe("Google Places mapping", () => {
     });
   });
 
+  it("recognizes full courses that also advertise a range without promoting a practice facility or pro shop", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const remuda = { id: "ChIJ88OCO6lyU4cRJjPXmBCyF2c", displayName: { text: "Remuda Golf Course and Driving Range" },
+      primaryType: "golf_course", types: ["golf_course", "athletic_field", "sports_club",
+        "sports_activity_location", "association_or_organization", "point_of_interest", "establishment"],
+      googleMapsTypeLabel: { text: "Public golf course" }, businessStatus: "OPERATIONAL",
+      websiteUri: "http://www.remudagolf.com/", location: { latitude: 41.3, longitude: -112.0 } };
+    const valley = { ...remuda, id: "ChIJz-bMFssr5IkRk9hncaa1kkQ",
+      displayName: { text: "Vineyard Valley Golf Club - Golf Course and Driving Range" },
+      types: ["golf_course", "sports_school", "sports_coaching", "athletic_field", "health",
+        "sports_activity_location", "point_of_interest", "establishment"],
+      googleMapsTypeLabel: { text: "Golf course" }, websiteUri: "http://www.vineyardvalleygolf.com/",
+      location: { latitude: 41.9, longitude: -72.0 } };
+    const places = [remuda, valley,
+      { ...valley, id: "range", displayName: { text: "Valley Driving Range" } },
+      { ...valley, id: "shop", displayName: { text: "Vineyard Valley Golf Club, Pro-Shop & Driving Range" } },
+      { ...remuda, id: "closed", businessStatus: "CLOSED_PERMANENTLY" },
+      { ...remuda, id: "no-site", websiteUri: undefined },
+      { ...valley, id: "private", googleMapsTypeLabel: { text: "Private golf course" } }];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ places }));
+    expect(filterPublicGolfCoursePlacesWithReviews(places).map(p => p.id)).toEqual([remuda.id, valley.id]);
+    expect((await searchGolfCoursesByName({ query: "Remuda" })).map(c => c.googlePlaceId)).toEqual([remuda.id, valley.id]);
+  });
+
+  it("uses reviewed aliases and abbreviations in the existing zero-result retry", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const reviews = buildGooglePlaceReviewIndex([testReview({ googlePlaceId: "old", name: "Old Town Golf Club",
+      canonicalName: "New Town Links", canonicalPlaceId: "new" })]);
+    const requests: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      requests.push(JSON.parse(String(init?.body)).textQuery);
+      return Response.json({ places: [] });
+    });
+    await searchGolfCoursesByNameWithReviews({ query: "Old Town GC" }, reviews);
+    await searchGolfCoursesByNameWithReviews({ query: "Pine CC, Avon CT" }, reviews);
+    expect(requests).toEqual(["Old Town GC", "New Town Links public golf course",
+      "Pine CC, Avon CT", "Pine Country Club, Avon CT public golf course"]);
+  });
+
+  it("expands saturated nearby results twice while preserving radius and ignoring duplicate and closed results", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const place = { id: "near", displayName: { text: "Golf Course" }, primaryType: "golf_course",
+      types: ["golf_course"], businessStatus: "OPERATIONAL", location: { latitude: 43.615, longitude: -116.2023 } };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      return Response.json({ places: !body.rankPreference || body.textQuery ? [] :
+        body.locationRestriction.circle.radius === 10000 ? Array(20).fill(place) :
+        [place, { ...place, id: "south", displayName: { text: "South Links" }, location: { latitude: 43.56, longitude: -116.20 } },
+          { ...place, id: "far", location: { latitude: 45, longitude: -116.2 } },
+          { ...place, id: "closed", businessStatus: "CLOSED_PERMANENTLY" }] });
+    });
+    const result = await searchNearbyGolfCoursesWithReviews({ latitude: 43.615, longitude: -116.2023,
+      radiusMeters: 10000 }, buildGooglePlaceReviewIndex([]));
+    expect(result.map(c => c.googlePlaceId)).toEqual(["near", "south"]);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
   it("loads a fresh Google Places photo and its required attribution", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({

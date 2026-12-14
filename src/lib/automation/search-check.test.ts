@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
+  lastSuccessUsedReader: vi.fn(),
   applyBrowserDiscoveryToCourse: vi.fn(),
   commitCurrentCourseTeeTimeMatches: vi.fn(),
   finishAutomationRun: vi.fn(),
@@ -3805,6 +3806,22 @@ describe("runSearchCheck email cadence", () => {
     ).not.toHaveBeenCalled();
     expect(resolvedIncident).toEqual(incidentBeforeCheck);
     expect(course.monitoringStatus.lastSuccessfulAt).toEqual(lastSuccessfulAt);
+  });
+
+  it.each([true, false])("uses a recovered browser method over a runnable adapter only with current proof (%s)", async (proven) => {
+    const course = buildResolvedLocalReaderCourse();
+    const bookingUrl = "https://www.chronogolf.com/club/arizona-biltmore-golf-club-arizona-phoenix";
+    Object.assign(course, {
+      providerFamilyKey: "CHRONOGOLF", detectedPlatform: "CHRONOGOLF",
+      detectedBookingUrl: bookingUrl, automationEligibility: "ALLOWED", automationReason: "NONE",
+      bookingMetadata: { clubId: 123, courseIds: ["test"], bookingBaseUrl: bookingUrl },
+    });
+    installResolvedLocalReaderMonitoring(course);
+    dbMocks.lastSuccessUsedReader.mockResolvedValue(proven);
+    await runSearchCheck("search-1", "test");
+    expect(dbMocks.lastSuccessUsedReader).toHaveBeenCalledWith(course.id, bookingUrl, course.monitoringStatus.lastSuccessfulAt);
+    expect(localReaderMocks.getFreshLocalReaderObservation).toHaveBeenCalledTimes(proven ? 1 : 0);
+    expect(providerRequestLeaseMocks.runWithProviderRequestLease).toHaveBeenCalledTimes(proven ? 0 : 1);
   });
 
   it.each(["NO_AVAILABILITY", "AVAILABLE"] as const)(

@@ -29,6 +29,7 @@ import {
   recordCourseProbeIfChanged,
   recordTeeTimeMatch,
   updateHourlyImprovementRunState,
+  lastSuccessUsedReader,
 } from "./db-service";
 import {
   appendAutomationPlaybookEvent,
@@ -327,6 +328,18 @@ function fetchFailedMissingMetadataBrowserProbeCourse(
 }
 
 describe("automation query payloads", () => {
+  it("matches a dated browser job only to the same canonical source", async () => {
+    const observedAt = new Date("2026-12-14T21:30:24.576Z");
+    const url = "https://www.chronogolf.com/club/verified-course";
+    mockedPrisma.courseMonitoringEvent.findFirst.mockResolvedValue({ audit: {
+      localReaderCanonicalSource: { providerObservedAt: observedAt.toISOString(), jobId: "job", resultStatus: "AVAILABLE" },
+    } } as never);
+    mockedPrisma.localReaderJob.findUnique.mockResolvedValue({ bookingUrl: url + "?date=2026-12-16&step=teetimes",
+      targetDate: "2026-12-16", players: 2 } as never);
+    expect(await lastSuccessUsedReader("course", url, observedAt)).toBe(true);
+    expect(await lastSuccessUsedReader("course", url + "-other", observedAt)).toBe(false);
+    expect(await lastSuccessUsedReader("course", url, new Date(observedAt.getTime() + 1000))).toBe(false);
+  });
   const providerFetch = vi.fn<typeof fetch>(async () => {
     throw new Error("Unexpected provider I/O during target selection");
   });

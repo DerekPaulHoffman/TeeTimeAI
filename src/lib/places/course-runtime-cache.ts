@@ -35,7 +35,10 @@ export async function writeCourseRuntimeCache(
     await getCourseCache().set(key, value, {
       name,
       tags: [name],
-      ttl: options.ttlSeconds
+      // A transient miss should never hide a venue for the positive cache's lifetime.
+      ttl: (name === "course-lookup" || name === "course-discovery") &&
+        Array.isArray(value) && value.length === 0
+        ? Math.min(300, options.ttlSeconds) : options.ttlSeconds
     });
   } catch (error) {
     console.warn(
@@ -53,7 +56,7 @@ export function getCourseDiscoveryCacheKey(input: {
   mode?: "OUTDOOR" | "SIMULATOR";
 }) {
   return [
-    input.mode === "SIMULATOR" ? "discover-simulator-v1" : "discover-v2",
+    input.mode === "SIMULATOR" ? "discover-simulator-v1" : "discover-v3",
     input.reviewVersion,
     input.latitude.toFixed(3),
     input.longitude.toFixed(3),
@@ -70,7 +73,7 @@ export function getCourseLookupCacheKey(input: {
 }) {
   const normalizedQuery = input.query.trim().replace(/\s+/g, " ").toLowerCase();
   return [
-    input.mode === "SIMULATOR" ? "lookup-simulator-v2" : "lookup-v3",
+    input.mode === "SIMULATOR" ? "lookup-simulator-v2" : "lookup-v4",
     input.reviewVersion,
     normalizedQuery,
     input.latitude?.toFixed(3) ?? "none",

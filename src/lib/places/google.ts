@@ -161,10 +161,9 @@ const NON_COURSE_NAME_PATTERNS = [
   /\bmaintenance(?:\s+(?:area|facility|shop))?\b/i,
   /\boperations\b/i,
   /\bclub\s*fitting\b/i,
-  /\bpro\s*shop\b/i,
+  /\bpro[\s-]*shop\b/i,
   /\bgeneral\s+store\b/i,
   /\bclubhouse\b/i,
-  /\bdriving\s+range\b/i,
   /\bgolf\s+(?:academy|school|lessons?)\b/i,
   /\bjunior\s+golf\s+club\b/i,
   /\bdisc\s+golf\b/i,
@@ -182,6 +181,16 @@ const PLAYABLE_COURSE_NAME_PATTERN =
   /\b(?:course|links|park|center|resort|tpc)\b|\b\d+\s*(?:hole|course)\b/i;
 const SEMANTIC_FALLBACK_NAME_PATTERN = /\bgolf\s+(?:course|links)\b/i;
 const GOLF_IDENTITY_NAME_PATTERN = /\bgolf\b/i;
+
+function isNonCourseName(place: GooglePlace, name: string) {
+  if (NON_COURSE_NAME_PATTERNS.some(pattern => pattern.test(name))) return true;
+  if (!/\bdriving\s+range\b/i.test(name)) return false;
+  // Some full courses advertise their range in the same listing. Require
+  // explicit course identity and an operational, typed listing with a site.
+  return !(place.businessStatus === "OPERATIONAL" && place.primaryType === "golf_course" &&
+    place.types?.includes("golf_course") && place.websiteUri &&
+    /\bgolf\s+course\s+(?:and|&)\s+driving\s+range$/i.test(name.trim()));
+}
 
 const MEMBERSHIP_PLACE_TYPES = new Set(["association_or_organization", "sports_club"]);
 
@@ -346,7 +355,7 @@ function isLikelyPublicGolfCoursePlace(
     return false;
   }
 
-  if (NON_COURSE_NAME_PATTERNS.some((pattern) => pattern.test(name))) {
+  if (isNonCourseName(place, name)) {
     return false;
   }
 
@@ -402,7 +411,7 @@ function isPlausibleDirectGolfCourseLookupPlace(
     return false;
   }
 
-  if (NON_COURSE_NAME_PATTERNS.some((pattern) => pattern.test(name))) {
+  if (isNonCourseName(place, name)) {
     return false;
   }
 
@@ -430,6 +439,26 @@ export async function searchNearbyGolfCourses(
   const rankedPlaces = rankedSearches.flatMap((result) =>
     result.status === "fulfilled" ? result.value : []
   );
+  // Only spend extra requests when BOTH rankings saturate. Sample the two
+  // least represented sectors, then use the original center/radius below.
+  if (rankedSearches.every(r => r.status === "fulfilled" && r.value.length === 20) &&
+      Math.abs(input.latitude) < 85) {
+    const sectors = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([north, east]) => ({
+      north, east, count: new Set(rankedPlaces.filter(p => p.location?.latitude != null && p.location.longitude != null &&
+        (p.location.latitude - input.latitude) * north >= 0 &&
+        (p.location.longitude - input.longitude) * east >= 0).map(p => p.id)).size,
+    }));
+    const radius = getSearchRadius(input);
+    const offset = toDegrees(radius * 0.46 / 6371000);
+    const extra = await Promise.allSettled(sectors.sort((a, b) => a.count - b.count)
+      .slice(0, 2).map(({ north, east }) => searchNearbyGolfCoursePlaces({
+        ...input, radiusMeters: radius * 0.72,
+        latitude: input.latitude + north * offset,
+        longitude: (input.longitude + east * offset / Math.cos(toRadians(input.latitude)) + 540) % 360 - 180,
+      }, "DISTANCE")));
+    throwIfSearchAborted(input.signal);
+    for (const result of extra) if (result.status === "fulfilled") rankedPlaces.push(...result.value);
+  }
   const publicCourseEvidenceIds = new Set(
     [...publicCoursePlaces, ...verifiedPublicCoursePlaces]
       .map((place) => normalizePlaceId(place.id ?? place.name ?? ""))
@@ -534,7 +563,8 @@ export async function searchGolfCoursesByName(
       AMBIGUOUS_COUNTRY_CLUB_NAME_PATTERN.test(place.displayName?.text ?? "")
     );
   const publicCoursePlaces = needsPublicAccessCorroboration
-    ? await searchPublicGolfCoursePlacesByName(input)
+    ? await searchPublicGolfCoursePlacesByName(initiallyAcceptedPlaces.length === 0
+      ? { ...input, query: alternateCourseQuery(input.query, activeReviewIndex) } : input)
     : [];
   const publicCourseEvidenceIds = new Set(
     publicCoursePlaces
@@ -597,6 +627,19 @@ const lookupGooglePlacePhoto = createCoursePhotoLookup({
 
 export async function getGooglePlacePhoto(googlePlaceId: string): Promise<GooglePlacePhoto | null> {
   return lookupGooglePlacePhoto(googlePlaceId);
+}
+
+function alternateCourseQuery(query: string, reviews: GooglePlaceReviewIndex) {
+  const expanded = query.trim().replace(/\bg\.?\s?c\b\.?/gi, "Golf Club")
+    .replace(/\bc\.?\s?c\b\.?/gi, "Country Club")
+    .replace(/\bmuni\b/gi, "Municipal");
+  const names = new Set<string>();
+  for (const review of reviews.byPlaceId.values()) {
+    if (!review.active || !review.canonicalName || !review.canonicalPlaceId ||
+        review.accessOverride === "VERIFIED_PRIVATE" || review.accessOverride === "VERIFIED_NON_COURSE") continue;
+    if (review.name.trim().toLowerCase() === expanded.toLowerCase()) names.add(review.canonicalName);
+  }
+  return names.size === 1 ? [...names][0] : expanded;
 }
 
 async function searchPublicGolfCoursePlacesByName(input: CourseNameSearchInput) {

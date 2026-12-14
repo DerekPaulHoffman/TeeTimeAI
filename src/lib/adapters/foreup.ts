@@ -1,6 +1,7 @@
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
 
-import { fetchWithProviderTimeout, providerHttpError } from "./fetch-with-timeout";
+import { fetchWithProviderTimeout } from "./fetch-with-timeout";
+import { readPublicInventory } from "./public-inventory";
 import {
   parsePublicBookingWindowRule,
   type BookingWindowEvidence
@@ -87,17 +88,9 @@ async function fetchForeupAvailability(input: {
     url.searchParams.set("booking_class", String(input.metadata.bookingClassId));
   }
 
-  const response = await fetchWithProviderTimeout(url, {
-    headers: {
-      accept: "application/json"
-    }
-  }, input.fetchImpl);
-
-  if (!response.ok) {
-    throw providerHttpError("ForeUP", response);
-  }
-
-  const slots = (await response.json()) as ForeupApiSlot[] | false;
+  const slots = await readPublicInventory("ForeUP", url, {
+    accept: "application/json"
+  }, input.fetchImpl) as ForeupApiSlot[] | false;
   if (!Array.isArray(slots)) {
     if (input.requireMatchingIds) throw new Error("ForeUP Public availability response is incomplete");
     return { slots: [], targetDateStatus: "UNKNOWN" };
