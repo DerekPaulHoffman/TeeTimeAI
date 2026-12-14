@@ -92,6 +92,7 @@ export type CoursePreferenceRankUpdateInput = {
 };
 
 export type TeeSearchUpdateInput = Partial<TeeSearchDetailsInput> & {
+  muteReopenedTimes?: boolean;
   coursePreferences?: CoursePreferenceRankUpdateInput[];
   status?: SearchStatus;
 };
@@ -1073,6 +1074,8 @@ export async function updateTeeSearchForUser(
           : {}),
         ...(input.userTimeZone ? { userTimeZone: normalizeTimeZone(input.userTimeZone) } : {}),
         ...(input.cadenceMinutes ? { cadenceMinutes: input.cadenceMinutes } : {}),
+        ...(modeAndOfferings.mode === "OUTDOOR" && input.muteReopenedTimes !== undefined
+          ? { muteReopenedTimes: input.muteReopenedTimes } : {}),
         ...(input.alertEmail ? { alertEmail: normalizeAlertEmail(input.alertEmail) } : {}),
         ...(input.additionalEmails ? { additionalEmails: normalizeAdditionalEmails(input.additionalEmails) } : {}),
         ...(input.status ? { status: input.status } : {}),

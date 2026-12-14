@@ -44,6 +44,7 @@ export function SearchStatusActions({
   initialPlayers,
   initialRequestedLayoutHoles,
   initialAdditionalEmails,
+  initialMuteReopenedTimes = false,
   initialCheckStatus,
   initialScheduleVersion,
   initialLastCheckedAt,
@@ -63,6 +64,7 @@ export function SearchStatusActions({
   initialPlayers: number;
   initialRequestedLayoutHoles: 9 | 18 | null;
   initialAdditionalEmails: string[];
+  initialMuteReopenedTimes?: boolean;
   initialCheckStatus: SearchCheckStatus;
   initialScheduleVersion?: number;
   initialLastCheckedAt: string | null;
@@ -117,6 +119,7 @@ export function SearchStatusActions({
       players: initialPlayers,
       requestedLayoutHoles: initialRequestedLayoutHoles,
       additionalEmails: initialAdditionalEmails.join("\n"),
+      ...(mode === "OUTDOOR" ? { muteReopenedTimes: initialMuteReopenedTimes } : {}),
       coursePreferences: [...initialCoursePreferences].sort((a, b) => a.rank - b.rank)
     };
   }
@@ -448,6 +451,15 @@ export function SearchStatusActions({
                 ))}
               </div>
             </div>
+          ) : null}
+          {mode === "OUTDOOR" ? (
+            <label className="queue-edit-repeats">
+              <input type="checkbox" checked={form.muteReopenedTimes ?? false}
+                onChange={event => setForm({ ...form, muteReopenedTimes: event.target.checked })} />
+              <span>Skip repeat emails for times we already sent
+                <small>Everyone on this alert still gets new tee times. Reopened times stay on the dashboard.</small>
+              </span>
+            </label>
           ) : null}
           <label className="queue-edit-emails">
             Extra emails

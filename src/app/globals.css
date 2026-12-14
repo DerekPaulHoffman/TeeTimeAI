@@ -1745,6 +1745,15 @@ button {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.queue-edit-form .queue-edit-repeats {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.queue-edit-form .queue-edit-repeats input { width: 18px; height: 18px; min-height: 18px; flex-shrink: 0; accent-color: #155d38; }
+.queue-edit-form .queue-edit-repeats small { display: block; font-weight: 400; margin-top: 4px; line-height: 1.5; }
 .queue-edit-form .queue-edit-emails,
 .queue-edit-actions,
 .queue-priority-editor {

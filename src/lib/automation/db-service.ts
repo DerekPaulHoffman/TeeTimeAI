@@ -3308,12 +3308,19 @@ export async function recordTeeTimeMatch(input: TeeTimeMatchObservationInput) {
   });
 
   const confirmedAt = input.observedAt ?? new Date();
-  const shouldAlertReopenedMatch = Boolean(
+  const reopened = Boolean(
     existing?.availabilityStatus === "GONE" &&
     (!existing.unavailableAt ||
       confirmedAt.getTime() - existing.unavailableAt.getTime() >=
         REOPEN_ALERT_MINIMUM_ABSENCE_MS),
   );
+  // A vanished unsent slot can also have sentAt set during suppression.
+  // Only an actual SENT result counts as a repeat. Keep the new cycle even
+  // when muted so an in-flight delivery from the previous cycle stays fenced.
+  const muteRepeat = reopened && existing?.alertStatus === "SENT" &&
+    (await client.teeSearch.findUnique({
+      where: { id: input.searchId }, select: { muteReopenedTimes: true },
+    }))?.muteReopenedTimes === true;
   if (
     input.alertGeneration !== undefined &&
     existing &&
@@ -3344,10 +3351,9 @@ export async function recordTeeTimeMatch(input: TeeTimeMatchObservationInput) {
       lastConfirmedAt: confirmedAt,
       availabilityStatus: "AVAILABLE",
       unavailableAt: null,
-      ...(shouldAlertReopenedMatch
+      ...(reopened
         ? {
-            alertStatus: "PENDING",
-            sentAt: null,
+            ...(muteRepeat ? {} : { alertStatus: "PENDING" as const, sentAt: null }),
             availabilityCycle: { increment: 1 },
           }
         : {}),

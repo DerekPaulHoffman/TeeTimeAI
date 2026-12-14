@@ -108,11 +108,13 @@ describe("SearchStatusActions", () => {
     render(<SearchStatusActions {...savedSearch} initialCoursePreferences={[savedSearch.initialCoursePreferences[0]]} />);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.queryByText("Course priority")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Skip repeat emails/ }));
     fireEvent.change(screen.getByLabelText("Players"), { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(refreshMock).toHaveBeenCalled());
     const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(payload.players).toBe(3);
+    expect(payload.muteReopenedTimes).toBe(true);
     expect(payload.coursePreferences).toEqual([{ id: "pref-a", rank: 1 }]);
   });
 

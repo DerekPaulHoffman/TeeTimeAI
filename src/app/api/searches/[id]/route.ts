@@ -48,6 +48,7 @@ const coursePreferenceRankUpdatesSchema = z
 const updateSearchSchema = z.union([
   z.object({ status: searchStatusSchema }).strict(),
   teeSearchDetailsSchema.extend({
+    muteReopenedTimes: z.boolean().optional(),
     coursePreferences: coursePreferenceRankUpdatesSchema.optional(),
     status: searchStatusSchema.optional()
   }),

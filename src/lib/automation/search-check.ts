@@ -2397,10 +2397,13 @@ async function checkSearch(
           bookingUrl:
             safeRawSlots[0]?.bookingUrl ?? getCustomerBookingUrl(course),
           phone: course.bookingPhone ?? course.phone ?? undefined,
-          bookingMethod: safeRawSlots[0]?.bookingUrl
+          // A link for one slot proves where to book that slot. Do not
+          // manufacture a saved course classification when it is unknown.
+          // The outbox compares these fields with the source at send time.
+          bookingMethod: safeRawSlots[0]?.bookingUrl && course.bookingMethod !== "UNKNOWN"
             ? "PUBLIC_ONLINE"
             : course.bookingMethod,
-          bookingAccessMode: safeRawSlots[0]?.bookingUrl
+          bookingAccessMode: safeRawSlots[0]?.bookingUrl && course.bookingAccessMode !== "UNKNOWN"
             ? "PUBLIC_SIGNED_OUT"
             : course.bookingAccessMode,
           bookingAccess: safeRawSlots[0]?.bookingUrl

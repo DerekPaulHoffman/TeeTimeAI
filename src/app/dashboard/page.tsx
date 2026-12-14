@@ -456,6 +456,7 @@ function DashboardSearchCard({
                 search.requestedLayoutHoles
               )}
               initialAdditionalEmails={search.additionalEmails}
+              initialMuteReopenedTimes={search.muteReopenedTimes}
               initialCheckStatus={search.checkStatus}
               initialScheduleVersion={search.scheduleVersion}
               initialLastCheckedAt={search.lastCheckedAt?.toISOString() ?? null}

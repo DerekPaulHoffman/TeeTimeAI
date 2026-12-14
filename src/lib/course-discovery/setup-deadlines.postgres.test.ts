@@ -348,6 +348,113 @@ describe.skipIf(!url)("hosted course setup deadlines with isolated Postgres", ()
     }
   }, 20_000);
 
+  it("hands off a verified opening once while three other courses await support", async () => {
+    const { appendAutomationPlaybookEvent } = await import("@/lib/automation/course-monitoring-playbook");
+    const { executeScheduledSearchCheck } = await import("@/lib/automation/search-schedule-execution");
+    const { createTeeSearchForUser, updateTeeSearchForUser, listTeeSearchesForUser } = await import("@/lib/searches/service");
+    const { recordTeeTimeMatch } = await import("@/lib/automation/db-service");
+    const key = randomUUID();
+    const date = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const user = await database.user.create({ data: { email: `${key}@example.test`, clerkUserId: key } });
+    const courses: { name: string; courseId: string; rank: number; latitude: number; longitude: number }[] = [];
+    emailSend.mockClear();
+    vi.stubEnv("COURSE_DISCOVERY_ENABLED", "false");
+    vi.stubEnv("RESEND_API_KEY", "");
+    vi.stubEnv("ALERT_EMAIL_FROM", "");
+    vi.stubEnv("VERCEL_ENV", "development");
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin !== "https://phx-api-be-east-1b.kenna.io" || (init?.method ?? "GET") !== "GET") {
+        throw new Error("UNEXPECTED_EXTERNAL_REQUEST");
+      }
+      const facility = /^\/alias\/fixture-([01])\/facilities$/.exec(url.pathname);
+      if (facility) return Response.json([{ id: 71 + Number(facility[1]), courseId: "fixture-facility",
+        name: `Fixture Links ${facility[1]}`, timeZone: "UTC" }]);
+      if (url.pathname !== "/v2/tee-times" || url.searchParams.get("date") !== date) throw new Error("UNEXPECTED_TEE_SHEET");
+      const open = url.searchParams.get("facilityIds") === "71";
+      return Response.json([{ courseId: "fixture-facility", teetimes: open ? [{
+        courseId: "fixture-facility", teetime: `${date}T11:00:00.000Z`,
+        rates: [{ _id: 1, allowedPlayers: [2, 4], holes: 18, greenFeeCart: 3000 }],
+      }] : [] }]);
+    }));
+    try {
+      let ledger: ReturnType<typeof appendAutomationPlaybookEvent> | null = null;
+      for (const [stage, readPath, ok] of [
+        ["OFFICIAL_IDENTITY", "OFFICIAL_IDENTITY", true], ["TYPED_ADAPTER", "TYPED_PROVIDER_ADAPTER", false],
+        ["OFFICIAL_HTTP_DISCOVERY", "OFFICIAL_HTTP", true], ["HTTP_ADAPTER_RETRY", "TYPED_PROVIDER_ADAPTER", false],
+      ] as const) {
+        ledger = appendAutomationPlaybookEvent(ledger, {
+          cycle: 1, observedAt: new Date(), runtimeVersion: "fixture", stage, readPath,
+          transition: ok ? "COMPLETED" : "FAILED_TERMINAL", evidenceKind: ok ? "OFFICIAL_SOURCE" : "PROVIDER_RESPONSE",
+          failureFingerprint: `${stage}:TEST`, ...(!ok ? { failureClass: "CHALLENGE" as const } : {}),
+        });
+      }
+      for (let i = 0; i < 5; i++) {
+        const alias = `fixture-${i}`, bookingUrl = `https://${alias}.book.teeitup.com/`;
+        const course = await database.course.create({ data: {
+          name: `Fixture Links ${i}`, latitude: 40 + i / 10, longitude: -72, timeZone: "UTC", isPublic: true,
+          website: `https://example.test/fixture-links-${i}`, detectedBookingUrl: bookingUrl,
+          detectedPlatform: "TEEITUP", providerFamilyKey: "TEEITUP", bookingMethod: "PUBLIC_ONLINE",
+          bookingAccessMode: "UNKNOWN", automationEligibility: i < 2 ? "ALLOWED" : "NEEDS_REVIEW",
+          automationReason: i < 2 ? "NONE" : "OTHER", bookingMetadata: { aliases: [alias], bookingBaseUrl: bookingUrl },
+        } });
+        courses.push({ name: course.name, courseId: course.id, rank: i + 1, latitude: course.latitude, longitude: course.longitude });
+        if (i < 2) continue;
+        await database.courseSupportIncident.create({ data: {
+          reference: randomUUID(), courseId: course.id, kind: "NEEDS_ADAPTER", courseNameSnapshot: course.name,
+          platformSnapshot: "TEEITUP", providerFamilyKey: "TEEITUP", attemptLedger: ledger!, engineeringOnly: true,
+        } });
+        await database.courseMonitoringStatus.create({ data: {
+          courseId: course.id, reference: randomUUID(), state: "AUTO_INVESTIGATING", firstDegradedAt: new Date(),
+        } });
+      }
+      const started = performance.now();
+      const search = await createTeeSearchForUser(user.id, { mode: "OUTDOOR", date, startTime: "08:00", endTime: "13:00",
+        players: 2, userTimeZone: "UTC", cadenceMinutes: 5, alertEmail: user.email, additionalEmails: [], courses }, "TEST", true);
+      const saveMs = Math.round(performance.now() - started);
+      expect(search.muteReopenedTimes).toBe(false);
+      const result = await executeScheduledSearchCheck(search.id, search.scheduleVersion);
+      expect(result.courseResults.map(row => row.outcome).sort()).toEqual(["MATCH_FOUND", "NEEDS_ADAPTER", "NEEDS_ADAPTER", "NEEDS_ADAPTER", "NO_MATCH"]);
+      const where = { teeSearchId: search.id };
+      const probes = await database.courseProbe.findMany({ where });
+      expect(new Set(probes.map(row => row.courseId)).size).toBe(5);
+      const matchAt = probes.find(row => row.outcome === "MATCH_FOUND")!.observedAt.getTime();
+      const deliveries = await database.searchEmailDelivery.findMany({ where });
+      expect(deliveries).toMatchObject([{ status: "SUPPRESSED", lastError: "DELIVERY_SYNTHETIC_MULTI_CYCLE_DRY_RUN" }]);
+      const current = await database.teeSearch.findUniqueOrThrow({ where: { id: search.id } });
+      const nextMs = current.nextCheckAt!.getTime() - current.lastCheckedAt!.getTime();
+      const firstMs = matchAt - search.createdAt.getTime();
+      const queueMs = deliveries[0].createdAt.getTime() - matchAt;
+      console.info("[mixed-alert-acceptance]", { saveMs, firstMs, queueMs, nextMs, sends: emailSend.mock.calls.length });
+      expect(firstMs).toBeLessThan(60_000);
+      expect(queueMs).toBeLessThan(30_000);
+      expect(nextMs).toBeGreaterThan(290_000);
+      expect(nextMs).toBeLessThanOrEqual(300_000);
+      await updateTeeSearchForUser(user.id, search.id, { muteReopenedTimes: true });
+      expect((await listTeeSearchesForUser(user.id))[0].muteReopenedTimes).toBe(true);
+      const slot = { searchId: search.id, courseId: courses[0].courseId, sourceId: "repeat-fixture",
+        startsAt: new Date(`${date}T11:50:00Z`), availableSpots: 4, bookingUrl: "https://example.test/book" };
+      const first = await recordTeeTimeMatch(slot);
+      const markGone = () => database.teeTimeMatch.update({ where: { id: first.id }, data: {
+        availabilityStatus: "GONE", alertStatus: "SENT", sentAt: new Date(Date.now() - 3_600_000),
+        unavailableAt: new Date(Date.now() - 2_000_000),
+      } });
+      await markGone();
+      expect(await recordTeeTimeMatch(slot)).toMatchObject({ availabilityStatus: "AVAILABLE", alertStatus: "SENT" });
+      await updateTeeSearchForUser(user.id, search.id, { muteReopenedTimes: false });
+      await markGone();
+      expect(await recordTeeTimeMatch(slot)).toMatchObject({ availabilityStatus: "AVAILABLE", alertStatus: "PENDING" });
+      expect(emailSend).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      const probes = await database.courseProbe.findMany({ where: { teeSearch: { userId: user.id } }, select: { automationRunId: true } });
+      await database.user.delete({ where: { id: user.id } });
+      await database.course.deleteMany({ where: { id: { in: courses.map(course => course.courseId) } } });
+      await database.automationRun.deleteMany({ where: { id: { in: probes.flatMap(probe => probe.automationRunId ? [probe.automationRunId] : []) } } });
+    }
+  }, 30_000);
+
   it("settles saved course receipts once through checked writes and the hosted watchdog without any discovery job", async () => {
     const key = randomUUID();
     const user = await database.user.create({ data: { email: `${key}@example.test`, clerkUserId: key } });

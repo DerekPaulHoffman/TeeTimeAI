@@ -2123,6 +2123,28 @@ describe("recordTeeTimeMatch", () => {
     ).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["SENT", true, false],
+    ["SENT", false, true],
+    ["SUPPRESSED", true, true],
+  ] as const)("handles returning %s slots with repeat muting %s", async (alertStatus, muteReopenedTimes, notify) => {
+    mockedPrisma.teeTimeMatch.findUnique.mockResolvedValue({
+      availabilityStatus: "GONE", alertStatus, sentAt: new Date("2026-07-10T09:20:00Z"),
+      unavailableAt: new Date("2026-07-10T11:30:00Z"), availabilityCycle: 3,
+    } as never);
+    mockedPrisma.teeSearch.findUnique.mockResolvedValueOnce({ muteReopenedTimes } as never);
+    await recordTeeTimeMatch({ searchId: "search-1", courseId: "course-1", sourceId: "slot-1",
+      startsAt: new Date("2026-07-11T12:00:00Z"), availableSpots: 4, bookingUrl: "https://example.com/book",
+      observedAt: new Date("2026-07-10T12:05:00Z") });
+    const update = mockedPrisma.teeTimeMatch.upsert.mock.calls.at(-1)![0].update;
+    expect(update).toMatchObject({ availabilityStatus: "AVAILABLE", availabilityCycle: { increment: 1 } });
+    if (notify) expect(update).toMatchObject({ alertStatus: "PENDING", sentAt: null });
+    else {
+      expect(update).not.toHaveProperty("alertStatus");
+      expect(update).not.toHaveProperty("sentAt");
+    }
+  });
+
   it("re-alerts a tee time that returns after being absent for 30 minutes", async () => {
     mockedPrisma.teeTimeMatch.findUnique.mockResolvedValue({
       availabilityStatus: "GONE",
