@@ -16,11 +16,11 @@ import { assertRecipeObservationCurrent, getOrQueueRecipeExecution, recipeExecut
 import { refreshMissingDiscoverySource } from "./sources";
 import { prisma } from "@/lib/prisma";
 import { chronogolfRecipeBookingUrl, normalizeChronogolfProfileUrl } from "./chronogolf-source";
+import { isTeeItUpMetadata } from "@/lib/adapters/teeitup";
 
 type Preference = ActiveAutomationSearch["preferences"][number];
 
-// A signed rendered read needs the current course identity, not the provider's
-// JavaScript bundle. Never infer the profile slug from a numeric link or name.
+// Reuse only exact saved bindings. Never guess a facility or profile from a name.
 export async function verifiedCalendarProfile(search: ActiveAutomationSearch, preference: Preference, now: Date) {
   const { course, courseId, offeringId, offering } = preference;
   const status = course.monitoringStatus;
@@ -30,18 +30,32 @@ export async function verifiedCalendarProfile(search: ActiveAutomationSearch, pr
       (offeringId && !isCanonicalLegacyOutdoorOffering(courseId, offeringId, offering)) ||
       !course.isPublic || course.monitoringMode !== "AUTOMATIC" || course.automationEligibility !== "ALLOWED" ||
       course.bookingMethod !== "PUBLIC_ONLINE" || course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" ||
-      !course.detectedBookingUrl || !normalizeChronogolfProfileUrl(course.detectedBookingUrl) ||
+      !course.detectedBookingUrl ||
       status?.state !== "HEALTHY" || status.revalidationRequestedAt !== null ||
       !success || !(success <= now) || (status.lastFailureAt && status.lastFailureAt >= success) ||
       (course.intelligenceVerifiedAt && course.intelligenceVerifiedAt > success) ||
       (incident && (incident.activeBatchId || incident.status !== "RESOLVED" ||
         incident.resolution !== "MONITORING_RESTORED"))) return null;
 
+  const source = course.detectedBookingUrl;
+  const direct = course.bookingMetadata === null && /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/$/u.test(source);
+  if (!direct && !normalizeChronogolfProfileUrl(source)) return null;
   // Validates the saved source fingerprint, target, binding and recipe hash.
   const active = await getActiveAccessRecipe({ courseId });
   if (!active || active.record.id !== course.activeAccessRecipeId ||
-      active.recipe.engine !== "EXISTING_ADAPTER" || active.recipe.adapter.family !== "CHRONOGOLF") return null;
+      active.recipe.engine !== "EXISTING_ADAPTER") return null;
   const metadata = active.recipe.adapter;
+  if (direct) {
+    if (metadata.family !== "TEEITUP" || metadata.facilityIds.length !== 1 ||
+        active.recipe.source.bookingUrl !== source || new URL(source).hostname.split(".")[0] !== metadata.alias ||
+        resolveProviderCapability(course).providerFamilyKey !== "TEEITUP" || await isDiscoveryPilotSearch(search.id)) return null;
+    // Keep this scoped to the current read. The standard provider adapter
+    // rechecks the facility directory, target date and availability.
+    const scoped = { aliases: [metadata.alias], facilityIds: metadata.facilityIds,
+      bookingBaseUrl: source + "?course=" + metadata.facilityIds[0] };
+    return isTeeItUpMetadata(scoped) ? scoped : null;
+  }
+  if (metadata.family !== "CHRONOGOLF") return null;
   if (metadata.courses.length !== 1 || metadata.timeZone !== course.timeZone ||
       !getLocalReaderCourseKey(metadata.profileUrl)?.startsWith("chronogolf:")) return null;
   try {

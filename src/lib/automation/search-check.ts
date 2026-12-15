@@ -609,7 +609,7 @@ async function checkSearch(
   };
   // Cache only on this check's exact preference object. If preparation reloads
   // the course, recheck its current binding before choosing a reader.
-  const profiles = new WeakMap<ActiveAutomationSearch["preferences"][number], string | null>();
+  const profiles = new WeakMap<ActiveAutomationSearch["preferences"][number], Awaited<ReturnType<typeof verifiedCalendarProfile>>>();
   const calendarFor = async (current: ActiveAutomationSearch, preference: ActiveAutomationSearch["preferences"][number]) => {
     if (!preference.course.activeAccessRecipeId) return null;
     if (!profiles.has(preference)) {
@@ -781,13 +781,15 @@ async function checkSearch(
       const monitoringPreparation = prepared.result;
       const monitoringPreparationFailed = prepared.failed;
       const monitoringPreparationDeferred = monitoringPreparation.deferredCourseIds.includes(courseId);
-      const course = preference.course as AutomationCourse;
+      let course = preference.course as AutomationCourse;
       monitoringBeforeCheck.set(courseId, preference.course.monitoringStatus);
       let learned: Awaited<ReturnType<typeof checkLearnedOutdoor>>;
       let calendar: string | null;
       try {
-        calendar = monitoringPreparationFailed ? null : await calendarFor(search, preference);
-        learned = calendar ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease);
+        const profile = monitoringPreparationFailed ? null : await calendarFor(search, preference);
+        calendar = typeof profile === "string" ? profile : null;
+        if (profile && typeof profile !== "string") course = { ...course, bookingMetadata: profile };
+        learned = profile ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease);
       }
       catch {
         courseResults.push({ courseId: course.id, courseName: course.name, timeZone: course.timeZone, rank: preference.rank,

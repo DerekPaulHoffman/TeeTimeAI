@@ -69,6 +69,40 @@ describe("rendered public calendars", () => {
     expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
     expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
   });
+  describe("single-facility TeeItUp feeds", () => {
+    const source = "https://example-club.book.teeitup.com/";
+    const saved = (alias = "example-club", facilityIds = [123], bookingUrl = source) =>
+      ({ record: { id: "saved" }, recipe: { engine: "EXISTING_ADAPTER", source: { bookingUrl },
+        adapter: { family: "TEEITUP", alias, facilityIds } } });
+    const run = (fields = {}) => verifiedCalendarProfile(search,
+      preference({ detectedBookingUrl: source, bookingMetadata: null, ...fields }), now);
+    beforeEach(() => {
+      mocked.activeRecipe.mockResolvedValue(saved());
+      mocked.runnable.mockReturnValue({ providerFamilyKey: "TEEITUP", isRunnable: false });
+      mocked.pilot.mockResolvedValue(false);
+    });
+    it("binds the live feed to the one verified facility without scheduling browser work", async () => {
+      expect(await run()).toEqual({ aliases: ["example-club"], facilityIds: [123], bookingBaseUrl: source + "?course=123" });
+      expect(mocked.readerKey).not.toHaveBeenCalled();
+      expect(mocked.ensure).not.toHaveBeenCalled();
+    });
+    it.each([saved("other"), saved(undefined, []), saved(undefined, [1, 2]), saved(undefined, [0]),
+      saved(undefined, [123], source + "?course=222")])("rejects changed or ambiguous source %#", async recipe => {
+      mocked.activeRecipe.mockResolvedValueOnce(recipe);
+      expect(await run()).toBeNull();
+    });
+    it.each([{ bookingMetadata: {} }, { isPublic: null }, { detectedBookingUrl: source + "?course=123" },
+      { monitoringMode: "LOCAL_READER_ONLY" }, { supportIncident: { status: "AUTO_INVESTIGATING" } }])(
+      "preserves existing routes and review restrictions %#", async fields => {
+        expect(await run(fields)).toBeNull();
+      });
+    it("preserves conflict and discovery checks", async () => {
+      mocked.runnable.mockReturnValueOnce({ providerFamilyKey: "SOURCE_CONFLICT" });
+      expect(await run()).toBeNull();
+      mocked.pilot.mockResolvedValueOnce(true);
+      expect(await run()).toBeNull();
+    });
+  });
 });
 
 describe("failed established public-method learning", () => {
