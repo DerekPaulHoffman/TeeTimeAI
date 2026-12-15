@@ -50,6 +50,19 @@ describe("priority outdoor monitoring", () => {
     expect(wake(5, -5_000)).toBe(seen.getTime() + 295_000);
     expect(wake(15, 16_000)).toBe(seen.getTime() + 916_000);
   });
+  it.each([false, true])("keeps confirmed calendars fresh while another course is pending (retry %s)", async retry => {
+    vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
+    dbMocks.getSearchScheduleTiming.mockResolvedValue({ date, startTime: "08:00", endTime: "13:00",
+      userTimeZone: course.timeZone, cadenceMinutes: 5, trafficClass: "PUBLIC",
+      preferences: [{ course: { ...course, id: "ready" } }, { course: { ...course, id: "pending" } }] });
+    runSearchCheck.mockResolvedValue({ outcome: "success", availableMatches: 0, newlyAlertedMatches: 0,
+      courseResults: [{ courseId: "ready", outcome: "NO_MATCH" }, { courseId: "pending", outcome: "NEEDS_ADAPTER" }],
+      oldestReaderObservation: new Date(Date.now() - 125_000), supportRetryNeeded: retry,
+      supportRetryAt: retry ? new Date(Date.now() + 120_000) : null });
+    const result = await executeScheduledSearchCheck("search-1", 3);
+    expect(result.nextCheckAt).toBe(new Date(Date.now() + 85_000).toISOString());
+  });
+
   it("keeps at least 30 seconds of rest after a slow priority check", () => {
     const started = new Date("2026-07-20T14:00:00Z");
     const now = new Date(started.getTime() + 46_000);

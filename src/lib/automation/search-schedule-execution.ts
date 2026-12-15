@@ -117,10 +117,9 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
               checkStartedAt,
               {
                 supportRetryAt: result.supportRetryAt,
-                oldestReaderObservation: result.outcome === "success" &&
-                  result.courseResults.length === schedulingCourses.length &&
-                  result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH")
-                  ? result.oldestReaderObservation : undefined,
+                // Only accepted browser observations contribute to this clock.
+                // A pending course must not postpone another calendar's refresh.
+                oldestReaderObservation: result.outcome === "success" ? result.oldestReaderObservation : undefined,
                 // A wake checks every ready course. Pilot rapid polling only
                 // when the whole check succeeded on proven public readers.
                 priorityStartTime: timing.cadenceMinutes === 5 &&
@@ -373,7 +372,7 @@ export function calculateNextCheckAt(
     );
   }
   const observed = options?.oldestReaderObservation;
-  if (!supportRetryNeeded && cadenceMinutes === 5 && observed && observed <= now) {
+  if (cadenceMinutes === 5 && observed && observed <= now) {
     cadenceWakeAt = Math.min(cadenceWakeAt, Math.max(
       now.getTime() + 30_000,
       observed.getTime() + readerRefreshAfterMs(cadenceMinutes)

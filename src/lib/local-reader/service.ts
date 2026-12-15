@@ -1146,6 +1146,14 @@ export async function claimNextLocalReaderJob(
       throw new Error("The local reader course is no longer available");
     }
     const capability = getRequiredLocalReaderCapability(courseKey, course?.name, candidate.bookingUrl);
+    const key = candidate.requiredCapabilityKey ?? capability.key;
+    const minimum = candidate.requiredParserVersion ?? capability.parserVersion;
+    // The stored version is a minimum. The v2 extension accepts root calendars
+    // but only opens jobs labeled v2. Negotiate on this signed claim alone so
+    // older readers can still pick up the same root route after a timeout.
+    const useTeeItUpV2 = key === "TEEITUP_RENDERED" && capability.key === key &&
+      minimum === 1 && capability.parserVersion === 1 &&
+      handshake.capabilities.some(entry => entry.key === key && entry.parserVersion === 2);
     return {
       id: candidate.id,
       courseKey,
@@ -1158,8 +1166,8 @@ export async function claimNextLocalReaderJob(
       bookingUrl: candidate.bookingUrl,
       cardTextIncludes: [...readerCourse.cardTextIncludes],
       requiredCapability: {
-        key: candidate.requiredCapabilityKey ?? capability.key,
-        parserVersion: candidate.requiredParserVersion ?? capability.parserVersion,
+        key,
+        parserVersion: useTeeItUpV2 ? 2 : minimum,
       },
       leaseToken,
     };

@@ -1552,6 +1552,33 @@ describe("local reader job service", () => {
     expect(prismaMocks.localReaderJob.upsert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [1, 1, 1, "/"],
+    [1, 2, 2, "/"],
+    [2, 2, 2, "/teetimes"],
+  ] as const)("hands a v%d TeeItUp job to parser v%d using its accepted version", async (
+    minimum, advertised, expected, route,
+  ) => {
+    const capabilities = [{ key: "TEEITUP_RENDERED" as const, parserVersion: advertised }];
+    const identity = { readerVersion: "1.13.5", buildId: "reader-build", capabilities };
+    prismaMocks.localReaderAgent.findUnique.mockResolvedValue(identity);
+    prismaMocks.course.findUnique.mockResolvedValue({ name: "Coldwater Golf Park" });
+    prismaMocks.localReaderJob.updateMany.mockResolvedValue({ count: 1 });
+    const url = "https://coldwater-golf-park.book.teeitup.com" + route + "?course=26&date=2026-07-25&max=999999";
+    prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{
+      id: "job-1", teeSearchId: "search-1", purpose: "ALERT_CHECK", courseId: "course-1",
+      courseKey: "teeitup:coldwater-golf-park.book.teeitup.com:26",
+      requiredCapabilityKey: "TEEITUP_RENDERED", requiredParserVersion: minimum,
+      targetDate: "2026-07-25", players: 2, bookingUrl: url,
+      createdAt: new Date("2026-07-24T15:59:00.000Z"),
+      jobExpiresAt: new Date("2026-07-24T16:04:00.000Z"),
+    }]);
+    await expect(claimNextLocalReaderJob({ ...identity, deviceId: "chrome-home" })).resolves.toMatchObject({
+      requiredCapability: { key: "TEEITUP_RENDERED", parserVersion: expected },
+      bookingUrl: url, courseName: "Coldwater Golf Park", cardTextIncludes: [],
+    });
+  });
+
   it("claims an eligible job with a bounded lease", async () => {
     prismaMocks.localReaderJob.updateMany.mockResolvedValue({ count: 1 });
     prismaMocks.localReaderJob.findMany
