@@ -411,7 +411,6 @@
   // CPS can show only a month heading and a selected cell when no times
   // are listed. Never treat a calendar click or a blank grid as a result.
   function confirmsEmptyCpsDay(targetDate) {
-    if (!location.hostname.endsWith(".cps.golf")) return false;
     const headings = document.querySelectorAll("button.topbar-title");
     const selected = document.querySelectorAll(
       ".day-unit .day-background-upper.is-selected.is-visible[aria-hidden='false']",
@@ -438,11 +437,14 @@
       if (CHALLENGE_TEXT.test(body)) {
         throw new Error("The public page displayed an access challenge.");
       }
-      const emptyCpsDay = confirmsEmptyCpsDay(targetDate);
+      // On a split calendar an unrelated date in the page text cannot
+      // replace a missing or stale selection. Dated slots still prove themselves.
+      const cpsGrid = location.hostname.endsWith(".cps.golf") && !!document.querySelector(".day-unit");
+      const emptyCpsDay = cpsGrid && confirmsEmptyCpsDay(targetDate);
       const targetDateVisible =
         typeof reader?.isTargetDateVisible === "function"
           ? reader.isTargetDateVisible(document, location.href, targetDate)
-          : emptyCpsDay || body.includes(expectedLabel) || getDisplayedDate() === targetDate;
+          : cpsGrid ? emptyCpsDay : body.includes(expectedLabel) || getDisplayedDate() === targetDate;
       const currentSlotCount =
         typeof reader?.countRenderedSlots === "function"
           ? reader.countRenderedSlots(document, targetDate)

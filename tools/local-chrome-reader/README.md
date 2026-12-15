@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.8 requires the selected day on a split CPS calendar even when
+another date elsewhere on the page matches the request.
+
 Version 1.13.7 recognizes an empty CPS calendar when the month heading,
 selected day and explicit no-tee-times message agree for five seconds.
 

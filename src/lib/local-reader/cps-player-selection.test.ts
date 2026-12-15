@@ -10,7 +10,7 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function readPublicPage(options: {
   hostname: string; golfers: string; players?: number; anyWorks?: boolean; malformed?: boolean;
-  calendar?: "empty" | "unselected" | "disabled" | "loading" | "ambiguous" | "stale" | "wrongMonth";
+  calendar?: "empty" | "unselected" | "disabled" | "loading" | "ambiguous" | "stale" | "wrongMonth" | "staleText";
 }) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-09T16:00:00Z"));
@@ -42,6 +42,10 @@ async function readPublicPage(options: {
       ${cell}${options.calendar === "ambiguous" ? cell : ""}
       <div>${options.calendar === "loading" ? "Loading" : "No tee times available,please try different criteria."}</div>`);
     document.querySelector(".btn-day-unit")!.addEventListener("click", () => {
+      if (options.calendar === "staleText") {
+        document.body.insertAdjacentHTML("beforeend", "<aside>Last search September 10, 2026</aside>");
+        return;
+      }
       if (options.calendar === "unselected") return;
       for (const day of document.querySelectorAll(".day-background-upper")) day.classList.add("is-selected");
       if (options.calendar === "stale") setTimeout(() => {
@@ -71,7 +75,7 @@ async function readPublicPage(options: {
 }
 
 describe("CPS public player filtering through the complete content reader", () => {
-  it.each(["empty", "unselected", "disabled", "loading", "ambiguous", "stale", "wrongMonth"] as const)(
+  it.each(["empty", "unselected", "disabled", "loading", "ambiguous", "stale", "wrongMonth", "staleText"] as const)(
     "requires a stable selected day, correct month and explicit empty notice on the split calendar (%s)",
     async calendar => {
       const {result} = await readPublicPage({hostname: "juniperhill.cps.golf", golfers: "2", players: 2, calendar});
