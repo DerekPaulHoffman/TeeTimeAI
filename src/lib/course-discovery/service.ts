@@ -951,6 +951,36 @@ export async function getActiveAccessRecipe(target: { courseId: string; offering
   return transaction(tx => getActiveAccessRecipeInTransaction(tx, target));
 }
 
+// A site's public link can redirect from its tenant root to the exact calendar
+// a previous check verified. Only the signed browser retry uses this comparison.
+// Do not change discovery admission, recipe execution or the stored source.
+export async function matchesSavedCpsCalendar(courseId: string, recipeId: string, root: string) {
+  const tenant = /^https:\/\/([a-z0-9-]+)\.cps\.golf\/$/u.exec(root)?.[1];
+  if (!tenant) return false;
+  return transaction(async tx => {
+    const source = await loadSource(tx, { courseId });
+    const { course } = source;
+    if (source.activeRecipeId !== recipeId || course.detectedBookingUrl !== root ||
+        course.providerFamilyKey !== "CPS" || !course.isPublic || course.monitoringMode !== "AUTOMATIC" ||
+        course.bookingMethod !== "PUBLIC_ONLINE" || course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" ||
+        course.automationEligibility !== "ALLOWED" || course.automationReason !== "NONE" ||
+        !source.identity.officialUrl || !course.address || !source.trustedContext.canonicalCoursePhone) return false;
+    const stored = await tx.courseAccessRecipe.findUnique({ where: { id: recipeId } });
+    const bookingUrl = root + "onlineresweb/search-teetime";
+    if (!stored || stored.targetKey !== targetKey(source.target) ||
+        getDiscoverySourceFingerprint({ ...course, detectedBookingUrl: bookingUrl }) !== stored.sourceFingerprint) return false;
+    const recipe = parseAccessRecipe(stored.payload);
+    if (recipe.engine !== "EXISTING_ADAPTER" || recipe.adapter.family !== "CPS" ||
+        recipe.adapter.publicCatalogMode !== "OFFICIAL_NAMED_ONLINE_COURSES" ||
+        recipe.adapter.tenant !== tenant || !recipe.source.venueAddress || recipe.source.bookingUrl !== bookingUrl) return false;
+    bindRecipe(recipe, { ...source, identity: { ...source.identity, bookingUrl } });
+    return hashAccessRecipe(recipe) === stored.hash;
+  }).catch((error: unknown) => {
+    if (error instanceof z.ZodError || error instanceof DiscoveryConflictError) return false;
+    throw error;
+  });
+}
+
 /** Read the current method in the caller's transaction without acquiring ownership or mutating it. */
 export async function getActiveAccessRecipeInTransaction(tx: Pick<Tx, "course" | "courseOffering" | "courseAccessRecipe">,
   target: { courseId: string; offeringId?: string }) {

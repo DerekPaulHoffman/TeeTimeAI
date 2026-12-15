@@ -10,6 +10,7 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function readPublicPage(options: {
   hostname: string; golfers: string; players?: number; anyWorks?: boolean; malformed?: boolean;
+  calendar?: "empty" | "unselected" | "disabled" | "loading" | "ambiguous" | "stale" | "wrongMonth";
 }) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-09T16:00:00Z"));
@@ -32,6 +33,22 @@ async function readPublicPage(options: {
   document.querySelector('[aria-label="Next date"]')!.addEventListener("click", () => {
     document.querySelector("time")!.setAttribute("datetime", "2026-09-10T08:00:00");
   });
+  if (options.calendar) {
+    document.querySelector(".btn-teesheet")!.remove();
+    document.querySelector('[aria-label="Next date"]')!.remove();
+    const cell = `<div class="day-unit"><button class="btn-day-unit" ${options.calendar === "disabled" ? "disabled" : ""}></button>
+      <span class="day-background-upper is-visible" aria-hidden="false">10</span></div>`;
+    document.body.insertAdjacentHTML("beforeend", `<button class="topbar-title">${options.calendar === "wrongMonth" ? "October" : "September"} 2026</button>
+      ${cell}${options.calendar === "ambiguous" ? cell : ""}
+      <div>${options.calendar === "loading" ? "Loading" : "No tee times available,please try different criteria."}</div>`);
+    document.querySelector(".btn-day-unit")!.addEventListener("click", () => {
+      if (options.calendar === "unselected") return;
+      for (const day of document.querySelectorAll(".day-background-upper")) day.classList.add("is-selected");
+      if (options.calendar === "stale") setTimeout(() => {
+        document.querySelector(".is-selected")!.classList.remove("is-selected");
+      }, 2500);
+    });
+  }
   const pageUrl = `https://${options.hostname}/onlineresweb/search-teetime`;
   const job = { id: "controlled-job", courseKey: `cps:${options.hostname}`,
     courseName: "Public course", bookingUrl: pageUrl, targetDate: "2026-09-10",
@@ -54,6 +71,14 @@ async function readPublicPage(options: {
 }
 
 describe("CPS public player filtering through the complete content reader", () => {
+  it.each(["empty", "unselected", "disabled", "loading", "ambiguous", "stale", "wrongMonth"] as const)(
+    "requires a stable selected day, correct month and explicit empty notice on the split calendar (%s)",
+    async calendar => {
+      const {result} = await readPublicPage({hostname: "juniperhill.cps.golf", golfers: "2", players: 2, calendar});
+      expect(result.status).toBe(calendar === "empty" ? "NO_AVAILABILITY" : "READER_ERROR");
+      expect(result.slots).toEqual([]);
+    },
+  );
   it.each([
     ["shadowvalley.cps.golf", "2", "NO_AVAILABILITY", 0],
     ["trosper.cps.golf", "1", "AVAILABLE", 1],

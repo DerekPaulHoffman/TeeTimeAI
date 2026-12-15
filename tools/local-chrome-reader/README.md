@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.7 recognizes an empty CPS calendar when the month heading,
+selected day and explicit no-tee-times message agree for five seconds.
+
 Version 1.13.6 also reads a single listed price on a Choose Rate card.
 The reader validates the course, date and time without opening the rate selector.
 

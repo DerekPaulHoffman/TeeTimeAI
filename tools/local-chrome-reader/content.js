@@ -408,6 +408,25 @@
     throw new Error(`Group size ${players} did not become selectable.`);
   }
 
+  // CPS can show only a month heading and a selected cell when no times
+  // are listed. Never treat a calendar click or a blank grid as a result.
+  function confirmsEmptyCpsDay(targetDate) {
+    if (!location.hostname.endsWith(".cps.golf")) return false;
+    const headings = document.querySelectorAll("button.topbar-title");
+    const selected = document.querySelectorAll(
+      ".day-unit .day-background-upper.is-selected.is-visible[aria-hidden='false']",
+    );
+    if (headings.length !== 1 || selected.length !== 1) return false;
+    const [year, month, day] = targetDate.split("-").map(Number);
+    const cell = selected[0].closest(".day-unit");
+    const button = cell?.querySelector("button.btn-day-unit");
+    return headings[0].textContent.trim() === `${MONTH_NAMES[month - 1]} ${year}` &&
+      selected[0].textContent.trim() === String(day) &&
+      !!button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+      !document.querySelector("time[datetime], button.btn-teesheet, .mat-card, [aria-busy='true']") &&
+      /\bno tee times available\b/i.test(document.body?.innerText || document.body?.textContent || "");
+  }
+
   async function waitForTargetPage(targetDate, reader, deadline) {
     const expectedLabel = targetDateLabel(targetDate);
     let slotCount = 0;
@@ -419,10 +438,11 @@
       if (CHALLENGE_TEXT.test(body)) {
         throw new Error("The public page displayed an access challenge.");
       }
+      const emptyCpsDay = confirmsEmptyCpsDay(targetDate);
       const targetDateVisible =
         typeof reader?.isTargetDateVisible === "function"
           ? reader.isTargetDateVisible(document, location.href, targetDate)
-          : body.includes(expectedLabel) || getDisplayedDate() === targetDate;
+          : emptyCpsDay || body.includes(expectedLabel) || getDisplayedDate() === targetDate;
       const currentSlotCount =
         typeof reader?.countRenderedSlots === "function"
           ? reader.countRenderedSlots(document, targetDate)
@@ -448,7 +468,7 @@
         targetDateVisible &&
         !ezLinksStillLoading &&
         currentSlotCount === 0 &&
-        (/\b(?:no tee times|no availability|no results)\b/i.test(body) ||
+        (emptyCpsDay || /\b(?:no tee times|no availability|no results)\b/i.test(body) ||
           reader?.hasEmptyNotice?.(document) === true)
       ) {
         emptyStableSince ??= now;

@@ -4,9 +4,9 @@ import { verifiedReaderRetry } from "./verified-reader-retry";
 import { CHRONOGOLF_READ_CLIENTS } from "@/lib/course-discovery/chronogolf-source";
 
 const mock = vi.hoisted(() => ({
-  recipe: vi.fn(), verification: vi.fn(), prior: vi.fn(), family: vi.fn(),
+  recipe: vi.fn(), verification: vi.fn(), prior: vi.fn(), family: vi.fn(), alias: vi.fn(),
 }));
-vi.mock("@/lib/course-discovery/service", () => ({ getActiveAccessRecipe: mock.recipe }));
+vi.mock("@/lib/course-discovery/service", () => ({ getActiveAccessRecipe: mock.recipe, matchesSavedCpsCalendar: mock.alias }));
 vi.mock("@/lib/local-reader/service", async () => ({
   getLocalReaderCourseKey: (await import("@/lib/local-reader/course-key")).getLocalReaderCourseKey,
   getLocalReaderCourseVerification: mock.verification,
@@ -79,6 +79,28 @@ describe("signed calendar verification for a new alert check", () => {
   it("does not reopen exhausted work", async () => {
     mock.family.mockReturnValue({ conclusion: "UNRESOLVED_EXHAUSTED" });
     expect(await run()).toBeNull();
+  });
+  it("requires a bound public calendar and fresh signed proof before switching a restored CPS course", async () => {
+    const detectedBookingUrl = "https://juniperhill.cps.golf/";
+    const restored = { detectedBookingUrl, supportIncident: { ...incident, status: "RESOLVED", resolution: "MONITORING_RESTORED" },
+      monitoringStatus: { ...status, state: "HEALTHY", lastSuccessfulAt: due, revalidationRequestedAt: null } };
+    mock.alias.mockResolvedValue(false);
+    expect(await run(restored)).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+    mock.alias.mockResolvedValue(true);
+    expect(await run(restored)).toBe(detectedBookingUrl);
+    expect(mock.alias).toHaveBeenCalledWith("course", "active", detectedBookingUrl);
+    expect(mock.verification).toHaveBeenCalledWith({ bookingUrl: detectedBookingUrl, targetDate: "2026-12-17",
+      courseId: "course", players: 2, notBefore: new Date(due.getTime() + 1) });
+    mock.verification.mockResolvedValue({ status: "COMPLETED", observedAt: due });
+    expect(await run(restored)).toBeNull();
+    mock.verification.mockResolvedValue(null);
+    expect(await run(restored)).toBeNull();
+    mock.prior.mockResolvedValue(true);
+    expect(await run(restored)).toBe(detectedBookingUrl);
+    expect(await run({ ...restored, ...cps, activeAccessRecipeId: "active" })).toBeNull();
+    expect(await run({ detectedBookingUrl })).toBeNull();
+    expect(await run({ ...restored, supportIncident: { ...restored.supportIncident, activeBatchId: "held" } })).toBeNull();
   });
   it("keeps a restored browser route only if the latest success belongs to this exact source", async () => {
     const restored = { ...cps, supportIncident: { ...incident, status: "RESOLVED", resolution: "MONITORING_RESTORED" },

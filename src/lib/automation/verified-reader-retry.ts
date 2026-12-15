@@ -1,4 +1,4 @@
-import { getActiveAccessRecipe } from "@/lib/course-discovery/service";
+import { getActiveAccessRecipe, matchesSavedCpsCalendar } from "@/lib/course-discovery/service";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
 import { getLocalReaderCourseKey, getLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitoring-target";
@@ -32,11 +32,11 @@ export async function verifiedReaderRetry(
   if (!cps && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
-  if (course.activeAccessRecipeId) {
+  if (course.activeAccessRecipeId && !cps) {
     const saved = await getActiveAccessRecipe({ courseId });
     if (!saved || saved.record.id !== course.activeAccessRecipeId || saved.recipe.engine !== "EXISTING_ADAPTER") return null;
     const metadata = saved.recipe.adapter;
-    if (cps || metadata.family !== "CHRONOGOLF" || metadata.courses.length !== 1 ||
+    if (metadata.family !== "CHRONOGOLF" || metadata.courses.length !== 1 ||
         metadata.timeZone !== course.timeZone) return null;
     try { chronogolfRecipeBookingUrl(source, metadata, date); }
     catch { return null; }
@@ -49,8 +49,19 @@ export async function verifiedReaderRetry(
     if (incident.resolution !== "MONITORING_RESTORED" || status.revalidationRequestedAt ||
         !at || !(at <= now) || (status.lastFailureAt && status.lastFailureAt >= at) ||
         (course.intelligenceVerifiedAt && course.intelligenceVerifiedAt > at)) return null;
+    if (cps && course.activeAccessRecipeId) {
+      if (!publicRead || !await matchesSavedCpsCalendar(courseId, course.activeAccessRecipeId, url)) return null;
+      if (await lastSuccessUsedReader(courseId, url, at)) return url;
+      // The former success used the saved method. Require a fresh signed
+      // browser verification before switching to an ordinary alert job.
+      const proof = await getLocalReaderCourseVerification({
+        courseId, bookingUrl: url, targetDate: date, players: search.players, notBefore: new Date(at.getTime() + 1),
+      });
+      return proof?.status === "COMPLETED" && proof.observedAt > at && proof.observedAt <= now ? url : null;
+    }
     return await lastSuccessUsedReader(courseId, url, at) ? url : null;
   }
+  if (cps && course.activeAccessRecipeId) return null;
   if (status.state !== "AUTO_INVESTIGATING" || incident.status !== "AUTO_INVESTIGATING" ||
       !incident.engineeringOnly || incident.escalatedAt || !status.lastFailureAt ||
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now ||
