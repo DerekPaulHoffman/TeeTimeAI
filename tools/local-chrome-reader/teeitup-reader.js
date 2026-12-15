@@ -146,9 +146,12 @@
     const expectedCourse = normalizeCourseName(job.courseName);
     const observedCourse = normalizeCourseName(courseName);
     const ariaLabel = normalizeText(button.getAttribute("aria-label"));
-    const fixedPrice = button.getAttribute("data-testid") === "teetimes_book_now_button";
+    // A multi-hole Choose Rate card can have one price for both rounds.
+    // Apply the same date, time and course checks as a single-rate Book Now card.
+    const flatRate = /\bholes? available - price \$(\d{1,4})(?:\.(\d{2}))?$/iu.exec(ariaLabel);
+    const fixedPrice = button.getAttribute("data-testid") === "teetimes_book_now_button" || flatRate !== null;
     const priceMatch = fixedPrice
-      ? /\bholes? available - price \$(\d{1,4})(?:\.(\d{2}))?$/iu.exec(ariaLabel)
+      ? flatRate
       : /minimum price\s*-?\s*\$(\d{1,4})(?:\.(\d{2}))?\b/iu.exec(ariaLabel);
     if (fixedPrice) {
       // Do not accept a partially updated card during a date change.

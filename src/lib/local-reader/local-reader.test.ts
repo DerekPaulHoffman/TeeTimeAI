@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.5");
+    expect(manifest.version).toBe("1.13.6");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -785,6 +785,36 @@ describe("local Chrome reader contract", () => {
     expect(getLocalReaderCourse(key, name + " West", address)?.courseName).toBe(name + " West");
     const unscoped = getLocalReaderCourseKey("https://desert-mirage-at-golf-ranch-glendale.book.teeitup.com/")!;
     expect(getLocalReaderCourse(unscoped, name, address)?.courseName).toBe(name);
+  });
+
+  it("reads a single rate on Choose Rate without losing the other public times", () => {
+    const url = "https://coldwater-golf-park.book.teeitup.com/?course=26&date=2026-12-17&max=999999";
+    const job = { ...dynamicTeeItUpJob(getLocalReaderCourseKey(url)!, "Coldwater Golf Park"),
+      bookingUrl: url, targetDate: "2026-12-17", players: 2 };
+    const card = (time: string, players: string, price: string) => [
+      '<div role="group"><div data-testid="teetimes-tile-time">', time, ' AM</div>',
+      '<div data-testid="teetimes-tile-available-players">', players, '</div>',
+      '<div data-testid="teetimes-tile-hole-verbiage">9 - 18</div>',
+      '<div data-testid="teetimes-tile-course-name">Coldwater Golf Park</div>',
+      '<button data-testid="teetimes_choose_rate_button" aria-label="Choose Rate, Opens teetime selector below for ',
+      'Coldwater Golf Park - December 17th 2026, ', time, ':00 am - ', players,
+      ' players available - 9 - 18 holes available - ', price, '"></button></div>',
+    ].join("");
+    const publicCards = card("9:16", "1 or 2", "Price range - minimum price - $52.49 - maximum price - $67.49") +
+      card("10:12", "1", "price $52.49") + card("10:28", "1 - 4", "price $52.49");
+    const reader = loadTeeItUpReader();
+    const read = (markup: string) => {
+      document.body.innerHTML = markup;
+      return reader.readSnapshot(document, url, job);
+    };
+    expect(read(publicCards)).toMatchObject({ status: "AVAILABLE", slots: [
+      { startsAtLocal: "2026-12-17T09:16:00", availableSpots: 2, priceCents: 5249 },
+      { startsAtLocal: "2026-12-17T10:28:00", availableSpots: 4, priceCents: 5249 },
+    ] });
+    expect(read(publicCards.replaceAll("17th", "18th")).status).toBe("READER_ERROR");
+    expect(read(publicCards.replace("10:28:00", "10:38:00")).status).toBe("READER_ERROR");
+    expect(read(publicCards.replaceAll("for Coldwater", "for Other")).status).toBe("READER_ERROR");
+    expect(read(publicCards.replaceAll("price $52.49", "price unavailable")).status).toBe("READER_ERROR");
   });
 
   it("reads both fixed-price mornings and rate ranges without selecting a tee time", () => {

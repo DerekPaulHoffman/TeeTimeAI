@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.6 also reads a single listed price on a Choose Rate card.
+The reader validates the course, date and time without opening the rate selector.
+
 Version 1.13.5 reads both fixed prices and price ranges on TeeItUp. It
 checks the date, course and time on fixed-price cards without clicking them.
 
