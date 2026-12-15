@@ -4550,6 +4550,33 @@ describe("course-support claim demand fencing", () => {
     );
   });
 
+  it.each(["valid", "prior cycle", "before first observation", "wrong action", "too many"] as const)(
+    "bounds a deadline continuation recorded before the second failure confirms the incident (%s)",
+    async (scenario) => {
+      const incident = sourceCompleteFinalizationRecoveryIncident({ status: "AUTO_INVESTIGATING" });
+      incident.firstSeenAt = new Date(incident.confirmedAt.getTime() - 120_000);
+      prismaMocks.supportIncidentFindMany.mockResolvedValue([incident]);
+      prismaMocks.monitoringEventFindMany.mockResolvedValue(
+        Array.from({ length: scenario === "too many" ? 21 : 2 }, (_, i) => ({
+          id: `event-${i}`, incidentId: incident.id, source: "SEARCH_WORKFLOW",
+          toState: "AUTO_INVESTIGATING",
+          occurredAt: new Date(incident.confirmedAt.getTime() -
+            (scenario === "before first observation" ? 121_000 : 66_000) + i),
+          audit: { cycle: scenario === "prior cycle" ? incident.cycle - 1 : incident.cycle,
+            action: scenario === "wrong action" ? "other" : "playbook_deadline_continuation" },
+        })),
+      );
+      const claim = claimCourseSupportBatch({ ownerThreadId: "source-complete-owner",
+        branch: "automation/course-support-source-complete", baseSha, now });
+      if (scenario === "valid") {
+        await expect(claim).resolves.toMatchObject({ outcome: "ready", incidentCount: 1 });
+      } else {
+        await expect(claim).rejects.toThrow("candidate history exceeds the bounded read limit");
+        expect(prismaMocks.batchCreate).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("does not let newer prior-cycle markers hide a current-cycle overflow", async () => {
     const incident = sourceCompleteFinalizationRecoveryIncident({
       status: "AUTO_INVESTIGATING",

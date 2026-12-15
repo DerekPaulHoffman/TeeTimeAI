@@ -3981,6 +3981,7 @@ async function reopenCourseSupportForNewDemand(
 export async function reconcileCourseMonitoringDeadlines(input: {
   courseIds?: string[];
   demandSearchId?: string;
+  onEvidenceOverflow?: (courseId: string) => void;
   now?: Date;
   source?: Extract<
     CourseMonitoringEventSource,
@@ -4069,9 +4070,11 @@ export async function reconcileCourseMonitoringDeadlines(input: {
       // The ownership transaction rolled back. Keep the batch fenced and
       // leave all evidence intact. A historical repair must not abort the
       // new alert or prevent independent courses from being checked.
-      if (input.source !== "SEARCH_WORKFLOW" || !(error instanceof CourseSupportEvidenceOverflowError)) {
+      if (!(error instanceof CourseSupportEvidenceOverflowError) ||
+          (input.source !== "SEARCH_WORKFLOW" && !input.onEvidenceOverflow)) {
         throw error;
       }
+      input.onEvidenceOverflow?.(candidate.courseId);
       console.warn("[monitoring:repair-history-overflow]", { courseId: candidate.courseId });
       return null;
     });
@@ -9202,9 +9205,11 @@ export async function runCourseMonitoringWatchdog(now = new Date()) {
       remindersSent: 0,
     };
   }
+  const deferredCourseIds = new Set<string>();
   const deadlineReconciliation = await reconcileCourseMonitoringDeadlines({
     now,
     source: "RECOVERY_CRON",
+    onEvidenceOverflow: (courseId) => deferredCourseIds.add(courseId),
   });
   const statuses = await prisma.courseMonitoringStatus.findMany({
     where: {
@@ -9255,6 +9260,9 @@ export async function runCourseMonitoringWatchdog(now = new Date()) {
   const parkedIncidentIds = new Set(deadlineReconciliation.parkedIncidentIds);
 
   for (const status of statuses) {
+    // The unresolved owner still controls this course. Other courses
+    // must keep their normal retry and escalation schedules.
+    if (deferredCourseIds.has(status.courseId)) continue;
     let incident = status.course.supportIncident;
     const localBoundary = getCourseLocalDateStorageBoundary(
       status.course.timeZone,
@@ -9648,7 +9656,8 @@ export async function runCourseMonitoringWatchdog(now = new Date()) {
   );
   scheduled += humanReview.rechecksQueued;
   return {
-    checked: statuses.length,
+    checked: statuses.filter(status => !deferredCourseIds.has(status.courseId)).length,
+    ...(deferredCourseIds.size ? { deferred: deferredCourseIds.size } : {}),
     scheduled,
     escalated,
     remindersSent: 0,

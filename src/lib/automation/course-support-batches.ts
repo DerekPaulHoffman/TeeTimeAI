@@ -19545,7 +19545,7 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
     },
     orderBy: [{ incidentId: "asc" }, { occurredAt: "desc" }, { id: "desc" }],
     take: maximumAllowedEvents + 1,
-    select: { id: true, incidentId: true, occurredAt: true },
+    select: { id: true, incidentId: true, occurredAt: true, source: true, toState: true, audit: true },
   });
   if (events.length > maximumAllowedEvents) {
     throw new CourseSupportCandidateHistoryOverflow(
@@ -19562,11 +19562,18 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
     const incident = event.incidentId
       ? incidentById.get(event.incidentId)
       : undefined;
-    if (
-      !incident ||
-      event.occurredAt.getTime() <
-        (incident.confirmedAt ?? incident.firstSeenAt).getTime()
-    ) {
+    // A deadline can continue the current playbook between the first
+    // observation and independent confirmation. Confirmation moves the
+    // evidence floor, but that earlier continuation still counts toward
+    // the history limit. It never proves a provider check or a repair.
+    const audit = asJsonObject(event.audit);
+    const preConfirmationContinuation = incident && incident.confirmedAt &&
+      event.occurredAt >= incident.firstSeenAt && event.occurredAt < incident.confirmedAt &&
+      (event.source === "SEARCH_WORKFLOW" || event.source === "RECOVERY_CRON") &&
+      event.toState === "AUTO_INVESTIGATING" && audit.cycle === incident.cycle &&
+      audit.action === "playbook_deadline_continuation";
+    if (!incident || (event.occurredAt < (incident.confirmedAt ?? incident.firstSeenAt) &&
+        !preConfirmationContinuation)) {
       throw new Error(
         "Course-support candidate history exceeds the bounded read limit.",
       );

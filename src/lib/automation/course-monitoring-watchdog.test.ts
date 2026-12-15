@@ -1008,6 +1008,19 @@ describe("course monitoring watchdog", () => {
     await expect(reconcileCourseMonitoringDeadlines({ source: "SEARCH_WORKFLOW", now })).rejects.toThrow("database unavailable");
   });
 
+  it("keeps the watchdog running without changing a course held by oversized repair history", async () => {
+    prismaMocks.courseSupportIncident.findMany.mockResolvedValue([{ courseId: "held" }]);
+    prismaMocks.$transaction.mockRejectedValueOnce(new CourseSupportEvidenceOverflowError());
+    prismaMocks.courseMonitoringStatus.findMany.mockResolvedValue([
+      { courseId: "held" },
+      { courseId: "unaffected", state: "HEALTHY",
+        course: { supportIncident: null, timeZone: "America/New_York", preferences: [] } },
+    ]);
+    await expect(runCourseMonitoringWatchdog(now)).resolves.toMatchObject({ checked: 1, deferred: 1 });
+    expect(prismaMocks.courseSupportBatch.updateMany).not.toHaveBeenCalled();
+    expect(prismaMocks.courseSupportIncident.updateMany).not.toHaveBeenCalled();
+  });
+
   function useDeadlineIncident(value: Record<string, unknown>) {
     prismaMocks.courseSupportIncident.findUnique.mockReset();
     prismaMocks.courseSupportIncident.findUnique.mockResolvedValueOnce(value);
