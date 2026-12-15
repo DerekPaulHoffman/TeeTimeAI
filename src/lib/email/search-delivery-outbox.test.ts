@@ -5324,7 +5324,17 @@ describe("search email delivery outbox", () => {
       expectedStatus: "FAILED",
       advertisedMatch: true,
     },
-  ])("$description", async ({ outcome, monitoringState, markerState, expectedStatus, advertisedMatch }) => {
+    ...[[0, 0], [1, 0], [0, 15_000]].map(([attemptCount, age]) => ({
+      description: `blocks a setup with matches while a check is active for ${age}ms, prior attempts ${attemptCount}`,
+      outcome: "MATCH_FOUND",
+      monitoringState: "HEALTHY",
+      markerState: "ACTIVE",
+      expectedStatus: "FAILED",
+      advertisedMatch: true,
+      attemptCount,
+      age,
+    })),
+  ])("$description", async ({ outcome, monitoringState, markerState, expectedStatus, advertisedMatch, attemptCount = 0, age = 0 }) => {
     const statusPayload = {
       schemaVersion: 2 as const,
       checkedAt: now.toISOString(),
@@ -5362,6 +5372,7 @@ describe("search email delivery outbox", () => {
       kind: "SETUP",
       groupKey: "status-group",
       payload: statusPayload,
+      attemptCount,
     });
     mockedPrisma.searchEmailDelivery.findMany
       .mockResolvedValueOnce([owner] as never)
@@ -5398,7 +5409,7 @@ describe("search email delivery outbox", () => {
               60_000,
         );
         return [{
-          observationStartedAt: now,
+          observationStartedAt: new Date(now.getTime() - age),
           leaseExpiresAt,
           retryUntil: new Date(leaseExpiresAt.getTime() + 10 * 60_000),
           state: markerState,
@@ -5424,6 +5435,12 @@ describe("search email delivery outbox", () => {
       await expect(drain).rejects.toMatchObject({
         code: "DELIVERY_PROVIDER_SOURCE_PENDING",
       });
+      const delay = advertisedMatch && markerState === "ACTIVE" && attemptCount === 0 && age === 0 ? 10_000 : 60_000;
+      expect(mockedPrisma.searchEmailDelivery.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: "FAILED", nextAttemptAt: new Date(now.getTime() + delay) }),
+        }),
+      );
     } else {
       await expect(drain).resolves.toContainEqual({
         id: "delivery-1",

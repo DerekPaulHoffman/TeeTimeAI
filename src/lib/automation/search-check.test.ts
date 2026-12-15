@@ -5964,7 +5964,7 @@ describe("runSearchCheck email cadence", () => {
     expect(result.courseResults[0]).toMatchObject({ outcome: "NO_MATCH" });
   });
 
-  it.each(["released", "busy", "stale search"] as const)(
+  it.each(["released", "two earlier checks", "busy", "stale search"] as const)(
     "handles overlapping healthy checks without sharing a course read (%s)", async scenario => {
       const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/22518/6123#/teetimes";
       dbMocks.getActiveSearchForAutomation.mockResolvedValue({
@@ -5978,6 +5978,7 @@ describe("runSearchCheck email cadence", () => {
       });
       const claim = providerExecutionMarkerMocks.beginCourseProviderObservation;
       if (scenario === "busy") claim.mockResolvedValue(null);
+      else if (scenario === "two earlier checks") claim.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       else claim.mockResolvedValueOnce(null);
       const check = runSearchCheck("search-1", "workflow").catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(0);
@@ -5986,7 +5987,7 @@ describe("runSearchCheck email cadence", () => {
         dbMocks.heartbeatSearchCheckLease.mockResolvedValue(false);
         dbMocks.isSearchCheckLeaseCurrent.mockResolvedValue(false);
       }
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(3_500);
       const result = await check;
       if (scenario === "stale search") {
         expect(result).toMatchObject({ name: "SearchCheckLeaseLostError" });
@@ -5995,8 +5996,8 @@ describe("runSearchCheck email cadence", () => {
           courseResults: [{ outcome: scenario === "busy" ? "CHECK_PENDING" : "NO_MATCH" }],
         });
       }
-      expect(claim).toHaveBeenCalledTimes(scenario === "busy" ? 3 : scenario === "released" ? 2 : 1);
-      expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(scenario === "released" ? 1 : 0);
+      expect(claim).toHaveBeenCalledTimes(scenario === "stale search" ? 1 : scenario === "released" ? 2 : 4);
+      expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(scenario === "released" || scenario === "two earlier checks" ? 1 : 0);
     },
   );
 

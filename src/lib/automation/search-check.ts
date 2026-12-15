@@ -1929,7 +1929,7 @@ async function checkSearch(
               course.monitoringStatus?.state === "HEALTHY" &&
               !course.monitoringStatus.revalidationRequestedAt &&
               (providerFamilyKey === "FOREUP" || providerFamilyKey === "TEEITUP")) {
-            for (const delay of [500, 1_000]) {
+            for (const delay of [500, 1_000, 1_500]) {
               await new Promise<void>((resolve) => setTimeout(resolve, delay));
               await maintainSearchCheckLease(lease);
               providerObservationLease = await beginCourseProviderObservation({ courseId: course.id });

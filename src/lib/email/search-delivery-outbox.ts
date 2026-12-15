@@ -120,15 +120,10 @@ class MatchDeliverySourceSupersededError extends Error {
 
 class DeliveryProviderSourcePendingError extends Error {
   readonly code = DELIVERY_PROVIDER_SOURCE_PENDING;
-  readonly retryDelayMs: number;
 
-  constructor(retryDelayMs = DELIVERY_RETRY_BASE_MS) {
+  constructor(readonly freshSetupOverlap = false) {
     super("A newer provider observation is awaiting durable reconciliation");
     this.name = "DeliveryProviderSourcePendingError";
-    this.retryDelayMs = Math.min(
-      DELIVERY_RETRY_MAX_MS,
-      Math.max(DELIVERY_RETRY_BASE_MS, retryDelayMs),
-    );
   }
 }
 
@@ -1248,6 +1243,7 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
                   courseId,
                   sourceAt: completedReader.providerObservedAt,
                   terminal: completedReader.state === "EXPIRED_UNCONSUMED",
+                  freshCheck: false,
                   setupStatusSafe: false,
                 },
               ]
@@ -1258,6 +1254,9 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
                   courseId,
                   sourceAt: marker.observationStartedAt,
                   terminal: marker.state === "EXPIRED_TERMINAL",
+                  freshCheck: marker.state === "ACTIVE" &&
+                    marker.observationStartedAt <= input.now &&
+                    input.now.getTime() - marker.observationStartedAt.getTime() <= 10_000,
                   setupStatusSafe: marker.state === "EXPIRED_RETRYABLE",
                 },
               ]
@@ -1350,7 +1349,12 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
               !(safeSetupWithoutAvailability && source.setupStatusSafe),
           )
         ) {
-          throw new DeliveryProviderSourcePendingError();
+          // A concurrent check can briefly block a ready setup. Keep the
+          // entire send fenced and ask the workflow to reconfirm the times.
+          throw new DeliveryProviderSourcePendingError(
+            input.kind === "SETUP" && matchIds.length > 0 &&
+            unresolvedProviderSources.every(source => source.freshCheck),
+          );
         }
         if (!safeSetup) {
           throw new DeliveryProviderSourceUnresolvedError({
@@ -5494,7 +5498,8 @@ function getRejectedError(error: unknown) {
 
 function getDeliveryRetryDelay(error: unknown, attemptCount: number) {
   if (error instanceof DeliveryProviderSourcePendingError) {
-    return error.retryDelayMs;
+    if (error.freshSetupOverlap && attemptCount === 1) return 10_000;
+    return DELIVERY_RETRY_BASE_MS;
   }
   if (
     error instanceof EmailDeliveryNotAcceptedError &&
