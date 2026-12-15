@@ -5964,6 +5964,42 @@ describe("runSearchCheck email cadence", () => {
     expect(result.courseResults[0]).toMatchObject({ outcome: "NO_MATCH" });
   });
 
+  it.each(["released", "busy", "stale search"] as const)(
+    "handles overlapping healthy checks without sharing a course read (%s)", async scenario => {
+      const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/22518/6123#/teetimes";
+      dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+        ...search,
+        preferences: [{ rank: 1, course: {
+          ...search.preferences[0].course, isPublic: true,
+          detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
+          detectedBookingUrl: bookingBaseUrl, bookingMetadata: { scheduleId: 6123, bookingBaseUrl },
+          monitoringStatus: { state: "HEALTHY", revalidationRequestedAt: null },
+        } }],
+      });
+      const claim = providerExecutionMarkerMocks.beginCourseProviderObservation;
+      if (scenario === "busy") claim.mockResolvedValue(null);
+      else claim.mockResolvedValueOnce(null);
+      const check = runSearchCheck("search-1", "workflow").catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(adapterMocks.fetchForeupTeeSheet).not.toHaveBeenCalled();
+      if (scenario === "stale search") {
+        dbMocks.heartbeatSearchCheckLease.mockResolvedValue(false);
+        dbMocks.isSearchCheckLeaseCurrent.mockResolvedValue(false);
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      const result = await check;
+      if (scenario === "stale search") {
+        expect(result).toMatchObject({ name: "SearchCheckLeaseLostError" });
+      } else {
+        expect(result).toMatchObject({
+          courseResults: [{ outcome: scenario === "busy" ? "CHECK_PENDING" : "NO_MATCH" }],
+        });
+      }
+      expect(claim).toHaveBeenCalledTimes(scenario === "busy" ? 3 : scenario === "released" ? 2 : 1);
+      expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(scenario === "released" ? 1 : 0);
+    },
+  );
+
   it("defers without provider I/O when another course observation owns the fence", async () => {
     dbMocks.getActiveSearchForAutomation.mockResolvedValue({
       ...search,

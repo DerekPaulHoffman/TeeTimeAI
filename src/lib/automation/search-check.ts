@@ -1922,6 +1922,20 @@ async function checkSearch(
           providerObservationLease = await beginCourseProviderObservation({
             courseId: course.id,
           });
+          // Alerts for different dates can briefly meet at the same course.
+          // Wait outside the transaction, then compete for a fresh observation
+          // under the same guard. Never reuse the other search's result.
+          if (!providerObservationLease && course.isPublic === true &&
+              course.monitoringStatus?.state === "HEALTHY" &&
+              !course.monitoringStatus.revalidationRequestedAt &&
+              (providerFamilyKey === "FOREUP" || providerFamilyKey === "TEEITUP")) {
+            for (const delay of [500, 1_000]) {
+              await new Promise<void>((resolve) => setTimeout(resolve, delay));
+              await maintainSearchCheckLease(lease);
+              providerObservationLease = await beginCourseProviderObservation({ courseId: course.id });
+              if (providerObservationLease) break;
+            }
+          }
           if (!providerObservationLease) {
             monitoringRetryCourseIds.add(course.id);
             courseResults.push({
