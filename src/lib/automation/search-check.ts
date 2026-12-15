@@ -3851,10 +3851,20 @@ async function deliverMonitoringStatusNotices(input: {
           : null;
       // Global course recovery can occur in a sibling search or detached reader
       // before this check starts. Keep the obligation until this alert is told.
+      // A responder can close a repair after the successful observation
+      // and owner notice. Use the healthy transition for that same incident
+      // so closing it cannot create a second recovery for the same openings.
+      const incidentStart = preference.course.supportIncident?.firstSeenAt;
+      const restoredAt =
+        resolvedAt && incidentStart && current?.state === "HEALTHY" &&
+        current.lastFailureAt && current.lastFailureAt >= incidentStart &&
+        current.stateChangedAt > current.lastFailureAt && current.stateChangedAt <= resolvedAt
+          ? current.stateChangedAt
+          : resolvedAt;
       const recoveredAt =
         currentStatus === "MONITORED" &&
         resolvedAt && resolvedAt >= input.search.createdAt
-          ? resolvedAt
+          ? restoredAt
           : currentStatus === "MONITORED" &&
               (previousStatus === "RETRYING_AUTOMATICALLY" ||
                 previousStatus === "NEEDS_HUMAN_REVIEW")

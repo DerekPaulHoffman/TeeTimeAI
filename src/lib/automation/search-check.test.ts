@@ -2432,6 +2432,39 @@ describe("runSearchCheck email cadence", () => {
     );
   });
 
+  it.each(["already notified", "earlier failure", "different recipient"] as const)(
+    "uses the confirmed return of monitoring when the repair closes later (%s)",
+    async scenario => {
+      const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/19021/792#/teetimes";
+      const restored = new Date("2026-07-11T12:01:00.000Z");
+      const failed = new Date("2026-07-11T12:00:15.000Z");
+      vi.setSystemTime(new Date("2026-07-11T12:07:00.000Z"));
+      dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+        ...search, statusEmailSentAt: search.createdAt,
+        preferences: [{ rank: 1, course: {
+          ...search.preferences[0].course, isPublic: true, detectedPlatform: "FOREUP",
+          providerFamilyKey: "FOREUP", detectedBookingUrl: bookingBaseUrl,
+          bookingMetadata: { scheduleId: 792, bookingBaseUrl },
+          automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
+          monitoringStatus: { state: "HEALTHY", lastFailureAt: failed, lastSuccessfulAt: restored,
+            nextAutomaticAttemptAt: null, revalidationRequestedAt: null, stateChangedAt: restored },
+          supportIncident: { status: "RESOLVED", resolution: "MONITORING_RESTORED", cycle: 1,
+            id: "incident", firstSeenAt: failed, resolvedAt: new Date("2026-07-11T12:01:48.000Z") },
+        } }],
+      });
+      deliveryOutboxMocks.listReachedMonitoringRecoveries.mockResolvedValue([{
+        courseId: "course-1", recipient: scenario === "different recipient" ? "other@example.org" : search.user.email,
+        sentAt: new Date(scenario === "earlier failure" ? "2026-07-11T12:00:01.000Z" : "2026-07-11T12:01:01.000Z"),
+      }]);
+      dbMocks.listPendingMatchAlerts.mockResolvedValue([]);
+      dbMocks.listAvailableMatchAlerts.mockResolvedValue([]);
+      await runSearchCheck("search-1", "test");
+      expect(deliveryOutboxMocks.prepareSearchEmailDeliveryGroup.mock.calls.filter(
+        ([group]) => group.kind === "MONITORING_RECOVERY",
+      )).toHaveLength(scenario === "already notified" ? 0 : 1);
+    },
+  );
+
   it("sends recovery to current recipients without requiring a reached outage", async () => {
     const firstDegradedAt = new Date("2026-07-11T11:30:00.000Z");
     const degraded = {
