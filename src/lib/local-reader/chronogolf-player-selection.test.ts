@@ -10,6 +10,8 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function readPublicPage(options: {
   players?: number; delayed?: boolean; challenge?: boolean; malformed?: boolean;
+  calendar?: "mobile" | "desktop" | "wrong" | "absent";
+  empty?: "waiting" | "no-times" | "blank";
 } = {}) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-16T16:00:00Z"));
@@ -17,12 +19,31 @@ async function readPublicPage(options: {
   const job = { id: "controlled-job", courseKey: "chronogolf:overlook-golf-club",
     courseName: "Overlook Golf Club", bookingUrl: pageUrl, targetDate: "2026-09-19",
     players: options.players ?? 3, cardTextIncludes: [] };
-  document.body.innerHTML = `<button id="filters">Filters</button><div id="sheet"></div>
+  const calendar = options.calendar === "desktop"
+    ? '<div aria-selected="true" aria-label="Choose Saturday, September 19th, 2026">19</div>'
+    : options.calendar === "absent" ? ""
+    : `<input readonly value="${options.calendar === "wrong" ? "Fri, September 18" : "Sat, September 19"}">`;
+  document.body.innerHTML = `<button id="filters">Filters</button>${calendar}<div id="sheet"></div>
     ${options.challenge ? "Verify you are human" : ""}`;
-  Object.defineProperty(document.body, "innerText", { configurable: true, get() { return this.textContent; } });
+  Object.defineProperty(document.body, "innerText", { configurable: true, get() {
+    return Array.from(document.body.childNodes, child => child.textContent).join("\n");
+  } });
   const clicked = vi.fn();
   document.querySelector("#filters")!.addEventListener("click", clicked);
   function renderCards() {
+    if (options.empty) {
+      const sheet = document.querySelector("#sheet")!;
+      if (options.empty === "no-times") sheet.textContent = "No tee times found";
+      if (options.empty === "waiting") {
+        sheet.innerHTML = "<h3>New tee times coming soon</h3><p>New tee times will be released for booking shortly.</p>";
+        const heading = sheet.querySelector("h3")!;
+        Object.defineProperty(heading, "getClientRects", { value: () => [{}] });
+        for (const element of [sheet, heading]) {
+          Object.defineProperty(element, "innerText", { get() { return this.textContent; } });
+        }
+      }
+      return;
+    }
     document.querySelector("#sheet")!.innerHTML = options.malformed
       ? `<div data-testid="teeTimeCard" role="button">Loading tee-time details</div>`
       : [
@@ -60,7 +81,16 @@ describe("Chronogolf group capacity through the complete content reader", () => 
     ]);
   });
   it("waits for delayed public cards without depending on hydrated filters", async () => {
-    expect((await readPublicPage({delayed: true})).status).toBe("AVAILABLE");
+    expect((await readPublicPage({delayed: true, calendar: "desktop"})).status).toBe("AVAILABLE");
+  });
+  it.each(["wrong", "absent"] as const)("rejects cards when the selected day is %s", async calendar => {
+    expect(await readPublicPage({calendar})).toMatchObject({status: "READER_ERROR", slots: []});
+  });
+  it.each(["waiting", "no-times"] as const)("accepts a dated %s notice without claiming openings", async empty => {
+    expect(await readPublicPage({calendar: "desktop", empty})).toMatchObject({status: "NO_AVAILABILITY", slots: []});
+  });
+  it("keeps a blank calendar unverified", async () => {
+    expect(await readPublicPage({empty: "blank"})).toMatchObject({status: "READER_ERROR", slots: []});
   });
   it("does not treat malformed card details as no availability", async () => {
     expect(await readPublicPage({malformed: true})).toMatchObject({status: "READER_ERROR", slots: []});
