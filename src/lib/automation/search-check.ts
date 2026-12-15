@@ -15,6 +15,7 @@ import {
   finishAutomationRun,
   getActiveSearchForAutomation,
   lastSuccessUsedReader,
+  isAutomaticBrowserContinuation,
   heartbeatSearchCheckLease,
   isSearchCheckLeaseCurrent,
   listAvailableMatchAlerts,
@@ -1082,7 +1083,7 @@ async function checkSearch(
         !(supportedAdapterAvailable && monitoringGate.adapterAllowed &&
           !monitoringPreparationFailed && !monitoringPreparationDeferred &&
           !search.remediationDispatchKey && !currentGenerationVerdictByCourse.has(course.id) &&
-          canCheckUpdatedPublicProvider(course, playbookRuntime, customerEndpointStartedAt))
+          await canCheckUpdatedPublicProvider(course, playbookRuntime, customerEndpointStartedAt))
       ) {
         await recordWaitingForSupport(
           "A signed-out rendered-browser review is the next monitoring step.",
@@ -3577,7 +3578,7 @@ type RunnableSearchPlaybookStage =
 // responder reaches browser discovery. Only a new alert gets this check.
 // It uses the normal provider lease and identity checks and does not mark
 // the pending browser step complete or change the responder's ownership.
-function canCheckUpdatedPublicProvider(
+async function canCheckUpdatedPublicProvider(
   course: AutomationCourse,
   runtime: SearchPlaybookRuntime,
   startedAt: Date,
@@ -3589,14 +3590,17 @@ function canCheckUpdatedPublicProvider(
     course.automationReason === "NONE" && course.monitoringMode === "AUTOMATIC" &&
     incident?.status === "AUTO_INVESTIGATING" && incident.activeBatchId === null &&
     !incident.humanReviewReason && status?.state === "AUTO_INVESTIGATING" &&
-    !status.revalidationRequestedAt && status.nextAutomaticAttemptAt !== null &&
+    status.nextAutomaticAttemptAt !== null &&
     status.nextAutomaticAttemptAt <= startedAt &&
     runtime.assessment.conclusion === "INCOMPLETE" &&
     prior?.cycle === incident.cycle && prior.stage === "HTTP_ADAPTER_RETRY" &&
     prior.transition === "FAILED_TERMINAL" && prior.failureClass === "UNKNOWN" &&
     Date.parse(prior.observedAt) < startedAt.getTime() &&
     /^[a-f0-9]{40}$/u.test(prior.runtimeVersion) && /^[a-f0-9]{40}$/u.test(runtime.runtimeVersion) &&
-    prior.runtimeVersion !== runtime.runtimeVersion;
+    prior.runtimeVersion !== runtime.runtimeVersion &&
+    (!status.revalidationRequestedAt ||
+      (status.revalidationRequestedAt.getTime() === status.nextAutomaticAttemptAt.getTime() &&
+        await isAutomaticBrowserContinuation(course.id, incident.id, incident.cycle, status.revalidationRequestedAt)));
 }
 
 function getRunnableSearchPlaybookStage(

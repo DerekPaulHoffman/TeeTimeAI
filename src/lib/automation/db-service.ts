@@ -4447,6 +4447,24 @@ export async function getSearchScheduleState(
   });
 }
 
+// The watchdog sets revalidationRequestedAt for routine deadline continuations
+// too. Match that exact current-cycle event, never a later operator request.
+export async function isAutomaticBrowserContinuation(
+  courseId: string, incidentId: string, cycle: number, requestedAt: Date,
+) {
+  const events = await prisma.courseMonitoringEvent.findMany({
+    where: { courseId, incidentId, eventType: "REVALIDATION_REQUESTED", occurredAt: requestedAt },
+    select: { audit: true, source: true, toState: true },
+    take: 2,
+  });
+  if (events.length !== 1) return false;
+  const { audit, source, toState } = events[0];
+  return (source === "RECOVERY_CRON" || source === "SEARCH_WORKFLOW") &&
+    toState === "AUTO_INVESTIGATING" && audit !== null &&
+    typeof audit === "object" && !Array.isArray(audit) && audit.cycle === cycle &&
+    audit.action === "playbook_deadline_continuation" && audit.nextStage === "RENDERED_BROWSER_DISCOVERY";
+}
+
 // Only carry forward the method, never a different alert's inventory. An
 // available server adapter is not proof it produced the most recent recovery.
 export async function lastSuccessUsedReader(courseId: string, bookingUrl: string, observedAt: Date) {

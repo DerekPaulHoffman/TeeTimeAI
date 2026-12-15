@@ -12,6 +12,7 @@ import {
   completeScheduledSearchCheck,
   failScheduledSearchCheck,
   getActiveSearchForAutomation,
+  isAutomaticBrowserContinuation,
   listBrowserProbeTargets,
   listAvailableMatchAlerts,
   listPendingMatchAlerts,
@@ -328,6 +329,30 @@ function fetchFailedMissingMetadataBrowserProbeCourse(
 }
 
 describe("automation query payloads", () => {
+  it("requires one automatic continuation on the exact incident, timestamp, cycle and stage", async () => {
+    const occurredAt = new Date("2026-10-29T21:03:10.302Z");
+    const event = { source: "SEARCH_WORKFLOW", toState: "AUTO_INVESTIGATING", audit: {
+      cycle: 1, action: "playbook_deadline_continuation", nextStage: "RENDERED_BROWSER_DISCOVERY",
+    } };
+    const read = () => isAutomaticBrowserContinuation("course", "incident", 1, occurredAt);
+    const find = mockedPrisma.courseMonitoringEvent.findMany;
+    for (const source of ["SEARCH_WORKFLOW", "RECOVERY_CRON"]) {
+      find.mockResolvedValueOnce([{ ...event, source }]);
+      expect(await read()).toBe(true);
+    }
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      where: { courseId: "course", incidentId: "incident", eventType: "REVALIDATION_REQUESTED", occurredAt },
+      take: 2,
+    }));
+    for (const rows of [[], [event, event], [{ ...event, source: "OPERATOR" }],
+      [{ ...event, audit: { ...event.audit, cycle: 2 } }],
+      [{ ...event, audit: { ...event.audit, nextStage: "LOCAL_READER" } }],
+      [{ ...event, audit: { ...event.audit, action: "unrelated" } }]]) {
+      find.mockResolvedValueOnce(rows);
+      expect(await read()).toBe(false);
+    }
+  });
+
   it("matches a dated browser job only to the same canonical source", async () => {
     const observedAt = new Date("2026-12-14T21:30:24.576Z");
     const url = "https://www.chronogolf.com/club/verified-course";

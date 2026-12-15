@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   lastSuccessUsedReader: vi.fn(),
+  isAutomaticBrowserContinuation: vi.fn(),
   applyBrowserDiscoveryToCourse: vi.fn(),
   commitCurrentCourseTeeTimeMatches: vi.fn(),
   finishAutomationRun: vi.fn(),
@@ -6018,7 +6019,7 @@ describe("runSearchCheck email cadence", () => {
     expect(result.newlyAlertedMatches).toBe(0);
   });
 
-  it.each(["updated", "same build", "owned", "challenge", "already checked"] as const)(
+  it.each(["updated", "continuation", "other review", "same build", "owned", "challenge", "already checked"] as const)(
     "checks a new alert against an updated public reader while browser review waits (%s)",
     async (scenario) => {
       const prior = "a".repeat(40);
@@ -6032,13 +6033,15 @@ describe("runSearchCheck email cadence", () => {
       vi.setSystemTime(createdAt);
       vi.stubEnv("VERCEL_GIT_COMMIT_SHA", current);
       try {
+        const requested = scenario === "continuation" || scenario === "other review";
+        dbMocks.isAutomaticBrowserContinuation.mockResolvedValue(scenario === "continuation");
         dbMocks.getActiveSearchForAutomation.mockResolvedValue({
           ...search, createdAt, preferences: [{ rank: 1, course: {
             ...search.preferences[0].course, isPublic: true, detectedPlatform: "FOREUP",
             providerFamilyKey: "FOREUP", detectedBookingUrl: bookingBaseUrl,
             bookingMetadata: { scheduleId: 792, bookingBaseUrl },
             automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
-            monitoringStatus: { state: "AUTO_INVESTIGATING", revalidationRequestedAt: null,
+            monitoringStatus: { state: "AUTO_INVESTIGATING", revalidationRequestedAt: requested ? PLAYBOOK_OBSERVED_AT : null,
               nextAutomaticAttemptAt: PLAYBOOK_OBSERVED_AT, stateChangedAt: PLAYBOOK_OBSERVED_AT },
             supportIncident: { id: "old-incident", cycle: 1, status: "AUTO_INVESTIGATING",
               activeBatchId: scenario === "owned" ? "batch" : null, attemptLedger: ledger,
@@ -6050,7 +6053,9 @@ describe("runSearchCheck email cadence", () => {
             outcome: "NEEDS_ADAPTER", observedAt: createdAt }]);
         }
         const result = await runSearchCheck("search-1", "test");
-        const updated = scenario === "updated";
+        const updated = scenario === "updated" || scenario === "continuation";
+        if (requested) expect(dbMocks.isAutomaticBrowserContinuation)
+          .toHaveBeenCalledWith("course-1", "old-incident", 1, PLAYBOOK_OBSERVED_AT);
         expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(updated ? 1 : 0);
         expect(result.courseResults[0]?.outcome).toBe(updated ? "NO_MATCH" : "NEEDS_ADAPTER");
         expect(courseMonitoringMocks.recordCourseMonitoringPlaybookTransition).not.toHaveBeenCalled();
