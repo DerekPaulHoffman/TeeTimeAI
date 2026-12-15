@@ -68,6 +68,25 @@ describe("priority outdoor monitoring", () => {
     // Ten minutes after release this is inside the five-minute tier.
     expect(wake(600_000)).toBe(release.getTime() + 600_000 + 295_000);
   });
+  it.each([
+    ["same", "SOURCE_MISSING", "course", "recipe", "HEALTHY", 55],
+    ["another course", "SOURCE_MISSING", "other", "recipe", "HEALTHY", 300],
+    ["replaced recipe", "SOURCE_MISSING", "course", "new", "HEALTHY", 300],
+    ["missing recipe", "SOURCE_MISSING", "course", null, "HEALTHY", 300],
+    ["source conflict", "SOURCE_CONFLICT", "course", "recipe", "HEALTHY", 300],
+    ["degraded", "SOURCE_MISSING", "course", "recipe", "DEGRADED_RETRYING", 300],
+  ] as const)("uses only a successful and still-bound direct feed for a fast wake (%s)", async (
+    _scenario, providerFamilyKey, id, activeAccessRecipeId, state, seconds
+  ) => {
+    vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
+    dbMocks.getSearchScheduleTiming.mockResolvedValue({ date, startTime: "08:00", endTime: "13:00",
+      userTimeZone: course.timeZone, cadenceMinutes: 5, trafficClass: "PUBLIC",
+      preferences: [{ course: { ...course, id, activeAccessRecipeId, providerFamilyKey, monitoringStatus: { state } } }] });
+    runSearchCheck.mockResolvedValue({ outcome: "success", courseResults: [{ courseId: id, outcome: "NO_MATCH" }],
+      verifiedTeeItUpFeeds: [{ courseId: "course", recipeId: "recipe" }], availableMatches: 0, newlyAlertedMatches: 0 });
+    const result = await executeScheduledSearchCheck("search-1", 3);
+    expect(result.nextCheckAt).toBe(new Date(Date.now() + seconds * 1000).toISOString());
+  });
   it.each([["HEALTHY", "FOREUP", "NO_MATCH", 1], ["HEALTHY", "TEEITUP", "MATCH_FOUND", 1],
     ["DEGRADED_RETRYING", "FOREUP", "NO_MATCH", 5], ["HEALTHY", "CHRONOGOLF", "NO_MATCH", 5],
     ["HEALTHY", "FOREUP", "FETCH_FAILED", 5]] as const)(

@@ -128,7 +128,12 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                   result.courseResults.length === schedulingCourses.length &&
                   result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH") &&
                   schedulingCourses.every(c =>
-                    ["FOREUP", "TEEITUP"].includes(c.providerFamilyKey) &&
+                    (["FOREUP", "TEEITUP"].includes(c.providerFamilyKey) ||
+                      // A verified feed can be newer than the stored family.
+                      // Require the same course and still-active binding after the read.
+                      (c.providerFamilyKey === "SOURCE_MISSING" && c.activeAccessRecipeId &&
+                        result.verifiedTeeItUpFeeds?.some(feed =>
+                          feed.courseId === c.id && feed.recipeId === c.activeAccessRecipeId))) &&
                     ["SERVER_ONLY", "AUTOMATIC"].includes(c.monitoringMode) &&
                     c.monitoringStatus?.state === "HEALTHY" &&
                     !c.monitoringStatus.revalidationRequestedAt)

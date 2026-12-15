@@ -266,6 +266,7 @@ export type SearchCheckResult = {
   supportRetryNeeded: boolean;
   supportRetryAt: Date | null;
   oldestReaderObservation?: Date;
+  verifiedTeeItUpFeeds?: { courseId: string; recipeId: string }[];
   statusEmailOutcome?:
     "sent" | "dry_run" | "skipped" | "covered_by_match_alert" | "failed";
 };
@@ -699,6 +700,7 @@ async function checkSearch(
   };
   const courseResults: SearchCheckCourseResult[] = [];
   const readerObservations: number[] = [];
+  const verifiedTeeItUpFeeds: { courseId: string; recipeId: string }[] = [];
   const observedBookingFactsByCourse = new Map<
     string,
     {
@@ -785,10 +787,14 @@ async function checkSearch(
       monitoringBeforeCheck.set(courseId, preference.course.monitoringStatus);
       let learned: Awaited<ReturnType<typeof checkLearnedOutdoor>>;
       let calendar: string | null;
+      let directRecipeId: string | null = null;
       try {
         const profile = monitoringPreparationFailed ? null : await calendarFor(search, preference);
         calendar = typeof profile === "string" ? profile : null;
-        if (profile && typeof profile !== "string") course = { ...course, bookingMetadata: profile };
+        if (profile && typeof profile !== "string") {
+          directRecipeId = preference.course.activeAccessRecipeId ?? null;
+          course = { ...course, bookingMetadata: profile };
+        }
         learned = profile ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease);
       }
       catch {
@@ -2313,6 +2319,10 @@ async function checkSearch(
         if (localReaderSuccessSource && unsafeBookingUrlCount === 0) {
           readerObservations.push(providerExecutionObservedAt.getTime());
         }
+        if (directRecipeId && providerExecutionLabel === "RUNNABLE_PROVIDER_CHECK" &&
+            providerFamilyKey === "TEEITUP" && unsafeBookingUrlCount === 0) {
+          verifiedTeeItUpFeeds.push({ courseId: course.id, recipeId: directRecipeId });
+        }
 
         if (
           localReaderSuccessSource?.resultStatus === "NO_AVAILABILITY" &&
@@ -3266,6 +3276,7 @@ async function checkSearch(
     supportRetryNeeded,
     supportRetryAt,
     ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
+    ...(verifiedTeeItUpFeeds.length ? { verifiedTeeItUpFeeds } : {}),
     statusEmailOutcome,
   };
 }

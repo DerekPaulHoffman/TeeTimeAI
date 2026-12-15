@@ -4519,6 +4519,8 @@ export async function getSearchScheduleTiming(
           offering: true,
           course: {
             select: {
+              id: true,
+              activeAccessRecipeId: true,
               timeZone: true,
               providerFamilyKey: true,
               monitoringMode: true,
