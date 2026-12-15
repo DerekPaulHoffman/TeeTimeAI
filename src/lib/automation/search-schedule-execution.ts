@@ -352,9 +352,14 @@ export function calculateNextCheckAt(
       const hours = (start.getTime() - now.getTime()) / 3_600_000;
       return hours <= 24 ? 1 : hours <= 72 ? 2 : hours <= 168 ? 5 : 15;
     }));
-    // Include the time spent reading providers in the interval. Never spin
-    // immediately after a slow check. Exact release wakes still win below.
-    cadenceWakeAt = Math.max(now.getTime() + 30_000, checkStartedAt.getTime() + minutes * 60_000);
+    // Target the next observation, allowing for the workflow handoff and
+    // startup (about four seconds at p95 in the initial live sample). Only
+    // budget this on the fast path. Keep the slow-check rest and exact releases.
+    const startupAllowanceMs = minutes <= 5 ? 5_000 : 0;
+    cadenceWakeAt = Math.max(
+      now.getTime() + 30_000,
+      checkStartedAt.getTime() + minutes * 60_000 - startupAllowanceMs
+    );
   }
   const nextUsefulWakeAt = Number.isFinite(nextBookingWindowOpening)
     ? Math.min(cadenceWakeAt, nextBookingWindowOpening)

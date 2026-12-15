@@ -29,12 +29,18 @@ describe("priority outdoor monitoring", () => {
   const course = { timeZone: "America/Phoenix", providerFamilyKey: "FOREUP",
     monitoringMode: "AUTOMATIC", monitoringStatus: { state: "HEALTHY" } };
   it.each([[24, 1], [25, 2], [72, 2], [73, 5], [168, 5], [169, 15]])(
-    "schedules %i hours before the local start at %i minutes including execution", (hours, minutes) => {
+    "targets a provider read %i hours before play at %i minutes including workflow startup", (hours, minutes) => {
       const started = new Date(Date.parse("2026-07-20T15:00:00Z") - hours * 3_600_000);
       const now = new Date(started.getTime() + 8_000);
       expect(calculateNextCheckAt(date, 5, now, undefined, [course], false, started,
-        { priorityStartTime: "08:00" })?.getTime()).toBe(started.getTime() + minutes * 60_000);
+        { priorityStartTime: "08:00" })?.getTime()).toBe(started.getTime() + minutes * 60_000 - (minutes <= 5 ? 5_000 : 0));
     });
+  it("keeps at least 30 seconds of rest after a slow priority check", () => {
+    const started = new Date("2026-07-20T14:00:00Z");
+    const now = new Date(started.getTime() + 46_000);
+    expect(calculateNextCheckAt(date, 5, now, undefined, [course], false, started,
+      { priorityStartTime: "08:00" })?.getTime()).toBe(now.getTime() + 30_000);
+  });
   it("sleeps until release and checks every minute for its first ten minutes", () => {
     const release = new Date("2026-07-13T15:00:00Z");
     const scheduled = { ...course, ...SOURCE_BACKED_BOOKING_WINDOW,
@@ -43,8 +49,9 @@ describe("priority outdoor monitoring", () => {
       new Date(release.getTime() + offset), undefined, [scheduled], false, undefined,
       { priorityStartTime: "08:00" })?.getTime();
     expect(wake(-900_000)).toBe(release.getTime());
-    expect(wake(0)).toBe(release.getTime() + 60_000);
-    expect(wake(600_000)).toBe(release.getTime() + 900_000);
+    expect(wake(0)).toBe(release.getTime() + 55_000);
+    // Ten minutes after release this is inside the five-minute tier.
+    expect(wake(600_000)).toBe(release.getTime() + 600_000 + 295_000);
   });
   it.each([["HEALTHY", "FOREUP", "NO_MATCH", 1], ["HEALTHY", "TEEITUP", "MATCH_FOUND", 1],
     ["DEGRADED_RETRYING", "FOREUP", "NO_MATCH", 5], ["HEALTHY", "CHRONOGOLF", "NO_MATCH", 5],
@@ -57,7 +64,8 @@ describe("priority outdoor monitoring", () => {
         preferences: [{ course: { ...course, providerFamilyKey, monitoringStatus: { state } } }] });
       runSearchCheck.mockResolvedValue({ outcome: "success", courseResults: [{ outcome }], availableMatches: 0, newlyAlertedMatches: 0 });
       const result = await executeScheduledSearchCheck("search-1", 3);
-      expect(result.nextCheckAt).toBe(new Date(Date.now() + minutes * 60_000).toISOString());
+      const expectedWakeMs = minutes === 1 ? 55_000 : 300_000;
+      expect(result.nextCheckAt).toBe(new Date(Date.now() + expectedWakeMs).toISOString());
     });
 });
 
