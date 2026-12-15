@@ -4319,11 +4319,11 @@ describe("local reader job service", () => {
         scheduleVersion: {lte: 7}, resumeFromScheduleVersion: 6, resumeScheduleVersion: 7,
         courseKey: "cps:grassyhill.cps.golf", targetDate: "2026-07-25", players: 2, status: "COMPLETED",
         requiredCapabilityKey: "CPS_RENDERED", requiredParserVersion: 1,
-        claimedAt: {gt: new Date(Date.now() - (cadenceMinutes === 5 ? 235_000 : cadenceMinutes * 60_000)), lte: new Date(), gte: claimedAt}},
+        claimedAt: {gt: new Date(Date.now() - (cadenceMinutes === 5 ? 210_000 : cadenceMinutes * 60_000)), lte: new Date(), gte: claimedAt}},
       orderBy: [{claimedAt: "desc"}, {completedAt: "desc"}],
     });
     // No boundary equality: the next scheduled read is due at this instant.
-    vi.setSystemTime(new Date(claimedAt.getTime() + (cadenceMinutes === 5 ? 235_000 : cadenceMinutes * 60_000)));
+    vi.setSystemTime(new Date(claimedAt.getTime() + (cadenceMinutes === 5 ? 210_000 : cadenceMinutes * 60_000)));
     await expect(getAppliedLocalReaderObservationWithinCadence(input)).resolves.toBeNull();
     expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalled();
   });

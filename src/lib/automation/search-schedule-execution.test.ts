@@ -42,7 +42,10 @@ describe("priority outdoor monitoring", () => {
       return calculateNextCheckAt(date, minutes, now, undefined, [course], false, now,
         { oldestReaderObservation: seen })?.getTime();
     };
-    expect(wake(5, 16_000)).toBe(seen.getTime() + 235_000);
+    expect(wake(5, 16_000)).toBe(seen.getTime() + 210_000);
+    // Replay the slow alarm pickup from the production two-course run.
+    const saved = wake(5, 16_000)! + 6_400 + 59_000 + 11_700;
+    expect(saved - seen.getTime()).toBeLessThan(300_000);
     expect(wake(5, 222_000)).toBe(seen.getTime() + 252_000);
     expect(wake(5, -5_000)).toBe(seen.getTime() + 295_000);
     expect(wake(15, 16_000)).toBe(seen.getTime() + 916_000);
