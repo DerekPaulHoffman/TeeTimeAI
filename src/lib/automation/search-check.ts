@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
+import { verifiedReaderRetry } from "./verified-reader-retry";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
 import type {
@@ -612,9 +613,12 @@ async function checkSearch(
   // the course, recheck its current binding before choosing a reader.
   const profiles = new WeakMap<ActiveAutomationSearch["preferences"][number], Awaited<ReturnType<typeof verifiedCalendarProfile>>>();
   const calendarFor = async (current: ActiveAutomationSearch, preference: ActiveAutomationSearch["preferences"][number]) => {
-    if (!preference.course.activeAccessRecipeId) return null;
+    if (!preference.course.activeAccessRecipeId && !preference.course.supportIncident) return null;
     if (!profiles.has(preference)) {
-      profiles.set(preference, await verifiedCalendarProfile(current, preference, customerStatusObservedAt));
+      const saved = preference.course.activeAccessRecipeId
+        ? await verifiedCalendarProfile(current, preference, customerStatusObservedAt) : null;
+      profiles.set(preference, saved ?? (discoveryEnrollment.enrolled === false
+        ? await verifiedReaderRetry(current, preference, customerStatusObservedAt) : null));
     }
     return profiles.get(preference) ?? null;
   };
@@ -986,7 +990,9 @@ async function checkSearch(
         supportedAdapterAvailable &&
         course.monitoringMode === "SERVER_ONLY" &&
         monitoringGate.adapterAllowed;
-      let playbookRuntime = await loadSearchPlaybookRuntime({
+      // A verified retry is a normal new observation. It must not advance
+      // investigation stages or consume another worker's verification.
+      let playbookRuntime = calendar ? null : await loadSearchPlaybookRuntime({
         courseId: course.id,
         runtimeVersion,
         context: course.supportIncident ?? null,
