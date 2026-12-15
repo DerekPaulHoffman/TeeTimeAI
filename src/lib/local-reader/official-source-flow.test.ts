@@ -266,7 +266,8 @@ describe("new signed source capability revalidation", () => {
       where: { eventType: "REVALIDATION_REQUESTED", OR: [{ incidentId: state.incident.id,
         audit: { path: ["cycle"], equals: 15 } }] },
       orderBy: [{ incidentId: "asc" }, { occurredAt: "desc" }, { id: "desc" }],
-      take: 21, select: { id: true, incidentId: true, occurredAt: true },
+      take: 21, select: { id: true, incidentId: true, occurredAt: true,
+        source: true, toState: true, audit: true },
     });
     await expect(db.courseMonitoringEvent.findMany.mock.results[0].value).resolves.toEqual(state.events);
     await revalidateForOfficialSourceReader({ ...sourceHandshake, readerVersion: "1.12.1", buildId: "different-build" });
