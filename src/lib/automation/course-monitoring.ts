@@ -109,6 +109,7 @@ import {
 } from "./course-support-zero-execution";
 import {
   canAdvanceCourseSupportSearchExecutionFence,
+  CourseSupportEvidenceOverflowError,
   courseSupportSearchExecutionFenceMatches,
   createCourseSupportSearchExecutionFenceInput,
   getCourseSupportSearchExecutionMayHaveStartedCourseRefs,
@@ -4064,7 +4065,17 @@ export async function reconcileCourseMonitoringDeadlines(input: {
       demandSearchId: input.demandSearchId,
       now,
       source: input.source ?? "RECOVERY_CRON",
+    }).catch((error: unknown) => {
+      // The ownership transaction rolled back. Keep the batch fenced and
+      // leave all evidence intact. A historical repair must not abort the
+      // new alert or prevent independent courses from being checked.
+      if (input.source !== "SEARCH_WORKFLOW" || !(error instanceof CourseSupportEvidenceOverflowError)) {
+        throw error;
+      }
+      console.warn("[monitoring:repair-history-overflow]", { courseId: candidate.courseId });
+      return null;
     });
+    if (!outcome) continue;
     if (outcome.outcome === "NEEDS_HUMAN") {
       escalated += 1;
     }

@@ -59,10 +59,12 @@ import {
   FAILURE_CONFIRMATION_WINDOW_MS,
   getDeferredFailureHandoffEscalationDeadline,
   reconcileCourseMonitoringDeadline,
+  reconcileCourseMonitoringDeadlines,
   recordCourseMonitoringFailure,
   recordCourseMonitoringSuccess,
   runCourseMonitoringWatchdog,
 } from "./course-monitoring";
+import { CourseSupportEvidenceOverflowError } from "./course-support-search-execution-fence";
 import {
   appendAutomationPlaybookEvent,
   assessAutomationPlaybook,
@@ -990,6 +992,20 @@ describe("course monitoring watchdog", () => {
     prismaMocks.courseMonitoringEvent.findUnique.mockResolvedValue(null);
     prismaMocks.courseProbe.findFirst.mockResolvedValue(null);
     prismaMocks.courseSupportIncident.findMany.mockResolvedValue([]);
+  });
+
+  it("isolates excess repair evidence from a new check while preserving ownership and strict verification", async () => {
+    prismaMocks.courseSupportIncident.findMany.mockResolvedValue([{ courseId: "course-1" }]);
+    const overflow = new CourseSupportEvidenceOverflowError();
+    prismaMocks.$transaction.mockRejectedValueOnce(overflow);
+    await expect(reconcileCourseMonitoringDeadlines({ source: "SEARCH_WORKFLOW", now }))
+      .resolves.toMatchObject({ checked: 1, escalated: 0, retrying: 0 });
+    expect(prismaMocks.courseSupportBatch.updateMany).not.toHaveBeenCalled();
+    expect(prismaMocks.courseSupportIncident.updateMany).not.toHaveBeenCalled();
+    prismaMocks.$transaction.mockRejectedValueOnce(overflow);
+    await expect(reconcileCourseMonitoringDeadlines({ source: "RECOVERY_CRON", now })).rejects.toBe(overflow);
+    prismaMocks.$transaction.mockRejectedValueOnce(new Error("database unavailable"));
+    await expect(reconcileCourseMonitoringDeadlines({ source: "SEARCH_WORKFLOW", now })).rejects.toThrow("database unavailable");
   });
 
   function useDeadlineIncident(value: Record<string, unknown>) {

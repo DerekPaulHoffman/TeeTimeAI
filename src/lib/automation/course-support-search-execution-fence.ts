@@ -187,6 +187,13 @@ export class CourseSupportSearchExecutionFenceRetryError extends Error {
   }
 }
 
+export class CourseSupportEvidenceOverflowError extends CourseSupportSearchExecutionFenceRetryError {
+  constructor() {
+    super("Course-support post-dispatch probe evidence exceeds the bounded read limit.");
+    this.name = "CourseSupportEvidenceOverflowError";
+  }
+}
+
 export function isCourseSupportSearchExecutionFenceRetryError(
   error: unknown,
 ): error is CourseSupportSearchExecutionFenceRetryError {
@@ -298,9 +305,7 @@ async function loadExecutionState(
         COURSE_SUPPORT_SEARCH_EXECUTION_PROBE_READ_LIMIT,
     )
   ) {
-    throw new CourseSupportSearchExecutionFenceRetryError(
-      "Course-support post-dispatch probe evidence exceeds the bounded read limit.",
-    );
+    throw new CourseSupportEvidenceOverflowError();
   }
 
   return {

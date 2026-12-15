@@ -6018,6 +6018,48 @@ describe("runSearchCheck email cadence", () => {
     expect(result.newlyAlertedMatches).toBe(0);
   });
 
+  it.each(["updated", "same build", "owned", "challenge", "already checked"] as const)(
+    "checks a new alert against an updated public reader while browser review waits (%s)",
+    async (scenario) => {
+      const prior = "a".repeat(40);
+      const current = "b".repeat(40);
+      const ledger = buildPlaybookAwaitingRenderedBrowser();
+      const last = ledger.events.at(-1)!;
+      last.runtimeVersion = scenario === "same build" ? current : prior;
+      last.failureClass = scenario === "challenge" ? "CHALLENGE" : "UNKNOWN";
+      const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/19021/792#/teetimes";
+      const createdAt = new Date("2026-07-11T12:20:00.000Z");
+      vi.setSystemTime(createdAt);
+      vi.stubEnv("VERCEL_GIT_COMMIT_SHA", current);
+      try {
+        dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+          ...search, createdAt, preferences: [{ rank: 1, course: {
+            ...search.preferences[0].course, isPublic: true, detectedPlatform: "FOREUP",
+            providerFamilyKey: "FOREUP", detectedBookingUrl: bookingBaseUrl,
+            bookingMetadata: { scheduleId: 792, bookingBaseUrl },
+            automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
+            monitoringStatus: { state: "AUTO_INVESTIGATING", revalidationRequestedAt: null,
+              nextAutomaticAttemptAt: PLAYBOOK_OBSERVED_AT, stateChangedAt: PLAYBOOK_OBSERVED_AT },
+            supportIncident: { id: "old-incident", cycle: 1, status: "AUTO_INVESTIGATING",
+              activeBatchId: scenario === "owned" ? "batch" : null, attemptLedger: ledger,
+              humanReviewReason: null, firstSeenAt: PLAYBOOK_OBSERVED_AT },
+          } }],
+        });
+        if (scenario === "already checked") {
+          dbMocks.listSearchCourseVerdictsSince.mockResolvedValue([{ courseId: "course-1",
+            outcome: "NEEDS_ADAPTER", observedAt: createdAt }]);
+        }
+        const result = await runSearchCheck("search-1", "test");
+        const updated = scenario === "updated";
+        expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(updated ? 1 : 0);
+        expect(result.courseResults[0]?.outcome).toBe(updated ? "NO_MATCH" : "NEEDS_ADAPTER");
+        expect(courseMonitoringMocks.recordCourseMonitoringPlaybookTransition).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("continues to rendered-browser discovery after an unexhausted deadline", async () => {
     const deadline = new Date("2026-07-11T12:10:00.000Z");
     const attemptLedger = buildPlaybookAwaitingRenderedBrowser();

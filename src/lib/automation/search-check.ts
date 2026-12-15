@@ -234,6 +234,7 @@ type AutomationCourse = AutomationCourseProviderRead & {
   } | null;
   supportIncident?: {
     id: string;
+    activeBatchId?: string | null;
     cycle: number;
     status: "AUTO_INVESTIGATING" | "NEEDS_HUMAN" | "RESOLVED";
     resolution?: CourseSupportResolution | null;
@@ -1077,7 +1078,11 @@ async function checkSearch(
         });
       };
       if (
-        playbookRuntime?.assessment.nextStage === "RENDERED_BROWSER_DISCOVERY"
+        playbookRuntime?.assessment.nextStage === "RENDERED_BROWSER_DISCOVERY" &&
+        !(supportedAdapterAvailable && monitoringGate.adapterAllowed &&
+          !monitoringPreparationFailed && !monitoringPreparationDeferred &&
+          !search.remediationDispatchKey && !currentGenerationVerdictByCourse.has(course.id) &&
+          canCheckUpdatedPublicProvider(course, playbookRuntime, customerEndpointStartedAt))
       ) {
         await recordWaitingForSupport(
           "A signed-out rendered-browser review is the next monitoring step.",
@@ -3567,6 +3572,32 @@ type RunnableSearchPlaybookStage =
   | "HTTP_ADAPTER_RETRY"
   | "BROWSER_ADAPTER_RETRY"
   | "LOCAL_READER";
+
+// A later deployment can restore an ordinary public read before the
+// responder reaches browser discovery. Only a new alert gets this check.
+// It uses the normal provider lease and identity checks and does not mark
+// the pending browser step complete or change the responder's ownership.
+function canCheckUpdatedPublicProvider(
+  course: AutomationCourse,
+  runtime: SearchPlaybookRuntime,
+  startedAt: Date,
+) {
+  const incident = course.supportIncident;
+  const status = course.monitoringStatus;
+  const prior = runtime.ledger?.events?.at(-1);
+  return course.isPublic === true && course.automationEligibility === "ALLOWED" &&
+    course.automationReason === "NONE" && course.monitoringMode === "AUTOMATIC" &&
+    incident?.status === "AUTO_INVESTIGATING" && incident.activeBatchId === null &&
+    !incident.humanReviewReason && status?.state === "AUTO_INVESTIGATING" &&
+    !status.revalidationRequestedAt && status.nextAutomaticAttemptAt !== null &&
+    status.nextAutomaticAttemptAt <= startedAt &&
+    runtime.assessment.conclusion === "INCOMPLETE" &&
+    prior?.cycle === incident.cycle && prior.stage === "HTTP_ADAPTER_RETRY" &&
+    prior.transition === "FAILED_TERMINAL" && prior.failureClass === "UNKNOWN" &&
+    Date.parse(prior.observedAt) < startedAt.getTime() &&
+    /^[a-f0-9]{40}$/u.test(prior.runtimeVersion) && /^[a-f0-9]{40}$/u.test(runtime.runtimeVersion) &&
+    prior.runtimeVersion !== runtime.runtimeVersion;
+}
 
 function getRunnableSearchPlaybookStage(
   runtime: SearchPlaybookRuntime | null,

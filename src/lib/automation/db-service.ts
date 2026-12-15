@@ -131,6 +131,7 @@ const activeSearchCourseInclude = {
       id: true,
       kind: true,
       engineeringOnly: true,
+      activeBatchId: true,
       cycle: true,
       status: true,
       resolution: true,
