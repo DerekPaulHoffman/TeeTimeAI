@@ -5,13 +5,14 @@ import { CHRONOGOLF_READ_CLIENTS } from "./chronogolf-source";
 import { SimulatorAvailabilityError } from "@/lib/simulators/providers/types";
 import { getProviderExecutionEvidenceObservedAt } from "@/lib/automation/provider-execution-evidence";
 
-const mocked = vi.hoisted(() => ({ pilot: vi.fn(), activeRecipe: vi.fn(), activeJob: vi.fn(), ensure: vi.fn(), refresh: vi.fn(),
+const mocked = vi.hoisted(() => ({ review: vi.fn(), pilot: vi.fn(), activeRecipe: vi.fn(), activeJob: vi.fn(), ensure: vi.fn(), refresh: vi.fn(),
   runnable: vi.fn(), readerKey: vi.fn(), execution: vi.fn(), success: vi.fn(), needsRepair: vi.fn(), degrade: vi.fn(),
   commitMatches: vi.fn(), recordProbe: vi.fn(), recordMonitoringSuccess: vi.fn() }));
 vi.mock("./config", () => ({ isDiscoveryPilotSearch: mocked.pilot }));
 vi.mock("./service", () => ({ getActiveAccessRecipe: mocked.activeRecipe, ensureDiscoveryJob: mocked.ensure, degradeRecipe: mocked.degrade }));
 vi.mock("./sources", () => ({ refreshMissingDiscoverySource: mocked.refresh }));
-vi.mock("@/lib/prisma", () => ({ prisma: { courseDiscoveryJob: { findUnique: mocked.activeJob } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: { courseDiscoveryJob: { findUnique: mocked.activeJob },
+  googlePlaceReview: { findUnique: mocked.review } } }));
 vi.mock("@/lib/automation/provider-capabilities", () => ({ resolveProviderCapability: mocked.runnable }));
 vi.mock("@/lib/local-reader/service", () => ({ getLocalReaderCourseKey: mocked.readerKey }));
 vi.mock("./runtime", () => ({ getOrQueueRecipeExecution: mocked.execution, recipeResultIsSuccessful: mocked.success, recipeExecutionNeedsRepair: mocked.needsRepair, assertRecipeObservationCurrent: vi.fn() }));
@@ -69,6 +70,38 @@ describe("rendered public calendars", () => {
     expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
     expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
   });
+  describe("standard public ForeUP feeds", () => {
+    const source = "https://foreupsoftware.com/index.php/booking/12345/4321#teetimes";
+    const saved = (fields = {}, bookingUrl = source) => ({ record: { id: "saved" }, recipe: {
+      engine: "EXISTING_ADAPTER", source: { bookingUrl }, adapter: {
+        family: "FOREUP", inventoryScope: "STANDARD_PUBLIC_CLASS_V1", facilityId: 12345, scheduleId: 4321,
+        bookingClassId: 432, publicCatalogSha256: "a".repeat(64), ...fields,
+      },
+    } });
+    const run = (fields = {}) => verifiedCalendarProfile(search, preference({
+      detectedBookingUrl: source, bookingMetadata: null, ...fields,
+    }), now);
+    beforeEach(() => {
+      mocked.activeRecipe.mockResolvedValue(saved());
+      mocked.runnable.mockReturnValue({ providerFamilyKey: "FOREUP" });
+      mocked.pilot.mockResolvedValue(false);
+    });
+    it("binds a public schedule without replacing an existing method", async () => {
+      expect(await run()).toEqual({ bookingBaseUrl: source, scheduleId: 4321, bookingClassId: 432 });
+      expect(await run({ bookingMetadata: {} })).toBeNull();
+      expect(await run({ detectedBookingUrl: source + "?extra" })).toBeNull();
+      mocked.pilot.mockResolvedValueOnce(true);
+      expect(await run()).toBeNull();
+      mocked.runnable.mockReturnValueOnce({ providerFamilyKey: "SOURCE_CONFLICT" });
+      expect(await run()).toBeNull();
+    });
+    it.each([saved({ facilityId: 12346 }), saved({ scheduleId: 4322 }), saved({ bookingClassId: 0 }),
+      saved({ inventoryScope: undefined }), saved({ publicCatalogSha256: undefined }), saved({}, source + "x")])(
+      "rejects changed bindings or unverified inventory %#", async recipe => {
+        mocked.activeRecipe.mockResolvedValueOnce(recipe);
+        expect(await run()).toBeNull();
+      });
+  });
   describe("single-facility TeeItUp feeds", () => {
     const source = "https://example-club.book.teeitup.com/";
     const saved = (alias = "example-club", facilityIds = [123], bookingUrl = source) =>
@@ -80,6 +113,23 @@ describe("rendered public calendars", () => {
       mocked.activeRecipe.mockResolvedValue(saved());
       mocked.runnable.mockReturnValue({ providerFamilyKey: "TEEITUP", isRunnable: false });
       mocked.pilot.mockResolvedValue(false);
+    });
+    it("requires an exact public place review for a previously unclassified course", async () => {
+      const fields = { isPublic: null, name: "Example", googlePlaceId: "known", latitude: 41, longitude: -71 };
+      const review = { active: true, name: fields.name, canonicalPlaceId: null, accessOverride: "VERIFIED_PUBLIC",
+        latitude: fields.latitude, longitude: fields.longitude };
+      mocked.review.mockResolvedValue(review);
+      expect(await run(fields)).toMatchObject({ facilityIds: [123] });
+      expect(mocked.review).toHaveBeenCalledWith(expect.objectContaining({ where: { googlePlaceId: "known" } }));
+      expect(await run({ ...fields, isPublic: false })).toBeNull();
+      for (const change of [{ active: false }, { name: "Another" }, { canonicalPlaceId: "elsewhere" },
+        { accessOverride: "VERIFIED_PRIVATE" }, { accessOverride: "VERIFIED_NON_COURSE" },
+        { latitude: 42 }, { longitude: -70 }, { latitude: null }]) {
+        mocked.review.mockResolvedValueOnce({ ...review, ...change });
+        expect(await run(fields)).toBeNull();
+      }
+      mocked.review.mockResolvedValueOnce(null);
+      expect(await run(fields)).toBeNull();
     });
     it("binds the live feed to the one verified facility without scheduling browser work", async () => {
       expect(await run()).toEqual({ aliases: ["example-club"], facilityIds: [123], bookingBaseUrl: source + "?course=123" });

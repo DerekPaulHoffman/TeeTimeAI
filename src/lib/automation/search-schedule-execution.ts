@@ -132,7 +132,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                       // A verified feed can be newer than the stored family.
                       // Require the same course and still-active binding after the read.
                       (c.providerFamilyKey === "SOURCE_MISSING" && c.activeAccessRecipeId &&
-                        result.verifiedTeeItUpFeeds?.some(feed =>
+                        result.verifiedDirectFeeds?.some(feed =>
                           feed.courseId === c.id && feed.recipeId === c.activeAccessRecipeId))) &&
                     ["SERVER_ONLY", "AUTOMATIC"].includes(c.monitoringMode) &&
                     c.monitoringStatus?.state === "HEALTHY" &&

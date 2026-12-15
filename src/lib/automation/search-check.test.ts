@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const verifiedAccess = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/course-discovery/public-access", () => ({ hasVerifiedPublicAccess: verifiedAccess }));
+
 const dbMocks = vi.hoisted(() => ({
   lastSuccessUsedReader: vi.fn(),
   isAutomaticBrowserContinuation: vi.fn(),
@@ -6125,7 +6128,8 @@ describe("runSearchCheck email cadence", () => {
     expect(result.newlyAlertedMatches).toBe(0);
   });
 
-  it.each(["updated", "continuation", "other review", "same build", "owned", "challenge", "already checked"] as const)(
+  it.each(["updated", "continuation", "other review", "same build", "owned", "challenge", "already checked",
+    "verified public", "missing review", "escalated review", "customer review"] as const)(
     "checks a new alert against an updated public reader while browser review waits (%s)",
     async (scenario) => {
       const prior = "a".repeat(40);
@@ -6139,17 +6143,21 @@ describe("runSearchCheck email cadence", () => {
       vi.setSystemTime(createdAt);
       vi.stubEnv("VERCEL_GIT_COMMIT_SHA", current);
       try {
-        const requested = scenario === "continuation" || scenario === "other review";
-        dbMocks.isAutomaticBrowserContinuation.mockResolvedValue(scenario === "continuation");
+        const reviewed = ["verified public", "missing review", "escalated review", "customer review"].includes(scenario);
+        verifiedAccess.mockResolvedValue(scenario !== "missing review");
+        const requested = scenario === "continuation" || scenario === "other review" || scenario === "verified public";
+        dbMocks.isAutomaticBrowserContinuation.mockResolvedValue(scenario !== "other review");
         dbMocks.getActiveSearchForAutomation.mockResolvedValue({
           ...search, createdAt, preferences: [{ rank: 1, course: {
-            ...search.preferences[0].course, isPublic: true, detectedPlatform: "FOREUP",
+            ...search.preferences[0].course, isPublic: reviewed ? null : true, detectedPlatform: "FOREUP",
+            bookingAccessMode: "PUBLIC_SIGNED_OUT",
             providerFamilyKey: "FOREUP", detectedBookingUrl: bookingBaseUrl,
             bookingMetadata: { scheduleId: 792, bookingBaseUrl },
             automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
             monitoringStatus: { state: "AUTO_INVESTIGATING", revalidationRequestedAt: requested ? PLAYBOOK_OBSERVED_AT : null,
               nextAutomaticAttemptAt: PLAYBOOK_OBSERVED_AT, stateChangedAt: PLAYBOOK_OBSERVED_AT },
             supportIncident: { id: "old-incident", cycle: 1, status: "AUTO_INVESTIGATING",
+              engineeringOnly: scenario !== "customer review", escalatedAt: scenario === "escalated review" ? createdAt : null,
               activeBatchId: scenario === "owned" ? "batch" : null, attemptLedger: ledger,
               humanReviewReason: null, firstSeenAt: PLAYBOOK_OBSERVED_AT },
           } }],
@@ -6159,7 +6167,7 @@ describe("runSearchCheck email cadence", () => {
             outcome: "NEEDS_ADAPTER", observedAt: createdAt }]);
         }
         const result = await runSearchCheck("search-1", "test");
-        const updated = scenario === "updated" || scenario === "continuation";
+        const updated = scenario === "updated" || scenario === "continuation" || scenario === "verified public";
         if (requested) expect(dbMocks.isAutomaticBrowserContinuation)
           .toHaveBeenCalledWith("course-1", "old-incident", 1, PLAYBOOK_OBSERVED_AT);
         expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledTimes(updated ? 1 : 0);

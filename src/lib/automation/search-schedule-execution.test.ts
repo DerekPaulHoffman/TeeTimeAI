@@ -83,7 +83,7 @@ describe("priority outdoor monitoring", () => {
       userTimeZone: course.timeZone, cadenceMinutes: 5, trafficClass: "PUBLIC",
       preferences: [{ course: { ...course, id, activeAccessRecipeId, providerFamilyKey, monitoringStatus: { state } } }] });
     runSearchCheck.mockResolvedValue({ outcome: "success", courseResults: [{ courseId: id, outcome: "NO_MATCH" }],
-      verifiedTeeItUpFeeds: [{ courseId: "course", recipeId: "recipe" }], availableMatches: 0, newlyAlertedMatches: 0 });
+      verifiedDirectFeeds: [{ courseId: "course", recipeId: "recipe" }], availableMatches: 0, newlyAlertedMatches: 0 });
     const result = await executeScheduledSearchCheck("search-1", 3);
     expect(result.nextCheckAt).toBe(new Date(Date.now() + seconds * 1000).toISOString());
   });

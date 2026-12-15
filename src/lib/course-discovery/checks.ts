@@ -17,6 +17,7 @@ import { refreshMissingDiscoverySource } from "./sources";
 import { prisma } from "@/lib/prisma";
 import { chronogolfRecipeBookingUrl, normalizeChronogolfProfileUrl } from "./chronogolf-source";
 import { isTeeItUpMetadata } from "@/lib/adapters/teeitup";
+import { hasVerifiedPublicAccess } from "./public-access";
 
 type Preference = ActiveAutomationSearch["preferences"][number];
 
@@ -28,7 +29,7 @@ export async function verifiedCalendarProfile(search: ActiveAutomationSearch, pr
   const success = status?.lastSuccessfulAt;
   if (search.mode !== "OUTDOOR" || !course.activeAccessRecipeId || course.id !== courseId ||
       (offeringId && !isCanonicalLegacyOutdoorOffering(courseId, offeringId, offering)) ||
-      !course.isPublic || course.monitoringMode !== "AUTOMATIC" || course.automationEligibility !== "ALLOWED" ||
+      course.monitoringMode !== "AUTOMATIC" || course.automationEligibility !== "ALLOWED" ||
       course.bookingMethod !== "PUBLIC_ONLINE" || course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" ||
       !course.detectedBookingUrl ||
       status?.state !== "HEALTHY" || status.revalidationRequestedAt !== null ||
@@ -39,12 +40,26 @@ export async function verifiedCalendarProfile(search: ActiveAutomationSearch, pr
 
   const source = course.detectedBookingUrl;
   const direct = course.bookingMetadata === null && /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/$/u.test(source);
-  if (!direct && !normalizeChronogolfProfileUrl(source)) return null;
+  const standard = course.bookingMetadata === null
+    ? /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d*)\/([1-9]\d*)#teetimes$/u.exec(source) : null;
+  if (!direct && !standard && !normalizeChronogolfProfileUrl(source)) return null;
+  if (direct || standard) {
+    if (!(await hasVerifiedPublicAccess(course))) return null;
+  } else if (!course.isPublic) return null;
   // Validates the saved source fingerprint, target, binding and recipe hash.
   const active = await getActiveAccessRecipe({ courseId });
   if (!active || active.record.id !== course.activeAccessRecipeId ||
       active.recipe.engine !== "EXISTING_ADAPTER") return null;
   const metadata = active.recipe.adapter;
+  if (standard) {
+    if (metadata.family !== "FOREUP" || metadata.inventoryScope !== "STANDARD_PUBLIC_CLASS_V1" ||
+        active.recipe.source.bookingUrl !== source || String(metadata.facilityId) !== standard[1] ||
+        String(metadata.scheduleId) !== standard[2] || !metadata.publicCatalogSha256 ||
+        !Number.isSafeInteger(metadata.bookingClassId) || metadata.bookingClassId < 1 ||
+        resolveProviderCapability(course).providerFamilyKey !== "FOREUP" || await isDiscoveryPilotSearch(search.id)) return null;
+    // The normal adapter must still revalidate the public class and schedule on each read.
+    return { bookingBaseUrl: source, scheduleId: metadata.scheduleId, bookingClassId: metadata.bookingClassId };
+  }
   if (direct) {
     if (metadata.family !== "TEEITUP" || metadata.facilityIds.length !== 1 ||
         active.recipe.source.bookingUrl !== source || new URL(source).hostname.split(".")[0] !== metadata.alias ||

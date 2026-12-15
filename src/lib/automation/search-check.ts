@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
+import { hasVerifiedPublicAccess } from "@/lib/course-discovery/public-access";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
 import type {
@@ -267,7 +268,7 @@ export type SearchCheckResult = {
   supportRetryNeeded: boolean;
   supportRetryAt: Date | null;
   oldestReaderObservation?: Date;
-  verifiedTeeItUpFeeds?: { courseId: string; recipeId: string }[];
+  verifiedDirectFeeds?: { courseId: string; recipeId: string }[];
   statusEmailOutcome?:
     "sent" | "dry_run" | "skipped" | "covered_by_match_alert" | "failed";
 };
@@ -704,7 +705,7 @@ async function checkSearch(
   };
   const courseResults: SearchCheckCourseResult[] = [];
   const readerObservations: number[] = [];
-  const verifiedTeeItUpFeeds: { courseId: string; recipeId: string }[] = [];
+  const verifiedDirectFeeds: { courseId: string; recipeId: string }[] = [];
   const observedBookingFactsByCourse = new Map<
     string,
     {
@@ -1117,7 +1118,7 @@ async function checkSearch(
         !(supportedAdapterAvailable && monitoringGate.adapterAllowed &&
           !monitoringPreparationFailed && !monitoringPreparationDeferred &&
           !search.remediationDispatchKey && !currentGenerationVerdictByCourse.has(course.id) &&
-          await canCheckUpdatedPublicProvider(course, playbookRuntime, customerEndpointStartedAt))
+          await canCheckUpdatedPublicProvider(preference.course, playbookRuntime, customerEndpointStartedAt))
       ) {
         await recordWaitingForSupport(
           "A signed-out rendered-browser review is the next monitoring step.",
@@ -2326,8 +2327,8 @@ async function checkSearch(
           readerObservations.push(providerExecutionObservedAt.getTime());
         }
         if (directRecipeId && providerExecutionLabel === "RUNNABLE_PROVIDER_CHECK" &&
-            providerFamilyKey === "TEEITUP" && unsafeBookingUrlCount === 0) {
-          verifiedTeeItUpFeeds.push({ courseId: course.id, recipeId: directRecipeId });
+            (providerFamilyKey === "TEEITUP" || providerFamilyKey === "FOREUP") && unsafeBookingUrlCount === 0) {
+          verifiedDirectFeeds.push({ courseId: course.id, recipeId: directRecipeId });
         }
 
         if (
@@ -3282,7 +3283,7 @@ async function checkSearch(
     supportRetryNeeded,
     supportRetryAt,
     ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
-    ...(verifiedTeeItUpFeeds.length ? { verifiedTeeItUpFeeds } : {}),
+    ...(verifiedDirectFeeds.length ? { verifiedDirectFeeds } : {}),
     statusEmailOutcome,
   };
 }
@@ -3653,14 +3654,18 @@ type RunnableSearchPlaybookStage =
 // It uses the normal provider lease and identity checks and does not mark
 // the pending browser step complete or change the responder's ownership.
 async function canCheckUpdatedPublicProvider(
-  course: AutomationCourse,
+  course: ActiveAutomationSearch["preferences"][number]["course"],
   runtime: SearchPlaybookRuntime,
   startedAt: Date,
 ) {
   const incident = course.supportIncident;
   const status = course.monitoringStatus;
   const prior = runtime.ledger?.events?.at(-1);
-  return course.isPublic === true && course.automationEligibility === "ALLOWED" &&
+  return course.automationEligibility === "ALLOWED" &&
+    (course.isPublic === true || (course.isPublic === null && incident?.engineeringOnly === true &&
+      !incident.escalatedAt && course.bookingMethod === "PUBLIC_ONLINE" &&
+      course.bookingAccessMode === "PUBLIC_SIGNED_OUT" && resolveProviderCapability(course).providerFamilyKey === "FOREUP" &&
+      await hasVerifiedPublicAccess(course))) &&
     course.automationReason === "NONE" && course.monitoringMode === "AUTOMATIC" &&
     incident?.status === "AUTO_INVESTIGATING" && incident.activeBatchId === null &&
     !incident.humanReviewReason && status?.state === "AUTO_INVESTIGATING" &&
