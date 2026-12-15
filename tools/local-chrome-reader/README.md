@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.5 reads both fixed prices and price ranges on TeeItUp. It
+checks the date, course and time on fixed-price cards without clicking them.
+
 Version 1.13.4 requests signed work every 30 seconds and refills free tabs
 after successful submissions. At most two jobs run at once. Chronogolf
 results require the requested date on the page and an explicit empty state

@@ -375,9 +375,21 @@ export function isDynamicTeeItUpCourseKey(value: string): value is DynamicTeeItU
   );
 }
 
+// Some official tenant names use "Venue at Resort City" where the course
+// record says "Venue Golf Course at Resort". Require the entire tenant name
+// to equal the saved venue plus its address city, and an exact facility ID.
+function teeItUpCalendarName(key: DynamicTeeItUpCourseKey, name: string, address?: string | null) {
+  const match = /^teeitup:([a-z0-9-]+)\.book\.teeitup\.(?:com|golf):[1-9]\d*$/u.exec(key);
+  const city = address?.match(/,\s*([A-Za-z .'-]+),\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?(?:,\s*USA)?$/u)?.[1]?.trim();
+  if (!match || !city || !/\bgolf course at\b/iu.test(name)) return name;
+  const scoped = name.replace(/\bgolf course at\b/iu, "at") + " " + city;
+  return scoped.length <= 160 && scoped.toLowerCase().replace(/[^a-z0-9]+/gu, "-") === match[1] ? scoped : name;
+}
+
 export function getLocalReaderCourse(
   courseKey: LocalReaderCourseKey,
-  courseName?: string
+  courseName?: string,
+  address?: string | null
 ): LocalReaderCourse | null {
   if (
     isDynamicCpsCourseKey(courseKey) ||
@@ -391,7 +403,9 @@ export function getLocalReaderCourse(
     const normalizedCourseName = courseName?.trim();
     if (!normalizedCourseName) return null;
     return {
-      courseName: normalizedCourseName,
+      courseName: isDynamicTeeItUpCourseKey(courseKey)
+        ? teeItUpCalendarName(courseKey, normalizedCourseName, address)
+        : normalizedCourseName,
       bookingUrl: isDynamicWebTracCourseKey(courseKey)
         ? `https://${courseKey.slice("webtrac:".length)}/webtrac/web/search.html?module=GR`
         : getLocalReaderJobUrl(courseKey, ""),

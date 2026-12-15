@@ -17,6 +17,7 @@ import {
 } from "./contracts";
 import {
   getLocalReaderJobUrl,
+  getLocalReaderCourse,
   getLocalReaderCourseKey,
   isLocalReaderCandidateUrl,
   LOCAL_READER_COURSE_KEYS
@@ -436,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.4");
+    expect(manifest.version).toBe("1.13.5");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -773,6 +774,48 @@ describe("local Chrome reader contract", () => {
       status: "AVAILABLE", slots: [{ startsAtLocal: "2026-11-21T08:00:00", availableSpots: 4, holes: [9], priceCents: 3949 }]
     });
     expect(loadTeeItUpReader().readSnapshot(document, url, { ...job, courseName: "Another Course" }).status).toBe("READER_ERROR");
+  });
+
+  it("uses a venue's full city label only when its address and facility-specific host agree", () => {
+    const key = getLocalReaderCourseKey("https://desert-mirage-at-golf-ranch-glendale.book.teeitup.com/?course=4245")!;
+    const name = "Desert Mirage Golf Course at Golf Ranch";
+    const address = "8710 W Maryland Ave, Glendale, AZ 85305, USA";
+    expect(getLocalReaderCourse(key, name, address)?.courseName).toBe("Desert Mirage at Golf Ranch Glendale");
+    expect(getLocalReaderCourse(key, name, address.replace("Glendale", "Phoenix"))?.courseName).toBe(name);
+    expect(getLocalReaderCourse(key, name + " West", address)?.courseName).toBe(name + " West");
+    const unscoped = getLocalReaderCourseKey("https://desert-mirage-at-golf-ranch-glendale.book.teeitup.com/")!;
+    expect(getLocalReaderCourse(unscoped, name, address)?.courseName).toBe(name);
+  });
+
+  it("reads both fixed-price mornings and rate ranges without selecting a tee time", () => {
+    const url = "https://westchester-county.book.teeitup.com/?course=3252&date=2026-12-16&max=999999";
+    const name = "Hudson Hills Golf Course";
+    const job = { ...dynamicTeeItUpJob(getLocalReaderCourseKey(url)!, name),
+      bookingUrl: url, targetDate: "2026-12-16", players: 2 };
+    const card = (time: string, control: string, label: string) => [
+      '<div role="group"><div data-testid="teetimes-tile-time">', time, '</div>',
+      '<div data-testid="teetimes-tile-available-players">2 - 4</div>',
+      '<div data-testid="teetimes-tile-hole-verbiage">18</div>',
+      '<div data-testid="teetimes-tile-course-name">', name, '</div>',
+      '<button data-testid="teetimes_', control, '_button" aria-label="', label, '"></button></div>'
+    ].join("");
+    const morning = "Book Now, Opens teetime selector below for Hudson Hills Golf Course - December 16th 2026, 8:27:00 am - 2 - 4 players available - 18 holes available - price $69.49";
+    const afternoon = card("1:06 PM", "choose_rate", "minimum price - $42.49 - maximum price - $61.49");
+    const reader = loadTeeItUpReader();
+    const click = vi.fn();
+    const read = (label: string) => {
+      document.body.innerHTML = card("8:27 AM", "book_now", label) + afternoon;
+      for (const button of document.querySelectorAll("button")) button.addEventListener("click", click);
+      return reader.readSnapshot(document, url, job);
+    };
+    expect(read(morning)).toMatchObject({ status: "AVAILABLE", slots: [
+      { startsAtLocal: "2026-12-16T08:27:00", priceCents: 6949 },
+      { startsAtLocal: "2026-12-16T13:06:00", priceCents: 4249 }
+    ] });
+    for (const bad of ["16th", "8:27", "Hudson Hills", "$69.49"]) {
+      expect(read(morning.replace(bad, "unknown")).status).toBe("READER_ERROR");
+    }
+    expect(click).not.toHaveBeenCalled();
   });
 
   it("parses rendered TeeItUp cards for the exact course and requested group", () => {

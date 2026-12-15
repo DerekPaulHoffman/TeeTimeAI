@@ -1139,9 +1139,9 @@ export async function claimNextLocalReaderJob(
     const courseKey = localReaderCourseKeySchema.parse(candidate.courseKey);
     const course = await prisma.course.findUnique({
       where: { id: candidate.courseId },
-      select: { name: true },
+      select: { name: true, address: true },
     });
-    const readerCourse = getLocalReaderCourse(courseKey, course?.name);
+    const readerCourse = getLocalReaderCourse(courseKey, course?.name, course?.address);
     if (!readerCourse) {
       throw new Error("The local reader course is no longer available");
     }
@@ -1257,9 +1257,9 @@ export async function completeLocalReaderJob(input: {
   const courseKey = localReaderCourseKeySchema.parse(current.courseKey);
   const course = await prisma.course.findUnique({
     where: { id: current.courseId },
-    select: { name: true },
+    select: { name: true, address: true },
   });
-  const readerCourse = getLocalReaderCourse(courseKey, course?.name);
+  const readerCourse = getLocalReaderCourse(courseKey, course?.name, course?.address);
   if (!readerCourse) {
     throw new Error("The local reader course is no longer available");
   }
