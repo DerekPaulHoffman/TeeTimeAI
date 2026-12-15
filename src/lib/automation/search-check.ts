@@ -3533,10 +3533,26 @@ export function applyCustomerMonitoringProjection(
       observedAt,
     );
     if (preference.course.supportIncident) {
+      const incident = preference.course.supportIncident;
+      const monitoring = preference.course.monitoringStatus;
+      // An old escalation can remain in a closed repair's history. Do not
+      // report it as a final claim about a new pending check. The pending
+      // course still has no times, and the outbox verifies every other match.
+      const pendingAfterRestoration =
+        (result.outcome === "CHECK_PENDING" || result.outcome === "NEEDS_ADAPTER") &&
+        result.availableMatches === 0 &&
+        customerStatus === "MONITORED" &&
+        incident.status === "RESOLVED" && incident.resolution === "MONITORING_RESTORED" &&
+        incident.resolvedAt instanceof Date &&
+        monitoring?.state === "HEALTHY" && monitoring.revalidationRequestedAt === null &&
+        monitoring.lastSuccessfulAt instanceof Date &&
+        monitoring.lastSuccessfulAt >= incident.resolvedAt && monitoring.lastSuccessfulAt <= observedAt &&
+        (!monitoring.lastFailureAt || monitoring.lastFailureAt < monitoring.lastSuccessfulAt);
       result.automationPlaybookExhausted =
+        !pendingAfterRestoration &&
         isAutomationHumanReviewProofCurrentOrPrior(
-          preference.course.supportIncident.attemptLedger,
-          preference.course.supportIncident.cycle,
+          incident.attemptLedger,
+          incident.cycle,
         );
       result.automationStalledAtEndpoint = hasAutomationStalledEndpointProof(
         preference.course,

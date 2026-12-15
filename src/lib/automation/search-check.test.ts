@@ -529,6 +529,42 @@ function installResolvedLocalReaderMonitoring(
 }
 
 describe("active discovery pending projection", () => {
+  it.each(["restored", "new failure", "unresolved", "revalidating", "manual"] as const)(
+    "separates a pending course from the history of a closed repair (%s)",
+    scenario => {
+      const restoredAt = new Date(PLAYBOOK_OBSERVED_AT.getTime() + 1_000);
+      const lastSuccessfulAt = new Date(restoredAt.getTime() + 1_000);
+      const now = new Date(lastSuccessfulAt.getTime() + 60_000);
+      const course = {
+        ...search.preferences[0].course,
+        monitoringStatus: {
+          state: scenario === "unresolved" ? "ENGINEERING_VERIFICATION_NEEDED" : "HEALTHY",
+          stateChangedAt: restoredAt, lastSuccessfulAt,
+          lastFailureAt: scenario === "new failure" ? now : PLAYBOOK_OBSERVED_AT,
+          revalidationRequestedAt: scenario === "revalidating" ? now : null,
+        },
+        supportIncident: {
+          id: "old-incident", cycle: 1, attemptLedger: buildExhaustedPlaybook(),
+          humanReviewReason: "OTHER_TECHNICAL_LIMITATION", escalatedAt: PLAYBOOK_OBSERVED_AT,
+          status: scenario === "unresolved" ? "NEEDS_HUMAN" : "RESOLVED",
+          resolution: scenario === "manual" ? null : "MONITORING_RESTORED",
+          resolvedAt: scenario === "unresolved" ? null : restoredAt,
+        },
+      };
+      const current = { ...search, preferences: [{ rank: 1, course }] } as unknown as Parameters<typeof applyCustomerMonitoringProjection>[0];
+      const pending: Parameters<typeof applyCustomerMonitoringProjection>[1][number] = {
+        courseId: "course-1", courseName: "Course", timeZone: "America/New_York",
+        outcome: "NEEDS_ADAPTER", availableMatches: 0, supportStatus: "IN_OPERATOR_QUEUE",
+      };
+      applyCustomerMonitoringProjection(current, [pending], now);
+      expect(pending.automationPlaybookExhausted).toBe(scenario !== "restored");
+      expect(pending.outcome).toBe("NEEDS_ADAPTER");
+      expect(pending.availableMatches).toBe(0);
+      if (scenario === "unresolved") expect(pending.supportStatus).toBe("NEEDS_HUMAN_REVIEW");
+      if (scenario === "restored") expect(pending.supportStatus).toBe("IN_OPERATOR_QUEUE");
+    },
+  );
+
   it("keeps active learning pending while ordinary legacy escalation remains enforced", () => {
     const oldCourse = { ...search.preferences[0].course, monitoringStatus: { state: "ENGINEERING_VERIFICATION_NEEDED" },
       supportIncident: { id: "old-incident", cycle: 1, status: "NEEDS_HUMAN", attemptLedger: buildExhaustedPlaybook(),
