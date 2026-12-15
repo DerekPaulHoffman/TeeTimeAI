@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { webcrypto } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   LOCAL_READER_COURSES,
@@ -270,6 +270,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     pendingJobs: clone(initialPendingJobs)
   };
   const submittedJobIds: string[] = [];
+  const claims: string[] = [];
   const addListener = () => undefined;
   const context: Record<string, unknown> = {
     URL,
@@ -280,6 +281,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     crypto: webcrypto,
     setTimeout,
     fetch: async (_url: string, init?: { body?: string }) => {
+      if (!init?.body) claims.push(_url);
       if (init?.body) {
         submittedJobIds.push(
           (JSON.parse(init.body) as { jobId: string }).jobId
@@ -331,6 +333,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
   return {
     context,
     getPendingJobs: () => clone(storage.pendingJobs),
+    claims,
     submittedJobIds
   };
 }
@@ -433,7 +436,8 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.3");
+    expect(manifest.version).toBe("1.13.4");
+    expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
     expect(manifest.host_permissions).toContain("https://*.cps.golf/*");
@@ -567,6 +571,7 @@ describe("local Chrome reader contract", () => {
 
     expect(harness.getPendingJobs()).toEqual({});
     expect(harness.submittedJobIds.sort()).toEqual(["job-1", "job-2"]);
+    await vi.waitFor(() => expect(harness.claims[0]).toContain("/api/local-reader/jobs/next?"));
   });
 
   it("accepts future signed CPS jobs while rejecting unsafe hosts and routes", () => {
@@ -1042,6 +1047,35 @@ describe("local Chrome reader contract", () => {
     expect(
       reader.readSnapshot(document, job.bookingUrl.replace("/search.html?", "/cart.html?"), job)
     ).toMatchObject({ status: "PAGE_MISMATCH", slots: [] });
+  });
+
+  it("requires the signed day in the URL and date selector before trusting Chronogolf cards", () => {
+    const reader = loadChronogolfReader() as Reader & {
+      WAIT_FOR_EXPLICIT_EMPTY_STATE: boolean;
+      isTargetDateVisible: (page: unknown, url: string, day: string) => boolean;
+    };
+    const page = { querySelectorAll: (s: string) => s.startsWith("input") ? [{ value: "Wed, December 16" }] : [] };
+    const url = "https://www.chronogolf.com/club/test-course?date=2026-12-16";
+    expect(reader.WAIT_FOR_EXPLICIT_EMPTY_STATE).toBe(true);
+    expect(reader.isTargetDateVisible(page, url, "2026-12-16")).toBe(true);
+    expect(reader.isTargetDateVisible(page, url, "2026-12-17")).toBe(false);
+    expect(reader.isTargetDateVisible(page, url.replace("12-16", "12-17"), "2026-12-17")).toBe(false);
+    const desktop = { querySelectorAll: (s: string) => s.startsWith("input") ? [] :
+      [{ getAttribute: () => "Choose Wednesday, December 16th, 2026" }] };
+    expect(reader.isTargetDateVisible(desktop, url, "2026-12-16")).toBe(true);
+    expect(reader.isTargetDateVisible(desktop, url + "&date=2026-12-17", "2026-12-16")).toBe(false);
+  });
+
+  it("recognizes only the visible paired release notice as an empty sheet", () => {
+    const reader = loadChronogolfReader() as Reader & { hasEmptyNotice: (page: unknown) => boolean };
+    const notice = (copy: string, visible = true) => ({ querySelectorAll: () => [{
+      innerText: "New tee times coming soon", getClientRects: () => visible ? [{}] : [],
+      parentElement: { innerText: copy },
+    }] });
+    const message = "New tee times will be released for booking shortly. Come back later and check again!";
+    expect(reader.hasEmptyNotice(notice(message))).toBe(true);
+    expect(reader.hasEmptyNotice(notice(message, false))).toBe(false);
+    expect(reader.hasEmptyNotice(notice("Loading..."))).toBe(false);
   });
 
   it("parses current signed-out Chronogolf tee-time cards", () => {

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveAutomationSearch } from "@/lib/automation/db-service";
-import { checkLearnedOutdoor, getLearnedAvailability, queueFailedOutdoorDiscovery, queueFailedSimulatorDiscovery } from "./checks";
+import { checkLearnedOutdoor, getLearnedAvailability, queueFailedOutdoorDiscovery, queueFailedSimulatorDiscovery, verifiedCalendarProfile } from "./checks";
+import { CHRONOGOLF_READ_CLIENTS } from "./chronogolf-source";
 import { SimulatorAvailabilityError } from "@/lib/simulators/providers/types";
 import { getProviderExecutionEvidenceObservedAt } from "@/lib/automation/provider-execution-evidence";
 
@@ -30,6 +31,46 @@ beforeEach(() => {
   mocked.activeJob.mockResolvedValue(null); mocked.ensure.mockResolvedValue({ id: "job-1", status: "QUEUED" });
   mocked.refresh.mockResolvedValue(undefined); mocked.runnable.mockReturnValue({ isRunnable: true }); mocked.readerKey.mockReturnValue(null);
 });
+describe("rendered public calendars", () => {
+  const profileUrl = "https://www.chronogolf.com/club/example-golf-club";
+  const numericUrl = "https://chronogolf.com/club/1234";
+  const sheet = { id: 5678, uuid: "0bae7da1-b55e-4203-ac78-92b750f9c2d0",
+    name: "Example North", layoutHoles: 18, bookableHoles: [9, 18] };
+  const adapter = { family: "CHRONOGOLF", clubId: 1234, profileUrl, timeZone: "UTC", publicPlayerTypeId: 56,
+    courses: [sheet], clients: CHRONOGOLF_READ_CLIENTS, catalogHash: "a".repeat(64) };
+  const status = { state: "HEALTHY", lastSuccessfulAt: new Date("2026-10-01"), revalidationRequestedAt: null };
+  const preference = (extras: Record<string, unknown> = {}) => ({ ...search.preferences[0], course: {
+    ...search.preferences[0].course, activeAccessRecipeId: "saved", detectedBookingUrl: numericUrl,
+    monitoringMode: "AUTOMATIC", automationEligibility: "ALLOWED", bookingMethod: "PUBLIC_ONLINE",
+    bookingAccessMode: "PUBLIC_SIGNED_OUT", monitoringStatus: status, ...extras,
+  } }) as unknown as ActiveAutomationSearch["preferences"][number];
+  const now = new Date("2026-12-15");
+  beforeEach(() => {
+    mocked.activeRecipe.mockResolvedValue({ record: { id: "saved" }, recipe: { engine: "EXISTING_ADAPTER", adapter } });
+    mocked.readerKey.mockReturnValue("chronogolf:example-golf-club");
+  });
+  it.each([numericUrl, profileUrl])("resolves an exact saved source %s without starting discovery", async detectedBookingUrl => {
+    expect(await verifiedCalendarProfile(search, preference({ detectedBookingUrl }), now)).toBe(profileUrl);
+    expect(mocked.activeRecipe).toHaveBeenCalledWith({ courseId: "course-1" });
+    expect(mocked.ensure).not.toHaveBeenCalled();
+  });
+  it.each([
+    { detectedBookingUrl: numericUrl + "5" }, { detectedBookingUrl: profileUrl + "-other" },
+    { detectedBookingUrl: numericUrl + "?token=unknown" }, { activeAccessRecipeId: "changed" },
+    { isPublic: false }, { monitoringMode: "SERVER_ONLY" }, { bookingAccessMode: "ACCOUNT_REQUIRED" },
+    { monitoringStatus: { ...status, lastFailureAt: now } }, { monitoringStatus: { ...status, revalidationRequestedAt: now } },
+    { supportIncident: { status: "OPEN" } }, { timeZone: "America/Phoenix" },
+  ])("rejects changed or unapproved bindings %#", async fields => {
+    expect(await verifiedCalendarProfile(search, preference(fields), now)).toBeNull();
+  });
+  it("does not mix sheets or trust a missing recipe", async () => {
+    mocked.activeRecipe.mockResolvedValueOnce(null).mockResolvedValueOnce({ record: { id: "saved" },
+      recipe: { engine: "EXISTING_ADAPTER", adapter: { ...adapter, courses: [sheet, { ...sheet, id: 4567 }] } } });
+    expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
+    expect(await verifiedCalendarProfile(search, preference(), now)).toBeNull();
+  });
+});
+
 describe("failed established public-method learning", () => {
   const failedPreference = () => ({ ...search.preferences[0], course: { ...search.preferences[0].course,
     monitoringMode: "AUTOMATIC", supportIncident: { status: "AUTO_INVESTIGATING", kind: "READER_CANDIDATE", engineeringOnly: false },

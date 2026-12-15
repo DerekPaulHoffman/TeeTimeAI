@@ -2,7 +2,7 @@
 
 const DEFAULT_BACKEND_ORIGIN = "https://teetimespot.com";
 const POLL_ALARM = "tee-time-spot-local-reader-poll";
-const POLL_PERIOD_MINUTES = 1;
+const POLL_PERIOD_MINUTES = 0.5;
 const MAX_CONCURRENT_JOBS = 2;
 const BACKEND_FETCH_TIMEOUT_MS = 10_000;
 const READER_CAPABILITIES = Object.freeze([
@@ -29,6 +29,7 @@ const PROPHET_COURSES = Object.freeze({
   ]
 });
 let pollInProgress = false;
+let refillRequested = false;
 let pendingJobsOperation = Promise.resolve();
 const pendingResultSubmissions = new Map();
 
@@ -677,15 +678,20 @@ async function finishJob(tabId, result) {
   if (!pending) return;
 
   try {
-    await submitPendingResult(tabId, pending);
+    if (!await submitPendingResult(tabId, pending)) return;
   } catch (error) {
     await setLastStatus(
       "RESULT_FAILED",
       error instanceof Error ? error.message : String(error)
     );
+    return;
   } finally {
     if (pending.closeTabOnFinish !== false) await closePendingTab(tabId);
   }
+  // A signed submission released capacity. Pick up waiting courses without
+  // waiting for the next alarm, even if another tab finished concurrently.
+  if (pollInProgress) refillRequested = true;
+  else void poll();
 }
 
 async function observeOfficialSourcePage(tabId, senderUrl, message) {
@@ -849,10 +855,14 @@ async function poll() {
     );
   } finally {
     pollInProgress = false;
+    if (refillRequested) {
+      refillRequested = false;
+      void poll();
+    }
   }
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   const settings = await chrome.storage.local.get([
     "backendOrigin",
     "deviceId",
@@ -867,7 +877,8 @@ chrome.runtime.onInstalled.addListener(async () => {
     delayInMinutes: 0.1,
     periodInMinutes: POLL_PERIOD_MINUTES
   });
-  await chrome.runtime.openOptionsPage();
+  if (reason === "install") await chrome.runtime.openOptionsPage();
+  else await poll();
 });
 
 chrome.runtime.onStartup.addListener(async () => {

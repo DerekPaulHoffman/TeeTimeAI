@@ -35,6 +35,18 @@ describe("priority outdoor monitoring", () => {
       expect(calculateNextCheckAt(date, 5, now, undefined, [course], false, started,
         { priorityStartTime: "08:00" })?.getTime()).toBe(started.getTime() + minutes * 60_000 - (minutes <= 5 ? 5_000 : 0));
     });
+  it("includes pickup time in the five-minute target and preserves slower schedules", () => {
+    const seen = new Date("2026-07-20T14:00:00Z");
+    const wake = (minutes: number, elapsed: number) => {
+      const now = new Date(seen.getTime() + elapsed);
+      return calculateNextCheckAt(date, minutes, now, undefined, [course], false, now,
+        { oldestReaderObservation: seen })?.getTime();
+    };
+    expect(wake(5, 16_000)).toBe(seen.getTime() + 235_000);
+    expect(wake(5, 222_000)).toBe(seen.getTime() + 252_000);
+    expect(wake(5, -5_000)).toBe(seen.getTime() + 295_000);
+    expect(wake(15, 16_000)).toBe(seen.getTime() + 916_000);
+  });
   it("keeps at least 30 seconds of rest after a slow priority check", () => {
     const started = new Date("2026-07-20T14:00:00Z");
     const now = new Date(started.getTime() + 46_000);

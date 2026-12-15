@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
-import { checkLearnedOutdoor, queueFailedOutdoorDiscovery } from "@/lib/course-discovery/checks";
+import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
 import type {
   CourseMonitoringMode,
@@ -265,6 +265,7 @@ export type SearchCheckResult = {
   newlyAlertedMatches: number;
   supportRetryNeeded: boolean;
   supportRetryAt: Date | null;
+  oldestReaderObservation?: Date;
   statusEmailOutcome?:
     "sent" | "dry_run" | "skipped" | "covered_by_match_alert" | "failed";
 };
@@ -606,10 +607,19 @@ async function checkSearch(
     deferredCourseIds: [],
     retryCourseIds: [],
   };
+  // Cache only on this check's exact preference object. If preparation reloads
+  // the course, recheck its current binding before choosing a reader.
+  const profiles = new WeakMap<ActiveAutomationSearch["preferences"][number], string | null>();
+  const calendarFor = async (current: ActiveAutomationSearch, preference: ActiveAutomationSearch["preferences"][number]) => {
+    if (!preference.course.activeAccessRecipeId) return null;
+    if (!profiles.has(preference)) {
+      profiles.set(preference, await verifiedCalendarProfile(current, preference, customerStatusObservedAt));
+    }
+    return profiles.get(preference) ?? null;
+  };
   const prepare = async (current: ActiveAutomationSearch, scope?: string) => {
     const selected = scope ? current.preferences.filter(({ course }) => course.id === scope) : current.preferences;
     if (scope && selected.length !== 1) throw new SearchCheckLeaseLostError();
-    const scopedSearch = scope ? { ...current, preferences: selected } : current;
     try {
       const officialDiscoveryCourseIds = selected.flatMap(({ course }) => {
         const incident = course.supportIncident;
@@ -624,7 +634,11 @@ async function checkSearch(
           }
         : facilityOptions;
       if (discoveryEnrollment.enrolled === null) throw discoveryEnrollment.error;
-      const result = discoveryEnrollment.enrolled ? emptyPreparation
+      const candidates = discoveryEnrollment.enrolled ? [] : selected;
+      await Promise.all(candidates.map(preference => calendarFor(current, preference)));
+      const remaining = candidates.filter(preference => !profiles.get(preference));
+      const scopedSearch = remaining.length === current.preferences.length ? current : { ...current, preferences: remaining };
+      const result = !remaining.length ? emptyPreparation
         : await prepareSearchMonitoring(scopedSearch, undefined, new Date(), options);
       await maintainSearchCheckLease(lease);
       for (const courseId of result.retryCourseIds) monitoringRetryCourseIds.add(courseId);
@@ -684,6 +698,7 @@ async function checkSearch(
     })),
   };
   const courseResults: SearchCheckCourseResult[] = [];
+  const readerObservations: number[] = [];
   const observedBookingFactsByCourse = new Map<
     string,
     {
@@ -769,7 +784,11 @@ async function checkSearch(
       const course = preference.course as AutomationCourse;
       monitoringBeforeCheck.set(courseId, preference.course.monitoringStatus);
       let learned: Awaited<ReturnType<typeof checkLearnedOutdoor>>;
-      try { learned = await checkLearnedOutdoor(search, preference, automationRunId, lease); }
+      let calendar: string | null;
+      try {
+        calendar = monitoringPreparationFailed ? null : await calendarFor(search, preference);
+        learned = calendar ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease);
+      }
       catch {
         courseResults.push({ courseId: course.id, courseName: course.name, timeZone: course.timeZone, rank: preference.rank,
           outcome: "FETCH_FAILED", availableMatches: 0, message: "We could not verify this course’s availability.",
@@ -784,7 +803,7 @@ async function checkSearch(
         }
         return;
       }
-      const customerBookingUrl = getCustomerBookingUrl(course);
+      const customerBookingUrl = calendar ?? getCustomerBookingUrl(course);
       const persistedPlaybookAssessment = course.supportIncident
         ? assessAutomationPlaybook(
             course.supportIncident.attemptLedger,
@@ -972,9 +991,10 @@ async function checkSearch(
         !playbookRuntime &&
         !monitoringPreparationFailed &&
         !monitoringPreparationDeferred &&
-        canReuseRestoredLocalReader(course, customerStatusObservedAt) &&
-        (!supportedAdapterAvailable || localReaderOnly ||
-          await lastSuccessUsedReader(course.id, customerBookingUrl!, course.monitoringStatus!.lastSuccessfulAt!));
+        (calendar !== null ||
+          (canReuseRestoredLocalReader(course, customerStatusObservedAt) &&
+            (!supportedAdapterAvailable || localReaderOnly ||
+              await lastSuccessUsedReader(course.id, customerBookingUrl!, course.monitoringStatus!.lastSuccessfulAt!))));
       if (playbookRuntime?.assessment.nextStage === "OFFICIAL_IDENTITY") {
         if (
           monitoringGate.disposition === "MANUAL_FINAL" ||
@@ -1726,6 +1746,7 @@ async function checkSearch(
             ),
           });
           if (applied) {
+            readerObservations.push(applied.observedAt.getTime());
             // Read canonical availability without replaying the source commit,
             // refreshing observation clocks or creating another reader job.
             const slots = applied.slots.filter((slot) =>
@@ -2287,6 +2308,9 @@ async function checkSearch(
         providerSourceAccepted = true;
         providerObservationReconciled = Boolean(providerObservationLease);
         const persistedMatchStates = matchCommit.persistedMatchStates;
+        if (localReaderSuccessSource && unsafeBookingUrlCount === 0) {
+          readerObservations.push(providerExecutionObservedAt.getTime());
+        }
 
         if (
           localReaderSuccessSource?.resultStatus === "NO_AVAILABILITY" &&
@@ -2417,7 +2441,7 @@ async function checkSearch(
           outcome,
           availableMatches: currentMatches.length,
           bookingUrl:
-            safeRawSlots[0]?.bookingUrl ?? getCustomerBookingUrl(course),
+            safeRawSlots[0]?.bookingUrl ?? customerBookingUrl,
           phone: course.bookingPhone ?? course.phone ?? undefined,
           // A link for one slot proves where to book that slot. Do not
           // manufacture a saved course classification when it is unknown.
@@ -3239,6 +3263,7 @@ async function checkSearch(
     newlyAlertedMatches,
     supportRetryNeeded,
     supportRetryAt,
+    ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
     statusEmailOutcome,
   };
 }

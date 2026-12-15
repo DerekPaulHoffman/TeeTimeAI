@@ -22,6 +22,7 @@ import { calculateSearchWindowEnd } from "@/lib/automation/date-boundary";
 import { parseCourseLocalDateTime } from "@/lib/tee-times/matching";
 import { getSyntheticMultiCycleExpiresAt } from "@/lib/automation/synthetic-test-window";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
+import { readerRefreshAfterMs } from "@/lib/local-reader/cadence";
 
 export { SYNTHETIC_MULTI_CYCLE_LIFETIME_MS } from "@/lib/automation/synthetic-test-window";
 
@@ -116,6 +117,10 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
               checkStartedAt,
               {
                 supportRetryAt: result.supportRetryAt,
+                oldestReaderObservation: result.outcome === "success" &&
+                  result.courseResults.length === schedulingCourses.length &&
+                  result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH")
+                  ? result.oldestReaderObservation : undefined,
                 // A wake checks every ready course. Pilot rapid polling only
                 // when the whole check succeeded on proven public readers.
                 priorityStartTime: timing.cadenceMinutes === 5 &&
@@ -293,6 +298,7 @@ export function calculateNextCheckAt(
     supportRetryAt?: Date | null;
     sleepUntilExpiration?: boolean;
     priorityStartTime?: string;
+    oldestReaderObservation?: Date;
   }
 ) {
   if (now >= searchExpiresAt) {
@@ -360,6 +366,13 @@ export function calculateNextCheckAt(
       now.getTime() + 30_000,
       checkStartedAt.getTime() + minutes * 60_000 - startupAllowanceMs
     );
+  }
+  const observed = options?.oldestReaderObservation;
+  if (!supportRetryNeeded && cadenceMinutes === 5 && observed && observed <= now) {
+    cadenceWakeAt = Math.min(cadenceWakeAt, Math.max(
+      now.getTime() + 30_000,
+      observed.getTime() + readerRefreshAfterMs(cadenceMinutes)
+    ));
   }
   const nextUsefulWakeAt = Number.isFinite(nextBookingWindowOpening)
     ? Math.min(cadenceWakeAt, nextBookingWindowOpening)

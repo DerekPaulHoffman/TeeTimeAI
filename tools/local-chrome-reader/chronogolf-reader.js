@@ -42,6 +42,46 @@
     return `${targetDate}T${String(hour).padStart(2, "0")}:${match[2]}:00`;
   }
 
+  function isTargetDateVisible(documentRoot, pageUrl, targetDate) {
+    try {
+      const url = new URL(pageUrl);
+      if (url.hostname !== "www.chronogolf.com" ||
+          url.searchParams.getAll("date").length !== 1 ||
+          url.searchParams.get("date") !== targetDate ||
+          !LOCAL_DATE.test(targetDate)) return false;
+      const date = new Date(`${targetDate}T12:00:00.000Z`);
+      if (date.toISOString().slice(0, 10) !== targetDate) return false;
+      const options = {
+        weekday: "short", month: "long", day: "numeric", timeZone: "UTC",
+      };
+      const labels = new Set([
+        date.toLocaleDateString("en-US", options),
+        date.toLocaleDateString("en-US", { ...options, year: "numeric" }),
+      ]);
+      // Desktop uses a selected calendar day, mobile uses a read-only field.
+      // Require agreement when both are rendered during a layout transition.
+      const inputs = Array.from(documentRoot.querySelectorAll("input[readonly]"));
+      const selected = Array.from(documentRoot.querySelectorAll('[aria-selected="true"][aria-label^="Choose "]'));
+      const full = date.toLocaleDateString("en-US", { ...options, weekday: "long", year: "numeric" });
+      return (inputs.length > 0 || selected.length > 0) &&
+        inputs.every(input => labels.has(normalizeText(input.value))) &&
+        selected.every(day => normalizeText(day.getAttribute("aria-label"))
+          .replace(/(\d)(?:st|nd|rd|th),/, "$1,") === "Choose " + full);
+    } catch {
+      return false;
+    }
+  }
+
+  function hasEmptyNotice(documentRoot) {
+    return Array.from(documentRoot.querySelectorAll("h3")).some(heading =>
+      heading.getClientRects().length > 0 &&
+      normalizeText(heading.innerText) === "New tee times coming soon" &&
+      normalizeText(heading.parentElement?.innerText).includes(
+        "New tee times will be released for booking shortly."
+      )
+    );
+  }
+
   function parseCard(card, job) {
     const text = normalizeText(card.innerText || card.textContent);
     const timeMatch = /\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i.exec(text);
@@ -138,7 +178,10 @@
     // Public cards include both group-size bounds. readSnapshot filters these
     // without depending on the responsive, asynchronously loaded controls.
     SKIP_PLAYER_SELECTION: true,
+    WAIT_FOR_EXPLICIT_EMPTY_STATE: true,
     isAllowedPageUrl,
+    isTargetDateVisible,
+    hasEmptyNotice,
     readSnapshot,
   };
 })(globalThis);

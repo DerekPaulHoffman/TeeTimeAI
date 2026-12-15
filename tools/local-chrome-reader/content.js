@@ -415,13 +415,22 @@
     let emptyStableSince = null;
     while (Date.now() < deadline) {
       const now = Date.now();
+      const body = document.body?.innerText || "";
+      if (CHALLENGE_TEXT.test(body)) {
+        throw new Error("The public page displayed an access challenge.");
+      }
+      const targetDateVisible =
+        typeof reader?.isTargetDateVisible === "function"
+          ? reader.isTargetDateVisible(document, location.href, targetDate)
+          : body.includes(expectedLabel) || getDisplayedDate() === targetDate;
       const currentSlotCount =
         typeof reader?.countRenderedSlots === "function"
           ? reader.countRenderedSlots(document, targetDate)
           : document.querySelectorAll(
               `time[datetime^="${CSS.escape(targetDate)}T"], [data-testid='teeTimeCard'][role='button']`,
             ).length;
-      if (currentSlotCount > 0) {
+      if (currentSlotCount > 0 &&
+          (typeof reader?.isTargetDateVisible !== "function" || targetDateVisible)) {
         if (currentSlotCount !== slotCount) {
           slotCount = currentSlotCount;
           slotsStableSince = now;
@@ -432,25 +441,22 @@
         slotCount = 0;
         slotsStableSince = null;
       }
-      const body = document.body?.innerText || "";
-      if (CHALLENGE_TEXT.test(body)) {
-        throw new Error("The public page displayed an access challenge.");
-      }
-      const targetDateVisible =
-        body.includes(expectedLabel) || getDisplayedDate() === targetDate;
       const ezLinksStillLoading =
         location.hostname.endsWith(".ezlinksgolf.com") &&
         /\bplease wait\.\.\./i.test(body);
       if (
         targetDateVisible &&
         !ezLinksStillLoading &&
-        /\b(?:no tee times|no availability|no results)\b/i.test(body)
+        currentSlotCount === 0 &&
+        (/\b(?:no tee times|no availability|no results)\b/i.test(body) ||
+          reader?.hasEmptyNotice?.(document) === true)
       ) {
         emptyStableSince ??= now;
         if (now - emptyStableSince >= 5_000) return;
       } else if (
         targetDateVisible &&
         currentSlotCount === 0 &&
+        reader?.WAIT_FOR_EXPLICIT_EMPTY_STATE !== true &&
         !ezLinksStillLoading
       ) {
         emptyStableSince ??= now;
@@ -548,6 +554,10 @@
         await reader.prepareRenderedResults(document, window);
       }
       const snapshot = await readSettledSnapshot(reader, pending.job, snapshotDeadline);
+      if (reader.isTargetDateVisible &&
+          !reader.isTargetDateVisible(document, location.href, pending.job.targetDate)) {
+        throw new Error("The public calendar date changed while reading.");
+      }
       await chrome.runtime.sendMessage({
         type: "LOCAL_READER_RESULT",
         result: snapshot,

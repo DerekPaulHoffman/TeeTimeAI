@@ -15,8 +15,43 @@ import { ensureDiscoveryJob, getActiveAccessRecipe, type DiscoveryTarget } from 
 import { assertRecipeObservationCurrent, getOrQueueRecipeExecution, recipeExecutionNeedsRepair, recipeFailureIsRetryable, recipeResultIsSuccessful } from "./runtime";
 import { refreshMissingDiscoverySource } from "./sources";
 import { prisma } from "@/lib/prisma";
+import { chronogolfRecipeBookingUrl, normalizeChronogolfProfileUrl } from "./chronogolf-source";
 
 type Preference = ActiveAutomationSearch["preferences"][number];
+
+// A signed rendered read needs the current course identity, not the provider's
+// JavaScript bundle. Never infer the profile slug from a numeric link or name.
+export async function verifiedCalendarProfile(search: ActiveAutomationSearch, preference: Preference, now: Date) {
+  const { course, courseId, offeringId, offering } = preference;
+  const status = course.monitoringStatus;
+  const incident = course.supportIncident;
+  const success = status?.lastSuccessfulAt;
+  if (search.mode !== "OUTDOOR" || !course.activeAccessRecipeId || course.id !== courseId ||
+      (offeringId && !isCanonicalLegacyOutdoorOffering(courseId, offeringId, offering)) ||
+      !course.isPublic || course.monitoringMode !== "AUTOMATIC" || course.automationEligibility !== "ALLOWED" ||
+      course.bookingMethod !== "PUBLIC_ONLINE" || course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" ||
+      !course.detectedBookingUrl || !normalizeChronogolfProfileUrl(course.detectedBookingUrl) ||
+      status?.state !== "HEALTHY" || status.revalidationRequestedAt !== null ||
+      !success || !(success <= now) || (status.lastFailureAt && status.lastFailureAt >= success) ||
+      (course.intelligenceVerifiedAt && course.intelligenceVerifiedAt > success) ||
+      (incident && (incident.activeBatchId || incident.status !== "RESOLVED" ||
+        incident.resolution !== "MONITORING_RESTORED"))) return null;
+
+  // Validates the saved source fingerprint, target, binding and recipe hash.
+  const active = await getActiveAccessRecipe({ courseId });
+  if (!active || active.record.id !== course.activeAccessRecipeId ||
+      active.recipe.engine !== "EXISTING_ADAPTER" || active.recipe.adapter.family !== "CHRONOGOLF") return null;
+  const metadata = active.recipe.adapter;
+  if (metadata.courses.length !== 1 || metadata.timeZone !== course.timeZone ||
+      !getLocalReaderCourseKey(metadata.profileUrl)?.startsWith("chronogolf:")) return null;
+  try {
+    chronogolfRecipeBookingUrl(course.detectedBookingUrl, metadata, search.date.toISOString().slice(0, 10));
+    return metadata.profileUrl;
+  } catch {
+    return null;
+  }
+}
+
 /** Capability metadata is not evidence that the most recent read succeeded.
  * An explicitly automatic source with a real unresolved failure may learn a
  * replacement method. A subsequent successful read preserves its normal path. */

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { Prisma, type LocalReaderJob } from "@prisma/client";
 
+import { readerRefreshAfterMs } from "./cadence";
 import {
   acquireCourseMonitoringWriteLockInTransaction,
   getCourseMonitoringEscalationDeadline,
@@ -2030,7 +2031,7 @@ export async function getAppliedLocalReaderObservationWithinCadence(input: {
     input.bookingUrl,
   );
   const now = new Date();
-  const cutoff = new Date(now.getTime() - input.cadenceMinutes * 60_000);
+  const cutoff = new Date(now.getTime() - readerRefreshAfterMs(input.cadenceMinutes));
   const row = await prisma.localReaderJob.findFirst({
     where: {
       teeSearchId: input.searchId,

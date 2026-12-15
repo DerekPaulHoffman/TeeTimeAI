@@ -1,5 +1,10 @@
 # Local Chrome tee-time reader
 
+Version 1.13.4 requests signed work every 30 seconds and refills free tabs
+after successful submissions. At most two jobs run at once. Chronogolf
+results require the requested date on the page and an explicit empty state
+when there are no cards.
+
 Version 1.13.3 supports both the older TeeItUp root calendar and the newer exact
 `/teetimes` public route. Signed jobs retain the verified source route while
 binding the same tenant, facility, date and public query fields. Course names
@@ -137,7 +142,7 @@ alerts. POST `/jobs` accepts `courseKey`, `targetDate`, and `players`;
 2. Select this `tools/local-chrome-reader` folder.
 3. In the options page, enter the device token configured as
    `LOCAL_READER_DEVICE_TOKEN` in production, check **Enable polling**, and save.
-4. Leave Chrome running. The extension polls outbound once per minute and opens
+4. Leave Chrome running. The extension polls outbound every 30 seconds and opens
    an inactive tab only when a signed allowlisted reader job is waiting.
 
 The worker reports its build and parser capabilities with every poll. The
