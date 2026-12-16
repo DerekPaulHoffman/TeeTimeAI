@@ -318,15 +318,19 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
   // Only the ordinary reader can observe this class, never shared facility
   // discovery or recipes. A branded caption must match the selected venue.
   const only = visibleClasses.length === 1 ? visibleClasses[0] : null;
-  if (ordinaryRead && selected.online_booking === "1" && selected.block_online_booking === "0" &&
+  if (ordinaryRead && selected.online_booking === "1" && ["0", "1"].includes(String(selected.block_online_booking)) &&
       classes.length === visibleClasses.length && normalizeName(selected.course_name) === targetName) {
     const guests = visibleClasses.filter(c => c.online_booking_protected !== "1");
     const guest = guests[0];
-    if (guests.length === 1 && guest.name === "Guests" && guest.online_booking_protected === "0" &&
+    const paused = String(selected.block_online_booking) === "1" || guest?.block_online_booking === "1";
+    if (guests.length === 1 && typeof guest.name === "string" &&
+        (guest.name === "Guests" || /^Public - \([1-9]\d? Day Advanced\)$/u.test(guest.name) ||
+          (paused && /^(Public|Standard Tee Times|Book a Tee Time|Public Golfers)$/u.test(guest.name))) &&
+        guest.online_booking_protected === "0" &&
         guest.deleted === "0" && ["0","1"].includes(guest.block_online_booking) &&
         Array.isArray(guest.pass_item_ids) && guest.pass_item_ids.every((v: unknown) => v === "")) {
       return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl, scheduleId,
-        bookingClassId: positiveProviderId(guest.booking_class_id)!, calendarOnly: guest.block_online_booking === "1" };
+        bookingClassId: positiveProviderId(guest.booking_class_id)!, calendarOnly: paused };
     }
   }
   if (ordinaryRead && only && classes.length === 1 && selected.online_booking === "1" &&
