@@ -18470,6 +18470,35 @@ describe("course-support recovery", () => {
     });
   });
 
+  it("releases a timed out detached claim that never started implementing its plan", async () => {
+    const { expiredBatch } = expiredPreExecutionRecoveryFixture({
+      status: "STALE", updatedAt: new Date(now.getTime() - 30000),
+    });
+    const entry = configureExpiredSchemaV1ImplementationRecovery(expiredBatch);
+    Object.assign(expiredBatch, {status:"CLAIMED",revision:0,releaseSha:null, completedAt:null});
+    Object.assign(expiredBatch.summary, {
+      selectionLane:{schemaVersion:1,lane:"BACKGROUND"},
+      dispatchAssignmentRef:"course-assignment-"+"a".repeat(36),
+      dispatchCourseDigest:"a".repeat(64),dispatchSourceSearchRefs:[],
+    });
+    Object.assign(entry,{proofSnapshot:null,verificationRequests:[]});
+    Object.assign(entry.incident,{activeBatchId:expiredBatch.id,cycle:entry.cycle});
+    prismaMocks.batchFindUnique.mockResolvedValue(expiredBatch);
+    const args = {
+      batchId: expiredBatch.id, requestingThreadId:"new-thread",
+      currentBranch:"fix/unrelated-head",currentHeadSha:"b".repeat(40),
+      dirtyPaths:[],releaseIsPublished:false,now,idleAssignmentOnly:true,
+    };
+    await expect(recoverCourseSupportBatch({...args,now:new Date(expiredBatch.leaseExpiresAt.getTime()-1)}))
+      .resolves.toMatchObject({outcome:"deferred_busy"});
+    Object.assign(expiredBatch,{revision:1});
+    await expect(recoverCourseSupportBatch(args)).resolves.toMatchObject({outcome:"deferred_busy"});
+    Object.assign(expiredBatch,{revision:0});
+    await expect(recoverCourseSupportBatch(args)).resolves.toMatchObject({
+      safelyRequeued:true,durableCloseoutRecorded:true,
+    });
+  });
+
   it("durably parks expired schema-v1 implementation when a fresh success is only scheduling evidence", async () => {
     const { expiredBatch, request } = expiredPreExecutionRecoveryFixture({
       status: "STALE",

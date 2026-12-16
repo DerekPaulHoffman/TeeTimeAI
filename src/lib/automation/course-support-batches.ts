@@ -5943,7 +5943,8 @@ export async function claimCourseSupportBatch(input: {
           if (!current || current.courseId !== target.courseId ||
               (target.detachedOutdoor && (current.engineeringOnly === Boolean(target.formerDemand) ||
                 (target.formerDemand && await tx.coursePreference.count({ where: { courseId: target.courseId,
-                  teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] } } } })) ||
+                  teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] },
+                    NOT:{status:"PAUSED",trafficClass:"TEST",date:{lt:new Date(claimDatabaseNow.getTime()-172800000)}} } } })) ||
                 lockedSelection.selectionLane !== "BACKGROUND" ||
                 lockedSelection.incidents[0]?.activeRealSearchCount !== 0)) ||
               current.cycle !== target.cycle ||
@@ -15493,6 +15494,9 @@ function readDurablyClosedCourseSupportRecovery(input: {
 }
 
 export async function recoverCourseSupportBatch(input: {
+  // Scheduled cleanup can only release an idle, detached assignment. It must
+  // never adopt a worker checkout, provider evidence or an unpublished change.
+  idleAssignmentOnly?: boolean;
   batchId: string;
   requestingThreadId: string;
   currentBranch: string;
@@ -15582,6 +15586,7 @@ export async function recoverCourseSupportBatch(input: {
                   select: {
                     id: true,
                     cycle: true,
+                    result: true,
                     verificationRequests: {
                       select: {
                         releaseSha: true,
@@ -15608,6 +15613,12 @@ export async function recoverCourseSupportBatch(input: {
         threadDisposition: "KEEP_VISIBLE" as const,
         archiveReason: "Responder recovery needs owner attention.",
       };
+    }
+    const idleAssignment = isIdleOutdoorAssignment(batch, now);
+    if (input.idleAssignmentOnly && !idleAssignment) {
+      return { outcome: "deferred_busy" as const, recovered: false,
+        reasons: ["The assignment changed or acquired work before cleanup."],
+        threadDisposition: "KEEP_VISIBLE" as const, archiveReason: "Ownership retained." };
     }
     if (batch.verificationRuntimeHold != null && ACTIVE_BATCH_STATUSES.includes(batch.status)) {
       return {
@@ -16071,6 +16082,11 @@ export async function recoverCourseSupportBatch(input: {
         archiveReason: "Superseded-runtime recovery provenance did not match.",
       };
     }
+    if (input.idleAssignmentOnly && recovery.action !== "BLOCK") {
+      return { outcome: "deferred_busy" as const, recovered: false,
+        reasons: ["Automatic cleanup cannot take over a checkout."],
+        threadDisposition: "KEEP_VISIBLE" as const, archiveReason: "Owner recovery required." };
+    }
     if (recovery.action === "BLOCK" || requeueSupersededRuntime) {
       const normalizedDirtyPaths = normalizeCourseSupportObservedGitPaths(
         input.dirtyPaths,
@@ -16234,9 +16250,17 @@ export async function recoverCourseSupportBatch(input: {
           ...authoritativeSuccessEntryIds,
           ...materialProviderChangeEntryIds
         ]);
+        // A directive is only a plan. Allow one replacement for a detached
+        // claim that never began work. Keep the normal proof and retry gates
+        // for any execution or a second interruption in the same cycle.
+        const replaceIdleClaim = idleAssignment &&
+          !priorReleaseExecution.providerExecutionAttemptEverForCourse &&
+          !batch.incidents[0].incident.batchIncidents.some(previous =>
+            previous.cycle === batch.incidents[0].cycle && previous.result === "RETRY_SCHEDULED");
         const stoppedImplementationEntryIds = new Set(
           retryIncidents.flatMap((entry) =>
             implementationActionEntryIds.has(entry.id) &&
+            !replaceIdleClaim &&
             !strictImplementationProofRecorded &&
             !supersededImplementationEntryIds.has(entry.id) &&
             !isDataOnlyFullRepair({
@@ -20847,6 +20871,33 @@ export function courseSupportBatchReservesCheckout(batch: {
     readCourseSupportRemediationDirective(batch.summary)
       ?.requiresImplementationPath === true
   );
+}
+
+export function isIdleOutdoorAssignment(batch: {
+  status: string; revision: number; summary: Prisma.JsonValue | null;
+  leaseExpiresAt: Date; releaseSha: string | null; deployedAt: Date | null;
+  verificationRuntimeHold: unknown; completedAt: Date | null;
+  recheckDispatchStartedAt: Date | null; recheckDispatchedAt: Date | null;
+  recheckDispatchKey: string | null;
+  incidents: { result: string; proofSnapshot: unknown; cycle: number;
+    verificationRequests: unknown[]; incident: { activeBatchId: string | null;
+      status: string; cycle: number; activeRealSearchCount: number } }[];
+  id: string;
+}, now: Date) {
+  const info = asJsonObject(batch.summary);
+  const item = batch.incidents[0];
+  return batch.status === "CLAIMED" && batch.revision === 0 &&
+    batch.leaseExpiresAt <= now && !batch.releaseSha && !batch.deployedAt &&
+    !batch.completedAt && batch.verificationRuntimeHold == null &&
+    !batch.recheckDispatchKey && !batch.recheckDispatchStartedAt && !batch.recheckDispatchedAt &&
+    Boolean(readAssignedCourseDigest(batch.summary)) &&
+    asJsonObject(info.selectionLane).lane === "BACKGROUND" &&
+    Array.isArray(info.dispatchSourceSearchRefs) && !info.dispatchSourceSearchRefs.length &&
+    Array.isArray(info.plannedPaths) && !info.plannedPaths.length &&
+    batch.incidents.length === 1 && item.result === "PENDING" && item.proofSnapshot === null &&
+    item.verificationRequests?.length === 0 && item.incident.activeRealSearchCount === 0 &&
+    item.incident.status === "AUTO_INVESTIGATING" && item.incident.activeBatchId === batch.id &&
+    item.incident.cycle === item.cycle;
 }
 
 function readAssignedCourseDigest(summary: Prisma.JsonValue | null) {

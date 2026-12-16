@@ -257,6 +257,7 @@ function matchesOriginalDispatchSourceRefs(summary: unknown, assignmentRefs: rea
 export function selectCourseDispatchTargets<T extends {
   formerDemand?: boolean;
   interrupted?: boolean;
+  connecticut?: boolean;
   updatedAt?: string;
   courseId: string;
   activeRealSearchCount: number;
@@ -302,6 +303,7 @@ export function selectCourseDispatchTargets<T extends {
   // An interrupted reservation conveys priority only. Always reserve a fresh
   // assignment against the current base, incident and occupancy checks.
   for (const candidate of ordered.sort((a,b) =>
+    Number(Boolean(b.connecticut)) - Number(Boolean(a.connecticut)) ||
     Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
     (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""))) {
     if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority ||
@@ -555,14 +557,17 @@ export async function planCourseSupportCourseDispatch(input: {
       const simulatorCandidates = (awakened ? await listSimulatorSupportDispatchCandidates(now, tx) : dueSimulatorCandidates)
         .map(candidate => ({ ...candidate, selectionKey: `simulator:${candidate.offeringId}` }));
       const outdoorIds = outdoorCandidates.filter(c => c.activeRealSearchCount === 0).map(c => c.courseId);
-      const [recent, pending] = outdoorIds.length ? await Promise.all([
+      const [recent, pending, priority] = outdoorIds.length ? await Promise.all([
         tx.automationRun.findMany({
           where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION, startedAt: { gte: new Date(now.getTime() - 7200000) } },
           orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 64, select: { audit: true, outcome: true },
         }),
         tx.coursePreference.findMany({ where: { courseId: { in: outdoorIds },
-          teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] } } }, select: { courseId: true } }),
-      ]) : [[], []];
+          teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] },
+            NOT: {status:"PAUSED", trafficClass:"TEST", date:{lt:new Date(now.getTime()-172800000)}} } }, select: { courseId: true } }),
+        tx.course.findMany({where:{id:{in:outdoorIds},stateCode:"CT"},select:{id:true,stateCode:true}}),
+      ]) : [[], [], []];
+      const ct = new Set(priority.filter(row=>row.stateCode==="CT").map(row=>row.id));
       const busy = new Set(pending.map(p => p.courseId));
       const latest = new Map<string, string | undefined>();
       for (const run of recent) {
@@ -573,6 +578,7 @@ export async function planCourseSupportCourseDispatch(input: {
         }
       }
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
+        connecticut: ct.has(c.courseId),
         formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
         interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),
       })), ...simulatorCandidates];

@@ -18,7 +18,8 @@ import {
   courseSupportContinuationSentRequestSchema,
 } from "@/lib/automation/course-support-continuation";
 import { classifySimulatorSupportFailure } from "@/lib/automation/simulator-support-failure";
-import { inspectCourseSupportQueue } from "@/lib/automation/course-support-batches";
+import { inspectCourseSupportQueue, recoverCourseSupportBatch } from "@/lib/automation/course-support-batches";
+import { findExpiredOutdoorAssignment, scheduleOutdoorReviews } from "@/lib/automation/outdoor-responder-maintenance";
 import { refreshPendingCustomerRecoveries } from "@/lib/automation/course-support-customer-recovery";
 import {
   AUTOMATION_WORKERS,
@@ -93,7 +94,7 @@ export function readDispatchGitState(requireCurrentMain = true) {
   if (!branch || branch === "main" || git(["status", "--porcelain"]) || (requireCurrentMain && baseSha !== currentMain) || !/^[a-f0-9]{40}$/.test(baseSha)) {
     throw new Error("Course dispatch requires a clean named task branch at current origin/main.");
   }
-  return { baseSha };
+  return { baseSha, branch };
 }
 
 type DispatchPlan = Awaited<ReturnType<typeof planCourseSupportCourseDispatch>>;
@@ -187,7 +188,7 @@ async function main() {
   const ownerThreadId = resolveCodexOwnerThreadId({ environmentOwnerThreadId: process.env.CODEX_THREAD_ID });
   // Binding an already-created child must survive another worker's legitimate
   // main advance. The durable assignment still supplies its own exact fences.
-  const { baseSha } = readDispatchGitState(["plan", "continue"].includes(input.command));
+  const { baseSha, branch } = readDispatchGitState(["plan", "continue"].includes(input.command));
   let scheduled = false;
   try {
     if (input.scheduledCycle) {
@@ -200,6 +201,26 @@ async function main() {
     }
     let result: unknown;
     if (input.command === "plan") {
+      if (scheduled && !input.controlledRetryOf) {
+        // Legacy inspection is skipped whenever there is other work. Do not
+        // let a steady stream of new launches strand expired background jobs.
+        try {
+          const batchId = await findExpiredOutdoorAssignment();
+          if (batchId) {
+            await recoverCourseSupportBatch({
+              batchId, requestingThreadId: ownerThreadId, currentBranch: branch,
+              currentHeadSha: baseSha, dirtyPaths: [], releaseIsPublished: false, idleAssignmentOnly: true,
+            });
+          }
+        } catch {
+          console.warn("Outdoor assignment cleanup deferred. Recheck on the next scheduled cycle.");
+        }
+        try {
+          await scheduleOutdoorReviews(true);
+        } catch {
+          console.warn("Outdoor review admission deferred. Existing work keeps priority.");
+        }
+      }
       result = await planCourseDispatchCycle({
         ownerThreadId, baseSha, maxStarts: input.maxStarts, controlledRetryOf: input.controlledRetryOf, scheduledCycle: input.scheduledCycle,
       });
