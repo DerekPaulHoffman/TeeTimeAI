@@ -185,6 +185,7 @@ describe("operator course monitoring mutations", () => {
     });
     transactionMocks.courseSupportIncident.update.mockResolvedValue({
       id: "incident-1",
+      cycle: 3,
       failureFingerprint: "updated-fingerprint",
     });
     transactionMocks.teeTimeMatch.updateMany.mockResolvedValue({ count: 0 });
@@ -827,6 +828,19 @@ describe("operator course monitoring mutations", () => {
     expect(write).not.toHaveProperty("cycle");
     expect(write).not.toHaveProperty("activeBatchId");
     expect(write).not.toHaveProperty("attemptLedger");
+  });
+
+  it("isolates a second link correction from the previous confirmation and its history", async () => {
+    const current = status();
+    current.course.supportIncident.status = "AUTO_INVESTIGATING";
+    prismaMocks.courseMonitoringStatus.findFirst.mockResolvedValue(current);
+    await updateOperatorCourseOfficialLinks({reference, statusRevision: 4, incidentCycle: 2,
+      incidentRevision: 7, providerFamilyKey: "FOREUP", website: "https://course.example/",
+      bookingUrl: "https://foreupsoftware.com/index.php/booking/18982/711",
+      idempotencyKey: "operator-second-official-link"}, context);
+    expect(transactionMocks.courseSupportIncident.update.mock.calls[0][0].data.cycle).toEqual({ increment: 1 });
+    expect(transactionMocks.courseMonitoringEvent.create.mock.calls[0][0].data.audit)
+      .toMatchObject({ priorCycle: 2, cycle: 3 });
   });
 
   it("preserves provider metadata when only the official website changes", async () => {
