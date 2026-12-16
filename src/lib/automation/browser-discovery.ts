@@ -7119,7 +7119,7 @@ export async function enrichChronogolfDiscovery(
     };
   }
 
-  if (club.onlineBookingEnabled === true) {
+  if (club.onlineBookingEnabled === true && club.courseIds.length > 0) {
     return {
       ...discovery,
       status: "LEARNED",
@@ -7361,7 +7361,7 @@ function parseChronogolfClubProfile(html: string) {
           club?: {
             id?: number;
             features?: { onlineBookingEnabled?: boolean };
-            courses?: Array<{ uuid?: string }>;
+            courses?: Array<{ uuid?: string; name?: string }>;
           };
         };
       };
@@ -7372,7 +7372,9 @@ function parseChronogolfClubProfile(html: string) {
     }
     const courseIds = Array.isArray(club.courses)
       ? club.courses.flatMap((course) =>
-          typeof course.uuid === "string" && course.uuid.length > 0 ? [course.uuid] : []
+          typeof course.uuid === "string" && course.uuid.length > 0 &&
+          !(typeof course.name === "string" && /\b(?:simulators?|indoor|bay\s*#?\s*\d+)\b/iu.test(course.name))
+            ? [course.uuid] : []
         )
       : [];
     if (!Number.isInteger(club.id) || (club.id ?? 0) <= 0) {

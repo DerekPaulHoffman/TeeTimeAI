@@ -50,8 +50,8 @@ const store = vi.hoisted(() => {
   let leaseTail = Promise.resolve();
   let transitionDenials = 0;
   const automationRun = {
-    findMany: vi.fn(async (args: { where: { promptVersion: string; OR: { startedAt?: { gte: Date }; status?: string }[] } }) => {
-      const since = args.where.OR.find(entry => entry.startedAt)?.startedAt?.gte;
+    findMany: vi.fn(async (args: { where: { promptVersion: string; startedAt?: { gte: Date }; OR?: { startedAt?: { gte: Date }; status?: string }[] } }) => {
+      const since = args.where.startedAt?.gte ?? args.where.OR?.find(entry => entry.startedAt)?.startedAt?.gte;
       return runs.filter(run => run.promptVersion === args.where.promptVersion &&
         (run.status === "RUNNING" || Boolean(since && run.startedAt >= since)));
     }),

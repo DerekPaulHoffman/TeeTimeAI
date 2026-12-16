@@ -8579,6 +8579,19 @@ describe("Chronogolf public profile enrichment", () => {
     expect(enriched.policyNotes).toContain("onlineBookingEnabled=false");
   });
 
+  it("never learns numbered bays as outdoor tee times, even at a seasonal outdoor club", async () => {
+    const url = "https://www.chronogolf.com/club/toddy-brook-golf-course-maine";
+    const discovery = buildBrowserDiscovery({ courseId: "outdoor", courseName: "Toddy Brook Golf Course",
+      sourceUrl: "https://toddybrookgolf.com/", observedUrls: [url] });
+    const courses = [{ name: "Toddy Bay 1", uuid: "bay1" }, { name: "Toddy Bay 2", uuid: "bay2" }];
+    const read = () => enrichChronogolfDiscovery(discovery, vi.fn().mockResolvedValue({
+      ok: true, url, text: async () => chronogolfNextData({ id: 19689, onlineBookingEnabled: true, courses }),
+    }));
+    expect((await read()).status).not.toBe("LEARNED");
+    courses.push({ name: "Toddy Brook", uuid: "outdoor" });
+    expect((await read()).apiMetadata).toMatchObject({ courseIds: ["outdoor"] });
+  });
+
   it("learns current slug-based Chronogolf marketplace metadata", async () => {
     const discovery = buildBrowserDiscovery({
       courseId: "public-chrono",

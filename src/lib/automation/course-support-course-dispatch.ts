@@ -100,6 +100,7 @@ export type CourseDispatchAudit = {
     updatedAt: string;
     incidentFingerprint?: string;
     detachedOutdoor?: true;
+    formerDemand?: true;
     searchRefs: CourseDispatchSourceRef[];
     trafficClass: "REAL" | "SYNTHETIC";
     engineeringAuthority?: SimulatorEngineeringAuthority;
@@ -137,6 +138,7 @@ export function parseCourseDispatchAudit(value: unknown): CourseDispatchAudit | 
       (audit.boundAt !== undefined && !Number.isFinite(Date.parse(audit.boundAt))) ||
       !Number.isFinite(Date.parse(audit.target.updatedAt)) ||
       (audit.target.incidentFingerprint !== undefined && (typeof audit.target.incidentFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(audit.target.incidentFingerprint))) ||
+      (audit.target.formerDemand !== undefined && (audit.target.formerDemand !== true || !audit.target.detachedOutdoor)) ||
       (audit.target.detachedOutdoor !== undefined
         ? audit.target.detachedOutdoor !== true || audit.target.mode !== undefined ||
           audit.target.trafficClass !== "SYNTHETIC" || !audit.target.incidentFingerprint ||
@@ -253,6 +255,9 @@ function matchesOriginalDispatchSourceRefs(summary: unknown, assignmentRefs: rea
 }
 
 export function selectCourseDispatchTargets<T extends {
+  formerDemand?: boolean;
+  interrupted?: boolean;
+  updatedAt?: string;
   courseId: string;
   activeRealSearchCount: number;
   engineeringOnly?: boolean;
@@ -294,11 +299,14 @@ export function selectCourseDispatchTargets<T extends {
     eligibleCount += 1;
     if (selected.length < input.maxStarts) selected.push({ candidate, source });
   }
-  // A durable engineering incident can outlive the opted-in test that
-  // revealed it. Use spare capacity only, never revive the ended alert.
-  for (const candidate of ordered) {
+  // An interrupted reservation conveys priority only. Always reserve a fresh
+  // assignment against the current base, incident and occupancy checks.
+  for (const candidate of ordered.sort((a,b) =>
+    Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
+    (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""))) {
     if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority ||
-        !candidate.engineeringOnly || candidate.activeRealSearchCount !== 0 ||
+        !(candidate.engineeringOnly || (candidate.engineeringOnly === false && candidate.formerDemand)) ||
+        candidate.activeRealSearchCount !== 0 ||
         !/^[a-f0-9]{64}$/u.test(candidate.incidentFingerprint ?? "") ||
         input.sourceSearchesByCourse.get(candidate.courseId)?.length) continue;
     seen.add(candidate.courseId);
@@ -424,7 +432,7 @@ async function revokeStaleBound(
       incident.failureFingerprint !== audit.target.failureFingerprint ||
       !isCourseDispatchIncidentSnapshotCurrent(audit.target, incident, audit.target.incidentFingerprint
         ? buildCourseSupportProviderSnapshotFingerprint(incident.course) : "") ||
-      incident.activeBatchId !== null || (audit.target.detachedOutdoor && !incident.engineeringOnly);
+      incident.activeBatchId !== null || (audit.target.detachedOutdoor && incident.engineeringOnly === Boolean(audit.target.formerDemand));
     if (!stale) {
       const searches = await tx.coursePreference.findMany({
         where: { courseId: audit.target.courseId, teeSearchId: { in: audit.target.searchRefs.map((ref) => ref.id) }, teeSearch: { mode: "OUTDOOR" } },
@@ -546,7 +554,28 @@ export async function planCourseSupportCourseDispatch(input: {
       const awakened = !retryOf && await reconcileSimulatorCapabilityWakeups(now, tx);
       const simulatorCandidates = (awakened ? await listSimulatorSupportDispatchCandidates(now, tx) : dueSimulatorCandidates)
         .map(candidate => ({ ...candidate, selectionKey: `simulator:${candidate.offeringId}` }));
-      const candidates = [...outdoorCandidates, ...simulatorCandidates];
+      const outdoorIds = outdoorCandidates.filter(c => c.activeRealSearchCount === 0).map(c => c.courseId);
+      const [recent, pending] = outdoorIds.length ? await Promise.all([
+        tx.automationRun.findMany({
+          where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION, startedAt: { gte: new Date(now.getTime() - 7200000) } },
+          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 64, select: { audit: true, outcome: true },
+        }),
+        tx.coursePreference.findMany({ where: { courseId: { in: outdoorIds },
+          teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] } } }, select: { courseId: true } }),
+      ]) : [[], []];
+      const busy = new Set(pending.map(p => p.courseId));
+      const latest = new Map<string, string | undefined>();
+      for (const run of recent) {
+        const target = parseCourseDispatchAudit(run.audit)?.target;
+        if (target && !target.mode && !latest.has(target.incidentId)) {
+          latest.set(target.incidentId, target.detachedOutdoor && run.outcome === "base_changed_before_claim"
+            ? target.incidentFingerprint : undefined);
+        }
+      }
+      const candidates = [...outdoorCandidates.map(c => ({ ...c,
+        formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
+        interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),
+      })), ...simulatorCandidates];
       const candidateCourses = [...new Set(candidates.map((candidate) => candidate.courseId))];
       const [courses, preferences] = await Promise.all([
         tx.course.findMany({ where: { id: { in: candidateCourses } }, select: { id: true, timeZone: true } }),
@@ -656,7 +685,8 @@ export async function planCourseSupportCourseDispatch(input: {
             failureFingerprint: candidate.failureFingerprint,
             updatedAt: candidate.updatedAt,
             ...("incidentFingerprint" in candidate && candidate.incidentFingerprint ? { incidentFingerprint: candidate.incidentFingerprint } : {}),
-            ...(!source && !("mode" in candidate) ? { detachedOutdoor: true as const } : {}),
+            ...(!source && !("mode" in candidate) ? { detachedOutdoor: true as const,
+              ...(candidate.formerDemand ? { formerDemand: true as const } : {}) } : {}),
             searchRefs: "engineeringSearchRefs" in candidate && candidate.engineeringAuthority ? candidate.engineeringSearchRefs! : !source ? [] : [{
               id: source!.id,
               scheduleVersion: source!.scheduleVersion,
@@ -865,7 +895,7 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
       select: { teeSearch: { select: COURSE_DISPATCH_SOURCE_SELECT } },
     });
     if (searches.length !== audit.target.searchRefs.length ||
-        (!searches.length && !(audit.target.detachedOutdoor && entry.incident.engineeringOnly))) continue;
+        (!searches.length && !(audit.target.detachedOutdoor && entry.incident.engineeringOnly !== Boolean(audit.target.formerDemand)))) continue;
     const boundSources = searches.flatMap(({ teeSearch }) => {
       const ref = audit.target.searchRefs.find(value => value.id === teeSearch.id);
       return ref ? [{ ref, search: teeSearch, courseTimeZone: entry.course.timeZone, now }] : [];

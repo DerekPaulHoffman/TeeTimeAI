@@ -135,6 +135,13 @@ export function Verification({
       matches: rows.filter((r) => r.active > 0),
       note: "Venues with active public alerts",
     },
+    ...["CT", "all"].map((region) => ({
+      key: region === "CT" ? "ct-public" : "outdoor",
+      title: region === "CT" ? "CT public outdoor" : "All public outdoor",
+      matches: rows.filter((r) => r.mode === "OUTDOOR" && r.access === "PUBLIC" &&
+        (region === "all" || r.state === region)),
+      note: "Includes untested courses",
+    })),
   ];
   const summaries = cohorts.map((group) => {
     const gaps = group.matches.filter((r) => verdict(r, now) !== "Verified");

@@ -61,6 +61,7 @@ export type ForeupPublicConfiguration = {
   scheduleId: number;
   bookingClassId: number;
   calendarOnly?: boolean;
+  pairedCalendar?: { scheduleId: number; bookingClassId: number };
   detectedFacility?: DetectedFacility;
 };
 
@@ -270,6 +271,37 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
     return title === targetName;
   });
   const candidates = exactTitles.length ? exactTitles : matching;
+  // A split venue can publish two calendars during the off-season. Never
+  // treat the linked half as coverage for both or mix in other owners.
+  if (ordinaryRead && matching.length === 2 && !exactTitles.length && targetName.length >= 6) {
+    const sheets = matching.map(raw => {
+      const row = raw as Record<string, unknown>;
+      const id = positiveProviderId(row.teesheet_id);
+      const classes = row.booking_classes;
+      if (!id || normalizeName(row.course_name) !== targetName || row.online_booking !== "1" ||
+          row.block_online_booking !== "1" || !Array.isArray(classes) || classes.length > 20 ||
+          !classes.every(c => c && positiveProviderId(c.teesheet_id) === id &&
+            ["0", "1"].includes(c.online_booking_protected))) return null;
+      const guests = classes.filter(c => c.online_booking_protected === "0");
+      const guest = guests[0];
+      const classId = positiveProviderId(guest?.booking_class_id);
+      if (!classId || guests.length !== 1 || guest.name !== "Public" || guest.active !== "1" ||
+          guest.hidden !== "0" || guest.deleted !== "0" || !Array.isArray(guest.pass_item_ids) ||
+          !guest.pass_item_ids.every((pass: unknown) => pass === "")) return null;
+      return { title: normalizeName(row.title), scheduleId: id, bookingClassId: classId };
+    });
+    const [a,b] = sheets;
+    if (a && b && a.scheduleId !== b.scheduleId &&
+        [a.title,b.title].sort().join("|") === targetName + " north|" + targetName + " south") {
+      const [primary, other] = url.pathname.endsWith("/" + a.scheduleId) ? [a,b] : [b,a];
+      if (url.pathname.endsWith("/" + primary.scheduleId)) return {
+        sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
+        scheduleId: primary.scheduleId, bookingClassId: primary.bookingClassId,
+        calendarOnly: true, pairedCalendar: { scheduleId: other.scheduleId, bookingClassId: other.bookingClassId },
+      };
+    }
+    return null;
+  }
   if (candidates.length !== 1) return null;
   const selected = candidates[0] as Record<string, unknown>;
   const scheduleId = positiveProviderId(selected.teesheet_id);
@@ -286,6 +318,17 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
   // Only the ordinary reader can observe this class, never shared facility
   // discovery or recipes. A branded caption must match the selected venue.
   const only = visibleClasses.length === 1 ? visibleClasses[0] : null;
+  if (ordinaryRead && selected.online_booking === "1" && selected.block_online_booking === "0" &&
+      classes.length === visibleClasses.length && normalizeName(selected.course_name) === targetName) {
+    const guests = visibleClasses.filter(c => c.online_booking_protected !== "1");
+    const guest = guests[0];
+    if (guests.length === 1 && guest.name === "Guests" && guest.online_booking_protected === "0" &&
+        guest.deleted === "0" && ["0","1"].includes(guest.block_online_booking) &&
+        Array.isArray(guest.pass_item_ids) && guest.pass_item_ids.every((v: unknown) => v === "")) {
+      return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl, scheduleId,
+        bookingClassId: positiveProviderId(guest.booking_class_id)!, calendarOnly: guest.block_online_booking === "1" };
+    }
+  }
   if (ordinaryRead && only && classes.length === 1 && selected.online_booking === "1" &&
       selected.block_online_booking === "0" && only.online_booking_protected === "0" &&
       only.deleted === "0" && ["0", "1"].includes(only.block_online_booking) &&

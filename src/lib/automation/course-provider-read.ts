@@ -117,6 +117,12 @@ async function readCourseTeeSheet(
       requireMatchingIds: true,
     });
     if (publicSchedule.calendarOnly) {
+      if (publicSchedule.pairedCalendar) {
+        await fetchForeupTeeSheet({
+          courseId: course.id, date, players, metadata: { ...metadata, ...publicSchedule.pairedCalendar },
+          discoverBookingWindow: false, requireMatchingIds: true,
+        });
+      }
       return { ...result, slots: [], reservationsPaused: true };
     }
     const detection = publicSchedule.detectedFacility;

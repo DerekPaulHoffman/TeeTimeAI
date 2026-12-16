@@ -5941,7 +5941,10 @@ export async function claimCourseSupportBatch(input: {
           const target = assignment.target;
           const current = currentIncidentById.get(target.incidentId);
           if (!current || current.courseId !== target.courseId ||
-              (target.detachedOutdoor && (!current.engineeringOnly || lockedSelection.selectionLane !== "BACKGROUND" ||
+              (target.detachedOutdoor && (current.engineeringOnly === Boolean(target.formerDemand) ||
+                (target.formerDemand && await tx.coursePreference.count({ where: { courseId: target.courseId,
+                  teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] } } } })) ||
+                lockedSelection.selectionLane !== "BACKGROUND" ||
                 lockedSelection.incidents[0]?.activeRealSearchCount !== 0)) ||
               current.cycle !== target.cycle ||
               current.providerFamilyKey !== target.providerFamilyKey ||

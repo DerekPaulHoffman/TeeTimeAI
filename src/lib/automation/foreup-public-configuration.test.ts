@@ -15,6 +15,21 @@ import {
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
 
 describe("ordinary public calendars with paused reservations", () => {
+  it("requires both paused halves to identify the same venue and public audience", async () => {
+    const courseName = "Genesee Valley Golf Course";
+    const rows = ["North","South"].map((direction, i) => ({
+      title: "Genesee Valley " + direction, course_name: courseName, course_id: "19800",
+      teesheet_id: String(2487+i), online_booking: "1", block_online_booking: "1",
+      booking_classes: [{ name: "Public", teesheet_id: String(2487+i), booking_class_id: String(3357+i),
+        active: "1", hidden: "0", deleted: "0", online_booking_protected: "0", pass_item_ids: [""] }],
+    }));
+    const check = () => readForeupStandardPublicSchedule({ courseName, scheduleId: 2487,
+      bookingUrl: "https://foreupsoftware.com/index.php/booking/19800/2487#teetimes",
+      fetchImpl: async () => new Response("SCHEDULES = " + JSON.stringify(rows) + ";", { headers: { "content-type": "text/html" } }) });
+    expect(await check()).toMatchObject({ calendarOnly: true, pairedCalendar: { scheduleId: 2488 } });
+    rows[1].booking_classes[0].online_booking_protected = "1";
+    expect(await check()).toBeNull();
+  });
   const read = (name: string, flags = {}, courseName = "Wheeler Family Traditions Golf Club") => {
     const row = { course_id: "21519", course_name: courseName, title: courseName, teesheet_id: "8117",
       online_booking: "1", block_online_booking: "0",
@@ -26,6 +41,8 @@ describe("ordinary public calendars with paused reservations", () => {
   };
   it("keeps generic and matching branded calendars read-only until reopening", async () => {
     const label = "Online Reservations - Wheeler Traditions ";
+    expect(await read("Guests")).toMatchObject({ calendarOnly: true });
+    expect(await read("Guests", { pass_item_ids: ["123"] })).toBeNull();
     expect(await read(label)).toMatchObject({ calendarOnly: true, bookingClassId: 10638 });
     expect(await read("Online Booking", {}, "Esmeralda Golf Course")).toMatchObject({ calendarOnly: true });
     expect(await read(label, { block_online_booking: "0" })).toMatchObject({ calendarOnly: false });
