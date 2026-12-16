@@ -102,6 +102,8 @@ Users must select at least 1 course and can select up to 5 courses. Ranking matt
 
 ### Several dates in one alert
 
+Select **Repeat weekly** in the calendar, choose weekdays and an inclusive date range, then review the dates and apply them. This works when setting up or editing an alert. The alert watches only the dates in the preview, up to 12. It ends after the last date. Reopen the calendar to add or skip individual days. Cancel leaves the previous selection intact.
+
 Select **Choose multiple dates** in the calendar to watch up to 12 dates with the same ranked courses, time window, players and recipients. Search previews use the earliest date. The dashboard shows one alert with results by date. Checking, pausing, resuming, editing, removing and confirming a stop from an email apply to the group. A date that reaches the end of its local window expires independently.
 
 Create and full edit requests accept `dates?: string[]` alongside the required `date`. Use calendar strings in `YYYY-MM-DD` format and put the earliest selected day in `date`. A weekly picker can submit the same bounded list. The server rejects empty or oversized lists and invalid dates, sorts and deduplicates the list, and checks eligibility in the selected venues' time zones. A full edit of a grouped alert must include the complete desired date list. A status-only change needs no dates.

@@ -1,0 +1,110 @@
+.picker {
+  color: #18332b;
+  display: grid;
+  font-size: 0.875rem;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.picker fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.picker legend {
+  font-weight: 700;
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.days {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.picker button,
+.picker input[type="date"] {
+  background: #fff;
+  border: 1px solid #cbdad1;
+  border-radius: 9px;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  min-height: 44px;
+  min-width: 0;
+  padding: 0;
+}
+
+.picker button:hover:not(:disabled) {
+  border-color: #18332b;
+}
+
+.picker button[aria-pressed="true"],
+.picker .apply {
+  background: #18332b;
+  border-color: #18332b;
+  color: white;
+}
+
+.picker .apply:disabled {
+  background: #edf4ef;
+  border-color: transparent;
+  color: #526b62;
+  cursor: default;
+}
+
+.picker :is(input, button):focus-visible {
+  outline: 2px solid #b35f10;
+  outline-offset: 2px;
+}
+
+.picker label {
+  align-items: center;
+  display: flex;
+  font-weight: 600;
+  justify-content: space-between;
+}
+
+.picker input[type="date"] {
+  padding: 0 8px;
+  width: 60%;
+}
+
+.picker input[aria-invalid="true"] {
+  border-color: #9b3529;
+}
+
+.preview,
+.error {
+  border-radius: 10px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding: 10px 12px;
+}
+
+.preview {
+  background: #edf4ef;
+}
+
+.preview ul {
+  display: grid;
+  gap: 3px 8px;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.error {
+  background: #fff3ed;
+  color: #9b3529;
+}
+
+.actions {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr 2fr;
+}

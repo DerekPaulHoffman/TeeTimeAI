@@ -33,6 +33,25 @@ const savedSearch: ComponentProps<typeof SearchStatusActions> = {
 };
 
 describe("SearchStatusActions", () => {
+  it("replaces a group with the weekly preview only when the owner saves", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    render(<SearchStatusActions {...savedSearch} initialDate="2080-06-01"
+      initialDates={["2080-06-01", "2080-06-02", "2080-06-08", "2080-06-09"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "4 dates" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Repeat weekly" }));
+    fireEvent.click(screen.getByRole("button", { name: "Saturday" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use 2 dates" }));
+    expect(await screen.findByRole("button", { name: "2 dates" })).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      date: "2080-06-02", dates: ["2080-06-02", "2080-06-09"],
+    });
+  });
   it.each(["OUTDOOR", "SIMULATOR"] as const)("confirms %s removal in the page and lets the owner keep the alert", async (mode) => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal("fetch", fetchMock);
