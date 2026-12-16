@@ -121,7 +121,7 @@ class MatchDeliverySourceSupersededError extends Error {
 class DeliveryProviderSourcePendingError extends Error {
   readonly code = DELIVERY_PROVIDER_SOURCE_PENDING;
 
-  constructor(readonly freshStatusOverlap = false) {
+  constructor(readonly freshMatchOverlap = false) {
     super("A newer provider observation is awaiting durable reconciliation");
     this.name = "DeliveryProviderSourcePendingError";
   }
@@ -294,13 +294,24 @@ export async function reactivateTerminalUnresolvedMatchDeliveries(
     retryAt: Date;
   },
 ) {
+  const pendingSource = {
+    status: "FAILED" as const,
+    lastError: DELIVERY_PROVIDER_SOURCE_PENDING,
+    sentAt: null,
+    claimToken: null,
+    claimExpiresAt: null,
+    updatedAt: { lt: input.retryAt },
+    nextAttemptAt: { gt: input.retryAt },
+  };
   const deliveries = await transaction.searchEmailDelivery.findMany({
     where: {
       teeSearchId: input.searchId,
       alertGeneration: input.alertGeneration,
       kind: "MATCH",
-      status: "SUPPRESSED",
-      lastError: DELIVERY_PROVIDER_SOURCE_UNRESOLVED,
+      OR: [
+        { status: "SUPPRESSED", lastError: DELIVERY_PROVIDER_SOURCE_UNRESOLVED },
+        pendingSource,
+      ],
     },
     select: {
       id: true,
@@ -308,25 +319,42 @@ export async function reactivateTerminalUnresolvedMatchDeliveries(
       kind: true,
       status: true,
       lastError: true,
+      updatedAt: true,
+      nextAttemptAt: true,
       payload: true,
     },
   });
   const matchRefKey = toMatchRefKey(input);
-  const deliveryIds = deliveries
-    .filter((delivery) => {
-      if (
-        delivery.alertGeneration !== input.alertGeneration ||
-        delivery.kind !== "MATCH" ||
-        delivery.status !== "SUPPRESSED" ||
-        delivery.lastError !== DELIVERY_PROVIDER_SOURCE_UNRESOLVED
-      ) {
-        return false;
-      }
-      const payload = parseSearchEmailPayload(delivery.payload);
-      return uniqueMatchRefs(payload?.matchRefs ?? []).some(
-        (matchRef) => toMatchRefKey(matchRef) === matchRefKey,
-      );
-    })
+  const matching = deliveries.filter((delivery) => {
+    if (delivery.alertGeneration !== input.alertGeneration || delivery.kind !== "MATCH") return false;
+    const payload = parseSearchEmailPayload(delivery.payload);
+    return uniqueMatchRefs(payload?.matchRefs ?? []).some(
+      (matchRef) => toMatchRefKey(matchRef) === matchRefKey,
+    );
+  });
+  // A new observation of the same opening can beat the retry timer. Let
+  // this check retry through the usual claim and source checks, preserving
+  // the failure, attempt count, recipient and idempotency key.
+  const waitingIds = matching
+    .filter((delivery) =>
+      delivery.status === "FAILED" && delivery.lastError === DELIVERY_PROVIDER_SOURCE_PENDING &&
+      delivery.updatedAt < input.retryAt && delivery.nextAttemptAt && delivery.nextAttemptAt > input.retryAt)
+    .map((delivery) => delivery.id);
+  if (waitingIds.length > 0) {
+    await transaction.searchEmailDelivery.updateMany({
+      where: {
+        id: { in: waitingIds },
+        teeSearchId: input.searchId,
+        alertGeneration: input.alertGeneration,
+        kind: "MATCH",
+        ...pendingSource,
+      },
+      data: { nextAttemptAt: input.retryAt },
+    });
+  }
+  const deliveryIds = matching
+    .filter((delivery) => delivery.status === "SUPPRESSED" &&
+      delivery.lastError === DELIVERY_PROVIDER_SOURCE_UNRESOLVED)
     .map((delivery) => delivery.id);
   if (deliveryIds.length === 0) {
     return { count: 0 };
@@ -1349,10 +1377,16 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
               !(safeSetupWithoutAvailability && source.setupStatusSafe),
           )
         ) {
-          // A concurrent check can briefly block setup or the first openings
-          // after recovery. Recheck soon, retaining all delivery guards.
+          // After recovery, later openings use MATCH instead of a status
+          // notice. Retry those promptly only for a genuinely newer check.
+          // Equal timestamps remain ambiguous. Nothing here permits a send.
+          const newerThanMatch = input.kind === "MATCH" && unresolvedProviderSources.every((source) => {
+            const affected = matches.filter((match) => match.courseId === source.courseId);
+            return affected.length > 0 && affected.every((match) =>
+              match.lastConfirmedAt instanceof Date && match.lastConfirmedAt < source.sourceAt);
+          });
           throw new DeliveryProviderSourcePendingError(
-            (input.kind === "SETUP" || input.kind === "MONITORING_RECOVERY") && matchIds.length > 0 &&
+            (input.kind === "SETUP" || input.kind === "MONITORING_RECOVERY" || newerThanMatch) && matchIds.length > 0 &&
             unresolvedProviderSources.every(source => source.freshCheck),
           );
         }
@@ -5498,7 +5532,7 @@ function getRejectedError(error: unknown) {
 
 function getDeliveryRetryDelay(error: unknown, attemptCount: number) {
   if (error instanceof DeliveryProviderSourcePendingError) {
-    if (error.freshStatusOverlap && attemptCount === 1) return 10_000;
+    if (error.freshMatchOverlap && attemptCount === 1) return 10_000;
     return DELIVERY_RETRY_BASE_MS;
   }
   if (

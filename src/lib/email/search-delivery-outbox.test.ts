@@ -368,8 +368,10 @@ describe("search email delivery outbox", () => {
         teeSearchId: "search-1",
         alertGeneration: 3,
         kind: "MATCH",
-        status: "SUPPRESSED",
-        lastError: "DELIVERY_PROVIDER_SOURCE_UNRESOLVED",
+        OR: [
+          { status: "SUPPRESSED", lastError: "DELIVERY_PROVIDER_SOURCE_UNRESOLVED" },
+          expect.objectContaining({ status: "FAILED", lastError: "DELIVERY_PROVIDER_SOURCE_PENDING" }),
+        ],
       },
       select: {
         id: true,
@@ -377,6 +379,8 @@ describe("search email delivery outbox", () => {
         kind: true,
         status: true,
         lastError: true,
+        updatedAt: true,
+        nextAttemptAt: true,
         payload: true,
       },
     });
@@ -423,6 +427,42 @@ describe("search email delivery outbox", () => {
       }),
     ).resolves.toEqual({ count: 0 });
     expect(mockedPrisma.searchEmailDelivery.updateMany).not.toHaveBeenCalled();
+    expect(executeRawCallsContaining('"recheckRequestedAt"')).toHaveLength(0);
+  });
+
+  it("moves only the retry time when the same opening is confirmed after a provider delay", async () => {
+    const waiting = {
+      id: "waiting",
+      alertGeneration: 3,
+      kind: "MATCH",
+      status: "FAILED",
+      lastError: "DELIVERY_PROVIDER_SOURCE_PENDING",
+      updatedAt: new Date(now.getTime() - 500),
+      nextAttemptAt: new Date(now.getTime() + 30_000),
+      payload,
+    };
+    mockedPrisma.searchEmailDelivery.findMany.mockResolvedValue([
+      waiting,
+      { ...waiting, id: "other", alertGeneration: 2 },
+      { ...waiting, id: "ambiguous", updatedAt: now },
+      { ...waiting, id: "later", updatedAt: new Date(now.getTime() + 1) },
+      { ...waiting, id: "due", nextAttemptAt: now },
+      { ...waiting, id: "transport", lastError: "DELIVERY_FAILED" },
+      { ...waiting, id: "sent", status: "SENT" },
+      { ...waiting, id: "old", payload: { ...payload, matchRefs: [{ matchId: "match-1", availabilityCycle: 6 }] } },
+    ] as never);
+    await expect(reactivateTerminalUnresolvedMatchDeliveries(prisma, {
+      searchId: "search-1", alertGeneration: 3, matchId: "match-1", availabilityCycle: 7, retryAt: now,
+    })).resolves.toEqual({ count: 0 });
+    expect(mockedPrisma.searchEmailDelivery.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockedPrisma.searchEmailDelivery.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["waiting"] }, teeSearchId: "search-1", alertGeneration: 3, kind: "MATCH",
+        status: "FAILED", lastError: "DELIVERY_PROVIDER_SOURCE_PENDING", sentAt: null,
+        claimToken: null, claimExpiresAt: null, updatedAt: { lt: now }, nextAttemptAt: { gt: now },
+      },
+      data: { nextAttemptAt: now },
+    });
     expect(executeRawCallsContaining('"recheckRequestedAt"')).toHaveLength(0);
   });
 
@@ -2244,8 +2284,21 @@ describe("search email delivery outbox", () => {
     );
   });
 
-  it("defers a claimed match while an equal-timestamp provider observation marker is active", async () => {
-    const owner = delivery("delivery-1", "owner@example.com");
+  it.each([
+    { confirmationAge: 0, markerAge: 0, attempts: 0, delay: 60_000 },
+    { confirmationAge: 5_000, markerAge: 900, attempts: 0, delay: 10_000 },
+    { confirmationAge: 5_000, markerAge: 900, attempts: 1, delay: 60_000 },
+    { confirmationAge: 25_000, markerAge: 15_000, attempts: 0, delay: 60_000 },
+    { confirmationAge: 1_000, markerAge: 3_000, attempts: 0, delay: 60_000 },
+  ])("holds a claimed match and accelerates only the first retry of a fresh newer check %j", async ({
+    confirmationAge, markerAge, attempts, delay,
+  }) => {
+    const owner = delivery("delivery-1", "owner@example.com", { attemptCount: attempts });
+    const lastConfirmedAt = new Date(now.getTime() - confirmationAge);
+    mockedPrisma.teeTimeMatch.findMany.mockResolvedValue([{ ...currentMatch, lastConfirmedAt }] as never);
+    mockedPrisma.courseMonitoringStatus.findMany.mockResolvedValue([
+      { courseId: currentMatch.courseId, lastSuccessfulAt: lastConfirmedAt, lastFailureAt: null },
+    ] as never);
     const markerExpiresAt = new Date(now.getTime() + 2 * 60_000);
     const retryUntil = new Date(markerExpiresAt.getTime() + 10 * 60_000);
     mockedPrisma.searchEmailDelivery.findMany.mockResolvedValue([
@@ -2256,7 +2309,7 @@ describe("search email delivery outbox", () => {
       if (text.includes('FROM "ProviderRequestLease"')) {
         return [
           {
-            observationStartedAt: now,
+            observationStartedAt: new Date(now.getTime() - markerAge),
             leaseExpiresAt: markerExpiresAt,
             retryUntil,
             state: "ACTIVE",
@@ -2290,7 +2343,7 @@ describe("search email delivery outbox", () => {
       expect.objectContaining({
         data: expect.objectContaining({
           status: "FAILED",
-          nextAttemptAt: new Date(now.getTime() + 60_000),
+          nextAttemptAt: new Date(now.getTime() + delay),
           lastError: "DELIVERY_PROVIDER_SOURCE_PENDING",
         }),
       }),
