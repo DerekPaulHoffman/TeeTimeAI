@@ -7,7 +7,7 @@ import { minute, observations, samplingDates, updateOpenings } from "@/lib/cours
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { classifyProviderFailure, resolveProviderCapability } from "./provider-capabilities";
 import { tryBackgroundProviderRead } from "./provider-request-lease";
-import { historyEligible as eligible, queueHistoryRead } from "./course-history-reader";
+import { historyCooldown, historyEligible as eligible, queueHistoryRead } from "./course-history-reader";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
 import { fetchSavedTeesnapHistory, isTeesnapMetadata } from "@/lib/adapters/teesnap";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
@@ -17,7 +17,7 @@ const day = 1440 * minute;
 
 const fields = {
   id: true, name: true, website: true, detectedBookingUrl: true, providerFamilyKey: true,
-  monitoringMode: true, address: true,
+  monitoringMode: true, address: true, activeAccessRecipeId: true,
   detectedPlatform: true, bookingMetadata: true, bookingWindowEvidenceUrl: true,
   timeZone: true, bookingWindowDaysAhead: true, bookingReleaseTimeLocal: true,
   observedInventoryHorizonDaysAhead: true, observedInventoryHorizonConfidence: true,
@@ -39,7 +39,7 @@ async function plan(now: Date) {
     where: eligible, orderBy: { id: "asc" },
     select: { ...fields, availabilityDays: {
       where: { playDate: { gte: new Date(+now - 2 * day) } },
-      select: { playDate: true, nextCheckAt: true, lastAttemptAt: true, outcome: true, sourceHash: true }
+      select: { playDate: true, nextCheckAt: true, lastAttemptAt: true, outcome: true, sourceHash: true, cooldownUntil: true }
     } }
   });
   const tasks: Task[] = [];
@@ -51,10 +51,11 @@ async function plan(now: Date) {
     const renderedSource = sourceHash(course, family, true);
     const directSource = sourceHash(course, family);
     const reader = course.monitoringMode === "AUTOMATIC" &&
-      Boolean(getLocalReaderCourseKey(course.detectedBookingUrl)?.startsWith(family.toLowerCase() + ":")) &&
-      (family === "CHRONOGOLF" || (family === "TEEITUP" && course.availabilityDays.some(row =>
+      (family === "CHRONOGOLF" || (family === "TEEITUP" &&
+        getLocalReaderCourseKey(course.detectedBookingUrl)?.startsWith("teeitup:") === true && course.availabilityDays.some(row =>
         row.sourceHash === renderedSource ||
         row.outcome === "NOT_FOUND" && row.sourceHash === directSource)));
+    if (reader && course.availabilityDays.some(d => d.cooldownUntil && d.cooldownUntil > now)) continue;
     let next: Task | undefined;
     for (const { date, interval } of samplingDates(course, now)) {
       const prior = course.availabilityDays.find(d => d.playDate.toISOString().startsWith(date));
@@ -78,7 +79,7 @@ async function sample(task: Task, now: Date) {
     prisma.course.findFirst({ where, select: { id: true } }),
     prisma.courseAvailabilityDay.findUnique({ where: { courseId_playDate: key } }),
     prisma.courseAvailabilityDay.findFirst({
-      where: { providerFamily: family, cooldownUntil: { gt: now } }, select: { courseId: true }
+      where: historyCooldown(family, course.id, now, task.reader), select: { courseId: true }
     })
   ]);
   if (cooling) return "cooling";
@@ -141,7 +142,10 @@ async function sample(task: Task, now: Date) {
   // Recheck eligibility and reject a changed source or a newer writer after I/O.
   const saved = await prisma.$transaction(async tx => {
     if (!await tx.course.findFirst({ where, select: { id: true } })) return false;
-    if (task.reader && !await queueHistoryRead(tx, course, family, date, hash, interval, now)) return false;
+    if (task.reader) {
+      const queued = await queueHistoryRead(tx, course, family, date, hash, interval, now);
+      if (queued !== true) return queued;
+    }
     const write = prior
       ? await tx.courseAvailabilityDay.updateMany({
           where: { ...key, lastAttemptAt: prior.lastAttemptAt }, data: state
@@ -150,6 +154,7 @@ async function sample(task: Task, now: Date) {
     if (task.reader && !write.count) throw new Error("Superseded course history read");
     return write.count === 1;
   });
+  if (saved === "busy") return "readerBusy";
   if (!saved) return "skipped";
   if (task.reader) return "queued";
   if (state.cooldownUntil) return "cooling";
@@ -174,12 +179,12 @@ export async function collectCourseHistory() {
   for (const task of tasks) {
     if (Date.now() - started > 45_000 || attempts >= 48) break;
     if (busy.has(task.family) || task.reader && readerFamilies.has(task.family)) { stats.skipped++; continue; }
-    if (task.reader) readerFamilies.add(task.family);
     attempts++;
     try {
       const read = await tryBackgroundProviderRead(task.family, () => sample(task, new Date()));
+      if (read.acquired && (read.value === "queued" || read.value === "readerBusy")) readerFamilies.add(task.family);
       if (!read.acquired || read.value === "cooling") busy.add(task.family);
-      stats[read.acquired ? read.value : "skipped"]++;
+      stats[read.acquired && read.value !== "readerBusy" ? read.value : "skipped"]++;
     } catch {
       stats.failed++;
     }

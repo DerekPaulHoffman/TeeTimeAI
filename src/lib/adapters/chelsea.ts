@@ -107,11 +107,14 @@ export async function fetchChelseaTeeSheet(
 
   let dayButton = findTargetDayButton(page.html, targetDate);
   if (!dayButton) {
+    const nextWeek = page.html.match(/<a\b[^>]*\bid=["']btnDowNextWeek["'][^>]*>/iu)?.[0];
+    const useCalendarLink = nextWeek && decodeHtmlEntities(readTagAttribute(nextWeek, "href") ?? "") ===
+      "javascript:__doPostBack('btnDowNextWeek','')";
     page = await postChelseaForm(
       page,
       {
         ...baseSearchFields(input.metadata, input.players, page.html),
-        __EVENTTARGET: "gaNextWeek",
+        __EVENTTARGET: useCalendarLink ? "btnDowNextWeek" : "gaNextWeek",
         __EVENTARGUMENT: ""
       },
       cookies,
@@ -162,6 +165,7 @@ export async function fetchChelseaTeeSheet(
       !/garesultMainDiv|garesultReserveButton/iu.test(results ?? "") && (
         (!results && notice === '<font color="Red">' + formatted +
           ' is no longer available for bookings. Please select another date.</font>') ||
+        (!results && /^<font color="Red">This date is not available for bookings\. Please call the Pro Shop at \(\d{3}\)\s?\d{3}-\d{4} for more information\.<\/font>$/u.test(notice ?? "")) ||
         (notice === '<font color="Red">This date is not available for bookings. Please see the Pro Shop for more information.</font>' &&
           results?.replace(/<[^>]+>/gu, "").trim() === "Tee Times for " + input.metadata.courseLabel + " Course on " + formatted)
       )) throw new ReservationsPausedError("Chelsea has closed this date for reservations");

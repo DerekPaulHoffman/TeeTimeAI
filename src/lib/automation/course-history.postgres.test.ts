@@ -122,6 +122,17 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     } });
     await db.localReaderAgent.create({ data: { ...reader, lastSeenAt: new Date() } });
     const calls = read.mock.calls.length;
+    const until = new Date(Date.now() + 3600000);
+    const sibling = { courseId: id + "-broken", playDate: new Date() };
+    await db.courseAvailabilityDay.create({ data: {
+      ...sibling, sourceHash: "test", providerFamily: "CHRONOGOLF", observations: [],
+      lastAttemptAt: new Date(), nextCheckAt: until, cooldownUntil: until, outcome: "RATE_LIMIT"
+    } });
+    expect(await tick()).toMatchObject({ queued: 0 });
+    await db.courseAvailabilityDay.updateMany({ where: { courseId: sibling.courseId }, data: { outcome: "ACCESS_CHALLENGE" } });
+    expect(await tick()).toMatchObject({ queued: 0 });
+    // A server authentication failure on the sibling keeps only that course on hold for the reader.
+    await db.courseAvailabilityDay.updateMany({ where: { courseId: sibling.courseId }, data: { outcome: "AUTH" } });
     expect(await tick()).toMatchObject({ queued: 1 });
     expect(await tick()).toMatchObject({ queued: 0 });
     expect(read.mock.calls.length).toBe(calls);

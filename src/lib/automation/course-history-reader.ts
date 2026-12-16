@@ -5,6 +5,8 @@ import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, reader
 import type { LocalReaderResult } from "@/lib/local-reader/contracts";
 import { minute, observations, updateOpenings } from "@/lib/course-profiles/sampling";
 import { claimProviderSlot } from "./provider-request-lease";
+import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
+import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
 
 export const historyEligible = {
   isPublic: true, automationEligibility: "ALLOWED", bookingAccessMode: "PUBLIC_SIGNED_OUT",
@@ -21,11 +23,47 @@ const context = z.object({
   queuedAt: z.string().datetime()
 });
 
-export async function queueHistoryRead(tx: Prisma.TransactionClient, course: {
-  id: string; name: string; detectedBookingUrl: string | null; updatedAt: Date;
+type ReaderSource = {
+  id: string; detectedBookingUrl: string | null; activeAccessRecipeId: string | null;
+  bookingMetadata: Prisma.JsonValue; timeZone: string;
+};
+
+// The HTTP adapter's authentication failure is specific to that transport.
+// Keep the affected course on cooldown and retain all family-wide rate limits
+// and challenges. Never use a failed server request as proof of browser access.
+export function historyCooldown(family: string, courseId: string, now: Date, reader: boolean) {
+  return { providerFamily: family, cooldownUntil: { gt: now },
+    ...(reader && family === "CHRONOGOLF" ? { OR: [{ outcome: { not: "AUTH" } }, { courseId }] } : {})
+  } satisfies Prisma.CourseAvailabilityDayWhereInput;
+}
+
+async function readerUrl(tx: Prisma.TransactionClient, course: ReaderSource, family: string, date: string) {
+  const source = course.detectedBookingUrl;
+  if (!source || family !== "CHRONOGOLF") return source;
+  const metadata = course.bookingMetadata;
+  if (!isChronogolfMetadata(metadata)) return null;
+  if (metadata.bookingBaseUrl === source && !course.activeAccessRecipeId) return source;
+  // Numeric links are not reader keys. Only the active, identity-bound
+  // recipe can attest that the named profile belongs to that same club.
+  if (!course.activeAccessRecipeId) return null;
+  const { getActiveAccessRecipeInTransaction } = await import("@/lib/course-discovery/service");
+  const saved = await getActiveAccessRecipeInTransaction(tx, { courseId: course.id });
+  if (saved?.record.id !== course.activeAccessRecipeId || saved.recipe.engine !== "EXISTING_ADAPTER") return null;
+  const adapter = saved.recipe.adapter;
+  if (adapter.family !== "CHRONOGOLF" || adapter.profileUrl !== metadata.bookingBaseUrl ||
+      adapter.timeZone !== course.timeZone || adapter.clubId !== metadata.clubId ||
+      adapter.courses.length !== metadata.courseIds.length ||
+      !adapter.courses.every(sheet => metadata.courseIds.includes(sheet.uuid))) return null;
+  try { chronogolfRecipeBookingUrl(source, adapter, date); }
+  catch { return null; }
+  return adapter.profileUrl;
+}
+
+export async function queueHistoryRead(tx: Prisma.TransactionClient, course: ReaderSource & {
+  name: string; updatedAt: Date;
   monitoringStatus: { revision: number } | null;
 }, family: string, date: string, sourceHash: string, interval: number, now: Date) {
-  const url = course.detectedBookingUrl;
+  const url = await readerUrl(tx, course, family, date);
   const key = url && getLocalReaderCourseKey(url);
   if (!url || !key || !key.startsWith(family.toLowerCase() + ":")) return false;
   const required = getRequiredLocalReaderCapability(key, course.name, url);
@@ -34,12 +72,13 @@ export async function queueHistoryRead(tx: Prisma.TransactionClient, course: {
     orderBy: { lastSeenAt: "desc" }, select: { capabilities: true }
   });
   const parsed = localReaderCapabilitiesSchema.safeParse(agent?.capabilities);
-  if (!parsed.success || !readerSupportsCapability(parsed.data, required.key, required.parserVersion)) return false;
+  if (!parsed.success) return "busy";
+  if (!readerSupportsCapability(parsed.data, required.key, required.parserVersion)) return false;
   // Called under the family lease. Never build a backlog on the user's browser.
   if (await tx.localReaderJob.findFirst({ where: {
     purpose: "COURSE_HISTORY", requiredCapabilityKey: required.key,
     status: { in: ["PENDING", "LEASED"] }, jobExpiresAt: { gt: now }
-  }, select: { id: true } })) return false;
+  }, select: { id: true } })) return "busy";
   await tx.localReaderJob.create({ data: {
     purpose: "COURSE_HISTORY", courseId: course.id, courseKey: key, players: 2, targetDate: date,
     bookingUrl: getLocalReaderJobUrl(key, date, 2, url),
@@ -61,8 +100,9 @@ async function currentRead(tx: Prisma.TransactionClient, job: LocalReaderJob) {
   const row = await tx.courseAvailabilityDay.findFirst({ where: {
     ...where, course: { ...historyEligible, monitoringMode: "AUTOMATIC", updatedAt: new Date(updatedAt),
       monitoringStatus: { ...historyEligible.monitoringStatus, revision } }
-  }, select: { observations: true, course: { select: { timeZone: true, detectedBookingUrl: true } } } });
-  const url = row?.course.detectedBookingUrl;
+  }, select: { observations: true, course: { select: { id: true, timeZone: true, detectedBookingUrl: true,
+    activeAccessRecipeId: true, bookingMetadata: true } } } });
+  const url = row && await readerUrl(tx, row.course, family, job.targetDate);
   const key = url && getLocalReaderCourseKey(url);
   if (!row || !url || !key || key !== job.courseKey || !key.startsWith(family.toLowerCase() + ":") ||
       job.bookingUrl !== getLocalReaderJobUrl(key, job.targetDate, 2, url)) return null;
@@ -73,7 +113,7 @@ export async function reserveHistoryReader(tx: Prisma.TransactionClient, job: Lo
   token: string, now: Date, expiresAt: Date) {
   const read = await currentRead(tx, job);
   if (!read || await tx.courseAvailabilityDay.findFirst({
-    where: { providerFamily: read.family, cooldownUntil: { gt: now } }, select: { courseId: true }
+    where: historyCooldown(read.family, job.courseId, now, true), select: { courseId: true }
   })) return false;
   return Boolean(await claimProviderSlot(tx, read.family, true, token, now, expiresAt));
 }

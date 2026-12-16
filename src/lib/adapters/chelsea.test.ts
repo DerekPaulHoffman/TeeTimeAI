@@ -192,12 +192,29 @@ describe("Chelsea Reservations adapter", () => {
     await expect(readRequestedDate(unchanged, unchanged)).rejects.toMatchObject({ failureClass: "SCHEMA" });
   });
 
+  it("follows the current Next Week control and confirms the selected date before counting results", async () => {
+    const first = calendarHtml("07/16/2026") +
+      '<a id="btnDowNextWeek" class="gaDOWNextPrev" href="javascript:__doPostBack(&#39;btnDowNextWeek&#39;,&#39;&#39;)"></a>';
+    const next = calendarHtml("07/21/2026").replace(/(id="lblDowDay\d">)(\d+)/gu,
+      (_, tag, day) => tag + (Number(day) + 7));
+    const fetchImpl = vi.fn().mockResolvedValueOnce(htmlResponse(first))
+      .mockResolvedValueOnce(htmlResponse(next)).mockResolvedValueOnce(htmlResponse(next))
+      .mockResolvedValueOnce(htmlResponse(next + emptyResults));
+    await expect(fetchChelseaTeeSheet({ courseId: "public", date: new Date("2026-07-21"),
+      players: 2, metadata }, fetchImpl, new Date("2026-07-16"))).resolves.toMatchObject({ targetDateStatus: "OPEN" });
+    expect(fetchImpl.mock.calls[1][1].body.get("__EVENTTARGET")).toBe("btnDowNextWeek");
+    expect(fetchImpl.mock.calls[2][1].body.has("gaDOWButton2")).toBe(true);
+  });
+
   it("distinguishes a dated reservation pause from an unconfirmed or empty response", async () => {
     const date = "Saturday - July 18, 2026";
     const notice = (text: string) => selectedDay + '<span id="lblCardVal"><font color="Red">' + text + '</font></span>';
     const closed = notice(date + " is no longer available for bookings. Please select another date.");
     const header = '<span id="lblTimes"><table><tr><td>Tee Times for Highland Course on ' + date + '</td></tr></table></span>';
     const pause = notice("This date is not available for bookings.  Please see the Pro Shop for more information.") + header;
+    const call = notice("This date is not available for bookings.  Please call the Pro Shop at (555)555-1234 for more information.");
+    await expect(readRequestedDate(call)).rejects.toThrow("closed this date");
+    await expect(readRequestedDate(call.replace("07/18/2026", "07/17/2026"))).rejects.toMatchObject({ failureClass: "SCHEMA" });
     for (const html of [closed, pause]) {
       await expect(readRequestedDate(html)).rejects.toThrow("closed this date");
       await expect(readRequestedDate(html.replace(date, "Friday - July 17, 2026"))).rejects.toMatchObject({ failureClass: "SCHEMA" });
