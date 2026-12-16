@@ -9,6 +9,9 @@ import { SEARCH_MODES } from "@/lib/searches/search-mode";
 
 export const websiteEventNames = [
   "page_viewed",
+  "referral_opened",
+  "referral_shared",
+  "referral_link_copied",
   "start_search_clicked",
   "dashboard_opened",
   "email_preview_opened",
@@ -69,6 +72,9 @@ const knowledgeMetadataSchema = z
 
 export const websiteEventInputSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal("page_viewed"), ...eventBase }).strict(),
+  z.object({ name: z.literal("referral_opened"), ...eventBase }).strict(),
+  z.object({ name: z.literal("referral_shared"), ...eventBase }).strict(),
+  z.object({ name: z.literal("referral_link_copied"), ...eventBase }).strict(),
   z.object({ name: z.literal("feedback_opened"), ...eventBase }).strict(),
   z.object({ name: z.literal("course_profile_viewed"), ...eventBase, metadata: knowledgeMetadataSchema }).strict(),
   z.object({ name: z.literal("course_profile_alert_clicked"), ...eventBase, metadata: knowledgeMetadataSchema }).strict(),

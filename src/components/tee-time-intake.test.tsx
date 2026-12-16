@@ -252,6 +252,7 @@ describe("TeeTimeIntake", () => {
     const first = dateBoundaryCourse("First Public Course", "America/New_York");
     const second = dateBoundaryCourse("Second Public Course", "America/New_York");
     restoreDateBoundaryDraft([first, second], [first], "2030-10-03");
+    window.history.replaceState({}, "", "/search?ref=friend&token=private");
     const fetchMock = mockDateBoundaryRequests();
     render(<TeeTimeIntake {...signedInAccountProps} />);
     await screen.findByRole("dialog", { name: "Notify me" });
@@ -261,6 +262,9 @@ describe("TeeTimeIntake", () => {
     await screen.findByText("Your alert is created");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Notify me" })).toBeNull());
     expect(screen.getByRole("link", { name: "View my alerts" }).getAttribute("href")).toBe("/dashboard?created=date-boundary");
+    expect(screen.getByRole("button", { name: "Invite a golf buddy" })).toBeTruthy();
+    const saved = fetchMock.mock.calls.find(([url]) => url === "/api/searches");
+    expect(new Headers(saved?.[1]?.headers).get("x-tee-time-spot-referral")).toBe("REFERRAL_FRIEND");
     expect(pushMock).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(SEARCH_DRAFT_STORAGE_KEY)).toBeNull();
     expect(document.activeElement).toBe(document.querySelector(".alert-created-confirmation"));

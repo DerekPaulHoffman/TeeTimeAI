@@ -52,7 +52,9 @@ import {
   getCourseLayoutLabel,
   type CourseLayoutHoleCount
 } from "@/lib/courses/course-layout";
+import { InviteGolfBuddy } from "@/components/invite-golf-buddy";
 import { trackWebsiteEvent } from "@/lib/engagement/client";
+import { detectDiscoverySource, isReferralSource, REFERRAL_HEADER } from "@/lib/engagement/discovery-source";
 import { fireAlertCreatedConfetti } from "@/lib/celebration/alert-confetti";
 import {
   detectSyntheticMultiCycle,
@@ -1259,11 +1261,13 @@ function TeeTimeIntakeContent({
         Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York";
       const trafficClass = detectWebsiteTrafficClass();
       const syntheticMultiCycle = detectSyntheticMultiCycle(trafficClass);
+      const source = detectDiscoverySource();
       const response = await fetch("/api/searches", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           [WEBSITE_TRAFFIC_CLASS_HEADER]: trafficClass,
+          ...(isReferralSource(source) ? { [REFERRAL_HEADER]: source } : {}),
           ...(syntheticMultiCycle
             ? { [WEBSITE_SYNTHETIC_MULTI_CYCLE_HEADER]: "true" }
             : {})
@@ -1473,6 +1477,7 @@ function TeeTimeIntakeContent({
                     nextCourse?.focus();
                     nextCourse?.scrollIntoView?.({ block: "nearest" });
                   }}>Select more courses</button>
+                  <InviteGolfBuddy />
                 </div>
               </div>
             </div>

@@ -6,6 +6,7 @@ import { SimulatorVenueConfirmationUnavailableError } from "@/lib/places/simulat
 
 const mocks = vi.hoisted(() => ({
   after: vi.fn(),
+  recordEvent: vi.fn(),
   createTeeSearchForUser: vi.fn(),
   getRequiredAppUser: vi.fn(),
   hasClerkConfig: vi.fn(),
@@ -21,6 +22,9 @@ vi.mock("next/server", async (importOriginal) => ({
   after: mocks.after
 }));
 
+vi.mock("@/lib/prisma", () => ({
+  prisma: { websiteEvent: { create: mocks.recordEvent } }
+}));
 vi.mock("@/lib/auth/current-user", () => ({
   getRequiredAppUser: mocks.getRequiredAppUser
 }));
@@ -91,6 +95,49 @@ describe("POST /api/searches", () => {
     await expect(response.json()).resolves.toEqual({ searches: [{
       id: "search-1", status: "PAUSED", date: "2026-09-30T00:00:00.000Z", matches: [],
     }] });
+  });
+
+  it.each([
+    ["PUBLIC", "REFERRAL_FRIEND", true],
+    ["PUBLIC", "SOCIAL_FACEBOOK", true],
+    ["PUBLIC", "friend@example.com", false],
+    ["AUTOMATION", "REFERRAL_FRIEND", false],
+    ["TEST", "SOCIAL_FACEBOOK", false],
+    ["UNCLASSIFIED", "SOCIAL_FACEBOOK", false]
+  ] as const)("attributes a %s save for %s only when eligible", async (traffic, label, count) => {
+    mocks.hasClerkConfig.mockReturnValue(true);
+    mocks.getRequiredAppUser.mockResolvedValue({ id: "owner", email: "owner@example.com" });
+    mocks.createTeeSearchForUser.mockResolvedValue({ id: "search", preferences: [] });
+    mocks.startSearchSchedule.mockRejectedValueOnce(new Error("Delayed first check"));
+    const request = searchRequest("owner@example.com", traffic);
+    request.headers.set("x-tee-time-spot-referral", label);
+    expect((await POST(request)).status).toBe(201);
+    expect(mocks.recordEvent).toHaveBeenCalledTimes(count ? 1 : 0);
+    if (count) {
+      expect(mocks.recordEvent).toHaveBeenCalledWith({
+        data: { name: "referral_alert_saved", trafficClass: "PUBLIC", metadata: { discoverySource: label } }
+      });
+    }
+  });
+
+  it("never counts rejected demand and keeps a save when analytics fail", async () => {
+    mocks.hasClerkConfig.mockReturnValue(true);
+    mocks.getRequiredAppUser.mockResolvedValue({ id: "owner", email: "owner@example.com" });
+    mocks.createTeeSearchForUser.mockRejectedValueOnce(new Error("Limit reached"))
+      .mockResolvedValueOnce({ id: "search", preferences: [] });
+    const submit = () => {
+      const request = searchRequest("owner@example.com", "PUBLIC");
+      request.headers.set("x-tee-time-spot-referral", "SOCIAL_FACEBOOK");
+      return POST(request);
+    };
+    expect((await submit()).status).toBe(400);
+    expect(mocks.recordEvent).not.toHaveBeenCalled();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.startSearchSchedule.mockResolvedValueOnce({ id: "schedule" });
+    mocks.recordEvent.mockRejectedValueOnce(new Error("private"));
+    expect((await submit()).status).toBe(201);
+    expect(warning).toHaveBeenCalledWith("Could not count a saved referral alert");
+    expect(mocks.startSearchSchedule).toHaveBeenCalledTimes(1);
   });
 
   it("passes a valid course-local tomorrow to the service after UTC midnight", async () => {

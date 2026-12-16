@@ -1082,9 +1082,11 @@ test.describe("Tee Time Spot UI smoke", () => {
     const issues = collectPageIssues(page);
     if (useMockedSearchProviders) await mockSmokeCourseSearch(page);
     let savedPayload: Record<string, unknown> | undefined;
+    let savedReferral: string | undefined;
     // Every alert write is intercepted: this test never starts a customer workflow.
     await page.route("**/api/searches", async route => {
       savedPayload = route.request().postDataJSON();
+      savedReferral = route.request().headers()["x-tee-time-spot-referral"];
       await route.fulfill({ status: 201, json: { search: { id: "ui-notify-alert" } } });
     });
     if (smokeHostname === "127.0.0.1" || smokeHostname === "localhost") {
@@ -1092,6 +1094,13 @@ test.describe("Tee Time Spot UI smoke", () => {
       if (smokeHostname === "127.0.0.1") {
         await page.context().grantPermissions(["local-network-access"], { origin: smokeOrigin });
       }
+      await page.addInitScript(() => {
+        sessionStorage.setItem("tee-time-spot:discovery-source", "SOCIAL_FACEBOOK");
+        Object.defineProperty(navigator, "share", {
+          value: async (data: ShareData) => sessionStorage.setItem("test-invite", JSON.stringify(data))
+        });
+      });
+      await page.route("**/api/favorites", route => route.fulfill({ json: { favorites: [] } }));
       // Supply signed-in component props only in this intercepted local document.
       // Server authentication stays unchanged and every alert write is mocked above.
       await page.route(`${smokeOrigin}/search`, async route => {
@@ -1113,8 +1122,13 @@ test.describe("Tee Time Spot UI smoke", () => {
             '\\"accountEmail\\":\\"golfer@example.com\\",\\"accountEnabled\\":true,\\"accountSignedIn\\":true') });
       });
     }
-    // The intercepted signed-in document must hydrate before editing controlled fields.
-    await page.goto("/search", { waitUntil: "networkidle" });
+    // Wait for hydration itself. Background prefetches can keep this page busy.
+    const hydrated = page.waitForRequest(request =>
+      request.url() === smokeOrigin + "/api/analytics/events" &&
+      request.postDataJSON()?.name === "page_viewed"
+    );
+    await page.goto("/search", { waitUntil: "domcontentloaded" });
+    await hydrated;
     await expect(page.getByText("Your courses", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Notify me" })).toBeHidden();
     const location = page.getByRole("textbox", { name: "Location", exact: true });
@@ -1156,6 +1170,17 @@ test.describe("Tee Time Spot UI smoke", () => {
       expect(savedPayload?.additionalEmails).toEqual(["friend@example.com", "second@example.com"]);
       expect((savedPayload?.courses as unknown[])).toHaveLength(1);
       await captureUiScreenshot(page, testInfo, "alert-created");
+      const invite = page.getByRole("button", { name: "Invite a golf buddy" });
+      await expect(invite).toBeVisible();
+      if (smokeHostname === "127.0.0.1" || smokeHostname === "localhost") {
+        expect(savedReferral).toBe("SOCIAL_FACEBOOK");
+        await invite.click();
+        const data = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test-invite") ?? "null"));
+        expect(data.url).toBe("https://teetimespot.com/?ref=friend");
+        expect(JSON.stringify(data)).not.toMatch(/example.com|ui-notify-alert|Trumbull|dashboard/);
+        expect(JSON.stringify(data)).not.toContain(courseName);
+        await expectNoHorizontalOverflow(page, testInfo);
+      }
       await page.getByRole("button", { name: "Select more courses" }).click();
       await expect(page.getByText("Your alert is created", { exact: true })).toBeHidden();
       await expect(page).toHaveURL(/\/search$/);

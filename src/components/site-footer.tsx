@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Flag } from "lucide-react";
 
+import { InviteGolfBuddy } from "@/components/invite-golf-buddy";
 import { discordInviteUrl } from "@/lib/community";
 import { siteDefinition } from "@/lib/seo";
 
@@ -55,6 +56,7 @@ export function SiteFooter() {
           </Link>
           <p>{siteDefinition}</p>
           <p className="site-footer-boundary">We find the opening. You book directly.</p>
+          <InviteGolfBuddy footer />
         </div>
         {footerGroups.map((group) => (
           <nav aria-label={group.title} className="site-footer-group" key={group.title}>

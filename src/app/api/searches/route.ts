@@ -6,6 +6,8 @@ import { startAlertSchedules } from "@/lib/searches/alert-schedules";
 import { groupAlertDates } from "@/lib/searches/alert-dates";
 import { hasClerkConfig, hasDatabaseConfig } from "@/lib/env";
 import { queuePendingCourseProfiles } from "@/lib/course-profiles/service";
+import { isReferralSource, REFERRAL_HEADER } from "@/lib/engagement/discovery-source";
+import { prisma } from "@/lib/prisma";
 import {
   isSyntheticWebsiteTrafficClass,
   parseSyntheticMultiCycle,
@@ -119,6 +121,25 @@ export async function POST(request: NextRequest) {
     );
     if (input.mode !== "SIMULATOR") after(() => queuePendingCourseProfiles(search.preferences.map((preference) => preference.courseId)));
     after(() => startOperatorNotificationForSearch(search.id));
+
+    // Only the authenticated save path can emit this event. One submission
+    // can cover multiple dates. Never attach the owner or the search id.
+    const source = request.headers.get(REFERRAL_HEADER);
+    if (trafficClass === "PUBLIC" && isReferralSource(source)) {
+      after(async () => {
+        try {
+          await prisma.websiteEvent.create({
+            data: {
+              name: "referral_alert_saved",
+              trafficClass,
+              metadata: { discoverySource: source }
+            }
+          });
+        } catch {
+          console.warn("Could not count a saved referral alert");
+        }
+      });
+    }
     const schedule = await startAlertSchedules(search);
     console.log(
       JSON.stringify({

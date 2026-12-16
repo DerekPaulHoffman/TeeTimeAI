@@ -11,6 +11,7 @@ import { isCourseWaitingForMaterialChange, summarizeCourseInventory } from "./co
 
 import { loadOperatorCourseSupportCampaign } from "./course-support-campaign";
 import { loadOperatorCourseFleet } from "./course-fleet";
+import { loadReferralReport } from "./referrals";
 import { formatOperatorDayKey, getOperatorDateRange, type OperatorDateRange } from "./time";
 
 export { buildOperatorDiscoverySummary } from "./course-fleet";
@@ -130,6 +131,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
 
   const [
     events,
+    referrals,
     rangeSearches,
     rangePreferences,
     newUserCount,
@@ -161,6 +163,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         createdAt: true
       }
     }),
+    customers ? loadReferralReport(range) : null,
     prisma.teeSearch.findMany({
       where: {
         createdAt: { gte: range.start, lt: range.end },
@@ -573,6 +576,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       openIssues: queueCount ?? operatorWorkIncidents.length,
       brokenFeedback: brokenFeedbackCount
     },
+    referrals,
     funnel: {
       pageViews: eventTotals.page_viewed,
       searchStarts: eventTotals.start_search_clicked,

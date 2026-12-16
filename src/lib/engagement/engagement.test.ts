@@ -81,6 +81,18 @@ describe("websiteEventInputSchema", () => {
     })).toThrow(/unrecognized/i);
   });
 
+  it("accepts only fixed share events and reserves saved alerts for the server", () => {
+    for (const name of ["referral_shared", "referral_link_copied", "referral_opened"]) {
+      const event = { name, discoverySource: "REFERRAL_FRIEND", trafficClass: "PUBLIC" };
+      expect(websiteEventInputSchema.parse(event)).toEqual(event);
+      expect(websiteEventInputSchema.safeParse({ ...event, metadata: { email: "private" } }).success).toBe(false);
+      expect(websiteEventInputSchema.safeParse({ ...event, discoverySource: "private" }).success).toBe(false);
+    }
+    expect(websiteEventInputSchema.safeParse({
+      name: "referral_alert_saved", discoverySource: "SOCIAL_FACEBOOK", trafficClass: "PUBLIC"
+    }).success).toBe(false);
+  });
+
   it("rejects unsupported event names", () => {
     expect(() =>
       websiteEventInputSchema.parse({

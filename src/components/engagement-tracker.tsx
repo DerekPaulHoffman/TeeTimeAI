@@ -1,12 +1,24 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 
 import { trackWebsiteEvent } from "@/lib/engagement/client";
+import { detectDiscoverySource, referralEntrySource } from "@/lib/engagement/discovery-source";
 
 export function EngagementTracker() {
   const pathname = usePathname();
+  const checkedEntry = useRef(false);
+
+  useEffect(() => {
+    if (checkedEntry.current) return;
+    checkedEntry.current = true;
+    const entry = referralEntrySource();
+    if (entry) {
+      detectDiscoverySource(entry);
+      trackWebsiteEvent({ name: "referral_opened" });
+    }
+  }, []);
 
   useEffect(() => {
     trackWebsiteEvent({

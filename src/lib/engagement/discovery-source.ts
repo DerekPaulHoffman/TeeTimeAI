@@ -1,6 +1,11 @@
 export const DISCOVERY_SOURCE_STORAGE_KEY = "tee-time-spot:discovery-source";
 
+export const REFERRAL_HEADER = "x-tee-time-spot-referral";
+export const friendInviteUrl = "https://teetimespot.com/?ref=friend";
+
 export const discoverySources = [
+  "REFERRAL_FRIEND",
+  "SOCIAL_FACEBOOK",
   "DIRECT",
   "INTERNAL",
   "SEARCH_GOOGLE",
@@ -43,6 +48,9 @@ export function classifyDiscoverySource(
     ) {
       return "AI_CHATGPT";
     }
+    if (hostname === "facebook.com" || hostname.endsWith(".facebook.com")) {
+      return "SOCIAL_FACEBOOK";
+    }
     if (hostname === "perplexity.ai" || hostname.endsWith(".perplexity.ai")) {
       return "AI_PERPLEXITY";
     }
@@ -75,25 +83,47 @@ export function classifyDiscoverySource(
   }
 }
 
+export function isReferralSource(value: unknown): value is "REFERRAL_FRIEND" | "SOCIAL_FACEBOOK" {
+  return value === "REFERRAL_FRIEND" || value === "SOCIAL_FACEBOOK";
+}
+
+// Read only the two public campaign labels. A friend's link stays a friend
+// referral even when the recipient opens it in the Facebook app.
+function taggedSource() {
+  const tags = new URLSearchParams(window.location.search).getAll("ref");
+  if (tags.length === 1) {
+    if (tags[0] === "friend") return "REFERRAL_FRIEND";
+    if (tags[0] === "facebook") return "SOCIAL_FACEBOOK";
+  }
+}
+
+// document.referrer still describes the initial load after client navigation.
+// Check it once for a Facebook arrival, never for each subsequent page.
+export function referralEntrySource() {
+  const source = taggedSource() ?? classifyDiscoverySource(document.referrer, window.location.origin);
+  return isReferralSource(source) ? source : undefined;
+}
+
 /**
  * Remembers only the aggregate label for the current tab. This is attribution,
  * not identity: no random value, visitor id, or session id is created.
  */
-export function detectDiscoverySource(): DiscoverySource {
+export function detectDiscoverySource(entry?: ReturnType<typeof taggedSource>): DiscoverySource {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return "DIRECT";
   }
 
+  entry ??= taggedSource();
   try {
     const stored = window.sessionStorage.getItem(DISCOVERY_SOURCE_STORAGE_KEY);
-    if (isDiscoverySource(stored)) {
+    if (!entry && isDiscoverySource(stored)) {
       return stored;
     }
   } catch {
     // Storage can be unavailable in privacy-restricted browser contexts.
   }
 
-  const source = classifyDiscoverySource(document.referrer, window.location.origin);
+  const source = entry ?? classifyDiscoverySource(document.referrer, window.location.origin);
 
   try {
     window.sessionStorage.setItem(DISCOVERY_SOURCE_STORAGE_KEY, source);

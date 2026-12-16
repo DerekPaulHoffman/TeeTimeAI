@@ -1,5 +1,6 @@
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
+import { ReferralReport } from "./referral-report";
 import "./health.css";
 import type { Metadata, Route } from "next";
 import Link from "next/link";
@@ -279,6 +280,8 @@ function OperatorDashboard({ tab,params,coverage,
           </p>
         ) : null}
       </section>
+
+      {overview.referrals && <ReferralReport report={overview.referrals} />}
 
       <section aria-labelledby="courses-heading" className="operator-section">
         <SectionHeading

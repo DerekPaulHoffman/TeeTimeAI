@@ -80,9 +80,11 @@ export default function PrivacyPage() {
         <EditorialNote label="Privacy by design">
           <p>
             Analytics remove query strings and URL fragments because they can contain private
-            values. Discovery attribution stores only a fixed label such as AI referral, search
-            engine, direct, internal, or other referral. Tee Time Spot does not create a persistent
-            visitor or session identifier for this measurement.
+            values. A public friend or Facebook link can set a source label in your browser tab.
+            We count link opens, share actions, link copies and saved alerts by source without
+            storing who invited whom. Other labels include AI referral, search engine, direct,
+            internal, or other referral. Tee Time Spot does not create a persistent visitor or
+            session identifier for this measurement.
           </p>
         </EditorialNote>
       </EditorialSection>
