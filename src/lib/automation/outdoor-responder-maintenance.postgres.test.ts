@@ -1,0 +1,46 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { expect, it, vi } from "vitest";
+
+let client: PrismaClient;
+vi.mock("@/lib/prisma", () => ({ prisma: client }));
+const url = process.env.OUTDOOR_TEST_DATABASE_URL;
+it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evidence after a new cycle", async () => {
+  const parsed = new URL(url!);
+  if (parsed.hostname !== "127.0.0.1" || parsed.pathname !== "/outdoor_preview") throw Error("Isolated outdoor database required");
+  client = new PrismaClient({ adapter: new PrismaPg({connectionString:url!}) });
+  try {
+    const { scheduleOutdoorReviews, findExpiredOutdoorAssignment } = await import("./outdoor-responder-maintenance");
+    expect(await client.courseSupportIncident.count({where:{status:"NEEDS_HUMAN"}})).toBe(0);
+    const ids: string[] = [];
+    for (const name of ["NY","NJ","RI","CT","future","account","active","private"]) {
+      const course = await client.course.create({data:{
+        googlePlaceId:randomUUID(),name,latitude:41,longitude:-73,timeZone:"America/New_York",
+        stateCode:name.length===2?name:"CT",isPublic:name!=="private",
+        monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+        supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:name,
+          platformSnapshot:"UNKNOWN",status:"NEEDS_HUMAN",humanReviewReason:name==="account"?"ACCOUNT_REQUIRED":"AUTOMATION_STALLED",
+          activeRealSearchCount:name==="active"?1:0,nextAttemptAt:name==="future"?new Date(Date.now()+86400000):null}},
+      }});
+      ids.push(course.id);
+      await client.courseOffering.create({data:{courseId:course.id,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}});
+    }
+    const where = {courseId:{in:ids}};
+    expect(await findExpiredOutdoorAssignment()).toBeUndefined();
+    expect((await scheduleOutdoorReviews())[0].name).toBe("CT");
+    expect(await client.courseMonitoringEvent.count({where})).toBe(0);
+    const rows=(await Promise.all([scheduleOutdoorReviews(true),scheduleOutdoorReviews(true)])).flat();
+    expect(rows).toHaveLength(3);
+    expect(rows.map(x=>x.name)).toContain("CT");
+    expect(rows.every(r=>["CT","NY","NJ","RI"].includes(r.name))).toBe(true);
+    expect(await client.courseSupportIncident.count({where:{...where,cycle:2,status:"AUTO_INVESTIGATING"}})).toBe(3);
+    expect(await scheduleOutdoorReviews(true)).toHaveLength(0);
+    await client.courseMonitoringEvent.updateMany({where,data:{occurredAt:new Date(Date.now()-3600000)}});
+    await client.courseSupportIncident.updateMany({where:{...where,cycle:2},data:{status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED"}});
+    await client.courseMonitoringStatus.updateMany({where,data:{state:"ENGINEERING_VERIFICATION_NEEDED"}});
+    expect(await scheduleOutdoorReviews(true)).toHaveLength(1);
+    expect(await client.courseMonitoringEvent.count({where})).toBe(4);
+  } finally {await client.$disconnect();}
+},30000);
