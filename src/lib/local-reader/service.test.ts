@@ -4355,6 +4355,30 @@ describe("local reader job service", () => {
     expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("rechecks cached openings only when a newer independent check can still block delivery (%s)", async (blocked) => {
+    const claimedAt = new Date(Date.now() - 30_000);
+    const completedAt = new Date(Date.now() - 25_000);
+    prismaMocks.localReaderJob.findFirst.mockResolvedValueOnce({
+      claimedAt, completedAt, resultExpiresAt: completedAt,
+      result: { jobId: "applied-job", courseKey: "cps:grassyhill.cps.golf", status: "AVAILABLE",
+        evidenceAnchor: "SERVER_CLAIM", observedAt: claimedAt.toISOString(), pageUrl: bookingUrl, pageTitle: "Tee Times",
+        slots: [{ startsAtLocal: "2026-07-25T09:02:00", timeLabel: "9:02 AM", holes: [9, 18],
+          minimumPlayers: 2, availableSpots: 4, priceCents: 8200, cartIncluded: true }], readerVersion: "test" },
+    }).mockResolvedValueOnce(blocked ? { id: "another-date" } : null);
+    const result = await getAppliedLocalReaderObservationWithinCadence({
+      searchId: "search-1", courseId: "course-1", scheduleVersion: 7,
+      targetDate: "2026-07-25", players: 2, bookingUrl, cadenceMinutes: 5, notBefore: claimedAt,
+    });
+    expect(prismaMocks.localReaderJob.findFirst).toHaveBeenLastCalledWith({
+      where: { courseId: "course-1", purpose: "COURSE_VERIFICATION", status: "COMPLETED",
+        claimedAt: { gte: claimedAt, lte: new Date() }, completedAt: { lte: new Date() }, resultExpiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (blocked) expect(result).toBeNull();
+    else expect(result?.slots).toHaveLength(1);
+    expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalled();
+  });
+
   it.each(["unconsumed", "failed", "unanchored", "future", "superseded"])("does not defer new work using %s reader evidence", async (kind) => {
     const claimedAt = new Date(Date.now() + (kind === "future" ? 60_000 : -60_000));
     const completedAt = new Date(claimedAt.getTime() + 10_000);

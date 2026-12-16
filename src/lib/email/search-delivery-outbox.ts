@@ -121,7 +121,7 @@ class MatchDeliverySourceSupersededError extends Error {
 class DeliveryProviderSourcePendingError extends Error {
   readonly code = DELIVERY_PROVIDER_SOURCE_PENDING;
 
-  constructor(readonly freshSetupOverlap = false) {
+  constructor(readonly freshStatusOverlap = false) {
     super("A newer provider observation is awaiting durable reconciliation");
     this.name = "DeliveryProviderSourcePendingError";
   }
@@ -1349,10 +1349,10 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
               !(safeSetupWithoutAvailability && source.setupStatusSafe),
           )
         ) {
-          // A concurrent check can briefly block a ready setup. Keep the
-          // entire send fenced and ask the workflow to reconfirm the times.
+          // A concurrent check can briefly block setup or the first openings
+          // after recovery. Recheck soon, retaining all delivery guards.
           throw new DeliveryProviderSourcePendingError(
-            input.kind === "SETUP" && matchIds.length > 0 &&
+            (input.kind === "SETUP" || input.kind === "MONITORING_RECOVERY") && matchIds.length > 0 &&
             unresolvedProviderSources.every(source => source.freshCheck),
           );
         }
@@ -5498,7 +5498,7 @@ function getRejectedError(error: unknown) {
 
 function getDeliveryRetryDelay(error: unknown, attemptCount: number) {
   if (error instanceof DeliveryProviderSourcePendingError) {
-    if (error.freshSetupOverlap && attemptCount === 1) return 10_000;
+    if (error.freshStatusOverlap && attemptCount === 1) return 10_000;
     return DELIVERY_RETRY_BASE_MS;
   }
   if (

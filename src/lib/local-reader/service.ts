@@ -2080,6 +2080,17 @@ export async function getAppliedLocalReaderObservationWithinCadence(input: {
     !observedAt || observedAt <= cutoff || observedAt > now ||
     (input.notBefore && observedAt < input.notBefore)
   ) return null;
+  // The delivery check waits for newer course observations, even when an
+  // operator checked a different date. Reusing an older sheet on each retry
+  // would keep the notice blocked until the entire polling interval elapsed.
+  // Ask for a new alert read. Never copy the verification's slots or consume it.
+  if (parsed.data.status === "AVAILABLE" && await prisma.localReaderJob.findFirst({
+    where: {
+      courseId: input.courseId, purpose: "COURSE_VERIFICATION", status: "COMPLETED",
+      claimedAt: { gte: observedAt, lte: now }, completedAt: { lte: now }, resultExpiresAt: { gt: now },
+    },
+    select: { id: true },
+  })) return null;
   return { observedAt, slots: buildLocalReaderSlots(input.courseId, parsed.data) };
 }
 

@@ -5324,8 +5324,9 @@ describe("search email delivery outbox", () => {
       expectedStatus: "FAILED",
       advertisedMatch: true,
     },
-    ...[[0, 0], [1, 0], [0, 15_000]].map(([attemptCount, age]) => ({
-      description: `blocks a setup with matches while a check is active for ${age}ms, prior attempts ${attemptCount}`,
+    ...(["SETUP", "MONITORING_RECOVERY"] as const).flatMap(kind => [[0, 0], [1, 0], [0, 15_000]].map(([attemptCount, age]) => ({
+      description: `blocks ${kind} with matches while a check is active for ${age}ms, prior attempts ${attemptCount}`,
+      kind,
       outcome: "MATCH_FOUND",
       monitoringState: "HEALTHY",
       markerState: "ACTIVE",
@@ -5333,15 +5334,15 @@ describe("search email delivery outbox", () => {
       advertisedMatch: true,
       attemptCount,
       age,
-    })),
-  ])("$description", async ({ outcome, monitoringState, markerState, expectedStatus, advertisedMatch, attemptCount = 0, age = 0 }) => {
+    }))),
+  ])("$description", async ({ outcome, monitoringState, markerState, expectedStatus, advertisedMatch, attemptCount = 0, age = 0, kind = "SETUP" }) => {
     const statusPayload = {
       schemaVersion: 2 as const,
       checkedAt: now.toISOString(),
       displayMatchIds: advertisedMatch ? ["match-1"] : [],
       statusSnapshot: [{ courseId: "course-1", state: outcome }],
       statusReport: {
-        kind: "setup",
+        kind: kind === "SETUP" ? "setup" : "recovery",
         targetDate: "2026-07-16",
         startTime: "07:00",
         endTime: "10:00",
@@ -5369,7 +5370,7 @@ describe("search email delivery outbox", () => {
       },
     };
     const owner = delivery("delivery-1", "owner@example.com", {
-      kind: "SETUP",
+      kind,
       groupKey: "status-group",
       payload: statusPayload,
       attemptCount,
@@ -5425,7 +5426,7 @@ describe("search email delivery outbox", () => {
       searchId: "search-1",
       alertGeneration: 3,
       checkLeaseToken: "check-lease",
-      kind: "SETUP",
+      kind,
       groupKey: "status-group",
       send,
       now: () => now,
