@@ -3,6 +3,7 @@
 import type { SearchMode } from "@/lib/searches/search-mode";
 import { getFacilityCourses, courseSelectionKey } from "@/lib/courses/shared-facility";
 import { FacilityCourseRows } from "@/components/facility-course-rows";
+import { FavoriteCourses, FavoriteCoursesProvider, FavoriteStar, RankedAlertCourses } from "@/components/favorite-courses";
 import { CourseCheckSpinner } from "@/components/course-check-spinner";
 
 import Image from "next/image";
@@ -274,21 +275,26 @@ export function TeeTimeIntake({
   showPageHeader?: boolean;
 }) {
   return (
-    <TeeTimeIntakeContent
-      initialValues={initialValues}
-      simulatorEnabled={simulatorEnabled}
-      showPageHeader={showPageHeader}
-      accountState={
-        !accountEnabled
-          ? { status: "unavailable" }
-          : !accountSignedIn
-            ? { status: "signed-out" }
-            : accountEmail
-              ? { status: "signed-in", email: accountEmail }
-              : { status: "missing-email" }
-      }
-      clerkPublishableKey={clerkPublishableKey}
-    />
+    <FavoriteCoursesProvider
+      enabled={Boolean(accountEnabled && accountSignedIn && accountEmail)}
+      key={accountSignedIn && accountEnabled ? accountEmail : undefined}
+    >
+      <TeeTimeIntakeContent
+        initialValues={initialValues}
+        simulatorEnabled={simulatorEnabled}
+        showPageHeader={showPageHeader}
+        accountState={
+          !accountEnabled
+            ? { status: "unavailable" }
+            : !accountSignedIn
+              ? { status: "signed-out" }
+              : accountEmail
+                ? { status: "signed-in", email: accountEmail }
+                : { status: "missing-email" }
+        }
+        clerkPublishableKey={clerkPublishableKey}
+      />
+    </FavoriteCoursesProvider>
   );
 }
 
@@ -338,6 +344,8 @@ function TeeTimeIntakeContent({
   );
   const [visibleCourseCount, setVisibleCourseCount] = useState(INITIAL_VISIBLE_COURSE_COUNT);
   const [selected, setSelected] = useState<CourseCandidate[]>([]);
+  // Browser drafts are shared across sign-ins. Never restore a private shortlist there.
+  const [usingFavorites, setUsingFavorites] = useState(false);
   const selectedTimeZones = useMemo(
     () => selected.map((course) => course.timeZone),
     [selected]
@@ -484,7 +492,7 @@ function TeeTimeIntakeContent({
       holes: holeFilter,
       coordinates: searchCoordinates ?? undefined,
       courses,
-      selectedCourses: selected
+      selectedCourses: usingFavorites ? [] : selected
     }, mode);
   }, [
     courses,
@@ -500,6 +508,7 @@ function TeeTimeIntakeContent({
     searchCoordinates,
     searchRadiusMiles,
     selected,
+    usingFavorites,
     startTime
   ]);
 
@@ -915,7 +924,8 @@ function TeeTimeIntakeContent({
     discoveryRequestRef.current?.abort();
     lookupRequestRef.current?.abort();
     storeSearchDraft({ location: locationText, radius: searchRadiusMiles, date, startTime, endTime, players, durationMinutes,
-      holes: holeFilter, coordinates: searchCoordinates ?? undefined, courses, selectedCourses: selected }, mode);
+      holes: holeFilter, coordinates: searchCoordinates ?? undefined, courses, selectedCourses: usingFavorites ? [] : selected }, mode);
+    setUsingFavorites(false);
     const nextDraft = readSearchDraft(nextMode);
     const sameLocation = nextDraft?.location === locationText;
     modeRef.current = nextMode;
@@ -1130,7 +1140,7 @@ function TeeTimeIntakeContent({
     }
   }
 
-  function notifyForCourse(course: CourseCandidate) {
+  function notifyForCourse(course: CourseCandidate, fromFavorites = false) {
     if (course.publicAccessStatus === "REVIEW_REQUIRED") {
       reportCourseInaccuracy(course);
       return;
@@ -1138,6 +1148,7 @@ function TeeTimeIntakeContent({
     if (getCourseLayoutCompatibility(course.layoutHoleCounts, requestedLayoutHoles) === "incompatible") return;
     setCreatedAlert(null);
     setSavedSignature(null);
+    setUsingFavorites(fromFavorites);
     setSelected([course]);
     setAlertLimitReached(false);
     setNotificationOpen(true);
@@ -1407,6 +1418,8 @@ function TeeTimeIntakeContent({
         startTime={startTime}
       />
 
+      {mode === "OUTDOOR" && <FavoriteCourses holes={requestedLayoutHoles}
+        onNotify={course => notifyForCourse(course, true)} />}
       <MissingCourseLookup
         mode={mode}
         lookupMessage={courseLookupMessage}
@@ -1631,7 +1644,13 @@ function TeeTimeIntakeContent({
             <h2 id="notify-alert-title"><Bell aria-hidden="true" size={20} /> Notify me</h2>
             <button type="button" aria-label="Close notification setup" onClick={() => setNotificationOpen(false)}><X size={20} /></button>
           </div>
-          <p className="notify-course-name">{selected.map(course => course.name).join(", ")}</p>
+          {mode === "OUTDOOR" ? (
+            <RankedAlertCourses selected={selected} saving={saving} holes={requestedLayoutHoles}
+              onChange={courses => {
+                setUsingFavorites(true);
+                setSelected(courses);
+              }} />
+          ) : <p className="notify-course-name">{selected.map(course => course.name).join(", ")}</p>}
         {selected.length > 0 ? (
           <section className="figma-alert-preview" aria-labelledby="alert-preview-title">
             <p id="alert-preview-title">
@@ -1918,6 +1937,7 @@ function CourseResultCard({
 
       <div className="course-copy">
         <div className="figma-course-badges">
+          {!isSimulator && !hasFacilityCourses && <FavoriteStar course={course} />}
           {!requiresPublicAccessReview ? (
             <span
               className={

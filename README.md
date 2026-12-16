@@ -94,9 +94,11 @@ Searches are capped to `1` through `4` players. This keeps the POC focused on a 
 
 ### Ranked Course Preferences
 
+Signed-in golfers can star outdoor courses in nearby and direct results, including individual courses at a shared facility. Open **Favorite courses** on the search page to start an alert without another location search. In **Notify me**, add other favorites and move courses up or down. Removing a course from an alert draft leaves its star in place. Removing a star leaves existing alerts unchanged.
+
 Users must select at least 1 course and can select up to 5 courses. Ranking matters:
 
-- Rank 1 is the user's favorite.
+- Rank 1 is the golfer’s first choice for this alert.
 - The automation should prefer higher-ranked courses when presenting/alerting equivalent matches.
 - Course preferences are durable data, not temporary UI state.
 
@@ -192,6 +194,7 @@ Core models:
 - `Course`: canonical current course profile, including identity/location, official contact details, typed booking method, booking phone, detected booking URL/platform, automation eligibility/reason, provider metadata, course-specific booking-window intelligence, and intelligence verification/review timestamps.
 - `TeeSearch`: user, date, start/end time, players, cadence, status, and additional alert emails.
 - `CoursePreference`: ranked join from a search to selected courses.
+- `FavoriteCourse`: one saved outdoor course per account and course ID, independent of alerts. Apply migration `20261216102000_save_favorite_courses` before deploying the favorites API. The optional Postgres tests use `FAVORITES_TEST_DATABASE_URL` with a dedicated local database named `favorites`.
 - `CourseProbe`: per-course automation observation, outcome, message, evidence, raw summary, and optional automation run.
 - `CourseAutomationDiscovery`: append-only evidence history for learned booking access, platform metadata, automation classification, sources, and confidence. Accepted findings update the reusable `Course` snapshot.
 - `TeeTimeMatch`: normalized available slot evidence, available spots, optional price/holes, booking URL, first/last seen, and alert status.
