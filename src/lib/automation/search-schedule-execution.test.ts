@@ -103,6 +103,25 @@ describe("priority outdoor monitoring", () => {
     expect(result.nextCheckAt).toBe(new Date(Date.now() + expected * 1000).toISOString());
   });
 
+  it.each(["CPS", "WHOOSH"])("includes the full handoff time when %s finishes a mixed direct alert", async family => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-19T10:00:00Z"));
+    const timing = { date, startTime: "08:00", endTime: "13:00", userTimeZone: course.timeZone, cadenceMinutes: 5,
+      trafficClass: "PUBLIC", preferences: ["FOREUP", family].map(id => ({ course: { ...course, id, providerFamilyKey: id } })) };
+    dbMocks.getSearchScheduleTiming.mockResolvedValue(timing);
+    for (const [caseName, seconds] of [["verified", 108], ["missing venue", 300], ["browser", 210], ["pending", 300]] as const) {
+      runSearchCheck.mockResolvedValue({
+        outcome: "success", oldestReaderObservation: caseName === "browser" ? new Date() : undefined,
+        courseResults: [
+          { courseId: "FOREUP", outcome: "MATCH_FOUND" },
+          { courseId: caseName === "missing venue" ? "FOREUP" : family, outcome: caseName === "pending" ? "CHECK_PENDING" : "NO_MATCH" },
+        ], availableMatches: 1, newlyAlertedMatches: 0,
+      });
+      const result = await executeScheduledSearchCheck("search-1", 3);
+      expect(result.nextCheckAt).toBe(new Date(Date.now() + seconds * 1000).toISOString());
+    }
+  });
+
   it("keeps at least 30 seconds of rest after a slow priority check", () => {
     const started = new Date("2026-07-20T14:00:00Z");
     const now = new Date(started.getTime() + 46_000);

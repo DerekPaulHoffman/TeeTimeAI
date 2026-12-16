@@ -96,6 +96,14 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
       refreshedTiming?.preferences.map((preference) => preference.course) ??
       timing.preferences.map((preference) => preference.course);
     const simulator = timing.mode === "SIMULATOR";
+    // These direct calendars can take several seconds to render a complete
+    // result. A browser fallback or an older success cannot authorize a faster
+    // cadence for the other courses in the same alert.
+    const extendedDirect = !simulator && !result.oldestReaderObservation && refreshedTiming &&
+      schedulingCourses.some(c => ["CPS", "WHOOSH"].includes(c.providerFamilyKey)) &&
+      schedulingCourses.every(c => result.courseResults.some(r => r.courseId === c.id) &&
+        !c.monitoringStatus?.nextAutomaticAttemptAt &&
+        (!c.supportIncident || c.supportIncident.status === "RESOLVED"));
     // A retry can be requested during discovery even though the calendar
     // succeeds later in the same run. Only a fresh read of the schedule can
     // prove recovery. Keep the retry as an upper bound on the next wake.
@@ -140,6 +148,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                 // Only accepted browser observations contribute to this clock.
                 // A pending course must not postpone another calendar's refresh.
                 oldestReaderObservation: result.outcome === "success" ? result.oldestReaderObservation : undefined,
+                extendedDirect: Boolean(extendedDirect),
                 // A wake checks every ready course. Pilot rapid polling only
                 // when the whole check succeeded on proven public readers.
                 priorityStartTime: timing.cadenceMinutes === 5 &&
@@ -148,6 +157,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                   result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH") &&
                   schedulingCourses.every(c =>
                     (["FOREUP", "TEEITUP"].includes(c.providerFamilyKey) ||
+                      (extendedDirect && !c.activeAccessRecipeId && ["CPS", "WHOOSH"].includes(c.providerFamilyKey)) ||
                       // A verified feed can be newer than the stored family.
                       // Require the same course and still-active binding after the read.
                       (c.providerFamilyKey === "SOURCE_MISSING" && c.activeAccessRecipeId &&
@@ -346,6 +356,7 @@ export function calculateNextCheckAt(
     sleepUntilExpiration?: boolean;
     priorityStartTime?: string;
     oldestReaderObservation?: Date;
+    extendedDirect?: boolean;
   }
 ) {
   if (now >= searchExpiresAt) {
@@ -408,7 +419,7 @@ export function calculateNextCheckAt(
     // Target the next observation, allowing for the workflow handoff and
     // startup (about four seconds at p95 in the initial live sample). Only
     // budget this on the fast path. Keep the slow-check rest and exact releases.
-    const startupAllowanceMs = minutes <= 5 ? 5_000 : 0;
+    const startupAllowanceMs = minutes <= 5 ? (options.extendedDirect ? 12_000 : 5_000) : 0;
     cadenceWakeAt = Math.max(
       now.getTime() + 30_000,
       checkStartedAt.getTime() + minutes * 60_000 - startupAllowanceMs
