@@ -40,10 +40,11 @@ const defaultDependencies: ProviderRequestLeaseDependencies = {
 export async function runWithProviderRequestLease<T>(
   providerFamilyKey: string,
   worker: () => Promise<T>,
-  dependencies: ProviderRequestLeaseDependencies = defaultDependencies
+  dependencies: ProviderRequestLeaseDependencies = defaultDependencies,
+  attempts = PROVIDER_REQUEST_CLAIM_ATTEMPTS
 ) {
   const normalizedFamily = normalizeProviderFamilyKey(providerFamilyKey);
-  for (let attempt = 0; attempt < PROVIDER_REQUEST_CLAIM_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     const lease = await dependencies.claim(normalizedFamily);
     if (lease) {
       const heartbeatController = new AbortController();
@@ -69,7 +70,7 @@ export async function runWithProviderRequestLease<T>(
         await dependencies.release(lease);
       }
     }
-    if (attempt < PROVIDER_REQUEST_CLAIM_ATTEMPTS - 1) {
+    if (attempt < attempts - 1) {
       await dependencies.wait(PROVIDER_REQUEST_RETRY_MS);
     }
   }
@@ -106,7 +107,16 @@ function waitForProviderRequestHeartbeat(signal: AbortSignal) {
   });
 }
 
-export async function claimProviderRequestLease(providerFamilyKey: string) {
+// Background history can use only the second global slot and never queues
+// behind a customer or another worker for the same provider.
+export function tryBackgroundProviderRead<T>(family: string, worker: () => Promise<T>) {
+  return runWithProviderRequestLease(family, worker, {
+    ...defaultDependencies,
+    claim: key => claimProviderRequestLease(key, true)
+  }, 1);
+}
+
+export async function claimProviderRequestLease(providerFamilyKey: string, background = false) {
   providerFamilyKey = normalizeProviderFamilyKey(providerFamilyKey);
   const now = new Date();
   const leaseExpiresAt = new Date(now.getTime() + PROVIDER_REQUEST_LEASE_MS);
@@ -134,7 +144,7 @@ export async function claimProviderRequestLease(providerFamilyKey: string) {
       return null;
     }
 
-    for (let globalSlot = 0; globalSlot < PROVIDER_REQUEST_SLOTS; globalSlot += 1) {
+    for (let globalSlot = background ? 1 : 0; globalSlot < PROVIDER_REQUEST_SLOTS; globalSlot += 1) {
       const globalRows = await transaction.$queryRaw<Array<{ slot: number }>>(
         Prisma.sql`
           INSERT INTO "ProviderRequestLease" (

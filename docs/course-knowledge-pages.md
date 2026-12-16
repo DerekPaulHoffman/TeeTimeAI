@@ -4,7 +4,21 @@ Course profiles are fail-closed editorial records layered over the current opera
 
 ## Tee time history
 
-Public profiles calculate course history from retained outdoor matches. This sample follows alert demand and shrinks when searches are deleted. It cannot establish full inventory, release times, cancellations or bookings. The section runs independently of profile publishing and makes no new provider requests or writes.
+Public profiles prefer scheduled outdoor observations when the sample qualifies. They fall back to retained alert matches while coverage builds. The page labels the source and keeps the two samples separate. Neither series establishes full inventory, release times, cancellations or bookings. Rendering a guide makes no provider requests or writes.
+
+### Scheduled observations
+
+Apply the additive `20261216201500_collect_public_course_history` migration before enabling `COURSE_HISTORY_ENABLED=true` on a release containing the collector. The default is off. The flag controls collection and use of the scheduled series. Disabling it restores the alert-only view and leaves existing history intact.
+
+- The authenticated `/api/cron/course-history` runs every minute. It considers public, healthy, signed-out online courses nationwide with automatic or server-only monitoring. The provider registry must confirm a runnable, consistent source. Courses awaiting revalidation, restricted to a local reader, or busy with queued or running searches are skipped. No profile, account, alert or synthetic search is required.
+- Each run picks the oldest due play date per course. It stops starting work after 45 seconds or 48 attempts. A read needs the existing provider-family lock and the second global slot, leaving the first slot available for customer checks. Busy families yield immediately. Rate limits and access challenges cool down the entire family. Other failures back off per date. A successful empty response, a provider pause and a failed check are distinct.
+- The collector uses a consistent two-player request. It respects published and learned release windows, looks up to 14 days ahead, and limits unknown windows to seven days ahead. Target intervals are 10 minutes for today, 15 for tomorrow, 30 for days 2–3, 120 for days 4–7 and 360 for days 8–14. Same-day sampling ends at 9 pm. From 10 pm to 5 am local time the minimum interval is two hours. Actual frequency depends on provider and database latency. Compare the aggregate cron counts with `lastAttemptAt` and `nextCheckAt` to detect backlog.
+- `CourseAvailabilityDay` stores one row per course and local play date. The row holds distinct start instants, first and last sightings, a comparable 10–15 minute recheck when available, missing and returning observations, confirmed foursome sightings and prices. No raw provider payloads, links, users or recipients are saved. A changed source starts a fresh series for that date. Hourly cleanup removes play dates older than 182 days.
+- The same time, sample size and date thresholds below apply. Independent samples need no customer accounts. Four-player estimates use direct ForeUP and Whoosh counts or TeeItUp rates permitting four. ForeUP and Chronogolf green fees stay separate from TeeItUp and Teesnap listed rates that may include extras. If multiple rates qualify for the same length in one check, use the lowest. Other providers contribute sightings without assuming price basis or capacity.
+
+### Retained alert matches
+
+This fallback follows alert demand and shrinks when searches are deleted.
 
 - Use only `PUBLIC` searches, excluding synthetic windows, multi-cycle tests, stress addresses and test domains. The query substitutes a per-query rank for owner identity. The page receives aggregate results only.
 - Include past course-local play dates and first sightings from the last 180 days. Each measure requires six distinct starts across three play dates, three observation dates, at least two contributing accounts and a sighting within 90 days. Suppress the entire section’s figures if the underlying match query exceeds 2,000 rows. Display observation months and sample counts.
@@ -12,7 +26,7 @@ Public profiles calculate course history from retained outdoor matches. This sam
 - Only ForeUP currently qualifies for four-spot and fee calculations. Its adapter reads explicit available spots and green fees. For each start use the latest retained four-spot confirmation and, separately, the latest positive US weekend fee per known round length. Report the median of daily medians so a busy play date gets one vote. A final confirmation can precede the actual disappearance by hours.
 - For repeat sightings inspect a successful public snapshot from the same course, alert and play date 10–15 minutes after first detection, before tee-off. Count the same start with any positive standard spot count. Exclude missing follow-ups. Neither a repeat nor an absence proves what happened between observations.
 
-To exercise the SQL test, point `COURSE_HISTORY_TEST_DATABASE_URL` at an isolated schema-ready Postgres database named `history` on `127.0.0.1` and run `npx vitest run src/lib/course-profiles/history.postgres.test.ts`.
+To exercise both SQL paths, point `COURSE_HISTORY_TEST_DATABASE_URL` at an empty, isolated schema-ready Postgres database named `history` on `127.0.0.1` and run `npx vitest run src/lib/course-profiles/history.postgres.test.ts src/lib/automation/course-history.postgres.test.ts`. The collector test uses controlled provider responses.
 
 ## Durable profile verification
 
