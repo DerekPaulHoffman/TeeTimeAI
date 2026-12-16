@@ -8,7 +8,7 @@ import { launchPublicReadBrowser } from "./public-browser-launch";
 import { createNativePublicBrowserProxy } from "./native-public-browser";
 import { isSafeBrowserAssetUrl, isSafeRecipeUrl, type AccessExecutionInput } from "./recipe";
 import { teeItUpCompleteStreetAddress } from "./teeitup-official-booking-source";
-import { PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, parsePlaybyPointWidget, playbyPointMetadataSchema,
+import { playbyPointClientHash, parsePlaybyPointWidget, playbyPointMetadataSchema,
   playbyPointOptionsSchema, playbyPointPublicHeader, playbyPointReadInput, playbyPointResourceSelection, isPlaybyPointPublicFacilityRead,
   type PlaybyPointMetadata, type PlaybyPointOptions, type PlaybyPointSource } from "./playbypoint-public";
 
@@ -132,9 +132,10 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
           await queue.run(hostname.endsWith("playbypoint.com") ? "PLAYBYPOINT" : hostname, async () => {
             continued = true; await route.continue();
             const response = await request.response();
-            if (request.url() === PLAYBYPOINT_CLIENT_URL && response?.status() === 200) {
+            const clientHash = playbyPointClientHash(request.url());
+            if (clientHash && response?.status() === 200) {
               const bytes = await response.body();
-              verifiedClient = bytes.length <= 2_000_000 && createHash("sha256").update(bytes).digest("hex") === PLAYBYPOINT_CLIENT_HASH;
+              verifiedClient = bytes.length <= 2_000_000 && createHash("sha256").update(bytes).digest("hex") === clientHash;
             }
             if (response) await response.finished();
           });

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 vi.mock("./youcanbook-public",async original=>({...(await original<typeof import("./youcanbook-public")>()),
+  YOUCANBOOK_DECEMBER_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("updated reviewed public client").digest("hex"),
   YOUCANBOOK_PUBLIC_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("synthetic reviewed public client").digest("hex")}));
 import { executeYouCanBook, inspectYouCanBook } from "./youcanbook-executor";
 import { executeAccessRecipe } from "./executor";
@@ -59,6 +60,11 @@ describe("saved anonymous public rental reader",()=>{
     expect(changed).toHaveLength(2);expect(changed[0].startsAt).toBe("2030-01-03T15:00:00.000Z");expect(JSON.stringify(saved)).toBe(before);
     expect(f.maxActive()).toBe(1);expect(f.reads.every(r=>r.method==="GET")).toBe(true);
     expect(f.reads.filter(r=>r.url.includes("startSearchAt=2030-01-02"))).toHaveLength(2);
+  });
+  it("replays both saved rooms after a reviewed script update",async()=>{
+    const saved=await inspectYouCanBook(source,fixture().deps);
+    const fresh=fixture((url,text)=>url.pathname.startsWith("/assets/")?"updated reviewed public client":text);
+    expect(await executeYouCanBook(source,saved,input,fresh.deps)).toHaveLength(2);
   });
   it("never accepts a source absent from the complete official catalog",async()=>{
     await expect(inspectYouCanBook({...source,bookingUrl:"https://foreign-room.youcanbook.me/"},fixture().deps)).rejects.toThrow("YOUCANBOOK_OFFICIAL_SOURCE_UNVERIFIED");

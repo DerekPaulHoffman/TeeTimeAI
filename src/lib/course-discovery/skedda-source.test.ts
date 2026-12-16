@@ -91,7 +91,22 @@ describe("anonymous public Skedda simulator evidence",()=>{
     f.calendar.bookings[0].spaces=["2"];expect(extractSkeddaSlots(source,f.metadata,f.web,f.calendar,input,now,toInstant)).toHaveLength(1);
     f.calendar.bookingslist.idx[input.date]=[];expect(()=>validateSkeddaCalendar(f.web,f.calendar,f.requestUrl,input.date)).toThrow("SKEDDA_CALENDAR_INCOMPLETE");
   });
-  it("rejects recurrence, nonpublic access, approval, buffers, public quotas and unknown conditions as incomplete support",()=>{
+  it("subtracts only indexed weekly occurrences in the same bay, including the final date",()=>{
+    const f=fixture(),rule="DTSTART:20291220T171500Z\r\nDTEND:20291220T173000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20300103T235959Z;INTERVAL=1;BYDAY=TH\r\nEXDATE:20291227T000000Z\r\n";
+    f.calendar.bookings=[{id:"99",start:"2029-12-20T17:15:00",end:"2029-12-20T17:30:00",endOfLastOccurrence:"2030-01-03T17:30:00",recurrenceRule:rule,spaces:["1"],venue:"42",type:1,availabilityStatus:null}];
+    f.calendar.bookingslist.bookings=["99"]; f.calendar.bookingslist.idx[input.date]=[99];
+    const check=()=>validateSkeddaCalendar(f.web,skeddaCalendarSchema.parse(f.calendar),f.requestUrl,input.date);
+    const slots=()=>extractSkeddaSlots(source,f.metadata,f.web,f.calendar,input,now,toInstant);
+    check(); expect(slots()).toEqual([]);
+    const b=f.calendar.bookings[0]; b.spaces=["2"]; expect(slots()).toHaveLength(1); b.spaces=["1"];
+    for(const invalid of [rule.replace("BYDAY=TH","BYDAY=FR"),rule.replace("1715","1700"),rule.replace("INTERVAL=1","INTERVAL=2"),rule.replace("20291227","20300104")]){
+      b.recurrenceRule=invalid;expect(check).toThrow();
+    }
+    b.recurrenceRule=rule; f.calendar.bookingslist.idx[input.date]=[]; expect(check).toThrow("SKEDDA_CALENDAR_INCOMPLETE");
+    b.recurrenceRule=rule.replace("20300103","20300110").replace("20291227","20300103");
+    b.endOfLastOccurrence="2030-01-10T17:30:00"; check(); expect(slots()).toHaveLength(1);
+  });
+  it("rejects unrecognized recurrence, nonpublic access, approval, buffers, public quotas and unknown conditions as incomplete support",()=>{
     for(const kind of ["access","tag","approval","buffer","quota","predicate"]){const r=rawWeb(),v=r.venue[0] as unknown as Record<string,unknown>;
       if(kind==="access")v.venueUserTagsAllowedToBook=[10];if(kind==="tag")v.defaultVisitorTag=10;
       if(kind==="approval")v.bookingRequestRules={rules:[{}]};if(kind==="buffer")v.bufferTime={rules:[{}]};

@@ -3,7 +3,7 @@ import { createAddressPinnedPublicFetchTransport } from "@/lib/automation/addres
 import { runWithProviderRequestLease } from "@/lib/automation/provider-request-lease";
 import { createSimulatorBrowserRequestQueue } from "@/lib/automation/simulator-browser-request-queue";
 import { parseSimplyScheduleBootstrap, parseSimplyScheduleSlots, publicSsaUrl, simplyScheduleFrame, simplyScheduleMetadataSchema,
-  verifySimplyScheduleOfficial, SSA_PUBLIC_CLIENT_SHA256, type SimplyScheduleMetadata, type SimplyScheduleSource } from "./simply-schedule-public";
+  verifySimplyScheduleOfficial, SSA_PUBLIC_CLIENT_SHA256, SSA_CACHE_CLIENT_SHA256, SSA_CACHE_CLIENT_VERSION, type SimplyScheduleMetadata, type SimplyScheduleSource } from "./simply-schedule-public";
 import type { AccessExecutionInput } from "./recipe";
 import { accessExecutionInputSchema } from "./recipe";
 
@@ -65,7 +65,8 @@ async function inspect(source: SimplyScheduleSource, durationMinutes: number, de
     if (!/\bgolf\b/iu.test(parent.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, ""))) fail("SSA_PUBLIC_GOLF_RENTAL_UNVERIFIED");
     const embed = await reads.read(frame, "HTML"), config = parseSimplyScheduleBootstrap(embed, frame, source, durationMinutes);
     const client = await reads.read(config.clientUrl, "CLIENT");
-    if (createHash("sha256").update(client).digest("hex") !== SSA_PUBLIC_CLIENT_SHA256) fail("SSA_PUBLIC_CLIENT_UNSUPPORTED");
+    const expected = config.metadata.clientVersion === SSA_CACHE_CLIENT_VERSION ? SSA_CACHE_CLIENT_SHA256 : SSA_PUBLIC_CLIENT_SHA256;
+    if (createHash("sha256").update(client).digest("hex") !== expected) fail("SSA_PUBLIC_CLIENT_UNSUPPORTED");
     return { reads, config };
   } catch (error) { reads.close(); throw error; }
 }
@@ -82,7 +83,10 @@ export async function executeSimplySchedule(source: SimplyScheduleSource, saved:
   if (!result) return fail("SSA_PUBLIC_SOURCE_CHANGED");
   try {
     const { config, reads } = result;
-    if (JSON.stringify(config.metadata) !== JSON.stringify(simplyScheduleMetadataSchema.parse(saved))) fail("ADAPTER_CONFIGURATION_CHANGED");
+    // Only the verified script build may change. Keep the saved rental, resource and full catalog pinned.
+    const { clientVersion, clientSha256 } = config.metadata;
+    if (JSON.stringify(config.metadata) !== JSON.stringify({ ...simplyScheduleMetadataSchema.parse(saved), clientVersion, clientSha256 }))
+      fail("ADAPTER_CONFIGURATION_CHANGED");
     // Match the reviewed public client's UTC date range and one-any-resource
     // GET. Never invoke /async, create an appointment, or save booking tokens.
     const date = new Date(input.date + "T00:00:00Z"), min = new Date(date), max = new Date(date);

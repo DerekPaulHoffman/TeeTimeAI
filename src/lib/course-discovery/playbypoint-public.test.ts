@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { PLAYBYPOINT_QUERY, parsePlaybyPointWidget, playbyPointReadInput, playbyPointResourceSelection,
+import { PLAYBYPOINT_QUERY, PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, playbyPointClientHash, parsePlaybyPointWidget, playbyPointReadInput, playbyPointResourceSelection,
   type PlaybyPointOptions } from "./playbypoint-public";
 import { playbyPointRouteAllowed, playbyPointFailureCode } from "./playbypoint-reader";
+
+it("pairs each public script with its own digest and rejects lookalikes", () => {
+  const current = "https://greenfield.playbypoint.com/assets/index-FmmQMkcG.js";
+  expect(playbyPointClientHash(PLAYBYPOINT_CLIENT_URL)).toBe(PLAYBYPOINT_CLIENT_HASH);
+  expect(playbyPointClientHash(current)).toMatch(/^[a-f0-9]{64}$/u);
+  expect(playbyPointClientHash(current)).not.toBe(PLAYBYPOINT_CLIENT_HASH);
+  expect(playbyPointClientHash(current + "?v=2")).toBeNull();
+  expect(playbyPointClientHash(current.replace("greenfield", "other"))).toBeNull();
+});
 
 it("retains the failed public-read phase without private browser error text", () => {
   const timeout = Object.assign(Error("PRIVATE_URL?token=PRIVATE"), { name: "TimeoutError" });

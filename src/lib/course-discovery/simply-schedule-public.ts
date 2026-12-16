@@ -7,6 +7,8 @@ import type { AccessExecutionInput, AccessExecutionResult } from "./recipe";
 
 export const SSA_PUBLIC_CLIENT_VERSION = "4.6.12.37";
 export const SSA_PUBLIC_CLIENT_SHA256 = "796f8d207d962568641be36c2f7fed78e001ac123ec146ca7b277d588e9a6f43";
+export const SSA_CACHE_CLIENT_VERSION = "4.6.13.11";
+export const SSA_CACHE_CLIENT_SHA256 = "f21ad46430beabc6c6766b906683a26a88a5b26a2dd565d971068ac183d1d393";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function fail(code = "SSA_PUBLIC_CONFIGURATION_UNVERIFIED"): never { throw Error(code); }
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -19,9 +21,9 @@ const id = z.number().int().min(1).max(2_147_483_647);
 export const simplyScheduleMetadataSchema = z.object({ family: z.literal("SIMPLY_SCHEDULE_APPOINTMENTS"),
   bookingUrl: z.string().max(2048).refine(publicSsaUrl), appointmentTypeId: id, resourceGroupId: id,
   durationMinutes: z.number().int().min(30).max(480), title: z.string().min(5).max(200),
-  catalogSha256: z.string().regex(/^[a-f0-9]{64}$/u), clientSha256: z.literal(SSA_PUBLIC_CLIENT_SHA256),
-  clientVersion: z.literal(SSA_PUBLIC_CLIENT_VERSION),
-}).strict();
+  catalogSha256: z.string().regex(/^[a-f0-9]{64}$/u), clientSha256: z.enum([SSA_PUBLIC_CLIENT_SHA256, SSA_CACHE_CLIENT_SHA256]),
+  clientVersion: z.enum([SSA_PUBLIC_CLIENT_VERSION, SSA_CACHE_CLIENT_VERSION]),
+}).strict().refine(m => m.clientSha256 === (m.clientVersion === SSA_PUBLIC_CLIENT_VERSION ? SSA_PUBLIC_CLIENT_SHA256 : SSA_CACHE_CLIENT_SHA256));
 export type SimplyScheduleMetadata = z.infer<typeof simplyScheduleMetadataSchema>;
 export type SimplyScheduleSource = { officialUrl: string; bookingUrl: string; venueName: string; venueAddress?: string; timeZone: string };
 type Node = DefaultTreeAdapterMap["node"];
@@ -82,11 +84,14 @@ export function parseSimplyScheduleBootstrap(html: string, frameUrl: string, sou
   const script = candidates[0]; let ast: ReturnType<typeof parseScript>;
   try { ast = parseScript(script, { ecmaVersion: 2022 }); } catch { return fail(); }
   const values = new Map<string, unknown>();
-  if (ast.body.length !== bootstrapNames.length) fail();
+  const cacheAge = "ssa_availability_edge_cache_max_age";
+  const withCacheAge = ast.body.length === bootstrapNames.length + 1;
+  const expectedNames = withCacheAge ? [...bootstrapNames, cacheAge] : bootstrapNames;
+  if (ast.body.length !== expectedNames.length) fail();
   for (const node of ast.body) {
     if (node.type !== "VariableDeclaration" || node.kind !== "var" || node.declarations.length !== 1) fail();
     const declaration = node.declarations[0];
-    if (declaration.id.type !== "Identifier" || !bootstrapNames.includes(declaration.id.name) || values.has(declaration.id.name) || !declaration.init) fail();
+    if (declaration.id.type !== "Identifier" || !expectedNames.includes(declaration.id.name) || values.has(declaration.id.name) || !declaration.init) fail();
     const init = declaration.init;
     try { values.set(declaration.id.name, init.type === "Literal" && ["string", "boolean", "number"].includes(typeof init.value) ? init.value :
       JSON.parse(script.slice(init.start, init.end))); } catch { fail(); }
@@ -122,13 +127,16 @@ export function parseSimplyScheduleBootstrap(html: string, frameUrl: string, sou
   });
   const selected = services.filter(t => t.durationMinutes === durationMinutes);
   if (selected.length !== 1 || new Set(services.map(t => t.appointmentTypeId)).size !== services.length) fail("SSA_PUBLIC_CATALOG_INCOMPLETE");
-  const clientPath = `/wp-content/plugins/simply-schedule-appointments/booking-app-new/dist/static/js/app.js?ver=${SSA_PUBLIC_CLIENT_VERSION}`;
+  if (withCacheAge && values.get(cacheAge) !== 60) fail();
+  const clientVersion = withCacheAge ? SSA_CACHE_CLIENT_VERSION : SSA_PUBLIC_CLIENT_VERSION;
+  const clientSha256 = withCacheAge ? SSA_CACHE_CLIENT_SHA256 : SSA_PUBLIC_CLIENT_SHA256;
+  const clientPath = `/wp-content/plugins/simply-schedule-appointments/booking-app-new/dist/static/js/app.js?ver=${clientVersion}`;
   const clients = all.filter(n => n.tagName === "script" && attr(n, "src")).map(n => new URL(attr(n, "src"), frameUrl).href)
     .filter(url => new URL(url).pathname.endsWith("/static/js/app.js"));
   const clientUrl = new URL(clientPath, source.bookingUrl).href;
   if (clients.length !== 1 || clients[0] !== clientUrl) fail("SSA_PUBLIC_CLIENT_UNSUPPORTED");
   return { metadata: simplyScheduleMetadataSchema.parse({ family: "SIMPLY_SCHEDULE_APPOINTMENTS", bookingUrl: source.bookingUrl, ...selected[0],
-    catalogSha256: digest({ zone, services }), clientVersion: SSA_PUBLIC_CLIENT_VERSION, clientSha256: SSA_PUBLIC_CLIENT_SHA256 }),
+    catalogSha256: digest({ zone, services }), clientVersion, clientSha256 }),
     apiRoot: expectedRoot, publicNonce, clientUrl };
 }
 export function parseSimplyScheduleSlots(value: unknown, metadata: SimplyScheduleMetadata, input: AccessExecutionInput, now: Date): AccessExecutionResult["slots"] {

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 vi.mock("./simply-schedule-public", async original => ({ ...(await original<typeof import("./simply-schedule-public")>()),
+  SSA_CACHE_CLIENT_SHA256: (await import("node:crypto")).createHash("sha256").update("updated SSA client").digest("hex"),
   SSA_PUBLIC_CLIENT_SHA256: (await import("node:crypto")).createHash("sha256").update("reviewed synthetic SSA client").digest("hex") }));
 import { inspectSimplySchedule, executeSimplySchedule } from "./simply-schedule-executor";
 import { parseSimplyScheduleBootstrap, parseSimplyScheduleSlots, simplyScheduleFrame, verifySimplyScheduleOfficial, SSA_PUBLIC_CLIENT_SHA256 } from "./simply-schedule-public";
@@ -15,7 +16,7 @@ const service = { id: "1", slug: "public-simulator", title: "Multi-Sport Simulat
   capacity_type: "individual", has_max_capacity: "0", resource_capacity: "1", timezone_style: "localized",
   resources_settings: [{ resource_group_id: 1, assigned_resource_id: 0, resource_option: "any" }],
   resources_objects: [{ id: "1", title: "Multi-Sport Simulator", resource_type: "identical" }] };
-function fixture() {
+function fixture(updated = false) {
   const frame = new URL("/wp-json/ssa/v1/embed-inner", source.bookingUrl);
   frame.searchParams.set("types", "public-simulator"); frame.searchParams.set("booking_url", source.bookingUrl);
   frame.searchParams.set("_wpnonce", "ephemeral-document-value"); frame.searchParams.set("sid", "ephemeral-page-session");
@@ -27,7 +28,7 @@ function fixture() {
     ssa_booking_url_settings: { booking_url: source.bookingUrl }, ssa_token: "", ssa_embed_settings: {}, ssa_availability_edge_cache_timestamp: "not-availability-proof",
     ssa_availability_edge_cache: false, ssa_availability_query_args: {}, ssa_defer_init: false, ssa_hide_header: false };
   const html = () => `<html><body><script>${Object.entries(values).map(([key, value]) => `var ${key} = ${key === "ssa_token" && value === "" ? "''" : JSON.stringify(value)};`).join("\n")}</script>
-    <script src="/wp-content/plugins/simply-schedule-appointments/booking-app-new/dist/static/js/app.js?ver=4.6.12.37"></script></body></html>`;
+    <script src="/wp-content/plugins/simply-schedule-appointments/booking-app-new/dist/static/js/app.js?ver=${updated ? "4.6.13.11" : "4.6.12.37"}"></script></body></html>`;
   const slots = { response_code: 200, error: "", message: "", booking_token: "discard-this-ephemeral-value",
     data: ["14:00", "17:00", "22:00", "22:15"].map(time => ({ start_date: "2030-01-02 " + time + ":00" })) };
   let active = 0, maxActive = 0, cancelAfter: number | undefined;
@@ -44,7 +45,7 @@ function fixture() {
       if (u.href === source.officialUrl) body = root;
       else if (u.href === source.bookingUrl) body = parent;
       else if (u.href === frame.href) body = html();
-      else if (u.pathname.endsWith("/static/js/app.js")) { body = "reviewed synthetic SSA client"; type = "application/javascript"; }
+      else if (u.pathname.endsWith("/static/js/app.js")) { body = updated ? "updated SSA client" : "reviewed synthetic SSA client"; type = "application/javascript"; }
       else if (u.pathname === "/wp-json/ssa/v1/appointment_types/1/availability") {
         expect(u.searchParams.get("start_date_min")).toBe("2030-01-01"); expect(u.searchParams.get("start_date_max")).toBe("2030-01-04");
         expect(u.searchParams.get("query_args[resources_required][0][resource_quantity]")).toBe("1");
@@ -81,6 +82,18 @@ describe("public Simply Schedule Appointments rental reader", () => {
     for (const changed of [{ ...recipe, target: { kind: "OUTDOOR", courseId: "course" } },
       { ...recipe, source: { ...recipe.source, bookingUrl: "https://rental.example/wrong-room/" } },
       { ...recipe, source: { ...recipe.source, officialUrl: "https://foreign.example/" } }]) expect(() => parseAccessRecipe(changed)).toThrow();
+  });
+  it("supports a reviewed cache-aware build without accepting arbitrary settings or a different catalog", async () => {
+    const saved = await inspectSimplySchedule(source, 60, fixture().deps);
+    const f = fixture(true);
+    const check = () => parseSimplyScheduleBootstrap(f.html(), f.frame, source, 60);
+    expect(check).toThrow();
+    f.values.ssa_availability_edge_cache_max_age = 60;
+    expect(check().metadata.clientVersion).toBe("4.6.13.11");
+    expect(await executeSimplySchedule(source, saved!, input, f.deps)).toHaveLength(3);
+    await expect(executeSimplySchedule(source, { ...saved!, resourceGroupId: 2 }, input, f.deps)).rejects.toThrow("ADAPTER_CONFIGURATION_CHANGED");
+    f.values.ssa_availability_edge_cache_max_age = 1800;
+    expect(check).toThrow();
   });
   it("replays a serialized method with fresh public GETs, one complete bay, and no appointment/session material saved", async () => {
     const f = fixture(), metadata = await inspectSimplySchedule(source, 60, f.deps);

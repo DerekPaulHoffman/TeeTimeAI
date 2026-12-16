@@ -41,8 +41,11 @@ export const skeddaWebSchema = z.object({ venue: z.array(publicVenue).length(1),
 export type SkeddaWeb = z.infer<typeof skeddaWebSchema>;
 const wall = z.string().regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?$/u).refine(v =>
   Number.isFinite(Date.parse(v+"Z")) && new Date(v+"Z").toISOString().slice(0,10) === v.slice(0,10));
+// The public calendar serializes these clocks with a Z suffix even though
+// they mirror its wall-time fields. Require both representations to agree.
+const weekly = /^DTSTART:(\d{8}T\d{6})Z\r\nDTEND:(\d{8}T\d{6})Z\r\nRRULE:FREQ=WEEKLY;UNTIL=(\d{8})T235959Z;INTERVAL=1;BYDAY=(SU|MO|TU|WE|TH|FR|SA)\r\n(?:EXDATE:(\d{8})T000000Z\r\n)?$/u;
 export const skeddaCalendarSchema = z.object({ bookings: z.array(z.object({ id, start: wall, end: wall,
-  endOfLastOccurrence: wall, recurrenceRule: z.null(), spaces: z.array(id).min(1).max(100), venue: id,
+  endOfLastOccurrence: wall, recurrenceRule: z.string().max(180).regex(weekly).nullable(), spaces: z.array(id).min(1).max(100), venue: id,
   type: z.number().int().min(0).max(8), availabilityStatus: z.union([z.literal(1),z.null()]) })).max(5000),
   // Personal sidecars vary with anonymous visibility. They are never inputs
   // to availability and are discarded before leaving the capture boundary.
@@ -91,6 +94,30 @@ export function deriveSkeddaMetadata(source:SkeddaSource,web:SkeddaWeb,visibleRe
   const configurationSha256=createHash("sha256").update(JSON.stringify({source:identity,venue:v,resources})).digest("hex");
   return skeddaMetadataSchema.parse({family:"SKEDDA",tenant:v.subdomain,venueId:v.id,resourceIds:resources.map(a=>a.id).sort(),configurationSha256,warmTransport:"NATIVE_CHROME",requiredCapability:"LOCAL_CHROME"});
 }
+function bookingsOn(calendar: SkeddaCalendar, date: string) {
+  const compact = (value: string) => value.replace(/[-:]/gu, "");
+  const weekday = (day: string) => ["SU","MO","TU","WE","TH","FR","SA"][new Date(day + "T00:00:00Z").getUTCDay()];
+  const from = date + "T00:00:00", next = new Date(Date.parse(from + "Z") + 86400000).toISOString().slice(0,10) + "T00:00:00";
+  return calendar.bookings.flatMap(b => {
+    if (b.recurrenceRule === null) {
+      if (b.endOfLastOccurrence !== b.end) return fail("SKEDDA_CALENDAR_INCOMPLETE");
+      return b.start < next && b.end > from ? [b] : [];
+    }
+    const match = weekly.exec(b.recurrenceRule);
+    const first = b.start.slice(0,10), last = b.endOfLastOccurrence.slice(0,10);
+    if (!match || match[1] !== compact(b.start) || match[2] !== compact(b.end) ||
+        !b.end.startsWith(first) || b.start >= b.end || b.end.slice(10) !== b.endOfLastOccurrence.slice(10) ||
+        last < first || match[3] !== compact(last) || weekday(first) !== match[4] || weekday(last) !== match[4])
+      return fail("SKEDDA_CALENDAR_INCOMPLETE");
+    if (match[5]) {
+      const excluded = match[5].replace(/^(\d{4})(\d{2})(\d{2})$/u,"$1-$2-$3");
+      if (!wall.safeParse(excluded + "T00:00:00").success || excluded < first || excluded >= last || weekday(excluded) !== match[4])
+        return fail("SKEDDA_CALENDAR_INCOMPLETE");
+    }
+    if (date < first || date > last || weekday(date) !== match[4] || compact(date) === match[5]) return [];
+    return [{ ...b, start: date + b.start.slice(10), end: date + b.end.slice(10) }];
+  });
+}
 export function validateSkeddaCalendar(web:SkeddaWeb,calendar:SkeddaCalendar,requestUrl:string,date:string) {
   const u=new URL(requestUrl),v=web.venue[0],range=calendar.bookingslist;
   if(u.origin!==`https://${v.subdomain}.skedda.com`||u.pathname!=="/bookingslists"||u.hash||[...u.searchParams.keys()].sort().join(",")!=="end,start"||
@@ -99,9 +126,8 @@ export function validateSkeddaCalendar(web:SkeddaWeb,calendar:SkeddaCalendar,req
   const ids=calendar.bookings.map(b=>b.id),known=new Set(web.assets.map(a=>a.id));
   if(new Set(ids).size!==ids.length||new Set(range.bookings).size!==range.bookings.length||JSON.stringify([...ids].sort())!==JSON.stringify([...range.bookings].sort())||
     Object.values(range.idx).some(values=>new Set(values).size!==values.length||values.some(value=>!ids.includes(String(value)))))return fail("SKEDDA_CALENDAR_INCOMPLETE");
-  for(const b of calendar.bookings)if(b.venue!==v.id||new Set(b.spaces).size!==b.spaces.length||b.spaces.some(s=>!known.has(s))||b.end<=b.start||b.endOfLastOccurrence!==b.end)return fail("SKEDDA_CALENDAR_INCOMPLETE");
-  const from=date+"T00:00:00",next=new Date(Date.parse(date+"T00:00:00Z")+86400000).toISOString().slice(0,10)+"T00:00:00";
-  const overlapping=calendar.bookings.filter(b=>b.start<next&&b.end>from).map(b=>Number(b.id)).sort((a,b)=>a-b);
+  for(const b of calendar.bookings)if(b.venue!==v.id||new Set(b.spaces).size!==b.spaces.length||b.spaces.some(s=>!known.has(s))||b.end<=b.start)return fail("SKEDDA_CALENDAR_INCOMPLETE");
+  const overlapping=bookingsOn(calendar,date).map(b=>Number(b.id)).sort((a,b)=>a-b);
   if(JSON.stringify(overlapping)!==JSON.stringify([...(range.idx[date]??[])].sort((a,b)=>a-b)))return fail("SKEDDA_CALENDAR_INCOMPLETE");
 }
 const inSpace=(ids:number[]|null,id:string)=>ids===null||ids.includes(Number(id));
@@ -135,11 +161,12 @@ export function extractSkeddaSlots(source:SkeddaSource,metadata:SkeddaMetadata,w
   const duration=input.durationMinutes,step=web.venue[0].timeGranularityMinutes;
   if(!duration||duration%step||duration<15||duration>480)return fail("ADAPTER_TARGET_MISMATCH");
   const number=(time:string)=>time.split(":").map(Number).reduce((a,b)=>a*60+b),first=Math.ceil(number(input.startTime)/step)*step,last=number(input.endTime),slots:AccessExecutionResult["slots"]=[];
+  const occupied = bookingsOn(calendar, input.date);
   for(const resourceId of metadata.resourceIds){const capacities=web.venue[0].spacePresentation.capacities.filter(c=>c.spaceIds.includes(Number(resourceId)));
     if(capacities.length>1)return fail("ADAPTER_CONFIGURATION_CHANGED");
     for(let minute=first;minute+duration<=last;minute+=step){if(!skeddaOpeningAllowed(web,resourceId,input,minute,now,toInstant))continue;
       const wall=`${input.date}T${String(Math.floor(minute/60)).padStart(2,"0")}:${String(minute%60).padStart(2,"0")}:00`,endWall=new Date(Date.parse(wall+"Z")+duration*60000).toISOString().slice(0,19);
-      if(calendar.bookings.some(b=>b.spaces.includes(resourceId)&&b.start<endWall&&b.end>wall))continue;
+      if(occupied.some(b=>b.spaces.includes(resourceId)&&b.start<endWall&&b.end>wall))continue;
       const at=toInstant(wall,input),end=toInstant(endWall,input);if(end.getTime()-at.getTime()!==duration*60000)return fail("SKEDDA_LOCAL_CLOCK_AMBIGUOUS");
       if(at<=now)continue;
       slots.push({sourceId:`skedda:${metadata.venueId}:${resourceId}:${at.toISOString()}:${duration}`,resourceId,productId:`skedda:${resourceId}:${duration}`,

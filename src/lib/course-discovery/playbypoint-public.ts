@@ -3,6 +3,12 @@ import { z } from "zod";
 
 export const PLAYBYPOINT_CLIENT_URL = "https://greenfield.playbypoint.com/assets/index-DzGwOgJj.js";
 export const PLAYBYPOINT_CLIENT_HASH = "01d6ff63449aea7b0b82386704e91cc8817dbc6f8064642f8b935e67f0116f65";
+export function playbyPointClientHash(url: string) {
+  if (url === PLAYBYPOINT_CLIENT_URL) return PLAYBYPOINT_CLIENT_HASH;
+  if (url === "https://greenfield.playbypoint.com/assets/index-FmmQMkcG.js")
+    return "14f02b20c2757c299663b9b94a65d07941bcbed16251d4114a16819124d051cc";
+  return null;
+}
 // Digest of the anonymous HTTP Basic constant shipped in the reviewed public client.
 // No signed-in account or copied browser credential is accepted.
 const PUBLIC_HEADER_HASH = "a1467822e3fc6ab4d8a74cd7ead5f8690069a4f47a5f43ac549140cc88382b7c";

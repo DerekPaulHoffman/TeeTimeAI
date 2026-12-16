@@ -9,6 +9,8 @@ import { completeUSAddress, fullCourseName } from "./teeitup-official-identity";
 // server creates a SETTING_UP context on an anonymous document GET. No POST,
 // selection, cookie, account, booking, or intent is saved in a recipe.
 export const YOUCANBOOK_PUBLIC_CLIENT_SHA256 = "f6cee1d801ec86d2d1b8fadea0b40dbe57bbd31dd4ad80e3b365a6551f33d90e";
+// The December client retains the public v1 availability-key and slot reads.
+export const YOUCANBOOK_DECEMBER_CLIENT_SHA256 = "072f331ad521dc0a98e1ab3c94f492ac1f8c0f7e81f1f43c5c20dd55321e5ff2";
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function fail(code: string): never { throw Error(code); }
 const safeUrl = (value: string) => {
