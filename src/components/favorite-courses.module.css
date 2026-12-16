@@ -1,0 +1,98 @@
+.panel {
+  background: #fff;
+  border: 1px solid #dce4df;
+  border-radius: 16px;
+  color: #173f2b;
+  font-size: 0.94rem;
+  margin-top: 20px;
+  padding: 0 16px;
+}
+
+.panel summary, .row, .rank, .rank > div, .notify, .star, .rank button {
+  align-items: center;
+  display: flex;
+}
+
+.panel summary {
+  cursor: pointer;
+  font-weight: 750;
+  gap: 10px;
+  min-height: 54px;
+}
+
+.panel summary::-webkit-details-marker { display: none; }
+.panel summary svg:first-child, .star[aria-pressed="true"] { color: #a66804; }
+.panel summary svg:last-child { margin-left: auto; }
+.panel[open] summary svg:last-child { transform: rotate(180deg); }
+.panel p, .details small {
+  color: #53685c;
+  display: block;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  margin: 0;
+}
+.panel p { margin-bottom: 12px; }
+.row, .rank {
+  border-top: 1px solid #e3ebe6;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  scroll-margin-block: 80px;
+}
+.details, .rank strong {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.star, .rank button, .notify, .error button {
+  background: transparent;
+  border: 0;
+  border-radius: 99px;
+  color: #24563a;
+  cursor: pointer;
+  font: inherit;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+}
+.star { background: #f2f6f3; }
+.star[aria-pressed="true"] { background: #fff4d9; }
+.star:hover, .rank button:hover:enabled { background: #e4efe6; }
+.rank button:disabled, .star:disabled { cursor: default; opacity: 0.45; }
+.notify {
+  background: #185739;
+  color: white;
+  font-size: 0.84rem;
+  font-weight: 650;
+  gap: 6px;
+  padding: 0 16px;
+}
+.notify:hover { background: #103b27; }
+.ranking {
+  border: 0;
+  color: #173f2b;
+  font-size: 0.88rem;
+  margin: 16px 0;
+  min-width: 0;
+  padding: 0;
+}
+.ranking legend { color: #53685c; font-size: 0.8rem; padding: 0 0 6px; }
+.rank { padding: 5px 0; }
+.rank > div { margin-left: auto; }
+.ranking select {
+  background: #f6faf7;
+  border: 1px solid #b8cfbe;
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+  margin-top: 6px;
+  min-height: 44px;
+  padding: 0 8px;
+  width: 100%;
+}
+.error { color: #983310; font-size: 0.9rem; margin: 12px 0; }
+.error button { text-decoration: underline; }
+@media (max-width: 440px) {
+  .notify { margin-left: 52px; }
+  .rank strong { flex-basis: 100%; }
+}

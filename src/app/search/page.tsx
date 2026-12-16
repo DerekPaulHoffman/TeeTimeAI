@@ -26,6 +26,7 @@ export default async function SearchPage({ searchParams }: { searchParams?: Prom
     <main className="search-page">
       <StructuredData data={searchStructuredData} />
       <TeeTimeIntake
+        key={clerkUser?.id}
         showPageHeader
         simulatorEnabled={simulatorEnabled}
         initialValues={{ mode: simulatorSelected ? "SIMULATOR" : "OUTDOOR" }}

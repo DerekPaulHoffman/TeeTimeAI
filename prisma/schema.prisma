@@ -371,8 +371,20 @@ model User {
   createdAt              DateTime    @default(now())
   updatedAt              DateTime    @updatedAt
   teeSearches            TeeSearch[]
+  favoriteCourses        FavoriteCourse[]
 
   @@index([pendingEmailObservedAt])
+}
+
+model FavoriteCourse {
+  userId    String
+  courseId  String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course    Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([userId, courseId])
+  @@index([courseId])
 }
 
 model Course {
@@ -429,6 +441,7 @@ model Course {
   createdAt                           DateTime                            @default(now())
   updatedAt                           DateTime                            @updatedAt
   preferences                         CoursePreference[]
+  favoritedBy                         FavoriteCourse[]
   offerings                           CourseOffering[]
   probes                              CourseProbe[]
   matches                             TeeTimeMatch[]

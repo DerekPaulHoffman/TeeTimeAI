@@ -4,6 +4,7 @@ import { Bell, ExternalLink } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { CourseTimeCheckStatus, KnownTeeTimes, type CourseTimeCheck } from "./known-tee-times";
 import { DeferredSignInButton } from "@/components/deferred-sign-in-button";
+import { FavoriteStar } from "@/components/favorite-courses";
 import type { CourseCandidate } from "@/lib/places/google";
 import { getCourseLayoutCompatibility, getCourseLayoutLabel, type CourseLayoutHoleCount } from "@/lib/courses/course-layout";
 import { storeSearchPrefill } from "@/lib/searches/search-prefill";
@@ -35,7 +36,7 @@ export function FacilityCourseRows({ courses, checks = {}, timeFilters, onNotify
     const content = <><Bell aria-hidden="true" size={12} />Notify me</>;
     return <section className="facility-course-row" aria-label={course.name} key={course.courseId}>
       <div className="facility-course-copy">
-        <div className="facility-course-heading"><strong>{course.name}</strong><span>· {course.layoutHoleCounts?.length ? `${getCourseLayoutLabel(course.layoutHoleCounts)} course` : "Physical layout unverified"}</span></div>
+        <div className="facility-course-heading">{onNotify && <FavoriteStar course={course} />}<strong>{course.name}</strong><span>· {course.layoutHoleCounts?.length ? `${getCourseLayoutLabel(course.layoutHoleCounts)} course` : "Physical layout unverified"}</span></div>
         {savedStatuses ? <><p className="course-time-check"><strong>{saved?.label ?? "Not included in this alert"}</strong></p><p className="course-time-check-detail">{saved?.detail ?? "Use Notify me to create a separate alert for this course."}</p></> : <>
           <CourseTimeCheckStatus check={check} alertSupport={course.alertSupport} />
           {check?.status === "CHECKED" && timeFilters ? <KnownTeeTimes times={check.times} timeZone={course.timeZone} {...timeFilters} showEmpty showDetails /> : null}

@@ -418,6 +418,30 @@ function isPlausibleDirectGolfCourseLookupPlace(
   return true;
 }
 
+// A discovery result may not have a Course row yet. Only persist fields read
+// from the exact place, never an address, link or public status from the client.
+export async function lookupOutdoorCourseById(placeId: string, reviews: GooglePlaceReviewIndex) {
+  const apiKey = getGooglePlacesApiKey();
+  if (!apiKey) throw new Error("Course lookup unavailable");
+  const { response, json } = await fetchGooglePlacesJsonWithRetry<GooglePlace>(
+    `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+    {
+      cache: "no-store",
+      headers: {
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "id,displayName,formattedAddress,addressComponents,location,nationalPhoneNumber,websiteUri,types,primaryType,googleMapsTypeLabel,businessStatus"
+      }
+    }
+  );
+  if (response.status === 404) return null;
+  if (!response.ok || !json) throw new Error("Course lookup unavailable");
+  if (json.id !== placeId || !isPlausibleDirectGolfCourseLookupPlace(json, reviews)) return null;
+  return {
+    ...mapGooglePlaceToCourseCandidate(json, reviews),
+    isPublic: isLikelyPublicGolfCoursePlace(json, { reviewIndex: reviews }) ? true : null
+  };
+}
+
 export async function searchNearbyGolfCourses(
   input: NearbyCourseSearchInput,
   reviewIndex?: GooglePlaceReviewIndex
