@@ -386,7 +386,9 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
           for (const durationMinutes of durations) {
             signal.throwIfAborted();
             const result = await fetchSimulatorAvailability({ offering: { ...claimed.offering, bookingUrl: claimed.offering.bookingUrl! },
-              date, durationMinutes, partySize: 1, timeZone: preference.course.timeZone }, boundedFetch);
+              date, durationMinutes,
+              partySize: ["FIVE_IRON", "TENFORE_BAYS", "TEEITUP_SIMULATOR", "PASSFACTORY"].includes(claimed.offering.providerFamilyKey ?? "")
+                ? search.players : 1, timeZone: preference.course.timeZone }, boundedFetch);
             signal.throwIfAborted();
             for (const slot of result.slots) assertSimulatorSlotProof(slot, claimed.offering.id, date, durationMinutes, preference.course.timeZone);
             results.push(result);

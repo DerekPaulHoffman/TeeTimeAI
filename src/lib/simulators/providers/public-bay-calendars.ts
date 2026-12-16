@@ -5,19 +5,22 @@ import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput, type SimulatorAvailabilityResult,
   type SimulatorAvailabilitySlot } from "./types";
 
-function changed(): never {
+export function changed(): never {
   throw new SimulatorAvailabilityError("SCHEMA_CHANGED", "The public simulator calendar no longer matches the reviewed rental");
 }
 
-function source(): never {
+export function source(): never {
   throw new SimulatorAvailabilityError("INVALID_SOURCE", "The reviewed public simulator source is incomplete");
 }
 
-async function read<T extends z.ZodType>(fetchImpl: typeof fetch, url: string, schema: T, body?: string, jsonp = false): Promise<z.output<T>> {
+export async function read<T extends z.ZodType>(fetchImpl: typeof fetch, url: string, schema: T, body?: string,
+  options: { jsonp?: boolean; alias?: string; square?: boolean } = {}): Promise<z.output<T>> {
   try {
     const response = await fetchWithProviderTimeout(url, {
       method: body ? "POST" : "GET", body, cache: "no-store", credentials: "omit", redirect: "manual",
-      headers: body ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" }
+      headers: { Accept: "application/json", ...(body && { "Content-Type": "application/json" }),
+        ...(options.alias && { "x-be-alias": options.alias }),
+        ...(options.square && { origin: "https://book.squareup.com", referer: "https://book.squareup.com/" }) }
     }, fetchImpl, 8000);
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -36,7 +39,7 @@ async function read<T extends z.ZodType>(fetchImpl: typeof fetch, url: string, s
       json += decoder.decode(part.value, { stream: true });
     }
     json += decoder.decode();
-    if (jsonp) {
+    if (options.jsonp) {
       // Treat the fixed callback wrapper as data. Never execute provider scripts.
       if (!json.startsWith("showCalendar(") || !json.endsWith(")")) return changed();
       json = json.slice("showCalendar(".length, -1);
@@ -51,7 +54,7 @@ async function read<T extends z.ZodType>(fetchImpl: typeof fetch, url: string, s
   }
 }
 
-function validate(input: SimulatorAvailabilityInput, family: string, duration = 60) {
+export function validate(input: SimulatorAvailabilityInput, family: string, duration = 60) {
   const { offering, date, durationMinutes, partySize } = input;
   if (offering.providerFamilyKey !== family || offering.active === false ||
       (offering.publicAccessStatus && offering.publicAccessStatus !== "PUBLIC") || !offering.maxPartySize) source();
@@ -64,7 +67,7 @@ function validate(input: SimulatorAvailabilityInput, family: string, duration = 
   return offering.maxPartySize;
 }
 
-function interval(input: SimulatorAvailabilityInput, start: string, end: string, minutes: number) {
+export function interval(input: SimulatorAvailabilityInput, start: string, end: string, minutes: number) {
   const local = new Intl.DateTimeFormat("sv-SE", { timeZone: input.timeZone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   const instant = (value: string) => {
@@ -78,7 +81,7 @@ function interval(input: SimulatorAvailabilityInput, start: string, end: string,
   return { startsAt, endsAt };
 }
 
-function complete(input: SimulatorAvailabilityInput, slots: SimulatorAvailabilitySlot[]): SimulatorAvailabilityResult {
+export function complete(input: SimulatorAvailabilityInput, slots: SimulatorAvailabilitySlot[]): SimulatorAvailabilityResult {
   if (new Set(slots.map(s => s.sourceId)).size !== slots.length) return changed();
   const observedAt = new Date();
   return { slots: slots.filter(s => s.startsAt > observedAt), observedAt, complete: true, evidenceUrl: input.offering.bookingUrl };
@@ -239,7 +242,7 @@ export async function fetchGroupExSimulator(input: SimulatorAvailabilityInput, f
     start: stamp, end: stamp, callback: "showCalendar" });
   const day = await read(fetchImpl, "https://www.groupexpro.com/schedule/embed/json_schedule.php?schedule&" + params,
     z.object({ iTotalRecords: id, iTotalDisplayRecords: id, aaData: z.array(z.array(z.unknown()).length(16)).min(1).max(500) }),
-    undefined, true);
+    undefined, { jsonp: true });
   if (day.iTotalRecords !== day.aaData.length || day.iTotalDisplayRecords !== day.aaData.length) return changed();
   const label = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone }).format(noon);
   const short = date.slice(5,7) + "/" + date.slice(8,10) + "/" + date.slice(0,4);

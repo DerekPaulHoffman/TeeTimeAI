@@ -31,7 +31,7 @@ beforeEach(() => {
       $queryRaw: mocks.queryRaw, googlePlaceReview: { findUnique: mocks.findReview },
       course: { upsert: mocks.upsertCourse, update: mocks.updateCourse },
       courseOffering: { findUnique: mocks.findOffering, upsert: mocks.upsertOffering },
-      automationRun: { findMany: mocks.findOwners }, simulatorSupportIncident: { updateMany: mocks.resolveIncident },
+      automationRun: { findMany: mocks.findOwners }, simulatorSupportIncident: { updateMany: mocks.resolveIncident, findUnique: vi.fn().mockResolvedValue(null) },
       teeSearch: { update: mocks.updateSearch },
     });
     mocks.commit(); return value;
@@ -50,7 +50,7 @@ const manifest = {
   evidenceUrl: "https://venue.example/public-rentals", verifiedAt: "2026-09-01T12:00:00.000Z",
   publicAccessStatus: "PUBLIC", maxPartySize: 6, supportedDurationsMinutes: [120, 60, 120],
 };
-it("preserves 55 minutes only for a reviewed four-player GroupEx simulator calendar", () => {
+it("preserves the reviewed four-player GroupEx simulator duration", () => {
   const reviewed = { ...manifest, providerFamilyKey: "GROUPEXPRO", maxPartySize: 4,
     supportedDurationsMinutes: [55], providerMetadata: { publicUrl: manifest.bookingUrl } };
   expect(parseSimulatorOfferingManifest(reviewed)[0].supportedDurationsMinutes).toEqual([55]);
@@ -66,6 +66,32 @@ const classification = (reason: "MEMBERS_ONLY" | "NOT_SIMULATOR_RENTAL" = "MEMBE
 const apply = { apply: true, expectedDatabaseHost: "preview.example" };
 
 describe("protected simulator offering review command", () => {
+  it("accepts the short Square service without extending it to a full hour", () => {
+    const square = { ...manifest, providerFamilyKey: "SQUARE_BAYS", maxPartySize: null, supportedDurationsMinutes: [55],
+      providerMetadata: { seller: "s".repeat(14), city: "Town", units: [{ location: "L".repeat(13),
+        business: "Club", services: ["Trackman Golf Simulator Room"] }] } };
+    expect(parseSimulatorOfferingManifest(square)[0].supportedDurationsMinutes).toEqual([55]);
+    expect(() => parseSimulatorOfferingManifest({ ...square, supportedDurationsMinutes: [55,60] })).toThrow();
+    expect(() => parseSimulatorOfferingManifest({ ...square, providerMetadata: {} })).toThrow();
+  });
+
+  it("keeps public phone rentals visible without promising online alerts", async () => {
+    const contact = { ...manifest, directContact: "CALL_VENUE", verifiedAt: now.toISOString(), bookingUrl: manifest.evidenceUrl };
+    const rows = parseSimulatorOfferingManifest(contact);
+    await expect(executeSimulatorOfferingManifest(rows, apply)).resolves.toMatchObject({
+      offerings: [{ monitoringState: "FINAL_TECHNICAL", automationEligibility: "BLOCKED" }]
+    });
+    expect(mocks.upsertOffering).toHaveBeenCalledWith(expect.objectContaining({
+      update: expect.objectContaining({ publicAccessStatus: "PUBLIC", providerMetadata: { directContact: "CALL_VENUE" } })
+    }));
+    expect(mocks.resolveIncident).not.toHaveBeenCalled();
+    mocks.findOffering.mockResolvedValue({ id: "offering-1", providerFamilyKey: "ACUITY" });
+    await expect(executeSimulatorOfferingManifest(rows, apply)).rejects.toThrow("Preserve existing");
+    for (const change of [{ verifiedAt: manifest.verifiedAt }, { bookingUrl: manifest.bookingUrl },
+      { website: "https://unrelated.example" }, { providerFamilyKey: "ACUITY" }])
+      expect(() => parseSimulatorOfferingManifest({ ...contact, ...change })).toThrow();
+  });
+
   it("uses the supplied database clock for owned evidence without weakening the operator future guard", () => {
     const databaseNow = new Date(now.getTime() + 750);
     const observed = { ...manifest, verifiedAt: databaseNow.toISOString() };

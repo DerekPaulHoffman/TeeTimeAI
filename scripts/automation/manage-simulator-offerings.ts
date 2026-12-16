@@ -6,6 +6,7 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "../../src/lib/prisma";
 import { getTimeZoneForCoordinates } from "../../src/lib/timezones";
+import { squareSource } from "../../src/lib/simulators/providers/square-bays";
 import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
 import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry } from "../../src/lib/automation/course-support-batches";
 import { hasSimulatorSupportOwnership } from "../../src/lib/automation/simulator-support-incidents";
@@ -30,6 +31,7 @@ const offeringManifestSchema = z.object({
   verifiedAt: z.string().datetime().refine((value) => new Date(value).getTime() <= Date.now(), "Verification cannot be in the future"),
   active: z.boolean().default(true),
   publicAccessStatus: z.enum(["PUBLIC", "UNVERIFIED", "NOT_PUBLIC"]),
+  directContact: z.enum(["CALL_VENUE", "CONTACT_VENUE"]).optional(),
   notPublicReason: z.enum(["MEMBERS_ONLY", "NOT_SIMULATOR_RENTAL"]).optional(),
   maxPartySize: z.number().int().min(1).max(8).nullable().default(null),
   supportedDurationsMinutes: z.array(z.union([z.literal(55), z.number().int().min(60).max(240).multipleOf(30)])).max(7),
@@ -37,10 +39,13 @@ const offeringManifestSchema = z.object({
   bookingWindowDaysAhead: z.number().int().min(1).max(365).optional(),
   providerMetadata: z.record(z.string(), z.json()).optional()
 }).strict().superRefine((row, context) => {
+  const square = row.providerFamilyKey === "SQUARE_BAYS" && squareSource.safeParse(row.providerMetadata);
+  const reviewed55 = square && square.success && row.maxPartySize === null && row.supportedDurationsMinutes.length === 1 &&
+    square.data.units.every(unit => unit.services.length === 1 && unit.services[0] === "Trackman Golf Simulator Room");
   if (row.providerFamilyKey === "GROUPEXPRO" ? row.supportedDurationsMinutes.length !== 1 ||
       row.supportedDurationsMinutes[0] !== 55 || row.maxPartySize !== 4 || row.providerMetadata?.publicUrl !== row.bookingUrl
-      : row.supportedDurationsMinutes.includes(55)) {
-    context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "Only the reviewed GroupEx golf calendar supports 55-minute rentals" });
+      : row.supportedDurationsMinutes.includes(55) && !reviewed55) {
+    context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "A 55-minute rental requires a reviewed simulator service" });
   }
   if (row.providerFamilyKey === "USCHEDULE") {
     const tenant = uschedulePublicTenant(row.bookingUrl);
@@ -50,6 +55,14 @@ const offeringManifestSchema = z.object({
         typeof metadata.serviceId !== "string" || !/^[1-9]\d{0,9}$/u.test(metadata.serviceId) ||
         row.supportedDurationsMinutes.length !== 1 || row.supportedDurationsMinutes[0] !== 60 || row.maxPartySize !== null) {
       context.addIssue({ code: "custom", path: ["providerMetadata"], message: "USchedule requires the exact public tenant, selected service, opaque capacity and only the verified 60-minute rental" });
+    }
+  }
+  if (row.directContact) {
+    if (row.publicAccessStatus !== "PUBLIC" || row.notPublicReason || row.providerFamilyKey ||
+        row.providerMetadata || row.bookingWindowDaysAhead || row.bookingUrl !== row.evidenceUrl ||
+        new URL(row.evidenceUrl).hostname !== new URL(row.website).hostname ||
+        Date.now() - Date.parse(row.verifiedAt) > CLASSIFICATION_EVIDENCE_MAX_AGE_MS) {
+      context.addIssue({ code: "custom", path: ["directContact"], message: "Contact rentals need a fresh official contact page and no automated calendar" });
     }
   }
   if (!row.notPublicReason) return;
@@ -108,6 +121,8 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
   const reviewedRows = parseSimulatorOfferingManifest(rows);
   const intendedState = (row: SimulatorOfferingManifest) => row.notPublicReason
     ? { monitoringState: "FINAL_IDENTITY" as const, automationEligibility: "BLOCKED" as const }
+    : row.directContact
+    ? { monitoringState: "FINAL_TECHNICAL" as const, automationEligibility: "BLOCKED" as const }
     : { monitoringState: "UNKNOWN" as const, automationEligibility: "UNKNOWN" as const };
   if (!options.apply) return { mode: "dry-run", offerings: reviewedRows.map((row) => ({ ...row, kind: "SIMULATOR", ...intendedState(row),
     incidentDisposition: row.notPublicReason ? { status: "RESOLVED", reason: row.notPublicReason, evidenceUrl: row.evidenceUrl, resolvedAt: row.verifiedAt, retryAt: null } : null,
@@ -145,7 +160,12 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
         }
         await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "SimulatorSupportIncident" WHERE "offeringId" = ${existing.id} FOR UPDATE`);
       }
-      if (row.notPublicReason && (new Date(row.verifiedAt) > clock.now ||
+      if (row.directContact && existing && (existing.activeAccessRecipeId || existing.providerFamilyKey ||
+          existing.monitoringVerifiedAt || existing.automationEligibility === "ALLOWED" ||
+          existing.publicAccessStatus === "NOT_PUBLIC" || await transaction.simulatorSupportIncident.findUnique({ where: { offeringId: existing.id } }))) {
+        throw new Error("Preserve existing monitoring, identity evidence and support work when reviewing a contact page");
+      }
+      if ((row.notPublicReason || row.directContact) && (new Date(row.verifiedAt) > clock.now ||
           new Date(row.verifiedAt).getTime() < clock.now.getTime() - CLASSIFICATION_EVIDENCE_MAX_AGE_MS ||
           (course.website && new URL(course.website).hostname !== new URL(row.website).hostname))) {
         throw new Error("Identity classification requires fresh evidence on the exact existing official website");
@@ -157,7 +177,7 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
         providerFamilyKey: row.providerFamilyKey ?? null,
         bookingWindowDaysAhead: row.bookingWindowDaysAhead ?? null,
         // Metadata is operator-reviewed JSON; Prisma serializes it without executing it.
-        providerMetadata: row.providerMetadata ?? Prisma.DbNull,
+        providerMetadata: row.directContact ? { directContact: row.directContact } : row.providerMetadata ?? Prisma.DbNull,
         ...intendedState(row), monitoringVerifiedAt: null,
         observationToken: null, observationExpiresAt: null
       };
