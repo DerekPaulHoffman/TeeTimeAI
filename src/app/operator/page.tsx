@@ -12,14 +12,8 @@ import {
   CheckCircle2,
   Clock3,
   ExternalLink,
-  Eye,
-  Flag,
-  Gauge,
   Link2,
-  MailCheck,
-  MessageSquareWarning,
   ShieldAlert,
-  UserPlus,
   Users,
   Wrench
 } from "lucide-react";
@@ -138,26 +132,17 @@ function OperatorDashboard({ tab,params,coverage,
 
   const page=pageIndex(params,filteredCourses.length);
   return (
-    <main className="operator-page">
+    <main className={`operator-page ops-workspace ops-${tab}`}>
       <header className="operator-header">
-        <div>
-          <p className="eyebrow operator-eyebrow">
-            <Gauge size={14} />
-            Private operator view
-          </p>
-          <h1>Site overview</h1>
-          <p className="operator-header-copy">
-            Demand, customer activity, delivery health, and course coverage in one daily view.
-          </p>
-        </div>
+        <h1>Site overview</h1>
         <div className="operator-header-tools">
-          <RangeTabs params={params} days={overview.range.days} />
+          {(tab === "customers" || tab === "responder") && <RangeTabs params={params} days={overview.range.days} />}
           <span className="operator-freshness">Updated {formatDateTime(overview.generatedAt)}</span>
         </div>
       </header>
 
       <TabBar tab={tab} days={overview.range.days}/>
-      {isOverview && phoneNotifications ? <OperatorPhoneNotifications /> : null}
+
 
       {overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
         <aside className="operator-responder-alert" role="alert">
@@ -185,7 +170,7 @@ function OperatorDashboard({ tab,params,coverage,
       {coverage && <Verification data={coverage} overview={overview} params={params} compact={isOverview}/>}
       {tab==="discovery" && <section className="operator-section">
         <h2>Unresolved course searches</h2>
-        <p>{overview.health.unresolvedFeedbackCount} unresolved reports across all categories. Showing the latest {overview.lookupMisses.length} lookup misses (up to 200). Check spelling and official identity before changing a listing.</p>
+        <p>{overview.health.unresolvedFeedbackCount} unresolved reports across all categories. Showing the latest {overview.lookupMisses.length} lookup misses (up to 200).</p>
         <div className="operator-table-wrap"><table className="operator-table"><thead><tr><th>Search</th><th>Location</th><th>Type</th><th>Reported</th></tr></thead>
         <tbody>{overview.lookupMisses.map(m=><tr key={m.id}>{lookupFields(m.message).map((v,i)=><td key={i} data-label={["Search","Location","Type"][i]}>{v}</td>)}<td data-label="Reported">{formatDateTime(m.createdAt)}</td></tr>)}</tbody></table></div>
       </section>}
@@ -241,76 +226,12 @@ function OperatorDashboard({ tab,params,coverage,
       </section>
 
       </>}
-      {isOverview && <>
-      <section aria-labelledby="today-heading" className="operator-section">
-        <SectionHeading
-          eyebrow="Today in Eastern Time"
-          id="today-heading"
-          title="What changed today"
-        />
-        <div className="operator-metric-grid">
-          <Metric icon={<UserPlus size={18} />} label="New users" value={overview.today.newUsers} />
-          <Metric
-            icon={<BellRing size={18} />}
-            label="Alerts created"
-            value={overview.today.newAlerts}
-          />
-          <Metric
-            icon={<Activity size={18} />}
-            label="Active alerts"
-            value={overview.today.activeAlerts}
-          />
-          <Metric icon={<Eye size={18} />} label="Page views" value={overview.today.pageViews} />
-          <Metric
-            icon={<Flag size={18} />}
-            label="Matches found"
-            value={overview.today.matchesFound}
-          />
-          <Metric
-            icon={<MailCheck size={18} />}
-            label="Match emails accepted"
-            value={overview.today.matchEmailsSent}
-          />
-          <Metric
-            tone={overview.today.openIssues > 0 ? "warning" : "positive"}
-            icon={<AlertTriangle size={18} />}
-            label="Outdoor incidents in queue"
-            value={overview.today.openIssues}
-          />
-          <Metric
-            tone={overview.today.brokenFeedback > 0 ? "warning" : "positive"}
-            icon={<MessageSquareWarning size={18} />}
-            label="Open broken reports"
-            value={overview.today.brokenFeedback}
-          />
-        </div>
-      </section>
-
-      <section aria-labelledby="attention-heading" className="operator-section operator-attention">
-        <SectionHeading
-          eyebrow="Priority queue"
-          id="attention-heading"
-          title="Needs attention"
-          supporting="Real customer demand comes first, followed by scheduler, delivery, and feedback problems."
-        />
-        <div className="operator-attention-summary">
-          <AttentionCount
-            count={overview.attention.realDemandIncidents}
-            label="real-demand course issues"
-          />
-          <AttentionCount
-            count={overview.attention.problemSearches.length}
-            label="failed or overdue searches"
-          />
-          <AttentionCount
-            count={overview.attention.problemDeliveries.length}
-            label="delivery problems"
-          />
-          <AttentionCount count={overview.attention.brokenFeedback} label="broken reports" />
-        </div>
-      </section>
-
-      </>}
+      {isOverview && phoneNotifications && (
+        <details className="ops-more">
+          <summary>Phone notification settings</summary>
+          <OperatorPhoneNotifications />
+        </details>
+      )}
       {tab==="customers" && <>
       <section aria-labelledby="activity-heading" className="operator-section">
         <SectionHeading
@@ -546,45 +467,6 @@ function OperatorDashboard({ tab,params,coverage,
         ) : (
           <EmptyState>No incidents resolved in this range.</EmptyState>
         )}
-      </section>
-
-      </>}
-      {isOverview && <>
-      <section aria-labelledby="health-heading" className="operator-section">
-        <SectionHeading
-          eyebrow="Last 24 hours"
-          id="health-heading"
-          title="Monitoring and delivery health"
-        />
-        <div className="operator-health-strip">
-          <HealthItem
-            label="Test observations" value={overview.testProbes} detail="Last 24 hours · test alerts only" />
-          <HealthItem
-            label="Customer checks"
-            value={
-              overview.health.successRate === null ? "No checks" : `${overview.health.successRate}%`
-            }
-            detail={`${overview.health.successfulProbes} successful of ${overview.health.totalProbes}`}
-          />
-          <HealthItem
-            label="Failed checks"
-            value={overview.health.problemSearchCount}
-            detail="Active searches failed or overdue"
-            warning={overview.health.problemSearchCount > 0}
-          />
-          <HealthItem
-            label="Delivery problems"
-            value={overview.health.problemDeliveryCount}
-            detail="Failed or retry-due email records"
-            warning={overview.health.problemDeliveryCount > 0}
-          />
-          <HealthItem
-            label="Unresolved feedback"
-            value={overview.health.unresolvedFeedbackCount}
-            detail="Public, non-synthetic reports"
-            warning={overview.health.unresolvedFeedbackCount > 0}
-          />
-        </div>
       </section>
 
       </>}
@@ -1494,38 +1376,6 @@ function SectionHeading({
         <h2 id={id}>{title}</h2>
       </div>
       {supporting ? <span>{supporting}</span> : null}
-    </div>
-  );
-}
-
-function Metric({
-  icon,
-  label,
-  tone = "default",
-  value
-}: {
-  icon: React.ReactNode;
-  label: string;
-  tone?: "default" | "warning" | "positive";
-  value: number;
-}) {
-  return (
-    <div className={`operator-metric is-${tone}`}>
-      <span>{icon}</span>
-      <div>
-        <strong>{value.toLocaleString()}</strong>
-        <small>{label}</small>
-      </div>
-    </div>
-  );
-}
-
-function AttentionCount({ count, label }: { count: number; label: string }) {
-  return (
-    <div className={count > 0 ? "has-issues" : "is-clear"}>
-      {count > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
-      <strong>{count}</strong>
-      <span>{label}</span>
     </div>
   );
 }

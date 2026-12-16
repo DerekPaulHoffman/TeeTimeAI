@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import type { OperatorOverview } from "@/lib/operator/overview";
+import type { Evidence } from "@/lib/operator/coverage";
+import { Verification } from "./verification";
+
+const now = new Date("2026-12-16T15:00Z");
+function report(compact: boolean, failed = 0) {
+  const common = {
+    mode: "OUTDOOR",
+    state: "CT",
+    testing: now,
+    last: now,
+    demand: 1,
+    access: "PUBLIC",
+    active: 0,
+  };
+  const rows = [
+    { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH" },
+    { ...common, id: "b", name: "Waiting course", outcome: "BOOKING_NOT_OPEN" },
+    { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED" },
+    {
+      ...common,
+      id: "d",
+      name: "Indoor venue",
+      mode: "SIMULATOR",
+      outcome: "NO_MATCH",
+    },
+  ] as Evidence[];
+  const overview = {
+    generatedAt: now,
+    courseFleet: { courses: [] },
+    today: {
+      activeAlerts: 0,
+      openIssues: 42,
+      brokenFeedback: 18,
+      pageViews: 1,
+      newUsers: 0,
+      newAlerts: 0,
+      matchesFound: 0,
+      matchEmailsSent: 0,
+    },
+    health: {
+      problemSearchCount: 0,
+      problemDeliveryCount: failed,
+      unresolvedFeedbackCount: 100,
+    },
+    attention: {
+      realDemandIncidents: 0,
+      problemSearches: [],
+      problemDeliveries: [],
+    },
+    lookupMisses: [],
+  } as unknown as OperatorOverview;
+  return render(
+    <Verification
+      compact={compact}
+      data={{ rows, speed: [], trend: [] }}
+      overview={overview}
+      params={compact ? {} : { group: "requested", result: "Not verified" }}
+    />,
+  );
+}
+afterEach(cleanup);
+describe("operator summary", () => {
+  it("keeps maintenance separate from golfer issues and links to the exact coverage gaps", () => {
+    report(true);
+    expect(screen.getByText("No active customer alerts")).toBeTruthy();
+    const gaps = screen.getByRole("link", {
+      name: /Requested outdoor 2 unverified venues/,
+    });
+    expect(gaps.getAttribute("href")).toBe(
+      "/operator?tab=coverage&group=requested&result=Not+verified",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+  it("keeps delivery issues visible even with no active searches", () => {
+    report(true, 1);
+    expect(screen.getByText("Customer alerts need attention")).toBeTruthy();
+    expect(screen.getByText(/Delivery issues · 1/)).toBeTruthy();
+  });
+  it("includes waiting and failed checks in the gaps but excludes successful empty calendars and indoor venues", () => {
+    report(false);
+    expect(screen.getByText("Waiting course")).toBeTruthy();
+    expect(screen.getByText("Failed course")).toBeTruthy();
+    expect(screen.queryByText("Empty course")).toBeNull();
+    expect(screen.queryByText("Indoor venue")).toBeNull();
+  });
+});

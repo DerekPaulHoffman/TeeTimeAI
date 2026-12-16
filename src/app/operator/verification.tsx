@@ -2,6 +2,12 @@ import { verdict, type loadCoverage } from "@/lib/operator/coverage";
 import type { OperatorOverview } from "@/lib/operator/overview";
 import type { Route } from "next";
 import Link from "next/link";
+import {
+  ArrowRight,
+  CircleCheck,
+  CircleAlert,
+  ChevronRight,
+} from "lucide-react";
 
 export type Query = Record<string, string | undefined>;
 const sections = [
@@ -94,7 +100,9 @@ export function Verification({
   compact: boolean;
 }) {
   const now = overview.generatedAt;
-  const outdoor = new Map(overview.courseFleet.courses.map((c) => [c.id, c]));
+  const outdoor = new Map(
+    (compact ? [] : overview.courseFleet.courses).map((c) => [c.id, c]),
+  );
   const rows = data.rows;
   const cohorts = [
     {
@@ -131,13 +139,35 @@ export function Verification({
       note: "Venues with active public alerts",
     },
   ];
+  const summaries = cohorts.map((group) => {
+    const gaps = group.matches.filter((r) => verdict(r, now) !== "Verified");
+    const total = group.matches.length;
+    const verified = total - gaps.length;
+    return {
+      ...group,
+      gaps,
+      total,
+      verified,
+      href: pageLink(
+        { tab: "coverage", range: params.range },
+        { group: group.key },
+      ),
+      missing: pageLink(
+        { tab: "coverage", group: group.key },
+        { result: "Not verified" },
+      ),
+    };
+  });
   const current = cohorts.find((c) => c.key === params.group);
-  const filtered = (current?.matches ?? rows).filter(
+  const filtered = (compact ? [] : (current?.matches ?? rows)).filter(
     (r) =>
       (!params.mode || params.mode === r.mode) &&
       (!params.region || params.region === r.state) &&
       (!params.provider || params.provider === r.provider) &&
-      (!params.result || params.result === verdict(r, now)) &&
+      (!params.result ||
+        (params.result === "Not verified"
+          ? verdict(r, now) !== "Verified"
+          : params.result === verdict(r, now))) &&
       (!params.demand ||
         (params.demand === "active" ? r.active > 0 : r.demand > 0)) &&
       (!params.name ||
@@ -148,65 +178,246 @@ export function Verification({
   for (const r of filtered)
     if (verdict(r, now) === "Review")
       groups.set(r.provider, (groups.get(r.provider) ?? 0) + 1);
+  const { today, attention, health } = overview;
+  const problems = Boolean(
+    attention.realDemandIncidents ||
+      health.problemSearchCount ||
+      health.problemDeliveryCount,
+  );
+  const Status = problems ? CircleAlert : CircleCheck;
+  const headline = problems
+    ? "Customer alerts need attention"
+    : today.activeAlerts
+      ? "No alert issues detected"
+      : "No active customer alerts";
+  const active = summaries[3];
+  const describeGap = (r: (typeof rows)[number]) => {
+    const status = verdict(r, now);
+    if (status !== "Review") return status;
+    if (r.outcome === "FETCH_FAILED") return "Check failed";
+    if (r.outcome === "NEEDS_ADAPTER") return "Connection needed";
+    return "Review latest check";
+  };
+  const follow = summaries.slice(0, 3).filter((g) => g.gaps.length);
   return (
-    <section className="operator-section">
-      <h2>Verified availability checks</h2>
-      <p>
-        Latest saved-alert result within 30 days, including tests. An empty
-        calendar counts. A pending release, failed read or untested venue does
-        not. Each venue counts separately for outdoor golf and simulators.
-      </p>
-      <div className="ops-cohorts">
-        {cohorts.map((c) => {
-          const n = c.matches.filter(
-            (r) => verdict(r, now) === "Verified",
-          ).length;
-          const pct = c.matches.length ? (100 * n) / c.matches.length : null;
-          return (
+    <section className="ops-report">
+      {compact && (
+        <>
+          <div className={`ops-status${problems ? " has-problems" : ""}`}>
+            <Status size={25} aria-hidden />
+            <div>
+              <h2>{headline}</h2>
+              <p>
+                {problems
+                  ? [
+                      attention.realDemandIncidents &&
+                        `Affected courses · ${attention.realDemandIncidents}`,
+                      health.problemSearchCount &&
+                        `Failed or overdue searches · ${health.problemSearchCount}`,
+                      health.problemDeliveryCount &&
+                        `Delivery issues · ${health.problemDeliveryCount}`,
+                    ]
+                      .filter(Boolean)
+                      .join("    /    ")
+                  : "No failed searches, overdue checks or delivery issues."}
+              </p>
+            </div>
+            {today.activeAlerts > 0 && (
+              <Link prefetch={false} href={active.href}>
+                {today.activeAlerts} active{" "}
+                {today.activeAlerts === 1 ? "alert" : "alerts"}{" "}
+                <ArrowRight size={16} aria-hidden />
+              </Link>
+            )}
+          </div>
+          {problems && (
+            <div className="ops-issues">
+              {attention.realDemandIncidents > 0 && (
+                <Link
+                  prefetch={false}
+                  href="/operator?tab=responder#incidents-heading"
+                >
+                  Review affected courses →
+                </Link>
+              )}
+              {attention.problemSearches.map((search) => (
+                <p key={search.id}>
+                  {search.checkStatus === "FAILED" ? "Failed" : "Overdue"} ·{" "}
+                  {search.preferences.map((p) => p.course.name).join(", ")} ·
+                  Last check {date(search.lastCheckedAt)}
+                </p>
+              ))}
+              {attention.problemDeliveries.map((d) => (
+                <p key={d.id}>
+                  {d.kind} · {d.status} · Attempts {d.attemptCount} · Created{" "}
+                  {date(d.createdAt)}
+                </p>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      <div className={compact ? "ops-columns" : undefined}>
+        <div>
+          <div className="ops-line">
+            <h2>{compact ? "Course coverage" : "Availability checks"}</h2>
+            {compact && (
+              <Link prefetch={false} href="/operator?tab=coverage">
+                See all <ArrowRight size={15} aria-hidden />
+              </Link>
+            )}
+          </div>
+          <p className="ops-caption">
+            Verified in the last 30 days, including empty calendars and tests.
+          </p>
+          <div className="ops-cohorts">
+            {summaries
+              .filter((g) => !compact || g.key !== "active")
+              .map((g) => (
+                <Link
+                  prefetch={false}
+                  key={g.key}
+                  href={g.href}
+                  aria-label={`${g.title} · ${g.verified} of ${g.total} verified · ${g.note}`}
+                  aria-current={current?.key === g.key ? "page" : undefined}
+                >
+                  <span>
+                    <b>{g.title}</b>
+                    <small>{g.note}</small>
+                  </span>
+                  <progress
+                    value={g.verified}
+                    max={g.total || 1}
+                    aria-label={g.title}
+                  />
+                  <span className="ops-rate">
+                    <strong>
+                      {g.total
+                        ? ((100 * g.verified) / g.total).toFixed(1) + "%"
+                        : "—"}
+                    </strong>
+                    <small>
+                      {g.verified} of {g.total}
+                    </small>
+                  </span>
+                </Link>
+              ))}
+          </div>
+        </div>
+        {compact && (
+          <div>
+            <div className="ops-line">
+              <h2>Coverage gaps</h2>
+            </div>
+            <p className="ops-caption">
+              Select a row to review missing or failed checks.
+            </p>
+            {follow.length ? (
+              follow.map((g) => (
+                <Link
+                  className="ops-jump"
+                  prefetch={false}
+                  key={g.key}
+                  href={g.missing}
+                  aria-label={
+                    g.gaps.length === 1
+                      ? `${g.gaps[0].name} · ${g.title} · ${describeGap(g.gaps[0])}`
+                      : `${g.title} ${g.gaps.length} unverified venues`
+                  }
+                >
+                  <span>
+                    <b>{g.gaps.length === 1 ? g.gaps[0].name : g.title}</b>
+                    <small>
+                      {g.gaps.length === 1
+                        ? `${g.title} · ${describeGap(g.gaps[0])}`
+                        : `${g.gaps.length} unverified venues`}
+                    </small>
+                  </span>
+                  <ChevronRight size={18} aria-hidden />
+                </Link>
+              ))
+            ) : (
+              <p>
+                {summaries.slice(0, 3).some((g) => g.total)
+                  ? "All listed venues verified."
+                  : "No recent coverage data."}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+      {compact && (
+        <>
+          <div className="ops-line ops-today">
+            <h2>Today</h2>
+            <Link href="/operator?tab=customers" prefetch={false}>
+              Customer activity <ArrowRight size={15} aria-hidden />
+            </Link>
+          </div>
+          <dl className="ops-figures">
+            {Object.entries({
+              "Page views": today.pageViews,
+              "New users": today.newUsers,
+              "Alerts created": today.newAlerts,
+              "Matches found": today.matchesFound,
+              "Match emails accepted": today.matchEmailsSent,
+            }).map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value.toLocaleString("en-US")}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="ops-shortcuts">
             <Link
               prefetch={false}
-              key={c.key}
-              href={pageLink(
-                { tab: "coverage", range: params.range },
-                { group: c.key },
-              )}
-              aria-current={current === c ? "page" : undefined}
+              href="/operator?tab=responder#incidents-heading"
             >
-              <b>{c.title}</b>
-              <strong>{pct === null ? "—" : pct.toFixed(1) + "%"}</strong>
-              <span>
-                {n} of {c.matches.length} · {c.note}
-              </span>
-              <progress
-                value={n}
-                max={c.matches.length || 1}
-                aria-label={c.title}
-              />
+              Outdoor queue <b>{today.openIssues}</b>
+              <ChevronRight size={16} aria-hidden />
             </Link>
-          );
-        })}
-      </div>
-      <p>
-        First observation within 60 seconds of save, last 60 days ·{" "}
-        {data.speed
-          .map(
-            (s) =>
-              `${s.source === "TEST" ? "Test" : "Public"} ${s.fast}/${s.total}`,
-          )
-          .join(" · ") || "No saves"}
-        . Includes failures and counts missing observations as late.
-      </p>
-      <p>
-        Requested outdoor courses verified within{" "}
-        {[7, 30, 90]
-          .map(
-            (days) =>
-              `${days} days (${cohorts[0].matches.filter((r) => verdict(r, now, days) === "Verified").length}/${cohorts[0].matches.length})`,
-          )
-          .join(" · ")}
-      </p>
-      <details>
-        <summary>Weekly outdoor results · last 90 days</summary>
+            <Link prefetch={false} href="/operator?tab=discovery">
+              Lookup reports{" "}
+              <b>
+                {overview.lookupMisses.length}
+                {overview.lookupMisses.length === 200 ? "+" : ""}
+              </b>
+              <ChevronRight size={16} aria-hidden />
+            </Link>
+          </div>
+        </>
+      )}
+      <details className="ops-more">
+        <summary>Check history, timing and feedback</summary>
+        <p>
+          Last {health.probeHours} hours · {health.successfulProbes} of{" "}
+          {health.totalProbes} customer checks succeeded · {overview.testProbes}{" "}
+          test observations
+        </p>
+        <p>
+          Open feedback · {health.unresolvedFeedbackCount} total ·{" "}
+          {today.brokenFeedback} reported as broken
+        </p>
+        <p>
+          First observation within 60 seconds of save, last 60 days ·{" "}
+          {data.speed
+            .map(
+              (s) =>
+                `${s.source === "TEST" ? "Test" : "Public"} ${s.fast}/${s.total}`,
+            )
+            .join(" · ") || "No saves"}
+          . Includes failures and counts missing observations as late.
+        </p>
+        <p>
+          Requested outdoor courses verified within{" "}
+          {[7, 30, 90]
+            .map(
+              (days) =>
+                `${days} days (${cohorts[0].matches.filter((r) => verdict(r, now, days) === "Verified").length}/${cohorts[0].matches.length})`,
+            )
+            .join(" · ")}
+        </p>
+        <h3>Weekly outdoor results · last 90 days</h3>
         <p>
           Last observation per tested course each week, including customer and
           test checks. First and last weeks may be partial.
@@ -222,13 +433,13 @@ export function Verification({
           </p>
         ))}
       </details>
-      {compact ? (
-        <Link href="/operator?tab=coverage">
-          Browse all availability checks →
-        </Link>
-      ) : (
+      {!compact && (
         <>
-          <form className="ops-filter">
+          <form
+            className="ops-filter"
+            key={JSON.stringify(params)}
+            action="/operator"
+          >
             <input type="hidden" name="tab" value="coverage" />
             <input type="hidden" name="range" value={params.range ?? "7d"} />
             {current && (
@@ -258,6 +469,7 @@ export function Verification({
                   "result",
                   "Latest result",
                   [
+                    "Not verified",
                     "Verified",
                     "Review",
                     "Waiting for release",
@@ -330,7 +542,12 @@ export function Verification({
                         </small>
                       </td>
                       <td data-label="Latest check">
-                        <b>{verdict(r, now)}</b>
+                        <b
+                          className="ops-verdict"
+                          data-result={verdict(r, now)}
+                        >
+                          {verdict(r, now)}
+                        </b>
                         <small>
                           {r.source} {r.outcome?.replaceAll("_", " ")} ·{" "}
                           {date(r.last)}
