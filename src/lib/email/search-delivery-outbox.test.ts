@@ -39,7 +39,7 @@ vi.mock("@/lib/prisma", () => ({
     course: { findMany: vi.fn() },
     courseOffering: { findMany: vi.fn() },
     courseMonitoringStatus: { findMany: vi.fn() },
-    courseProbe: { findMany: vi.fn() },
+    courseProbe: { findMany: vi.fn(), findFirst: vi.fn() },
     localReaderJob: { findMany: vi.fn() },
     searchEmailDelivery: {
       create: vi.fn(),
@@ -259,6 +259,43 @@ describe("search email delivery outbox", () => {
       id: "search-1",
     } as never);
     mockedPrisma.teeSearch.updateMany.mockResolvedValue({ count: 1 } as never);
+  });
+
+  it.each([
+    { requested: null, supported: [55], eligible: true },
+    { requested: null, supported: [], eligible: false },
+    { requested: 60, supported: [55], eligible: false },
+    { requested: 60, supported: [60], eligible: true },
+  ])("checks a simulator status for $requested minutes against $supported", async ({ requested, supported, eligible }) => {
+    const bookingUrl = "https://venue.example/book";
+    const offering = {
+      id: "offering-1", courseId: "course-1", kind: "SIMULATOR", active: true,
+      publicAccessStatus: "PUBLIC", bookingUrl, evidenceUrl: bookingUrl, verifiedAt: now,
+      providerFamilyKey: "TEST", providerMetadata: {}, maxPartySize: 4, supportedDurationsMinutes: supported,
+      bookingWindowDaysAhead: null, bookingReleaseTimeLocal: null, monitoringMode: "AUTOMATIC",
+      monitoringState: "HEALTHY", automationEligibility: "ALLOWED", monitoringVerifiedAt: now,
+      lastFailureAt: null, observationToken: null, observationExpiresAt: null,
+    };
+    const sourceFingerprint = getSimulatorOfferingSourceFingerprint(offering);
+    const intent = { mode: "SIMULATOR", startTime: "18:00", endTime: "20:00", players: 2, durationMinutes: requested };
+    const statusReport = { ...intent, targetDate: "2026-07-15", kind: "setup", userTimeZone: "America/New_York",
+      venues: [{ courseId: offering.courseId, offeringId: offering.id, courseRank: 1, courseName: "Venue",
+        courseTimeZone: "America/New_York", bookingUrl, availability: "NO_MATCH", sourceFingerprint }] };
+    const row = delivery("delivery-1", "owner@example.com", { kind: "SETUP", groupKey: "setup",
+      payload: { schemaVersion: 3, mode: "SIMULATOR", checkedAt: now.toISOString(), statusReport } });
+    mockedPrisma.searchEmailDelivery.findMany.mockResolvedValue([row] as never);
+    mockedPrisma.teeSearch.findUnique.mockResolvedValue({
+      ...intent, status: "ACTIVE", alertGeneration: 3, date: new Date("2026-07-15T00:00:00.000Z"),
+      preferences: [{ courseId: offering.courseId, offeringId: offering.id, offering, rank: 1,
+        course: { name: "Venue", timeZone: "America/New_York" } }],
+    } as never);
+    mockedPrisma.courseProbe.findFirst.mockResolvedValue({ observedAt: now, outcome: "NO_MATCH",
+      rawSummary: { sourceFingerprint } } as never);
+    mockedPrisma.teeTimeMatch.count.mockResolvedValue(0);
+    const send = vi.fn().mockResolvedValue({ deliveryStatus: "sent" });
+    await drainSearchEmailDeliveryGroup({ searchId: "search-1", alertGeneration: 3,
+      checkLeaseToken: "check-lease", kind: "SETUP", groupKey: "setup", send, now: () => now });
+    expect(send).toHaveBeenCalledTimes(eligible ? 1 : 0);
   });
 
   it.each([

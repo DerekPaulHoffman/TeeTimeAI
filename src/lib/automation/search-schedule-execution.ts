@@ -269,8 +269,9 @@ export function calculateNextSimulatorCheckAt(input: {
       const hours = (start.getTime() - input.now.getTime()) / 3_600_000;
       return hours <= 24 ? 1 : hours <= 72 ? 2 : 5;
     }));
-    // Include the previous check and workflow handoff in the interval.
-    cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - 7_000);
+    // Include the previous check and allow for the workflow handoff and
+    // provider startup. Seven seconds fell short on multi-venue alerts.
+    cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - 10_000);
   }
   // The next public read needs time to start, render and return to the workflow.
   // Measure from the oldest accepted observation, even in a mixed venue alert.

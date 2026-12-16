@@ -225,8 +225,12 @@ function groupOpen(html: string, date: string) {
   if (links.length !== 2 || description.class !== "descGXP" || description["data-date"] !== date ||
       description["data-virtual"] !== "0" || description["data-live"] !== "0" || !/^\d+$/u.test(description.alt) ||
       state.alt !== description.alt || state.class !== "signUpGXP" || state["data-waitlist"] !== "") return changed();
-  if (state.textmsg === "CLASS FULL" && state["data-details"] === "") return false;
-  if (state["data-windowclosed"] !== "no" || state.textmsg !== "1 SPOT LEFT" || state["data-details"] !== "1 of 1 open") return changed();
+  // Today's calendar also includes past windows. Their remaining capacity
+  // cannot be booked and must not invalidate the later public sessions.
+  if (state.textmsg === "CLASS FULL" && ["", "0"].includes(state["data-details"])) return false;
+  if (state.textmsg !== "1 SPOT LEFT" || state["data-details"] !== "1 of 1 open") return changed();
+  if (state["data-windowclosed"] === "yes") return false;
+  if (state["data-windowclosed"] !== "no") return changed();
   return true;
 }
 

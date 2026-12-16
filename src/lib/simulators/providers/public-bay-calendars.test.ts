@@ -131,6 +131,21 @@ describe("public 55-minute golf calendar", () => {
       startsAt: new Date(at("18:00")), endsAt: new Date(at("18:55")), maxPartySize: 4 })]);
     await expect(fetchSimulatorAvailability({ ...venue, durationMinutes: 60 }, vi.fn())).rejects.toMatchObject({ code: "UNSUPPORTED_DURATION" });
   });
+  it("ignores expired windows and zero-capacity bays without discarding later sessions", async () => {
+    const day = JSON.parse(body().slice("showCalendar(".length, -1));
+    const [full, open] = day.aaData;
+    full[9] = full[9].replace('data-details=""', 'data-details="0"');
+    const past = [...open];
+    past[1] = "6:00am-6:55am";
+    past[9] = past[9].replace('data-windowClosed="no"', 'data-windowClosed="yes"');
+    const calendar = () => response("showCalendar(" + JSON.stringify({
+      iTotalRecords: 3, iTotalDisplayRecords: 3, aaData: [past, full, open]
+    }) + ")");
+    const result = await fetchSimulatorAvailability(venue, async () => calendar());
+    expect(result.slots.map(s => s.startsAt)).toEqual([new Date(at("18:00"))]);
+    past[9] = past[9].replace('data-windowClosed="yes"', 'data-windowClosed="unknown"');
+    await expect(fetchSimulatorAvailability(venue, async () => calendar())).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+  });
   it.each([["showCalendar","other"],["1 of 1 open",""],["01/03/2030","01/04/2030"],["6:55pm","6:45pm"],
     ["Golf Simulator 2","Studio"],['"iTotalRecords":2','"iTotalRecords":3'],["Downtown","Uptown"],["1 SPOT LEFT","WAITLIST"]])(
     "rejects an unverified %s field", async (from,to) => {
