@@ -11,11 +11,16 @@ import type { GooglePlaceReviewRecord } from "./google-place-reviews";
 describe("outdoor simulator identity fence", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("loads only active reviewed rentals on explicitly non-public outdoor venue identities", async () => {
-    mocks.findMany.mockResolvedValue([{ googlePlaceId: "sim-only" }]);
-    await expect(loadSimulatorOnlyPlaceIds()).resolves.toEqual(new Set(["sim-only"]));
+  it("also excludes active public rentals with no outdoor decision or independent outdoor evidence", async () => {
+    mocks.findMany.mockResolvedValue([{ googlePlaceId: "sim-only" }, { googlePlaceId: "sim-unknown" }]);
+    await expect(loadSimulatorOnlyPlaceIds()).resolves.toEqual(new Set(["sim-only", "sim-unknown"]));
     expect(mocks.findMany).toHaveBeenCalledWith({
-      where: { isPublic: false, googlePlaceId: { not: null }, offerings: { some: {
+      where: { OR: [
+        { isPublic: false },
+        { isPublic: null, activeAccessRecipeId: null, layoutHoleCounts: { isEmpty: true },
+          bookingMethod: "UNKNOWN", detectedBookingUrl: null,
+          offerings: { none: { kind: "OUTDOOR", active: true, publicAccessStatus: "PUBLIC" } } },
+      ], googlePlaceId: { not: null }, offerings: { some: {
         kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC"
       } } },
       select: { googlePlaceId: true }
@@ -24,9 +29,10 @@ describe("outdoor simulator identity fence", () => {
 
   it("excludes simulator-only identities but preserves genuine dual-use public courses", () => {
     const candidates = [
-      { googlePlaceId: "sim-only" }, { googlePlaceId: "dual-use" }, { googlePlaceId: "outdoor" }
+      { googlePlaceId: "sim-only" }, { googlePlaceId: "sim-unknown" },
+      { googlePlaceId: "dual-use" }, { googlePlaceId: "outdoor" }
     ];
-    const excluded = new Set(["sim-only", "dual-use"]);
+    const excluded = new Set(["sim-only", "sim-unknown", "dual-use"]);
     expect(excludeSimulatorOnlyOutdoorCandidates(candidates, excluded, EMPTY_GOOGLE_PLACE_REVIEW_INDEX))
       .toEqual([{ googlePlaceId: "outdoor" }]);
     const reviewed = buildGooglePlaceReviewIndex([{

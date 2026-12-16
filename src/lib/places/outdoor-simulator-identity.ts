@@ -5,7 +5,14 @@ import type { GooglePlaceReviewIndex } from "@/lib/places/google-place-reviews";
 export async function loadSimulatorOnlyPlaceIds(): Promise<ReadonlySet<string>> {
   const courses = await prisma.course.findMany({
     where: {
-      isPublic: false,
+      // A simulator created through discovery can have no outdoor decision.
+      // Preserve independent outdoor evidence and the exact reviews below.
+      OR: [
+        { isPublic: false },
+        { isPublic: null, activeAccessRecipeId: null, layoutHoleCounts: { isEmpty: true },
+          bookingMethod: "UNKNOWN", detectedBookingUrl: null,
+          offerings: { none: { kind: "OUTDOOR", active: true, publicAccessStatus: "PUBLIC" } } },
+      ],
       googlePlaceId: { not: null },
       offerings: { some: { kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC" } }
     },

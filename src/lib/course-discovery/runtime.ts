@@ -153,6 +153,7 @@ export async function claimNextRecipeExecution(workerId: string) {
   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(workerId)) throw new Error("Invalid worker id");
   const candidates = await prisma.localReaderJob.findMany({ where: { purpose: "RECIPE_CHECK", jobExpiresAt: { gt: new Date() },
     OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { lt: new Date() } }] }, orderBy: { createdAt: "asc" }, take: 10 });
+  let browserFull = false;
   for (const row of candidates) {
     const context = readContext(row.sourceContext);
     const searchId = (row.sourceContext as unknown as { searchId: string }).searchId;
@@ -171,8 +172,28 @@ export async function claimNextRecipeExecution(workerId: string) {
       continue;
     }
     const token = randomUUID();
-    const claimed = await prisma.localReaderJob.updateMany({ where: { id: row.id, status: row.status, leaseToken: row.leaseToken, jobExpiresAt: { gt: new Date() } },
-      data: { status: "LEASED", deviceId: workerId, leaseToken: token, claimedAt: new Date(), leaseExpiresAt: row.jobExpiresAt } });
+    const heavy = context.target.kind === "SIMULATOR" && active.recipe.engine === "EXISTING_ADAPTER" &&
+      ["USCHEDULE", "PLAYBYPOINT", "SKEDDA"].includes(active.recipe.adapter.family);
+    if (heavy && browserFull) continue;
+    const claim = (tx: Pick<Prisma.TransactionClient, "localReaderJob">, now: Date) => {
+      // The native process has a 90s timeout. Leave time for result delivery,
+      // then allow one more claim within the original 180s job deadline.
+      const leaseExpiresAt = heavy ? new Date(Math.min(row.jobExpiresAt.getTime(), now.getTime() + 105_000)) : row.jobExpiresAt;
+      return tx.localReaderJob.updateMany({ where: { id: row.id, status: row.status, leaseToken: row.leaseToken,
+        scheduleVersion: row.scheduleVersion, jobExpiresAt: { equals: row.jobExpiresAt, gt: now } },
+        data: { status: "LEASED", deviceId: workerId, leaseToken: token, claimedAt: now, leaseExpiresAt } });
+    };
+    const claimed = heavy ? await prisma.$transaction(async tx => {
+      // Serialize admission per worker, without holding a lock during network I/O.
+      const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(
+        hashtext('simulator-browser'), hashtext(${workerId})) AS acquired`;
+      if (!lock?.acquired) return null;
+      const now = new Date();
+      const running = await tx.localReaderJob.count({ where: { deviceId: workerId, purpose: "RECIPE_CHECK",
+        status: "LEASED", jobExpiresAt: { gt: now }, leaseExpiresAt: { gt: now } } });
+      return running >= 2 ? null : claim(tx, now);
+    }) : await claim(prisma, new Date());
+    if (!claimed) { browserFull = true; continue; }
     if (claimed.count === 1) return { id: row.id, leaseToken: token, deadlineAt: row.jobExpiresAt.toISOString(), recipe: active.recipe, input: context.input,
       ...(active.trustedContext ? { trustedContext: active.trustedContext } : {}),
       ...(context.coldStart ? { coldStart: context.coldStart, firstPickedUpAt: context.coldStart.firstPickedUpAt } : {}) };
