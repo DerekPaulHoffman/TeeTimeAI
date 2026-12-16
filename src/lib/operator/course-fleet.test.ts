@@ -420,7 +420,7 @@ describe("operator course fleet loader", () => {
       else expect(displayed.latestProbe).toMatchObject({ outcome: first.outcome, observedAt: latestAt });
       if (failureFirst) expect(displayed.problemSummary).toContain("returned HTTP 403");
       const [fullQuery, countsQuery] = prismaMocks.courseProbeFindMany.mock.calls.map(([query]) => query);
-      expect(fullQuery.where).toEqual({ courseId: { in: rows.map((row) => row.id) } });
+      expect(fullQuery.where).toEqual({ courseId: { in: rows.map((row) => row.id) }, teeSearch: { mode: "OUTDOOR" } });
       expect(countsQuery.where).toEqual(fullQuery.where);
       expect(fullQuery.orderBy).toEqual({ observedAt: "desc" });
       expect(countsQuery.orderBy).toEqual(fullQuery.orderBy);

@@ -1,0 +1,108 @@
+import { prisma } from "@/lib/prisma";
+
+export type Evidence = {
+  id: string;
+  mode: "OUTDOOR" | "SIMULATOR";
+  name: string;
+  state: string | null;
+  provider: string;
+  access: string;
+  last: Date | null;
+  success: Date | null;
+  customer: Date | null;
+  testing: Date | null;
+  outcome: string | null;
+  source: string | null;
+  demand: number;
+  active: number;
+  retry: Date | null;
+  support: string | null;
+};
+
+export async function loadCoverage(now: Date) {
+  const since = new Date(now.getTime() - 60 * 86400000);
+  const [rows, speed, trend] = await Promise.all([
+    prisma.$queryRaw<Evidence[]>`
+      WITH venues AS (
+        SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
+          coalesce(o."providerFamilyKey", c."providerFamilyKey") AS provider,
+          o."publicAccessStatus"::text AS access, i.status::text AS support, i."retryAt" AS retry
+        FROM "CourseOffering" o JOIN "Course" c ON c.id=o."courseId"
+        LEFT JOIN "SimulatorSupportIncident" i ON i."offeringId"=o.id
+        WHERE o.active AND o.kind='SIMULATOR'
+        UNION ALL
+        SELECT c.id,c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state,'OUTDOOR',c."providerFamilyKey",
+          coalesce(o."publicAccessStatus"::text,'LEGACY'), i.status::text,i."nextAttemptAt"
+        FROM "Course" c LEFT JOIN "CourseOffering" o ON o."courseId"=c.id AND o.kind='OUTDOOR'
+        LEFT JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+        WHERE o.active OR NOT EXISTS (SELECT FROM "CourseOffering" x WHERE x."courseId"=c.id)
+      ), demand AS (
+        SELECT p."courseId", s.mode, count(*) FILTER (WHERE s."createdAt">=${since})::int AS demand,
+          count(*) FILTER (WHERE s.status='ACTIVE')::int AS active
+        FROM "CoursePreference" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+        WHERE s."trafficClass"='PUBLIC' GROUP BY 1,2
+      ), evidence AS (
+        SELECT p."courseId",s.mode,p."observedAt" AS at, p.id, s."trafficClass"::text AS source,
+          CASE WHEN p.outcome='NO_MATCH' AND (p.message LIKE 'Booking for % opens at %' OR p.message LIKE 'Booking for % is expected to open%' OR p.message LIKE 'Based on recent releases, online tee times%' OR (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
+            THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END AS outcome
+        FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+        WHERE p."observedAt" <= ${now}
+      ), observations AS (
+        SELECT "courseId", mode, max(at) AS last,
+          max(at) FILTER (WHERE outcome IN ('NO_MATCH','MATCH_FOUND')) AS success,
+          max(at) FILTER (WHERE source='PUBLIC') AS customer,
+          max(at) FILTER (WHERE source='TEST') AS testing,
+          (array_agg(outcome ORDER BY at DESC,id DESC))[1] AS outcome,
+          (array_agg(source ORDER BY at DESC,id DESC))[1] AS source
+        FROM evidence GROUP BY 1,2
+      )
+      SELECT v.*,e.last,e.success,e.customer,e.testing,e.outcome,e.source,
+        coalesce(d.demand,0) AS demand,coalesce(d.active,0) AS active
+      FROM venues v LEFT JOIN observations e ON e."courseId"=v.id AND e.mode=v.mode
+      LEFT JOIN demand d ON d."courseId"=v.id AND d.mode=v.mode
+      ORDER BY active DESC,demand DESC,v.name,v.id,v.mode`,
+    prisma.$queryRaw<{ source: string; total: number; fast: number }[]>`
+      SELECT source,count(*)::int AS total,count(*) FILTER (WHERE elapsed BETWEEN interval '0' AND interval '60 seconds')::int AS fast
+      FROM (SELECT s."trafficClass"::text AS source, min(p."observedAt")-s."createdAt" AS elapsed
+        FROM "TeeSearch" s LEFT JOIN "CourseProbe" p ON p."teeSearchId"=s.id
+        WHERE s."trafficClass" IN ('PUBLIC','TEST') AND s."createdAt" BETWEEN ${since} AND ${new Date(now.getTime() - 60000)}
+        GROUP BY s.id) t GROUP BY source`,
+    prisma.$queryRaw<{ week: Date; checked: number; passed: number }[]>`
+      WITH latest AS (
+        SELECT DISTINCT ON (1,p."courseId",s.mode) date_trunc('week',p."observedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York') AS week,
+          p."courseId",s.mode,p.outcome,p.message
+        FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+        WHERE p."observedAt" BETWEEN ${new Date(now.getTime() - 90 * 86400000)} AND ${now} AND s.mode='OUTDOOR'
+        ORDER BY 1,p."courseId",s.mode,p."observedAt" DESC,p.id DESC)
+      SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
+      FROM latest GROUP BY week ORDER BY week DESC`,
+  ]);
+  return { rows, speed, trend };
+}
+
+export function verdict(r: Evidence, now: Date, days = 30) {
+  if (r.access === "NOT_PUBLIC") return "Restricted";
+  if (!r.last) return "Untested";
+  if (r.last.getTime() < now.getTime() - days * 86400000) return "Stale";
+  if (r.outcome === "BOOKING_NOT_OPEN") return "Waiting for release";
+  if (r.outcome === "NO_MATCH" || r.outcome === "MATCH_FOUND")
+    return "Verified";
+  return "Review";
+}
+
+export function lookupFields(message: string | null) {
+  try {
+    const value = JSON.parse(
+      message?.replace(/^\[COURSE_LOOKUP_MISS\]\s*/, "") ?? "",
+    );
+    const safe = (s: unknown) =>
+      typeof s === "string" && !s.includes("@") ? s.slice(0, 80) : "";
+    return [
+      safe(value.query) || "Unknown course",
+      safe(value.location),
+      safe(value.mode) || "Unspecified",
+    ];
+  } catch {
+    return ["Unparsed report", "", ""];
+  }
+}

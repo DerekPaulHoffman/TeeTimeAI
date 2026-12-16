@@ -103,9 +103,11 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
     activeAlertCount,
     matchesFoundToday,
     matchEmailsSentToday,
-    openIncidents,
+    recordedIncidents,
     recentResolvedIncidents,
-    unresolvedFeedback,
+    feedbackGroups,
+    lookupMisses,
+    testProbes,
     recentUsers,
     problemSearches,
     problemDeliveries,
@@ -276,22 +278,25 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         }
       }
     }),
+    prisma.websiteFeedback.groupBy({
+      by: ["sentiment"], _count: { _all: true },
+      where: { resolvedAt: null, trafficClass: NON_SYNTHETIC_TRAFFIC }
+    }),
     prisma.websiteFeedback.findMany({
       where: {
         resolvedAt: null,
+        message: { startsWith: "[COURSE\\_LOOKUP\\_MISS]" },
         trafficClass: NON_SYNTHETIC_TRAFFIC
       },
-      orderBy: [{ sentiment: "asc" }, { createdAt: "desc" }],
-      take: 20,
+      orderBy: { createdAt: "desc" },
+      take: 200,
       select: {
         id: true,
-        sentiment: true,
         message: true,
-        page: true,
-        contactEmail: true,
         createdAt: true
       }
     }),
+    prisma.courseProbe.count({ where: { observedAt: { gte: recentProbeSince, lte: now }, teeSearch: { trafficClass: "TEST" } } }),
     prisma.user.findMany({
       where: {
         OR: [
@@ -345,7 +350,6 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         ]
       },
       orderBy: [{ checkStatus: "asc" }, { nextCheckAt: "asc" }],
-      take: 20,
       select: {
         id: true,
         checkStatus: true,
@@ -383,7 +387,6 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         ]
       },
       orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }],
-      take: 20,
       select: {
         id: true,
         status: true,
@@ -441,6 +444,11 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         })
       : [];
   const latestProbeByCourse = new Map(latestProbes.map((probe) => [probe.courseId, probe]));
+  const byId = new Map(courseFleet.courses.map(c => [c.id,c]));
+  const openIncidents = recordedIncidents.filter(i => byId.has(i.courseId)).map(i => {
+    const activeRealSearchCount = byId.get(i.courseId)?.activeAlertCount ?? 0;
+    return { ...i, activeRealSearchCount, earliestTargetDate: activeRealSearchCount ? i.earliestTargetDate : null };
+  }).sort((a,b) => b.activeRealSearchCount - a.activeRealSearchCount);
   const operatorWorkIncidents = filterOperatorWorkIncidents(openIncidents, courseFleet.courses);
 
   const dailyActivity = buildDailyActivity({
@@ -451,9 +459,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
   const eventTotals = countEvents(events);
   const todayKey = range.dayKeys.at(-1);
   const todayActivity = dailyActivity.find((day) => day.key === todayKey);
-  const brokenFeedbackCount = unresolvedFeedback.filter(
-    (feedback) => feedback.sentiment === "BROKEN"
-  ).length;
+  const brokenFeedbackCount = feedbackGroups.find(f => f.sentiment === "BROKEN")?._count._all ?? 0;
   const probeHealth = summarizeProbeHealth(probeCounts);
   const [
     workerStates,
@@ -555,7 +561,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         lastError: delivery.lastError ? "Retry pending" : null,
         teeSearch: { user: { email: "[redacted]" } }
       })),
-      brokenFeedback: unresolvedFeedback.filter((feedback) => feedback.sentiment === "BROKEN")
+      brokenFeedback: brokenFeedbackCount
     },
     topCourses: topCourses.map((course) => ({
       ...course,
@@ -579,7 +585,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         )
       ]
     })),
-    unresolvedFeedback,
+    lookupMisses,
+    testProbes,
     operations: {
       workers: workerStates,
       overdueRepairs,
@@ -598,7 +605,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
       ...probeHealth,
       problemSearchCount: problemSearches.length,
       problemDeliveryCount: problemDeliveries.length,
-      unresolvedFeedbackCount: unresolvedFeedback.length
+      unresolvedFeedbackCount: feedbackGroups.reduce((n,f) => n + f._count._all,0)
     }
   };
 }

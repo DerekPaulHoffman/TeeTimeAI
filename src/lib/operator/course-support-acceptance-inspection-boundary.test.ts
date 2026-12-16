@@ -466,7 +466,9 @@ describe("full native campaign inspection through the acceptance read boundary",
     const fleetReads = fixture.calls.filter((call) => call.model === "course" && call.method === "findMany" &&
       (call.args as Query).select?.isPublic === true);
     expect(fleetReads).toHaveLength(1);
-    expect(fleetReads[0].args).not.toHaveProperty("where");
+    expect((fleetReads[0].args as Query).where).toEqual({
+      OR: [{ offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }]
+    });
     expect(fleetReads[0].args).not.toHaveProperty("take");
     expect((fleetReads[0].args as Query).select).not.toHaveProperty("automationDiscoveries");
     const byteStatements = fixture.calls.filter((call) => call.model === "$queryRaw").map((call) => call.args as Prisma.Sql);
@@ -596,7 +598,7 @@ describe("full native campaign inspection through the acceptance read boundary",
       (call.args as Query).select?.outcome === true);
     expect(nativeProbes).toHaveLength(1);
     expect(nativeProbes[0].args).toEqual({
-      where: { courseId: { in: expect.arrayContaining(["private-course-112", "private-probe-working", "private-probe-failed", "private-probe-tied", "private-probe-missing"]) } },
+      where: { teeSearch: { mode: "OUTDOOR" }, courseId: { in: expect.arrayContaining(["private-course-112", "private-probe-working", "private-probe-failed", "private-probe-tied", "private-probe-missing"]) } },
       orderBy: { observedAt: "desc" }, distinct: ["courseId"],
       select: { courseId: true, outcome: true, observedAt: true },
     });
@@ -783,6 +785,7 @@ function campaignDatabase(input: {
     const incidentId = `private-incident-${ordinal}`;
     const ledger = input.readerCandidates ? readerStageLedger(cycle) : null;
     const course: Row = {
+      offerings: [],
       id: courseId, name: "Private Course", timeZone: "America/New_York", isPublic: true,
       website: input.readerCandidates ? "https://private.cps.golf/" : null,
       detectedBookingUrl: input.readerCandidates ? "https://private.cps.golf/onlineresweb/search-teetime" : null,

@@ -1,3 +1,6 @@
+import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
+import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
+import "./health.css";
 import type { Metadata, Route } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -58,7 +61,7 @@ export const metadata: Metadata = {
 };
 
 type OperatorPageProps = {
-  searchParams: Promise<{
+  searchParams: Promise<Query & {
     courseView?: string;
     issue?: string;
     q?: string;
@@ -80,9 +83,16 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
     notFound();
   }
 
-  const params = await searchParams;
+  const params: Query = {};
+  for (const [key,value] of Object.entries(await searchParams)) {
+    if (typeof value === "string") params[key] = value.slice(0,100);
+  }
+  const tab = ["overview","coverage","responder","discovery","customers"].includes(params.tab??"")
+    ? params.tab! : params.courseView || params.issue || params.q || params.state ? "responder" : "overview";
   const days = parseOperatorRange(params.range);
-  const overview = await loadOperatorOverview({ days });
+  const now = new Date();
+  const [overview,coverage] = await Promise.all([loadOperatorOverview({ days,now }),
+    tab==="overview" || tab==="coverage" ? loadCoverage(now) : null]);
   const filters = {
     diagnostic: parseCourseDiagnosticFilter(params.issue),
     query: params.q?.trim().slice(0, 80) ?? "",
@@ -92,7 +102,7 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
 
   const phoneConfig = getOperatorNotificationConfig();
   return (
-    <OperatorDashboard
+    <OperatorDashboard tab={tab} params={params} coverage={coverage}
       filters={filters}
       overview={overview}
       phoneNotifications={phoneConfig?.ownerEmail === operator.email}
@@ -100,7 +110,7 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
   );
 }
 
-function OperatorDashboard({
+function OperatorDashboard({ tab,params,coverage,
   filters,
   overview,
   phoneNotifications = false
@@ -112,8 +122,12 @@ function OperatorDashboard({
     view: ReturnType<typeof parseCourseInventoryView>;
   };
   overview: OperatorOverview;
+  tab: string;
+  params: Query;
+  coverage: Awaited<ReturnType<typeof loadCoverage>> | null;
   phoneNotifications?: boolean;
 }) {
+  const isOverview=tab==="overview";
   const maximumPageViews = Math.max(...overview.dailyActivity.map((day) => day.pageViews), 1);
   const filteredCourses = filterCourseInventory(overview.courseFleet.courses, {
     diagnostic: filters.diagnostic,
@@ -122,6 +136,7 @@ function OperatorDashboard({
     view: filters.view
   });
 
+  const page=pageIndex(params,filteredCourses.length);
   return (
     <main className="operator-page">
       <header className="operator-header">
@@ -136,12 +151,13 @@ function OperatorDashboard({
           </p>
         </div>
         <div className="operator-header-tools">
-          <RangeTabs days={overview.range.days} />
+          <RangeTabs params={params} days={overview.range.days} />
           <span className="operator-freshness">Updated {formatDateTime(overview.generatedAt)}</span>
         </div>
       </header>
 
-      {phoneNotifications ? <OperatorPhoneNotifications /> : null}
+      <TabBar tab={tab} days={overview.range.days}/>
+      {isOverview && phoneNotifications ? <OperatorPhoneNotifications /> : null}
 
       {overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
         <aside className="operator-responder-alert" role="alert">
@@ -151,7 +167,7 @@ function OperatorDashboard({
             {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
             {overview.operations.overdueRepairs > 0 ? <span>{overview.operations.overdueRepairs} repair batches have expired leases. Check the original owners before resuming work.</span> : null}
           </div>
-          <a href="#workers-heading">View worker health</a>
+          <a href="/operator?tab=responder#workers-heading">View worker health</a>
         </aside>
       ) : null}
 
@@ -162,10 +178,18 @@ function OperatorDashboard({
             <strong>{overview.operations.courseSupportAlert.title}</strong>
             <span>{overview.operations.courseSupportAlert.detail}</span>
           </div>
-          <a href="#workers-heading">View worker health</a>
+          <a href="/operator?tab=responder#workers-heading">View worker health</a>
         </aside>
       ) : null}
 
+      {coverage && <Verification data={coverage} overview={overview} params={params} compact={isOverview}/>}
+      {tab==="discovery" && <section className="operator-section">
+        <h2>Unresolved course searches</h2>
+        <p>{overview.health.unresolvedFeedbackCount} unresolved reports across all categories. Showing the latest {overview.lookupMisses.length} lookup misses (up to 200). Check spelling and official identity before changing a listing.</p>
+        <div className="operator-table-wrap"><table className="operator-table"><thead><tr><th>Search</th><th>Location</th><th>Type</th><th>Reported</th></tr></thead>
+        <tbody>{overview.lookupMisses.map(m=><tr key={m.id}>{lookupFields(m.message).map((v,i)=><td key={i} data-label={["Search","Location","Type"][i]}>{v}</td>)}<td data-label="Reported">{formatDateTime(m.createdAt)}</td></tr>)}</tbody></table></div>
+      </section>}
+      {tab==="responder" && <>
       <section
         aria-labelledby="course-work-heading"
         className="operator-section operator-course-command"
@@ -192,8 +216,8 @@ function OperatorDashboard({
         <SectionHeading
           eyebrow="Complete course inventory"
           id="all-courses-heading"
-          title="All courses"
-          supporting="Every durable course record, using the newest production check, restored-monitoring proof, or final evidence-backed limitation. Healthy courses stay compact; problems include a concrete next action."
+          title="Outdoor course diagnostics"
+          supporting="Outdoor inventory includes legacy courses. Use Coverage for saved-alert checks by venue type."
         />
         <CourseFilters
           days={overview.range.days}
@@ -202,7 +226,8 @@ function OperatorDashboard({
           resultCount={filteredCourses.length}
           totalCount={overview.courseFleet.courses.length}
         />
-        <CourseInventoryTable courses={filteredCourses} />
+        <Pager params={params} total={filteredCourses.length} page={page}/>
+        <CourseInventoryTable courses={filteredCourses.slice((page-1)*25,page*25)} />
       </section>
 
       <section aria-labelledby="course-status-guide-heading" className="operator-section">
@@ -215,6 +240,8 @@ function OperatorDashboard({
         <CourseStatusGuide />
       </section>
 
+      </>}
+      {isOverview && <>
       <section aria-labelledby="today-heading" className="operator-section">
         <SectionHeading
           eyebrow="Today in Eastern Time"
@@ -247,13 +274,13 @@ function OperatorDashboard({
           <Metric
             tone={overview.today.openIssues > 0 ? "warning" : "positive"}
             icon={<AlertTriangle size={18} />}
-            label="Open course issues"
+            label="Outdoor incidents in queue"
             value={overview.today.openIssues}
           />
           <Metric
             tone={overview.today.brokenFeedback > 0 ? "warning" : "positive"}
             icon={<MessageSquareWarning size={18} />}
-            label="Broken feedback"
+            label="Open broken reports"
             value={overview.today.brokenFeedback}
           />
         </div>
@@ -279,10 +306,12 @@ function OperatorDashboard({
             count={overview.attention.problemDeliveries.length}
             label="delivery problems"
           />
-          <AttentionCount count={overview.attention.brokenFeedback.length} label="broken reports" />
+          <AttentionCount count={overview.attention.brokenFeedback} label="broken reports" />
         </div>
       </section>
 
+      </>}
+      {tab==="customers" && <>
       <section aria-labelledby="activity-heading" className="operator-section">
         <SectionHeading
           eyebrow={`${overview.range.days}-day view`}
@@ -381,6 +410,8 @@ function OperatorDashboard({
         )}
       </section>
 
+      </>}
+      {tab==="responder" && <>
       <section aria-labelledby="incidents-heading" className="operator-section">
         <SectionHeading
           eyebrow="Course coverage"
@@ -454,7 +485,7 @@ function OperatorDashboard({
         <SectionHeading
           eyebrow={`${overview.range.days}-day history`}
           id="resolved-incidents-heading"
-          title="Recently resolved incidents"
+          title="Recently resolved incidents · latest 20"
           supporting="Monitoring recoveries and final course dispositions stay here instead of generating operator email."
         />
         {overview.resolvedIncidents.length > 0 ? (
@@ -517,6 +548,8 @@ function OperatorDashboard({
         )}
       </section>
 
+      </>}
+      {isOverview && <>
       <section aria-labelledby="health-heading" className="operator-section">
         <SectionHeading
           eyebrow="Last 24 hours"
@@ -525,7 +558,9 @@ function OperatorDashboard({
         />
         <div className="operator-health-strip">
           <HealthItem
-            label="Probe success"
+            label="Test observations" value={overview.testProbes} detail="Last 24 hours · test alerts only" />
+          <HealthItem
+            label="Customer checks"
             value={
               overview.health.successRate === null ? "No checks" : `${overview.health.successRate}%`
             }
@@ -552,7 +587,9 @@ function OperatorDashboard({
         </div>
       </section>
 
-      <OperatorRecentUsers users={overview.recentUsers} />
+      </>}
+      {tab==="customers" && <OperatorRecentUsers users={overview.recentUsers} />}
+      {tab==="responder" && <>
 
       <section aria-labelledby="workers-heading" className="operator-section">
         <SectionHeading
@@ -622,6 +659,7 @@ function OperatorDashboard({
           />
         </div>
       </section>
+      </>}
     </main>
   );
 }
@@ -769,10 +807,10 @@ function CourseSupportCampaignSummary({
         <AcceptanceMetric
           detail={
             current.status === "PASS"
-              ? "Every baseline course has a current result"
+              ? `${current.monitoredCount} monitored · ${current.engineeringBlockerCount} engineering blockers`
               : `${current.missingCount} baseline courses still have no current result`
           }
-          label="Current result coverage"
+          label="Baseline classification completeness"
           status={formatEnum(current.status)}
           target={`${campaign.expectedCount} course baseline`}
           tone={campaignMetricTone(current.status)}
@@ -1112,6 +1150,7 @@ function CourseFilters({
 
   return (
     <form className="operator-course-filters" method="get">
+      <input name="tab" type="hidden" value="responder"/>
       <input name="range" type="hidden" value={`${days}d`} />
       <label>
         <span>Course, address, or provider</span>
@@ -1180,7 +1219,7 @@ function CourseFilters({
       filters.view !== "all" ||
       filters.diagnostic !== "all" ||
       filters.state !== "all" ? (
-        <Link href={`/operator?range=${days}d`}>Clear</Link>
+        <Link href={`/operator?tab=responder&range=${days}d`}>Clear</Link>
       ) : null}
       <small aria-live="polite">
         Showing {resultCount} of {totalCount}
@@ -1257,8 +1296,10 @@ function CourseInventoryTable({ courses }: { courses: CourseInventoryItem[] }) {
                     <small>{formatDateTime(course.latestProbe.observedAt)}</small>
                   </>
                 ) : (
-                  "Never"
+                  "No saved-alert check"
                 )}
+                {course.monitoringStatus?.lastSuccessfulAt && <small>Monitoring success · {formatDateTime(course.monitoringStatus.lastSuccessfulAt)}</small>}
+                {course.localReaderVerifiedAt && <small>Reader · {formatDateTime(course.localReaderVerifiedAt)}</small>}
               </td>
               <td data-label="Links">
                 <CourseDeepLinks course={course} compact />
@@ -1405,7 +1446,7 @@ function buildCourseFilterHref(input: {
 }): Route {
   const params = new URLSearchParams({
     range: `${input.days}d`,
-    courseView: input.view
+    tab:"responder",courseView: input.view
   });
   if (input.diagnostic) params.set("issue", input.diagnostic);
   if (input.state && input.state !== "all") {
@@ -1414,20 +1455,20 @@ function buildCourseFilterHref(input: {
   return `/operator?${params.toString()}#all-courses-heading` as Route;
 }
 
-function RangeTabs({ days }: { days: 7 | 30 }) {
+function RangeTabs({ days,params }: { days: 7 | 30;params:Query }) {
   return (
     <nav aria-label="Overview time range" className="operator-range-tabs">
       <Link
         aria-current={days === 7 ? "page" : undefined}
         className={days === 7 ? "is-active" : undefined}
-        href="/operator?range=7d"
+        href={pageLink(params,{range:"7d"})}
       >
         7 days
       </Link>
       <Link
         aria-current={days === 30 ? "page" : undefined}
         className={days === 30 ? "is-active" : undefined}
-        href="/operator?range=30d"
+        href={pageLink(params,{range:"30d"})}
       >
         30 days
       </Link>

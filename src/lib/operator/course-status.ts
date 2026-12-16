@@ -396,7 +396,9 @@ export function summarizeCourseDiagnostics(courses: CourseInventoryItem[]) {
       const current = subcategoryCounts.get(course.diagnosticKey);
       subcategoryCounts.set(course.diagnosticKey, {
         count: (current?.count ?? 0) + 1,
-        label: current?.label ?? course.statusLabel
+        // The queue label varies by owner even for identical diagnostics.
+        label: COURSE_STATUS_GUIDE.find(item => item.key === course.diagnosticKey)?.label ??
+          (course.diagnosticKey === "TECHNICAL_ACCESS" ? "Technical access" : "No public online booking")
       });
     }
 
@@ -1004,11 +1006,13 @@ function withStatus(
     throw new Error(`Missing operator course status guide for ${statusKey}`);
   }
   const discoveryCopy = getLatestDiscoveryOperatorCopy(course);
-  const statusMeaning = options.meaningOverride ?? guide.meaning;
+  const waiting = statusKey === "WORKING_NO_MATCH" &&
+    /^(Booking for .* (opens at|is expected to open)|Based on recent releases, online tee times)/.test(course.latestProbe?.message ?? "");
+  const statusMeaning = waiting ? "Booking was not open at the last check. Check again after release." : options.meaningOverride ?? guide.meaning;
   return {
     ...course,
     statusKey,
-    statusLabel: options.labelOverride ?? guide.label,
+    statusLabel: waiting ? "Waiting for booking release" : options.labelOverride ?? guide.label,
     statusMeaning,
     recommendedAction:
       options.actionOverride ?? discoveryCopy?.recommendedAction ?? guide.action,

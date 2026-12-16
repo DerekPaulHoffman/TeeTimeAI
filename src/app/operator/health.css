@@ -1,0 +1,75 @@
+.ops-tabs,
+.ops-filter {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.ops-tabs a,
+.ops-cohorts a {
+  border: 1px solid #cbd9d2;
+  border-radius: 12px;
+  padding: 10px 16px;
+  text-decoration: none;
+  color: #145444;
+  background: white;
+}
+.ops-tabs a:hover,
+.ops-cohorts a:hover,
+.ops-cohorts a[aria-current] {
+  background: #effaf4;
+  border-color: #167354;
+}
+.ops-tabs a[aria-current] {
+  color: white;
+  background: #164938;
+}
+.ops-cohorts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 14px;
+  margin: 18px 0;
+}
+.ops-cohorts a,
+.ops-filter label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.ops-cohorts strong {
+  font-size: 2rem;
+  letter-spacing: -0.04em;
+}
+.ops-cohorts span,
+.ops-filter label {
+  font-size: 0.86rem;
+  color: #49645a;
+}
+.ops-cohorts progress {
+  width: 100%;
+  height: 8px;
+  accent-color: #187055;
+}
+.ops-filter {
+  align-items: end;
+}
+.ops-filter input,
+.ops-filter select {
+  max-width: 100%;
+  width: 165px;
+  padding: 9px;
+  border: 1px solid #bacdc6;
+  background: white;
+  border-radius: 8px;
+  color: #123d33;
+}
+.operator-section > p {
+  line-height: 1.55;
+  max-width: 90ch;
+  color: #455e55;
+}
+.operator-section .operator-table small {
+  display: block;
+  overflow-wrap: anywhere;
+}

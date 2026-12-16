@@ -25,6 +25,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     now.getTime() - RECENT_LOCAL_READER_DAYS * 24 * 60 * 60 * 1000,
   );
   const allCourses = await prisma.course.findMany({
+    where: { OR: [{ offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }] },
     orderBy: { name: "asc" },
     select: {
       id: true,
@@ -142,7 +143,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     allCourseIds.length > 0
       ? prisma.courseProbe.findMany({
           where: {
-            courseId: { in: allCourseIds },
+            courseId: { in: allCourseIds }, teeSearch: { mode: "OUTDOOR" },
           },
           orderBy: { observedAt: "desc" },
           distinct: ["courseId"],
@@ -159,6 +160,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
       by: ["courseId"],
       where: {
         teeSearch: {
+          mode: "OUTDOOR",
           trafficClass: NON_SYNTHETIC_TRAFFIC,
         },
       },
@@ -170,6 +172,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
       by: ["courseId"],
       where: {
         teeSearch: {
+          mode: "OUTDOOR",
           status: "ACTIVE",
           trafficClass: NON_SYNTHETIC_TRAFFIC,
         },
@@ -182,6 +185,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
       by: ["courseId"],
       where: {
         teeSearch: {
+          mode: "OUTDOOR",
           status: "ACTIVE",
           trafficClass: "TEST",
           syntheticMultiCycle: true,
@@ -273,7 +277,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: selectionCountByCourse.get(course.id) ?? 0,
         monitoringStatus: course.monitoringStatus,
-        incident: course.supportIncident,
+        incident: course.supportIncident ? { ...course.supportIncident, activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0 } : null,
         latestProbe: latestProbe
           ? {
               ...latestProbe,
@@ -325,6 +329,7 @@ export async function loadOperatorCourseFleetCounts(
     now.getTime() - RECENT_LOCAL_READER_DAYS * 24 * 60 * 60 * 1000,
   );
   const courses = await database.course.findMany({
+    where: { OR: [{ offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }] },
     select: {
       id: true,
       isPublic: true,
@@ -458,7 +463,7 @@ export async function loadOperatorCourseFleetCounts(
     await Promise.all([
       courseIds.length > 0
         ? database.courseProbe.findMany({
-            where: { courseId: { in: courseIds } },
+            where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" } },
             orderBy: { observedAt: "desc" },
             distinct: ["courseId"],
             select: {
@@ -472,7 +477,7 @@ export async function loadOperatorCourseFleetCounts(
         by: ["courseId"],
         where: {
           teeSearch: {
-            status: "ACTIVE",
+            mode: "OUTDOOR", status: "ACTIVE",
             trafficClass: NON_SYNTHETIC_TRAFFIC,
           },
         },
@@ -482,7 +487,7 @@ export async function loadOperatorCourseFleetCounts(
         by: ["courseId"],
         where: {
           teeSearch: {
-            status: "ACTIVE",
+            mode: "OUTDOOR", status: "ACTIVE",
             trafficClass: "TEST",
             syntheticMultiCycle: true,
           },
@@ -543,6 +548,7 @@ export async function loadOperatorCourseFleetCounts(
         monitoringStatus: course.monitoringStatus,
         incident: course.supportIncident ? {
           ...course.supportIncident,
+          activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0,
           monitoringEvents: course.supportIncident.monitoringEvents.map((event) => eventAuditById.get(event.id)!),
         } : null,
         // Counts use the probe outcome and clock, not its explanatory message.
