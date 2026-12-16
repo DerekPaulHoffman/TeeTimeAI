@@ -110,7 +110,8 @@ async function main() {
         }))
       )
         throw Error("Test owner unavailable");
-      const createdAt = new Date();
+      // Use the same time source as the schedule, even with workstation clock drift.
+      const [{ createdAt }] = await tx.$queryRaw<Array<{ createdAt: Date }>>`SELECT clock_timestamp() AS "createdAt"`;
       const date = new Date(
         createdAt.toISOString().slice(0, 10) + "T00:00:00Z",
       );
@@ -147,7 +148,9 @@ async function main() {
     },
     { isolationLevel: "Serializable" },
   );
+  let launched = false;
   try {
+    await wait(1500);
     const response = await fetch(
       "https://teetimespot.com/api/automation/start-test-check",
       {
@@ -163,6 +166,7 @@ async function main() {
     );
     if (response.status !== 202)
       throw Error("Test launch status " + response.status);
+    launched = true;
     let previous = 0;
     while (Date.now() - run.createdAt.getTime() < 410000) {
       await wait(6000);
@@ -231,7 +235,7 @@ async function main() {
     )
       throw Error("Check cleanup and delivery evidence");
     if (
-      !courses.every(
+      launched && !courses.every(
         (o) =>
           new Set(
             result.probes

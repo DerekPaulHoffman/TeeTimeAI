@@ -80,6 +80,13 @@ test("discovers course rows during the ordinary check and offers Notify me for t
   await expect(south).not.toContainText("No tee times");
   await expect.poll(() => checked.includes("south")).toBe(true);
   await south.getByRole("button", { name: `Notify me for ${members[1].name}` }).click();
+  if (process.env.UI_SMOKE_BASE_URL === "https://teetimespot.com") {
+    // Production requires a signed-in owner before showing the alert form.
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "Sign in to Tee Time Spot" })).toBeVisible();
+    expect(writes).toEqual([]);
+    expect(checked.filter(id => id === "north").length).toBeLessThanOrEqual(3);
+    return;
+  }
   const dialog = page.getByRole("dialog", { name: "Notify me", exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(members[1].name);
