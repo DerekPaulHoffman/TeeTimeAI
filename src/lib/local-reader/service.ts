@@ -891,12 +891,18 @@ function getReaderProviderFamily(job: {
 }
 
 function isRetryableReaderClaimConflict(error: unknown) {
-  return Boolean(
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "P2034",
-  );
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  if (error.code === "P2034") return true;
+  // Raw lease queries report a rolled-back serializable claim as P2010.
+  // Retry only definite transaction conflicts, never ambiguous failures.
+  if (error.code !== "P2010" || !("meta" in error)) return false;
+  const meta = error.meta as {
+    code?: unknown;
+    driverAdapterError?: { cause?: { originalCode?: unknown; kind?: unknown } };
+  } | null;
+  const cause = meta?.driverAdapterError?.cause;
+  const code = meta?.code ?? cause?.originalCode;
+  return code === "40001" || code === "40P01" || cause?.kind === "TransactionWriteConflict";
 }
 
 class LocalReaderClaimRollbackError extends Error {}

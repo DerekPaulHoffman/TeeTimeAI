@@ -2180,6 +2180,29 @@ describe("local reader job service", () => {
     expect(prismaMocks.localReaderJob.findMany).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { code: "P2034" },
+    { code: "P2010", meta: { code: "40001" } },
+    { code: "P2010", meta: { driverAdapterError: { cause: { originalCode: "40P01" } } } },
+    { code: "P2010", meta: { driverAdapterError: { cause: { kind: "TransactionWriteConflict" } } } },
+  ])("retries a rolled-back claim without repeating the heartbeat (%j)", async conflict => {
+    prismaMocks.$transaction.mockRejectedValueOnce(conflict);
+    await expect(claimNextLocalReaderJob("chrome-home")).resolves.toBeNull();
+    expect(prismaMocks.$transaction).toHaveBeenCalledTimes(2);
+    expect(workerMocks.startAutomationWorker).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { code: "40001", attempts: 3 },
+    { code: "42601", attempts: 1 },
+    { code: "08006", attempts: 1 },
+  ])("bounds reader claim retries for SQLSTATE $code", async ({ code, attempts }) => {
+    const error = { code: "P2010", meta: { code } };
+    prismaMocks.$transaction.mockRejectedValue(error);
+    await expect(claimNextLocalReaderJob("chrome-home")).rejects.toBe(error);
+    expect(prismaMocks.$transaction).toHaveBeenCalledTimes(attempts);
+  });
+
   it("does not claim reader work while the local-reader worker is paused", async () => {
     workerMocks.startAutomationWorker.mockResolvedValue({ allowed: false });
 
