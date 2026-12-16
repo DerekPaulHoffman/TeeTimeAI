@@ -12,9 +12,9 @@ const input: SimulatorAvailabilityInput = {
 
 // Reduced signed-out HTML. Only public calendar settings, inventory identities
 // and bay rules are retained; scripts, payment and customer forms are absent.
-function fixture(statuses = [[1, 1], [1, 2], [4, 1]], date = input.date, startMinute = 540) {
+function fixture(statuses = [[1, 1], [1, 2], [4, 1]], date = input.date, startMinute = 540, step = 30) {
   const rows = statuses.map((states, index) => {
-    const minute = startMinute + index * 30;
+    const minute = startMinute + index * step;
     const hour = Math.floor(minute / 60);
     const time = `${hour % 12 || 12}:${String(minute % 60).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
     const epoch = Date.parse(`${date}T${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`) / 1000;
@@ -25,6 +25,32 @@ function fixture(statuses = [[1, 1], [1, 2], [4, 1]], date = input.date, startMi
 function htmlResponse(html = fixture()) { return new Response(html, { headers: { "Content-Type": "text/html; charset=UTF-8" } }); }
 
 describe("GolfBook public simulator availability", () => {
+  const scoped = { ...input, offering: { ...input.offering, bookingUrl: "https://indoor.golfbooking.us/calendar.php",
+    providerMetadata: { templateId: "53", simulatorSheet: { venueName: "Indoor Golf", officialUrl: "https://indoor.example/",
+      venueAddress: "100 Post Rd E, Exampletown, CT 06880, USA", resourceIds: ["1", "20"] } } } };
+  const calendar = `<a href="https://indoor.example/">Indoor Golf</a>
+    <a href="https://maps.google.com?q=100 Post Road East, Exampletown CT, 06880">100 Post Road East, Exampletown CT, 06880</a>
+    <button id="btn_tee_sheet" onclick="redirect('bookingsheet', 'date=2026-10-10&templateId=53')">Simulators</button>` +
+    fixture([[1, 1], [1, 1], [1, 2], [1, 1]], input.date, 540, 15)
+      .replace('increment_mins" value="30"', 'increment_mins" value="15"').replace(">VIP<", ">Bay 2<");
+
+  it("requests the reviewed simulator sheet and requires four consecutive quarter hours on the same bay", async () => {
+    const read = vi.fn<typeof fetch>().mockResolvedValue(htmlResponse(calendar));
+    const { slots } = await fetchGolfBookAvailability(scoped, read);
+    expect(String(read.mock.calls[0][0])).toBe("https://indoor.golfbooking.us/bookingsheet.php?date=2026-10-10&lang=en&templateId=53");
+    expect(slots).toHaveLength(1);
+    expect(slots[0]).toMatchObject({ resourceId: "1", endsAt: new Date("2026-10-10T14:00:00Z") });
+    expect(() => parseGolfBookSlots(calendar, input, "53")).toThrow();
+  });
+
+  it.each([
+    calendar.replace("Bay 2", "Darts 2"), calendar.replace("Bay 1", "Karaoke 1"),
+    calendar.replace("Indoor Golf", "Another Venue"), calendar.replace("Simulators", "All Services"),
+    calendar.replace("th_1", "th_2"), calendar.replace("templateId=53", "templateId=57")
+  ])("rejects a changed venue, activity or bay on the selected sheet %#", html => {
+    expect(() => parseGolfBookSlots(html, scoped, "53")).toThrow("reviewed venue");
+  });
+
   it("reads only the public date-specific sheet and keeps a full interval on one bay", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(htmlResponse());
     const result = await fetchSimulatorAvailability(input, fetchImpl);

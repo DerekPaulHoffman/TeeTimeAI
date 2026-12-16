@@ -1,6 +1,8 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { z } from "zod";
 
 import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import { golfBookDocument, golfBookSettings, golfBookTemplate, parseGolfBookSource, verifyGolfBookIdentity } from "@/lib/course-discovery/golfbook-source";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 
 import { knownSimulatorPublicConfigurationFamily, simulatorPublicConfigurationSchema, type GolfBookPublicConfiguration } from "./public-configuration";
@@ -10,6 +12,22 @@ type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
 const PUBLIC_ID = /^[1-9]\d{0,9}$/u;
 const MAX_RESPONSE_BYTES = 600_000;
+const reviewedSheet = z.object({
+  officialUrl: z.string().url().max(500),
+  venueName: z.string().trim().min(1).max(200),
+  venueAddress: z.string().trim().min(1).max(400),
+  resourceIds: z.array(z.string().regex(PUBLIC_ID)).min(1).max(40),
+}).strict();
+
+// A multi-activity venue's default sheet can include darts or karaoke.
+// Only the reviewed simulator subcalendar may use the quarter-hour grid.
+function simulatorSheet(input: SimulatorAvailabilityInput) {
+  const metadata = input.offering.providerMetadata;
+  if (!metadata || typeof metadata !== "object" || !("simulatorSheet" in metadata)) return null;
+  const sheet = reviewedSheet.safeParse(metadata.simulatorSheet);
+  if (!sheet.success) throw sourceError("The simulator calendar scope is unverified");
+  return sheet.data;
+}
 
 export function isGolfBookPublicBookingUrl(value: string) {
   try {
@@ -29,6 +47,7 @@ export async function fetchGolfBookAvailability(input: SimulatorAvailabilityInpu
   if (!PUBLIC_ID.test(templateId)) throw sourceError("The simulator calendar template is not verified");
   const url = new URL("/bookingsheet.php", input.offering.bookingUrl);
   url.search = new URLSearchParams({ date: input.date, lang: "en" }).toString();
+  if (simulatorSheet(input)) url.searchParams.set("templateId", templateId);
   let response: Response;
   try {
     response = await fetchWithProviderTimeout(url, { method: "GET", redirect: "manual", cache: "no-store", headers: { Accept: "text/html" } }, fetchImpl);
@@ -47,7 +66,18 @@ export function parseGolfBookSlots(html: string, input: SimulatorAvailabilityInp
   const min = settings.minDurationMinutes;
   const max = settings.maxDurationMinutes;
   const increment = settings.incrementMinutes;
-  if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(increment) || min < 30 || max < min || max > 1440 || increment !== 30) throw schemaError("The official simulator session lengths are not verified");
+  const sheet = simulatorSheet(input);
+  if (sheet) {
+    try {
+      const document = golfBookDocument(html);
+      const identity = verifyGolfBookIdentity({ ...sheet, bookingUrl: input.offering.bookingUrl, timeZone: input.timeZone }, document);
+      const live = golfBookSettings(document, input.date, golfBookTemplate(document, input.date), identity);
+      if (live.templateId !== templateId || live.resourceIds.join(",") !== sheet.resourceIds.join(",")) throw Error();
+    } catch {
+      throw sourceError("The selected calendar did not confirm the reviewed venue and simulator bays");
+    }
+  }
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 30 || max < min || max > 1440 || (increment !== 30 && !(sheet && increment === 15))) throw schemaError("The official simulator session lengths are not verified");
   if (input.durationMinutes < min || input.durationMinutes > max || (input.durationMinutes - min) % increment !== 0) throw new SimulatorAvailabilityError("UNSUPPORTED_DURATION", "The official simulator scheduler does not offer the requested session length");
   const tables = elements.filter((element) => element.tagName === "table" && attr(element, "id") === "bookingsheet");
   if (tables.length !== 1) throw schemaError("The public simulator calendar grid is missing or ambiguous");
@@ -64,6 +94,7 @@ export function parseGolfBookSlots(html: string, input: SimulatorAvailabilityInp
     return { id, maxPartySize, free: new Set<number>() };
   });
   if (new Set(resources.map((resource) => resource.id)).size !== resources.length) throw schemaError("The public simulator bay identifiers are ambiguous");
+  if (sheet && resources.map(resource => resource.id).join(",") !== sheet.resourceIds.join(",")) throw sourceError("The simulator availability grid includes unverified bays");
   const bodies = descendants(table).filter((element) => element.tagName === "tbody");
   if (bodies.length !== 1) throw schemaError("The public simulator calendar rows are missing or ambiguous");
   const rows = childElements(bodies[0]).filter((element) => element.tagName === "tr");
@@ -137,7 +168,7 @@ export function projectGolfBookPublicConfiguration(html: string, sourceUrl: stri
 }
 
 function validateInput(input: SimulatorAvailabilityInput) {
-  if (!isGolfBookPublicBookingUrl(input.offering.bookingUrl)) throw sourceError("The simulator booking source is not an official public calendar");
+  if (!(simulatorSheet(input) ? parseGolfBookSource(input.offering.bookingUrl) : isGolfBookPublicBookingUrl(input.offering.bookingUrl))) throw sourceError("The simulator booking source is not an official public calendar");
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(input.date) || !Number.isFinite(Date.parse(`${input.date}T12:00:00Z`)) || new Date(`${input.date}T12:00:00Z`).toISOString().slice(0, 10) !== input.date ||
     !Number.isInteger(input.durationMinutes) || input.durationMinutes < 30 || input.durationMinutes > 240 || input.durationMinutes % 30 !== 0 || !Number.isInteger(input.partySize) || input.partySize < 1 || input.partySize > 8 ||
     !input.offering.id || input.offering.id.length > 200 || (input.offering.maxPartySize !== null && (!Number.isInteger(input.offering.maxPartySize) || input.offering.maxPartySize < 1))) throw new SimulatorAvailabilityError("INVALID_REQUEST", "The simulator availability request is invalid");
