@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ active: vi.fn(), assert: vi.fn(), pilot: vi.fn(), db: { $transaction: vi.fn(), $queryRaw: vi.fn(),
   course: { findUnique: vi.fn() }, courseOffering: { findUnique: vi.fn() }, courseAccessRecipe: { findUniqueOrThrow: vi.fn() },
-  localReaderJob: { findMany: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() }, teeSearch: { findUnique: vi.fn() } } }));
+  localReaderJob: { findMany: vi.fn(), count: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() }, teeSearch: { findUnique: vi.fn() } } }));
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.db }));
 vi.mock("./service", () => ({ getActiveAccessRecipe: mocks.active, assertActiveAccessRecipeInTransaction: mocks.assert }));
 vi.mock("./config", () => ({ isDiscoveryPilotSearch: mocks.pilot }));
@@ -19,9 +19,34 @@ beforeEach(() => {
   mocks.active.mockImplementation(async () => active); mocks.pilot.mockResolvedValue(true);
   mocks.db.localReaderJob.findMany.mockImplementation(async () => [{ id: "job1", purpose: "RECIPE_CHECK", status: "PENDING", leaseToken: null, scheduleVersion: 2, sourceContext: context, jobExpiresAt: new Date("2030-01-02") }]);
   mocks.db.localReaderJob.updateMany.mockResolvedValue({ count: 1 });
+  mocks.db.$transaction.mockImplementation(callback => callback(mocks.db));
+  mocks.db.$queryRaw.mockResolvedValue([{ acquired: true }]);
+  mocks.db.localReaderJob.count.mockResolvedValue(0);
   mocks.db.teeSearch.findUnique.mockResolvedValue({ id: "search1", status: "ACTIVE", alertGeneration: 1, scheduleVersion: 2, date: new Date("2030-01-02"), endTime: "17:00", userTimeZone: "UTC", preferences: [{ courseId: "course1" }] });
 });
 describe("current durable phone context on warm claim", () => {
+  it.each(["busy", "locked", "ready", "retry"])("bounds native simulator launches and retains the job deadline when %s", async state => {
+    context.target = { courseId: "course1", offeringId: "bay", kind: "SIMULATOR" };
+    active.recipe = { engine: "EXISTING_ADAPTER", adapter: { family: "SKEDDA" } };
+    const deadline = new Date(Date.now() + (state === "retry" ? 60_000 : 180_000));
+    mocks.db.teeSearch.findUnique.mockResolvedValue({ status: "ACTIVE", alertGeneration: 1, scheduleVersion: 2,
+      date: new Date("2030-01-02"), endTime: "17:00", userTimeZone: "UTC", preferences: [{ courseId: "course1", offeringId: "bay" }] });
+    mocks.db.localReaderJob.findMany.mockResolvedValue([{ id: "job1", status: state === "retry" ? "LEASED" : "PENDING",
+      leaseToken: state === "retry" ? "old" : null, scheduleVersion: 2, sourceContext: context, jobExpiresAt: deadline }]);
+    mocks.db.localReaderJob.count.mockResolvedValue(state === "busy" ? 2 : 1);
+    mocks.db.$queryRaw.mockResolvedValue([{ acquired: state !== "locked" }]);
+    const result = await claimNextRecipeExecution("worker1");
+    if (state === "busy" || state === "locked") {
+      expect(result).toBeNull();
+      expect(mocks.db.localReaderJob.updateMany).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result?.deadlineAt).toEqual(deadline.toISOString());
+    const { where, data } = mocks.db.localReaderJob.updateMany.mock.calls[0][0];
+    expect(where.leaseToken).toBe(state === "retry" ? "old" : null);
+    expect(data.leaseToken).not.toBe(where.leaseToken);
+    expect(data.leaseExpiresAt.getTime()).toEqual(state === "retry" ? deadline.getTime() : data.claimedAt.getTime() + 105_000);
+  });
   it.each(["unchanged", "changed", "absent"])("binds %s trusted phone before named multi-course warm launch", async change => {
     active.recipe = { engine: "EXISTING_ADAPTER", adapter: { family: "CPS", publicCatalogMode: "OFFICIAL_NAMED_ONLINE_COURSES" } };
     if (change === "changed") active.trustedContext = { canonicalCoursePhone: "+13035554321" };
