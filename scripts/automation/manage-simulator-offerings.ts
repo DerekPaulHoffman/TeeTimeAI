@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../src/lib/prisma";
 import { getTimeZoneForCoordinates } from "../../src/lib/timezones";
 import { squareSource } from "../../src/lib/simulators/providers/square-bays";
+import { sesamiSource } from "../../src/lib/simulators/providers/sesami-bays";
 import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
 import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry } from "../../src/lib/automation/course-support-batches";
 import { hasSimulatorSupportOwnership } from "../../src/lib/automation/simulator-support-incidents";
@@ -46,6 +47,14 @@ const offeringManifestSchema = z.object({
       row.supportedDurationsMinutes[0] !== 55 || row.maxPartySize !== 4 || row.providerMetadata?.publicUrl !== row.bookingUrl
       : row.supportedDurationsMinutes.includes(55) && !reviewed55) {
     context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "A 55-minute rental requires a reviewed simulator service" });
+  }
+  if (row.providerFamilyKey === "SESAMI_BAYS") {
+    const meta = sesamiSource.safeParse(row.providerMetadata);
+    if (!meta.success || meta.data.publicUrl !== row.bookingUrl || new URL(row.website).hostname !== new URL(row.bookingUrl).hostname ||
+        row.maxPartySize !== null || meta.data.variants.length !== row.supportedDurationsMinutes.length ||
+        !meta.data.variants.every(v => row.supportedDurationsMinutes.includes(v.minutes))) {
+      context.addIssue({ code: "custom", path: ["providerMetadata"], message: "Verify the exact simulator shop and rental lengths" });
+    }
   }
   if (row.providerFamilyKey === "USCHEDULE") {
     const tenant = uschedulePublicTenant(row.bookingUrl);
