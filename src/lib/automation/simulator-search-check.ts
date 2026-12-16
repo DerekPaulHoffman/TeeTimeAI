@@ -221,6 +221,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
     !simulatorDurationMatches(search.durationMinutes, search.durationMinutes))) throw new Error("Invalid simulator search intent");
   const date = search.date.toISOString().slice(0, 10);
   const courseResults: SearchCheckResult["courseResults"] = [];
+  const readerObservations: number[] = [];
   let availableMatches = 0;
   let retryNeeded = false;
   async function checkPreference(preference: ActiveAutomationSearch["preferences"][number]) {
@@ -281,6 +282,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
         const count = await commitObservation({ search, lease, offering: claimedRecipe.offering, token: claimedRecipe.token, runId,
           outcome: slots.length ? "MATCH_FOUND" : "NO_MATCH", slots, observedAt: new Date(learned.result.observedAt), evidenceUrl: learned.result.sourceUrl,
           accessRecipeObservations: learnedRead!.observations });
+        readerObservations.push(Date.parse(learned.result.observedAt));
         availableMatches += count;
         courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
           outcome: count ? "MATCH_FOUND" : "NO_MATCH", availableMatches: count, bookingUrl: learned.result.sourceUrl });
@@ -478,6 +480,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   }
   if (deliveryFailures.length) throw deliveryFailures[0];
   return { searchId: search.id, outcome: retryNeeded ? "failed" : "success", courseResults, availableMatches, newlyAlertedMatches: alerted,
+    ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
     supportRetryNeeded: retryNeeded, supportRetryAt: retryNeeded ? new Date(Date.now() + (await isDiscoveryPilotSearch(search.id) ? 60_000 : 15 * 60_000)) : null };
 }
 

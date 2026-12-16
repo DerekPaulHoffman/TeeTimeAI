@@ -187,7 +187,10 @@ Successful checks of direct, healthy public simulator calendars on the default
 five-minute schedule target one minute within 24 hours of play, two minutes
 within 72 hours and five minutes otherwise. The scheduler includes check and
 handoff time, keeps at least 30 seconds of rest and honors sooner releases.
-Pending, failed, browser and explicitly slower schedules retain their own timing.
+After a successful browser check on the five-minute schedule, the next check
+starts 210 seconds after the oldest accepted observation. That leaves up to
+90 seconds for the reader to load and return fresh results. The minimum rest
+is 30 seconds. Pending, failed and explicitly slower schedules keep their timing.
 These intervals measure availability checks. Receipt at the inbox is separate.
 
 Exact simulator name searches can recover a matching active offering from

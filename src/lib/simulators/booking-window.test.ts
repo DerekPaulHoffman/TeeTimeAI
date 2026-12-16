@@ -13,6 +13,13 @@ describe("simulator booking-window scheduling", () => {
     expect(calculateNextSimulatorCheckAt(input)?.getTime()).toBe(started.getTime() + minutes * 60_000 - 7_000);
     expect(calculateNextSimulatorCheckAt({ ...input, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
     expect(calculateNextSimulatorCheckAt({ ...input, priorityStartTime: undefined })?.getTime()).toBe(input.now.getTime() + 300_000);
+    const browser = { ...input, priorityStartTime: undefined, oldestReaderObservation: started };
+    expect(calculateNextSimulatorCheckAt(browser)?.getTime()).toBe(started.getTime() + 210_000);
+    expect(calculateNextSimulatorCheckAt({ ...browser, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
+    expect(calculateNextSimulatorCheckAt({ ...browser, oldestReaderObservation: new Date(started.getTime() - 250_000) })?.getTime())
+      .toBe(input.now.getTime() + 30_000);
+    expect(calculateNextSimulatorCheckAt({ ...browser, oldestReaderObservation: new Date(input.now.getTime() + 1) })?.getTime())
+      .toBe(input.now.getTime() + 300_000);
   });
   it("uses verified offering-local release time, including winter offset", () => {
     expect(getSimulatorBookingOpening("2026-11-15", offering, "America/New_York")?.toISOString()).toBe("2026-11-08T14:00:00.000Z");

@@ -111,6 +111,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
       : simulator
       ? capAtSyntheticExpiration(calculateNextSimulatorCheckAt({
           date: timing.date, cadenceMinutes: timing.cadenceMinutes, now: schedulingNow,
+          oldestReaderObservation: result.outcome === "success" ? result.oldestReaderObservation : undefined,
           priorityStartTime: result.outcome === "success" && !result.supportRetryNeeded &&
             refreshedTiming?.preferences.length && refreshedTiming.preferences.length === result.courseResults.length &&
             refreshedTiming.preferences.every(({ course, offering }) => offering?.active &&
@@ -235,6 +236,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
 export function calculateNextSimulatorCheckAt(input: {
   date: Date; cadenceMinutes: number; now: Date; searchExpiresAt: Date; checkStartedAt: Date;
   priorityStartTime?: string;
+  oldestReaderObservation?: Date;
   preferences: Array<{ course: { timeZone: string }; offering?: Parameters<typeof getSimulatorBookingOpening>[1] | null }>;
   supportRetryNeeded?: boolean; supportRetryAt?: Date | null;
 }) {
@@ -259,6 +261,13 @@ export function calculateNextSimulatorCheckAt(input: {
     }));
     // Include the previous check and workflow handoff in the interval.
     cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - 7_000);
+  }
+  // The next public read needs time to start, render and return to the workflow.
+  // Measure from the oldest accepted observation, even in a mixed venue alert.
+  const observed = input.oldestReaderObservation;
+  if (ready && input.cadenceMinutes === 5 && !input.supportRetryNeeded && observed && observed <= input.now) {
+    cadence = Math.min(cadence, Math.max(input.now.getTime() + 30_000,
+      observed.getTime() + readerRefreshAfterMs(input.cadenceMinutes)));
   }
   const next = new Date(Math.min(input.searchExpiresAt.getTime(), ...future.map(opening => opening.getTime()), ...(ready ? [cadence] : [])));
   return applySupportDiscoveryRetry(next, Boolean(input.supportRetryNeeded), input.now, input.searchExpiresAt, input.checkStartedAt, input.supportRetryAt);
