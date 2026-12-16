@@ -8,7 +8,7 @@ import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { assertActiveAccessRecipeInTransaction, getActiveAccessRecipe, type DiscoveryTarget } from "./service";
-import { accessExecutionInputSchema, accessExecutionResultSchema, type AccessExecutionInput, type AccessExecutionResult } from "./recipe";
+import { accessExecutionInputSchema, accessExecutionResultSchema, type AccessExecutionInput, type AccessExecutionResult, type CourseAccessRecipeData } from "./recipe";
 import { isReaderObservationCurrent } from "./observation-clock";
 import { isTeeItUpRecipeSlotLink } from "./teeitup-recipe-source";
 import { isChronogolfRecipeSlotLink } from "./chronogolf-source";
@@ -56,14 +56,24 @@ export function resumeColdStartTrace(prior: ColdStartTrace, now: Date): ColdStar
     currentLateFromColdDeadline: now.getTime() > Date.parse(prior.deadlineAt) };
 }
 
-/** Browser work remains on the local runner; the deployed workflow only queues and consumes evidence. */
-export async function getOrQueueRecipeExecution(input: { searchId: string; target: DiscoveryTarget; input: AccessExecutionInput }) {
+// Only fixed, signed-out HTTP readers can run inside a search check. No native
+// page, browser, learned scripts or alternate transport is available here.
+export function canReadSimulatorDirectly(recipe: CourseAccessRecipeData) {
+  if (recipe.target.kind !== "SIMULATOR" || !recipe.target.offeringId || recipe.engine !== "EXISTING_ADAPTER") return false;
+  const adapter = recipe.adapter;
+  if ("requiredCapability" in adapter || "warmTransport" in adapter) return false;
+  return adapter.family === "YOUCANBOOKME" || adapter.family === "SIMPLY_SCHEDULE_APPOINTMENTS" ||
+    (adapter.family === "ACUITY" && !adapter.officialContactProof);
+}
+
+export async function getOrQueueRecipeExecution(input: { searchId: string; target: DiscoveryTarget; input: AccessExecutionInput;
+  allowDirectSimulatorRead?: boolean }) {
   if (!await isDiscoveryPilotSearch(input.searchId) &&
     !(input.target.kind === "SIMULATOR" && input.target.offeringId && await isExistingSimulatorTest(input.searchId))) return null;
   const active = await getActiveAccessRecipe(input.target);
   if (!active) return null;
   const parameters = accessExecutionInputSchema.parse(input.input);
-  return prisma.$transaction(async tx => {
+  const execution = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "TeeSearch" WHERE "id" = ${input.searchId} FOR UPDATE`;
     const search = await tx.teeSearch.findUnique({ where: { id: input.searchId } });
     if (!search || search.status !== "ACTIVE") return null;
@@ -106,11 +116,37 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
       bookingUrl: active.recipe.source.bookingUrl, status: "PENDING" as const, sourceContext: json(context),
       jobExpiresAt: recipeExecutionDeadline(now, coldStart), leaseToken: null, leaseExpiresAt: null,
       result: Prisma.DbNull, resultExpiresAt: null, claimedAt: null, completedAt: null, resumeScheduleVersion: null };
-    // Recipe checks use their own unique execution key, not the legacy alert-check compound key.
-    await tx.localReaderJob.upsert({ where: { verificationKey }, create: { ...data, verificationKey, teeSearchId: null, sourceContext: json({ ...context, searchId: search.id }) },
-      update: { ...data, teeSearchId: null, sourceContext: json({ ...context, searchId: search.id }) } });
+    // Claim before leaving the transaction. If the function dies the ordinary
+    // worker can reclaim this same job after the short lease, within its TTL.
+    const direct = input.allowDirectSimulatorRead && input.target.kind === "SIMULATOR" &&
+      search.mode === "SIMULATOR" && !coldStart?.initialExecution && canReadSimulatorDirectly(active.recipe) &&
+      isSearchWindowActive({ date: search.date, endTime: search.endTime, courseTimeZones: [parameters.timeZone],
+        fallbackTimeZone: search.userTimeZone, now });
+    const leaseToken = direct ? randomUUID() : null;
+    const record = { ...data, teeSearchId: null, sourceContext: json({ ...context, searchId: search.id }),
+      deviceId: null, ...(leaseToken ? { status: "LEASED" as const, deviceId: "workflow-http", leaseToken,
+        leaseExpiresAt: new Date(now.getTime() + 32_000), claimedAt: now } : {}) };
+    const job = await tx.localReaderJob.upsert({ where: { verificationKey }, create: { ...record, verificationKey }, update: record });
+    if (leaseToken) return { state: "direct" as const, id: job.id, leaseToken, deadlineAt: new Date(now.getTime() + 24_000) };
     return { state: "pending" as const };
   });
+  if (execution?.state !== "direct") return execution;
+  const { id, leaseToken, deadlineAt } = execution;
+  try {
+    const { executeAccessRecipe } = await import("./executor");
+    const result = await executeAccessRecipe(active.recipe, parameters, { deadlineAt, trustedContext: active.trustedContext });
+    // Preserve access and rate-limit outcomes. Never retry an access wall on
+    // another transport or convert an incomplete read to an empty calendar.
+    if (recipeResultIsSuccessful(result) || result.status === "ACCESS_REQUIRED" || result.evidence.reason === "PROVIDER_THROTTLED") {
+      await completeRecipeExecution(id, leaseToken, result);
+      return { state: "ready" as const, jobId: id, recipeId: active.record.id, recipeHash: active.record.hash, result };
+    }
+  } catch {
+    // A failed validation or expired lease cannot supply an observation.
+  }
+  await prisma.localReaderJob.updateMany({ where: { id, status: "LEASED", leaseToken, deviceId: "workflow-http",
+    jobExpiresAt: { gt: new Date() } }, data: { status: "PENDING", claimedAt: null, deviceId: null, leaseExpiresAt: null, leaseToken: null } });
+  return { state: "pending" as const };
 }
 
 export async function claimNextRecipeExecution(workerId: string) {
