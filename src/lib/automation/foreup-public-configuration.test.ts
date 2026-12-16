@@ -43,6 +43,10 @@ describe("ordinary public calendars with paused reservations", () => {
     const label = "Online Reservations - Wheeler Traditions ";
     expect(await read("Guests")).toMatchObject({ calendarOnly: true });
     expect(await read("Guests", { pass_item_ids: ["123"] })).toBeNull();
+    expect(await read("Public - (10 Day Advanced)", { block_online_booking: "0" })).toMatchObject({ calendarOnly: false });
+    expect(await read("Public - (10 Day Advanced)", { online_booking_protected: "1" })).toBeNull();
+    expect(await read("Public -Prepayment Req (14 Day Advanced)")).toBeNull();
+    expect(await read("Public")).toMatchObject({ calendarOnly: true });
     expect(await read(label)).toMatchObject({ calendarOnly: true, bookingClassId: 10638 });
     expect(await read("Online Booking", {}, "Esmeralda Golf Course")).toMatchObject({ calendarOnly: true });
     expect(await read(label, { block_online_booking: "0" })).toMatchObject({ calendarOnly: false });
