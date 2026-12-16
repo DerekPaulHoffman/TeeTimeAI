@@ -26,6 +26,22 @@ const html = `<html><script>SCHEDULES = ${JSON.stringify(schedules)};</script></
 describe("explicitly unrestricted public Online Booking", () => {
   const online = { ...schedules[0].booking_classes[0], name: "Online Booking", online_booking_protected: "0", block_online_booking: "0", deleted: "0", pass_item_ids: [""] };
   const document = (value: unknown) => `SCHEDULES=${JSON.stringify([{ ...schedules[0], booking_classes: [value] }])};`;
+  it.each(["Tee Times", "Standard Tee Times", "General Public"])("requires unrestricted flags for %s", name => {
+    const row = { ...online, name };
+    expect(isStandardForeupPublicClass(row)).toBe(true);
+    for (const delta of [{ online_booking_protected: "1" }, { block_online_booking: "1" },
+      { pass_item_ids: ["pass"] }, { deleted: "1" }, { name: name + " Members" }, { pass_item_ids: undefined }])
+      expect(isStandardForeupPublicClass({ ...row, ...delta })).toBe(false);
+  });
+  it("accepts legal suffixes and a recreation label corroborated by both schedule names", () => {
+    const parse = (courseName: string, course_name: string) => parseForeupPublicConfiguration({
+      bookingUrl, courseName, html: "SCHEDULES=" + JSON.stringify([{ ...schedules[0], course_name, booking_classes: [online] }]),
+    });
+    expect(parse("Bridges Golf Course, Inc.", "Bridges Golf Course")?.scheduleId).toBe(792);
+    expect(parse("Bridges Golf & Recreation", "Bridges Golf Course")?.scheduleId).toBe(792);
+    expect(parse("Bridges Golf & Recreation", "Other Golf Course")).toBeNull();
+    expect(parse("Bridges Golf & Recreation Members", "Bridges Golf Course")).toBeNull();
+  });
   it("accepts an explicitly public guest class while excluding protected and membership-only inventory", () => {
     const guest = { ...online, name: "Guests (Public)" };
     expect(isStandardForeupPublicClass(guest)).toBe(true);

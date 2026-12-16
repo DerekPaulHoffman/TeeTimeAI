@@ -33,7 +33,7 @@ function publicClassWeekdays(value: unknown): number[] | null {
 }
 export function isStandardForeupPublicClassName(value: unknown): value is string {
   return typeof value === "string" && value.length <= 300 && !/[\u0000-\u001f\u007f]/u.test(value) &&
-    (publicClassWeekdays(value) !== null || /^(?:public|guests \(public\)|(?:(?:spring|summer|fall|winter) )?public play|public tee times|online tee times|online bookings?|online reservations?|book(?: a)? tee times?|non[ -]?resident|best available rate(?: \(0-\d{1,3} days\))?)$/iu.test(value.trim()));
+    (publicClassWeekdays(value) !== null || /^(?:public|general public|(?:standard )?tee times|guests \(public\)|(?:(?:spring|summer|fall|winter) )?public play|public tee times|online tee times|online bookings?|online reservations?|book(?: a)? tee times?|non[ -]?resident|best available rate(?: \(0-\d{1,3} days\))?)$/iu.test(value.trim()));
 }
 /** Generic online, nonresident and best-available captions need public configuration
  * flags as well. Missing flags, protection, disabled booking or passes do not
@@ -49,7 +49,7 @@ export function isStandardForeupPublicClass(value: unknown): boolean {
     return row.online_booking_protected === "0" && row.deleted === "0" &&
       Array.isArray(row.pass_item_ids) && row.pass_item_ids.length <= 30 && row.pass_item_ids.every(value => value === "");
   }
-  if (publicClassWeekdays(row.name) === null && !/^(?:guests \(public\)|online bookings?|online reservations?|book(?: a)? tee times?|non[ -]?resident|best available rate(?: \(0-\d{1,3} days\))?)$/iu.test(String(row.name).trim())) return true;
+  if (publicClassWeekdays(row.name) === null && !/^(?:general public|(?:standard )?tee times|guests \(public\)|online bookings?|online reservations?|book(?: a)? tee times?|non[ -]?resident|best available rate(?: \(0-\d{1,3} days\))?)$/iu.test(String(row.name).trim())) return true;
   return row.online_booking_protected === "0" && row.block_online_booking === "0" && row.deleted === "0" &&
     Array.isArray(row.pass_item_ids) && row.pass_item_ids.length <= 30 && row.pass_item_ids.every(value => value === "");
 }
@@ -232,7 +232,7 @@ export function parseForeupPublicConfiguration(input: {
   // This one bounded suffix affects configuration comparison only; facility,
   // unique schedule and explicit public-class gates below remain unchanged.
   const comparisonName = typeof input.courseName === "string"
-    ? input.courseName.replace(/,[ \t]*restaurant[ \t]+and[ \t]+banquet[ \t]+facility[ \t]*$/iu, "") : input.courseName;
+    ? input.courseName.replace(/,\s*inc\.?\s*$/iu, "").replace(/,[ \t]*restaurant[ \t]+and[ \t]+banquet[ \t]+facility[ \t]*$/iu, "") : input.courseName;
   const targetName = normalizeName(comparisonName);
   const schedules = extractSchedulesJson(input.html);
   if (!targetName || !Array.isArray(schedules) || schedules.length < 1 ||
@@ -253,6 +253,7 @@ export function parseForeupPublicConfiguration(input: {
       (hasOwnerName && (targetName === ownerName ||
         (targetName.length >= 8 && ownerName === `the ${targetName}` &&
           (title === ownerName || title === `${ownerName} 18` || title === `${ownerName} 9`))) ||
+        (targetName === `${title} recreation` && title === ownerName && /\bgolf\s*&\s*recreation\s*$/iu.test(comparisonName)) ||
         targetName === title || targetName.endsWith(` ${title}`));
   });
   // Shared facilities repeat course_name on every sheet. A unique physical
