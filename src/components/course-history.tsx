@@ -34,7 +34,9 @@ function Trends({ history }: { history: Extract<CourseHistory, { status: "ready"
   ].filter((label): label is string => Boolean(label));
   return (
     <>
-      <p>This sample covers openings that matched alerts, so it favors the dates and times golfers wanted. A first sighting tells us when we checked. It doesn’t tell us when a time was released or whether someone cancelled.</p>
+      <p>{history.scheduled
+        ? `We ran ${history.scheduled.checks.toLocaleString("en-US")} scheduled checks for ${history.scheduled.playDates} play dates using a two-player search. Other group sizes and times between checks may be missing.`
+        : "This sample covers openings that matched alerts, so it favors the dates and times golfers wanted."} A first sighting tells us when we checked. It doesn’t tell us when a time was released or whether someone cancelled.</p>
       <div className="history-chart">
         <h3>When we first spotted openings</h3>
         <Coverage sample={firstSeen} />
@@ -53,9 +55,9 @@ function Trends({ history }: { history: Extract<CourseHistory, { status: "ready"
         {([18, 9] as const).map(holes => {
           const sample = holes === 18 ? eighteen : nine;
           return sample && <div key={holes}>
-            <h3>Weekend green fee · {holes} holes</h3>
+            <h3>Weekend {sample.bundled ? "listed rate" : "green fee"} · {holes} holes</h3>
             <strong>{dollars.format(sample.typical / 100)}</strong>
-            <p>Typical listed fee for Saturday or Sunday play. Extras may cost more.</p>
+            <p>Typical listed fee for Saturday or Sunday play. {sample.bundled ? "Rates may include a cart or other extras." : "Extras may cost more."}</p>
             <Coverage sample={sample} />
           </div>;
         })}

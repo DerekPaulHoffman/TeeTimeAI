@@ -447,6 +447,7 @@ model Course {
   matches                             TeeTimeMatch[]
   bookingFacts                        CourseBookingFact[]
   inventoryHorizonObservations        CourseInventoryHorizonObservation[]
+  availabilityDays                    CourseAvailabilityDay[]
   automationDiscoveries               CourseAutomationDiscovery[]
   supportIncident                     CourseSupportIncident?
   monitoringStatus                    CourseMonitoringStatus?
@@ -592,6 +593,26 @@ model SimulatorSupportIncident {
   offering    CourseOffering              @relation(fields: [offeringId], references: [id], onDelete: Cascade)
 
   @@index([status, firstSeenAt])
+}
+
+// One bounded, customer-independent sample series per course and local play date.
+model CourseAvailabilityDay {
+  courseId        String
+  playDate        DateTime @db.Date
+  providerFamily  String
+  sourceHash      String
+  lastAttemptAt   DateTime
+  nextCheckAt     DateTime
+  cooldownUntil   DateTime?
+  outcome         String
+  failures        Int      @default(0)
+  successfulReads Int      @default(0)
+  observations    Json     @default("[]")
+  course          Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, playDate])
+  @@index([playDate])
+  @@index([cooldownUntil])
 }
 
 model CourseInventoryHorizonObservation {

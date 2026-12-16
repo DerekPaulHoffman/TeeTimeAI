@@ -1,0 +1,109 @@
+import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET } from "@/app/api/cron/course-history/route";
+import { getCourseHistory } from "@/lib/course-profiles/history";
+import { fetchCourseTeeSheet } from "./course-provider-read";
+import { claimProviderRequestLease, releaseProviderRequestLease } from "./provider-request-lease";
+
+const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
+let db: PrismaClient;
+vi.mock("@/lib/prisma", () => ({ get prisma() { return db; } }));
+vi.mock("./course-provider-read", () => ({ fetchCourseTeeSheet: vi.fn() }));
+
+describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
+  const id = randomUUID();
+  const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/21017#/teetimes";
+  const course = { id, name: "Sample Club", timeZone: "America/New_York", countryCode: "US",
+    latitude: 41, longitude: -73, bookingWindowDaysAhead: 0, detectedBookingUrl: bookingBaseUrl,
+    providerFamilyKey: "FOREUP", detectedPlatform: "FOREUP" as const,
+    bookingMetadata: { scheduleId: 6654, bookingBaseUrl }, isPublic: true,
+    bookingAccessMode: "PUBLIC_SIGNED_OUT" as const, automationEligibility: "ALLOWED" as const,
+    bookingMethod: "PUBLIC_ONLINE" as const };
+  const request = () => GET(new Request("https://localhost/api/cron/course-history", {
+    headers: { authorization: "Bearer local" }
+  }));
+  const tick = async () => (await request()).json();
+  const read = vi.mocked(fetchCourseTeeSheet);
+
+  beforeAll(async () => {
+    const parsed = new URL(url!);
+    if (parsed.hostname !== "127.0.0.1" || parsed.pathname !== "/history") throw new Error("Use isolated history database");
+    db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url! }) });
+    vi.stubEnv("CRON_SECRET", "local");
+    vi.stubEnv("DATABASE_URL", url!);
+    vi.stubEnv("COURSE_HISTORY_ENABLED", "false");
+    for (const suffix of ["", "-reader", "-private", "-broken"]) {
+      await db.course.create({ data: { ...course, id: id + suffix,
+        isPublic: suffix !== "-private", monitoringMode: suffix === "-reader" ? "LOCAL_READER_ONLY" : "AUTOMATIC",
+        monitoringStatus: { create: { reference: id + suffix, state: suffix === "-broken" ? "DEGRADED_RETRYING" : "HEALTHY" } }
+      } });
+    }
+  });
+  afterAll(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    if (!db) return;
+    await db.course.deleteMany({ where: { id: { startsWith: id } } });
+    await db.$disconnect();
+  });
+
+  it("honors the secret, flag, leases, daily limits and eligibility without creating searches", async () => {
+    expect((await GET(new Request("https://localhost"))).status).toBe(401);
+    expect(await tick()).toEqual({ enabled: false });
+    vi.stubEnv("COURSE_HISTORY_ENABLED", "true");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const today = new Date("2026-11-07T12:00:00Z");
+    vi.setSystemTime(today);
+    const lease = await claimProviderRequestLease("FOREUP");
+    expect(lease).toBeTruthy();
+    try {
+      expect(await tick()).toMatchObject({ due: 1, skipped: 1 });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      await releaseProviderRequestLease(lease!);
+    }
+    read.mockImplementation(async (_, date, players, discover, options) => {
+      if (players !== 2 || discover || !options?.onSharedFacilityDetected) throw new Error("Invalid request");
+      return { targetDateStatus: "OPEN", bookingWindowEvidence: null,
+        slots: ["09", "10"].map(h => ({ courseId: id, sourceId: "slot-" + h,
+          startsAt: date.toISOString().slice(0, 10) + "T" + h + ":00", availableSpots: 4,
+          priceCents: 6100, holes: 18, bookingUrl: bookingBaseUrl })) };
+    });
+    for (const d of [7, 14, 21]) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 10, d, 12)));
+      expect(await tick()).toMatchObject({ checked: 1 });
+      expect(await tick()).toMatchObject({ due: 0 });
+      vi.setSystemTime(new Date(Date.UTC(2026, 10, d, 12, 11)));
+      expect(await tick()).toMatchObject({ checked: 1 });
+    }
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(await db.teeTimeMatch.count({ where: { courseId: id } })).toBe(0);
+    expect(await db.coursePreference.count({ where: { courseId: id } })).toBe(0);
+    expect(await getCourseHistory(course, new Date("2026-12-01"))).toMatchObject({
+      status: "ready", scheduled: { checks: 6, playDates: 3 }, eighteen: { typical: 6100 },
+      foursomes: { count: 6 }, repeats: { count: 6, total: 6 }
+    });
+
+    // Failures, pauses and changes in eligibility must leave the prior samples intact.
+    vi.setSystemTime(new Date("2026-11-21T12:30:00Z"));
+    read.mockRejectedValueOnce({ status: 429, retryAfter: 7200 });
+    expect(await tick()).toMatchObject({ cooling: 1 });
+    vi.setSystemTime(new Date("2026-11-21T13:31:00Z"));
+    expect(await tick()).toMatchObject({ due: 0 });
+    vi.setSystemTime(new Date("2026-11-21T15:00:00Z"));
+    read.mockResolvedValueOnce({ slots: [], reservationsPaused: true, bookingWindowEvidence: null, targetDateStatus: "OPEN" });
+    expect(await tick()).toMatchObject({ closed: 1 });
+    const row = await db.courseAvailabilityDay.findFirstOrThrow({ where: { courseId: id, playDate: new Date("2026-11-21") } });
+    expect(row.successfulReads).toBe(2);
+    expect(JSON.stringify(row.observations)).not.toContain("missingSince");
+    vi.setSystemTime(new Date("2026-11-22T12:00:00Z"));
+    read.mockImplementationOnce(async () => {
+      await db.course.update({ where: { id }, data: { isPublic: false } });
+      return { slots: [], targetDateStatus: "OPEN", bookingWindowEvidence: null };
+    });
+    expect(await tick()).toMatchObject({ skipped: 1 });
+    expect(await db.courseAvailabilityDay.count({ where: { courseId: id } })).toBe(3);
+  }, 30000);
+});
