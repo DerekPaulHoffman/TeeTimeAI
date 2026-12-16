@@ -138,7 +138,10 @@ export async function getLearnedAvailability(search: ActiveAutomationSearch, pre
     if (job && ["FAILED", "TIMED_OUT", "CANCELLED"].includes(job.status)) return { state: "failed" as const, target, outcome: job.outcome };
     return { state: "pending" as const, target };
   }
-  const execution = await getOrQueueRecipeExecution({ searchId: search.id, target, input: recipeRequestInput(search, preference) });
+  const direct = search.mode === "SIMULATOR" && preference.course.monitoringMode === "AUTOMATIC" &&
+    preference.offering?.monitoringMode === "AUTOMATIC" && preference.offering.publicAccessStatus === "PUBLIC";
+  const execution = await getOrQueueRecipeExecution({ searchId: search.id, target, input: recipeRequestInput(search, preference),
+    ...(direct ? { allowDirectSimulatorRead: true } : {}) });
   if (execution?.state === "ready" && !recipeResultIsSuccessful(execution.result)) {
     if (!enrolled || !recipeExecutionNeedsRepair(execution.result)) return { state: "failed" as const, target, outcome: execution.result.evidence.reason ?? "LOCAL_CAPABILITY_UNAVAILABLE" };
     // A failed read supplies no availability evidence, but does not invalidate a verified
