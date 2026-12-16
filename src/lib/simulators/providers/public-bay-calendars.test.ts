@@ -54,6 +54,19 @@ describe("public simulator calendars", () => {
     await expect(fetchSimulatorAvailability(alba, async () => Response.json({ data, ...(kind === "errors" ? { errors: [{}] } : {}) })))
       .rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
   });
+  it("accepts elapsed slots dropping off but still requires every remaining half hour", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(at("15:08")));
+      const { data, bays } = calendar();
+      for (const bay of bays) bay.slots.shift();
+      bays[0].slots[1].availability.state = "AVAILABLE";
+      const run = () => fetchSimulatorAvailability(alba, async () => Response.json({ data }));
+      expect((await run()).slots.map(slot => slot.startsAt)).toEqual([new Date(at("15:30"))]);
+      bays[1].slots.shift();
+      await expect(run()).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+    } finally { vi.useRealTimers(); }
+  });
   it("accepts a confirmed closed day without treating a missing open calendar as closed", async () => {
     const { data, location, bays } = calendar();
     bays.length = 0;

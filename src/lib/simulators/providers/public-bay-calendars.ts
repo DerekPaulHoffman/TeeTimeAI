@@ -188,13 +188,20 @@ export async function fetchAlbaSimulator(input: SimulatorAvailabilityInput, fetc
     const available = new Map<number, Date>();
     const seen = new Set<number>();
     const minutes = (clock: string) => Number(clock.slice(0,2)) * 60 + Number(clock.slice(3,5));
-    if (bay.slots.length * 30 !== minutes(day.closing) - minutes(day.opening)) return changed();
+    // The public day view removes elapsed times. Every future half hour still
+    // needs an explicit state, including unavailable periods in the middle.
+    const opening = +zonedDateTimeToDate(date + "T" + day.opening, input.timeZone);
+    const closing = +zonedDateTimeToDate(date + "T" + day.closing, input.timeZone);
+    if (closing - opening !== (minutes(day.closing) - minutes(day.opening)) * 60_000) return changed();
     for (const s of bay.slots) {
       const { startsAt, endsAt } = interval(input, s.startTime, s.endTime, 30);
       if (s.resourceId !== bay.id || seen.has(startsAt.getTime()) || s.startTime.slice(11,16) < day.opening ||
           s.endTime.slice(11,16) > day.closing || (minutes(s.startTime.slice(11,16)) - minutes(day.opening)) % 30 !== 0) return changed();
       seen.add(startsAt.getTime());
       if (s.availability.state === "AVAILABLE") available.set(startsAt.getTime(), endsAt);
+    }
+    for (let t = opening; t < closing; t += 30 * 60_000) {
+      if (t > Date.now() && !seen.has(t)) return changed();
     }
     // One hour needs two consecutive available half hours in the same physical bay.
     for (const [start, middle] of available) {

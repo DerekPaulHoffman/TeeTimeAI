@@ -226,13 +226,20 @@ export async function fetchPassFactory(input: SimulatorAvailabilityInput, fetchI
       const start = +zonedDateTimeToDate(date + "T" + a.start_time, timeZone);
       const end = +zonedDateTimeToDate(a.end_date + "T" + a.end_time, timeZone);
       const limit = +zonedDateTimeToDate(a.max_end_date + "T" + a.max_end_time, timeZone);
-      if (!(start < end && end <= limit && limit - start <= 86400000)) return changed();
+      if (!(start <= end && end <= limit && limit - start <= 86400000)) return changed();
       return { start, end, limit, room: a.table_id, product: a.table_type_id };
     });
   });
   const slots = [];
   const half = 30 * 60000;
   for (const block of blocks) {
+    // At a rate change the earlier rule may be clipped to an empty interval.
+    // Ignore it only when the next rule independently confirms that room.
+    if (block.start === block.end) {
+      if (!blocks.some(other => other.room === block.room && other.product === block.product &&
+          other.start === block.start && other.end > block.start && other.limit === block.limit)) return changed();
+      continue;
+    }
     for (let start = block.start; start < block.end && start + 2 * half <= block.limit; start += half) {
       if (start + 2 * half > block.end && !blocks.some(next => next.room === block.room && next.product === block.product &&
           next.start === block.end && next.end >= start + 2 * half)) continue;

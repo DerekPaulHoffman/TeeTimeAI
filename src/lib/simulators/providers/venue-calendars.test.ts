@@ -109,6 +109,11 @@ describe("public simulator calendars", () => {
     const check = () => fetchSimulatorAvailability(request, fixture(ok({ id: tenant, name: "Golf Club", code: "abc123",
       slot_step: 30, duration_step: 60, min_people_count: 1, max_people_count: 5, time_zone: tz, halls: [hall] }),ok(hall)));
     expect((await check()).slots).toHaveLength(2);
+    period.start_time = period.end_time;
+    expect((await check()).slots.map(s => s.startsAt)).toEqual([new Date(date + "T22:00:00Z")]);
+    next.table_id = other;
+    await expect(check()).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+    period.start_time = "16:30:00";
     next.table_id = other;
     expect((await check()).slots).toHaveLength(1);
     hall.rule_times[0].settings_for = "members";
