@@ -18,10 +18,21 @@ export async function verifiedReaderRetry(
   const source = course.detectedBookingUrl;
   if (search.mode !== "OUTDOOR" || search.remediationDispatchKey || course.id !== courseId ||
       (offeringId && !isCanonicalLegacyOutdoorOffering(courseId, offeringId, offering)) ||
-      !course.isPublic || course.bookingMethod !== "PUBLIC_ONLINE" || course.monitoringMode !== "AUTOMATIC" ||
+      !course.isPublic || course.bookingMethod !== "PUBLIC_ONLINE" ||
       !status || !incident || incident.activeBatchId || incident.humanReviewReason || !source) return null;
 
   const cps = /^https:\/\/[a-z0-9-]+\.cps\.golf\/$/u.test(source);
+  // A browser-only TeeItUp link must still identify the single facility
+  // bound to the saved course. A tenant's landing page can list other clubs.
+  const teeItUp = /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,9})$/u.exec(source);
+  if (teeItUp) {
+    const metadata = course.bookingMetadata;
+    if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== "TEEITUP" ||
+        course.activeAccessRecipeId || !metadata || typeof metadata !== "object" ||
+        !("bookingBaseUrl" in metadata) || metadata.bookingBaseUrl !== source ||
+        !("facilityIds" in metadata) || !Array.isArray(metadata.facilityIds) ||
+        metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
+  } else if (course.monitoringMode !== "AUTOMATIC") return null;
   const publicRead = course.bookingAccessMode === "PUBLIC_SIGNED_OUT" &&
     course.automationEligibility === "ALLOWED" && course.automationReason === "NONE";
   // CPS can be visible to an ordinary signed-out browser even when the
@@ -29,7 +40,7 @@ export async function verifiedReaderRetry(
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&
     course.automationEligibility === "NEEDS_REVIEW" && course.automationReason === "CAPTCHA_OR_QUEUE";
   if (!publicRead && !browserOnly) return null;
-  if (!cps && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
+  if (!teeItUp && !cps && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
   if (course.activeAccessRecipeId && !cps) {
@@ -43,7 +54,7 @@ export async function verifiedReaderRetry(
     url = metadata.profileUrl;
   }
   const key = getLocalReaderCourseKey(url);
-  if (!key?.startsWith(cps ? "cps:" : "chronogolf:")) return null;
+  if (!key?.startsWith(teeItUp ? "teeitup:" : cps ? "cps:" : "chronogolf:")) return null;
   if (status.state === "HEALTHY" && incident.status === "RESOLVED") {
     const at = status.lastSuccessfulAt;
     if (incident.resolution !== "MONITORING_RESTORED" || status.revalidationRequestedAt ||
@@ -64,8 +75,10 @@ export async function verifiedReaderRetry(
   if (cps && course.activeAccessRecipeId) return null;
   if (status.state !== "AUTO_INVESTIGATING" || incident.status !== "AUTO_INVESTIGATING" ||
       !incident.engineeringOnly || incident.escalatedAt || !status.lastFailureAt ||
-      !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now ||
-      assessAutomationPlaybook(incident.attemptLedger, incident.cycle).conclusion !== "INCOMPLETE") return null;
+      !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
+  const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
+  if (playbook.conclusion !== "INCOMPLETE" ||
+      (teeItUp && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
     incident.lastSeenAt, incident.confirmedAt, course.intelligenceVerifiedAt]

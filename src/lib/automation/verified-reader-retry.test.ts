@@ -56,6 +56,29 @@ describe("signed calendar verification for a new alert check", () => {
   it.each([plain, cps])("accepts exact public calendars with a signed result %#", async fields => {
     expect(await run(fields)).toBe(fields.detectedBookingUrl);
   });
+  it("confirms a single public browser facility only at the independent check and only with new evidence", async () => {
+    const url = "https://coldwater-golf-park.book.teeitup.com/?course=26";
+    const bookingMetadata = { bookingBaseUrl: url, facilityIds: [26] };
+    const facility = { detectedBookingUrl: url, monitoringMode: "LOCAL_READER_ONLY", providerFamilyKey: "TEEITUP",
+      activeAccessRecipeId: null, bookingMetadata };
+    expect(await run(facility)).toBeNull();
+    mock.family.mockReturnValue({ conclusion: "INCOMPLETE", nextStage: "INDEPENDENT_CONFIRMATION" });
+    for (const overrides of [
+      { monitoringMode: "AUTOMATIC" }, { providerFamilyKey: "UNKNOWN" }, { activeAccessRecipeId: "changed" },
+      { bookingAccessMode: "UNKNOWN" }, { supportIncident: { ...incident, activeBatchId: "worker" } },
+      { bookingMetadata: null }, { bookingMetadata: { ...bookingMetadata, facilityIds: [27] } },
+      { bookingMetadata: { ...bookingMetadata, facilityIds: [26, 27] } },
+      { bookingMetadata: { ...bookingMetadata, bookingBaseUrl: url.replace("coldwater", "other") } },
+      ...[url.split("?")[0], url + "&course=27", url.replace("26", "026"), url.replace("https:", "http:")]
+        .map(link => ({ detectedBookingUrl: link, bookingMetadata: { ...bookingMetadata, bookingBaseUrl: link } })),
+    ]) expect(await run({ ...facility, ...overrides })).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+    expect(await run(facility)).toBe(url);
+    expect(mock.verification).toHaveBeenCalledWith({ bookingUrl: url, targetDate: "2026-12-17",
+      courseId: "course", players: 2, notBefore: new Date(due.getTime() + 1) });
+    mock.verification.mockResolvedValue({ status: "COMPLETED", observedAt: due });
+    expect(await run(facility)).toBeNull();
+  });
   it.each([
     { isPublic: false }, { isPublic: null }, { monitoringMode: "SERVER_ONLY" },
     { bookingAccessMode: "ACCOUNT_REQUIRED" }, { automationEligibility: "BLOCKED" },
