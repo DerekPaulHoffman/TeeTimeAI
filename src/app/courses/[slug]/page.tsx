@@ -7,7 +7,7 @@ import { ArrowRight, Bell, CalendarClock, CheckCircle2, ExternalLink, MapPin } f
 import { CourseProfileActions } from "@/components/course-profile-actions";
 import { KnowledgePageTracker } from "@/components/knowledge-page-tracker";
 import { StructuredData } from "@/components/structured-data";
-import { getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
+import { saturdayBookingExample, getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
 import { getPublishedCourseProfile, getRelatedSupportedCourses } from "@/lib/course-profiles/service";
 import { LOCATION_HUBS } from "@/lib/course-profiles/locations";
 import { absoluteUrl, buildPageMetadata } from "@/lib/seo";
@@ -59,7 +59,12 @@ export default async function CourseProfilePage({ params }: PageProps) {
   const bookingWindow = getBookingWindowPresentation(course);
   const courseType = formatCourseType(profile.courseType);
   const publicNotableFacts = getPublicFacilityFacts(profile.notableFacts);
+  const saturday = saturdayBookingExample(course);
   const alertFaqs = [
+    ...(profile.accessSummary?.trim() ? [{
+      question: `Who can play at ${course.name}?`,
+      answer: profile.accessSummary
+    }] : []),
     {
       question: `How do tee time alerts for ${course.name} work?`,
       answer: supported
@@ -72,7 +77,9 @@ export default async function CourseProfilePage({ params }: PageProps) {
     },
     {
       question: `When can I book a tee time at ${course.name}?`,
-      answer: `Tee Time Spot currently lists "${bookingWindow.title}" for ${course.name}. Confirm the exact release timing, access rules, and live inventory on the official booking page.`
+      answer: saturday
+        ? saturday
+        : `We haven’t confirmed how far ahead ${course.name} releases public tee times. ${bookingWindow.copy}`
     }
   ];
   const bookingEvidence = {
@@ -89,6 +96,13 @@ export default async function CourseProfilePage({ params }: PageProps) {
     priceEstimate,
     bookableHoleCount ? [bookableHoleCount] : []
   );
+  if (headlinePrice) {
+    const observed = formatDateValue(headlinePrice.range.observedAt ?? priceEstimate?.observedAt);
+    alertFaqs.push({
+      question: `How much does it cost to play ${headlinePrice.holes} holes at ${course.name}?`,
+      answer: `We saw ${headlinePrice.holes}-hole rates of ${formatCoursePriceRange(headlinePrice.range)} on ${observed}. Check the current price for your start time and whether it includes a cart.`
+    });
+  }
   const officialLinks = [...new Map(
     [
       course.website ? { href: course.website, label: "Official course website" } : null,
@@ -254,7 +268,9 @@ export default async function CourseProfilePage({ params }: PageProps) {
             <p className="knowledge-kicker">Tee time booking</p>
             <h2>Booking at {course.name}</h2>
             <div className="knowledge-callout"><CalendarClock aria-hidden="true" size={24} /><div><strong>{bookingWindow.title}</strong><p>{bookingWindow.copy}</p>{bookingWindow.sourceUrl && bookingWindow.sourceLabel ? <a href={bookingWindow.sourceUrl} rel="noreferrer" target="_blank">{bookingWindow.sourceLabel} <ExternalLink aria-hidden="true" size={14} /></a> : null}</div></div>
-            <p className="knowledge-date">Booking details reviewed {formatDate(course.bookingWindowCheckedAt ?? course.bookingWindowObservedAt ?? profile.profileVerifiedAt)}.</p>
+            {course.bookingWindowCheckedAt || course.bookingWindowObservedAt ? (
+              <p className="knowledge-date">Booking details reviewed {formatDate(course.bookingWindowCheckedAt ?? course.bookingWindowObservedAt)}.</p>
+            ) : null}
           </section>
 
           <section>

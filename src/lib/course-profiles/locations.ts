@@ -98,6 +98,62 @@ export const LOCATION_HUBS = {
       "At multi-course clubs such as Troon North, check the course name on the booking page before choosing a time.",
       "For a late round in Scottsdale, compare the tee time with sunset and check how many holes the twilight rate covers."
     ]
+  },
+  massachusetts: {
+    slug: "massachusetts",
+    path: "/locations/massachusetts",
+    name: "Massachusetts",
+    shortName: "Massachusetts",
+    stateCode: "MA",
+    county: null,
+    municipalities: null,
+    description: "Find public golf tee times in Massachusetts, from the Berkshires to Cape Cod. Compare booking windows and set free email alerts for cancellations.",
+    considerations: [
+      "For a Cape Cod round, compare Dennis and Yarmouth courses first. If you’re staying west of the bridges, check Plymouth and Wareham before adding a drive across the canal.",
+      "For spring and fall rounds, check the course’s opening dates and frost notices. An empty calendar can mean the course hasn’t opened for the season."
+    ]
+  },
+  "massachusetts/hampden-county": {
+    slug: "massachusetts/hampden-county",
+    path: "/locations/massachusetts/hampden-county",
+    name: "Hampden County, Massachusetts",
+    shortName: "Hampden County",
+    stateCode: "MA",
+    county: "Hampden",
+    municipalities: ["Agawam", "Feeding Hills", "Chicopee", "East Longmeadow", "Holyoke", "Monson", "Southwick", "Springfield"],
+    description: "Compare public tee times around Springfield, Chicopee and Southwick. Get a free email when a Hampden County course has an opening for your group.",
+    considerations: [
+      "For a Springfield round, compare Franconia and Veterans Memorial. Check the course name on the booking page before you leave.",
+      "Coming from northern Connecticut? Start with Southwick and Feeding Hills and add Springfield if you can make the drive for an early tee time."
+    ]
+  },
+  "massachusetts/plymouth-county": {
+    slug: "massachusetts/plymouth-county",
+    path: "/locations/massachusetts/plymouth-county",
+    name: "Plymouth County, Massachusetts",
+    shortName: "Plymouth County",
+    stateCode: "MA",
+    county: "Plymouth",
+    municipalities: ["Bridgewater", "East Bridgewater", "Marion", "Plymouth", "Rockland", "Scituate", "Wareham"],
+    description: "Find public golf courses in Plymouth County from Scituate to Wareham. Track tee times near the South Shore or on the way to Cape Cod.",
+    considerations: [
+      "For a round near Plymouth, compare Southers Marsh and Waverly Oaks. For a start closer to the coast north of Plymouth, check Widow’s Walk in Scituate.",
+      "If you’re heading to the Cape, choose a time you can reach in weekend traffic. Marion and Wareham offer options before the canal crossings."
+    ]
+  },
+  "massachusetts/worcester-county": {
+    slug: "massachusetts/worcester-county",
+    path: "/locations/massachusetts/worcester-county",
+    name: "Worcester County, Massachusetts",
+    shortName: "Worcester County",
+    stateCode: "MA",
+    county: "Worcester",
+    municipalities: ["Auburn", "Dudley", "Grafton", "Harvard", "Northborough", "Sturbridge", "Sutton", "Worcester"],
+    description: "Compare public golf tee times in central Massachusetts. Choose Worcester County courses near Auburn, Grafton or Northborough and track new openings for free.",
+    considerations: [
+      "For a start south of Worcester, compare Pakachoag in Auburn with Blackstone National in Sutton. From the east, look at Grafton and Northborough.",
+      "Before ranking a shorter course alongside a full round, check the layout and the number of holes offered for the time you want."
+    ]
   }
 } as const;
 

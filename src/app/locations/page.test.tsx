@@ -20,3 +20,20 @@ it.each(["Phoenix", "Scottsdale"])("links %s to Arizona and prefills both alert 
   expect(links).toHaveLength(2);
   for (const link of links) expect(readSearchPrefillFromUrl(link[1])?.location).toBe(city + ", AZ");
 });
+
+it.each(["Hampden", "Plymouth", "Worcester"])("shows %s County under Massachusetts", async county => {
+  vi.mocked(prisma.course.findMany).mockResolvedValueOnce(Array.from({ length: 5 }, (_, id) => ({
+    id, name: "Course " + id, stateCode: "MA", bookingWindowDaysAhead: null,
+    profile: { canonicalSlug: "course-" + id, profileVerifiedAt: null, updatedAt: new Date() }
+  })) as never);
+  const html = renderToStaticMarkup(await LocationHubPage({
+    params: Promise.resolve({ slug: ["massachusetts", county.toLowerCase() + "-county"] })
+  }));
+  expect(vi.mocked(prisma.course.findMany)).toHaveBeenLastCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ stateCode: "MA", isPublic: true, automationEligibility: "ALLOWED",
+      OR: expect.arrayContaining([{ county }]) })
+  }));
+  expect(html).toContain('href="/locations/massachusetts">Massachusetts');
+  expect(html).toContain(county + " County, Massachusetts");
+  expect(html).not.toContain("/locations/connecticut");
+});

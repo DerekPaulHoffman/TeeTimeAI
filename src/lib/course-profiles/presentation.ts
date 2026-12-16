@@ -25,10 +25,22 @@ export function getBookingWindowPresentation(course: BookingWindowCourse) {
   const evidenceUrl = course.bookingWindowEvidenceUrl ?? officialBookingUrl;
   return {
     title: `${course.bookingWindowDaysAhead}-day booking window`,
-    copy: `Public tee times open up to ${course.bookingWindowDaysAhead} days ahead${time}. Check the official booking page for current availability and any player-specific rules.`,
+    copy: `Public tee times open up to ${course.bookingWindowDaysAhead} ${course.bookingWindowDaysAhead === 1 ? "day" : "days"} ahead${time}. Check the official booking page for current availability and any player-specific rules.`,
     sourceUrl: evidenceUrl,
     sourceLabel: evidenceUrl ? "View official booking details" : null
   };
+}
+
+export function saturdayBookingExample(course: BookingWindowCourse) {
+  const days = course.bookingWindowDaysAhead;
+  if (days === null || !Number.isInteger(days) || days < 0) return null;
+  const weekday = ["Saturday", "Friday", "Thursday", "Wednesday", "Tuesday", "Monday", "Sunday"][days % 7];
+  const weeks = Math.floor(days / 7);
+  const when = days === 0 ? "on the day of play"
+    : days % 7 === 0 ? `on Saturday, ${weeks} ${weeks === 1 ? "week" : "weeks"} earlier`
+    : `on ${weekday}, ${days} ${days === 1 ? "day" : "days"} before your round`;
+  const time = course.bookingReleaseTimeLocal ? ` at ${formatCourseLocalTime(course.bookingReleaseTimeLocal)} local time` : "";
+  return `For a Saturday round, check the official booking page ${when}${time}.`;
 }
 
 function formatCourseLocalTime(value: string) {

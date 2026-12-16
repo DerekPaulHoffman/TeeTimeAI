@@ -24,6 +24,10 @@ describe("sitemap", () => {
       .mockResolvedValueOnce([] as never)
       .mockResolvedValueOnce(qualifiedCourses() as never)
       .mockResolvedValueOnce(qualifiedCourses() as never)
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValueOnce(qualifiedCourses() as never)
+      .mockResolvedValueOnce(qualifiedCourses() as never)
+      .mockResolvedValueOnce(qualifiedCourses() as never)
       .mockResolvedValueOnce([] as never);
 
     const result = await sitemap();
@@ -55,7 +59,10 @@ describe("sitemap", () => {
       { url: "https://teetimespot.com/locations/connecticut", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/connecticut/fairfield-county", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/arizona", lastModified: new Date("2026-07-15T12:00:00Z") },
-      { url: "https://teetimespot.com/locations/arizona/phoenix", lastModified: new Date("2026-07-15T12:00:00Z") }
+      { url: "https://teetimespot.com/locations/arizona/phoenix", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/massachusetts", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/massachusetts/hampden-county", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/massachusetts/plymouth-county", lastModified: new Date("2026-07-15T12:00:00Z") }
     ]);
   });
 });

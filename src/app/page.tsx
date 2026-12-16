@@ -353,6 +353,11 @@ export default function HomePage() {
               <span>Explore Phoenix and Scottsdale courses and check when public tee times open.</span>
               <ArrowRight aria-hidden="true" size={18} />
             </Link>
+            <Link href="/locations/massachusetts">
+              <strong>Massachusetts golf tee time alerts</strong>
+              <span>Compare courses around Springfield, central Massachusetts and the South Shore.</span>
+              <ArrowRight aria-hidden="true" size={18} />
+            </Link>
             <Link href="/locations/connecticut">
               <strong>Connecticut golf tee time alerts</strong>
               <span>Browse public courses where Tee Time Spot can check for matching openings.</span>

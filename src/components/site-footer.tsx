@@ -14,6 +14,7 @@ const footerGroups = [
       { href: "/methodology", label: "Methodology" },
       { href: "/courses", label: "Browse all courses" },
       { href: "/locations/arizona", label: "Arizona courses" },
+      { href: "/locations/massachusetts", label: "Massachusetts courses" },
       { href: "/locations/connecticut", label: "Connecticut courses" },
       { href: "/dashboard", label: "My alerts" }
     ]

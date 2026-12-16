@@ -154,7 +154,8 @@ export default function BookingWindowsGuide() {
           work</Link> and remember that every reopened slot remains first come, first served.
         </p>
         <p>
-          Compare release times for <Link href="/locations/connecticut">Connecticut courses</Link> or
+          Compare release times for <Link href="/locations/connecticut">Connecticut courses</Link> and{" "}
+          <Link href="/locations/massachusetts">Massachusetts courses</Link> or
           browse <Link href="/locations/arizona">Arizona courses</Link>. For other states, find
           your course in the <Link href="/courses">public golf directory</Link>.
         </p>

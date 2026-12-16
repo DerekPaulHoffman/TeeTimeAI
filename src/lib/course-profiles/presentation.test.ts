@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
 
-import { getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
+import { saturdayBookingExample, getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
 
 describe("course profile presentation", () => {
+  it.each([
+    [0, "on the day of play"], [1, "Friday, 1 day"], [6, "Sunday, 6 days"],
+    [7, "Saturday, 1 week earlier"], [8, "Friday, 8 days"], [14, "Saturday, 2 weeks earlier"]
+  ] as const)("explains a Saturday release %i days ahead", (days, expected) => {
+    const course = { bookingWindowDaysAhead: days, bookingReleaseTimeLocal: "05:30",
+      bookingWindowEvidenceUrl: null, detectedBookingUrl: null, website: null };
+    expect(saturdayBookingExample(course)).toContain(expected);
+    expect(saturdayBookingExample(course)).toContain("5:30 a.m. local time");
+    expect(saturdayBookingExample({ ...course, bookingReleaseTimeLocal: null })).not.toContain("local time");
+    expect(saturdayBookingExample({ ...course, bookingWindowDaysAhead: null })).toBeNull();
+  });
+
   it("states an unknown booking schedule without describing the research process", () => {
     expect(getBookingWindowPresentation({
       bookingWindowDaysAhead: null,
