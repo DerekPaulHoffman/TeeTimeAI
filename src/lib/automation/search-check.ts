@@ -2424,13 +2424,15 @@ async function checkSearch(
           automationRunId,
           runtimeVersion,
           outcome,
-          message:
-            currentMatches.length > 0
+          message: teeSheet.reservationsPaused
+            ? "Public calendar checked. Online reservations are paused."
+            : currentMatches.length > 0
               ? `Confirmed ${currentMatches.length} qualifying tee times.`
               : "No qualifying tee times in the requested window",
           rawSummary: {
             providerExecution: providerExecutionLabel,
             providerObservedAt: providerExecutionObservedAt.toISOString(),
+            ...(teeSheet.reservationsPaused ? { reservationsPaused: true } : {}),
             ...availability,
             publicAvailability: {
               date: searchWindow.date,

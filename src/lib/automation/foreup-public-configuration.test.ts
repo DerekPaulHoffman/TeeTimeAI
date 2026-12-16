@@ -13,6 +13,29 @@ import {
 } from "./foreup-public-configuration";
 
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
+
+describe("ordinary public calendars with paused reservations", () => {
+  const read = (name: string, flags = {}, courseName = "Wheeler Family Traditions Golf Club") => {
+    const row = { course_id: "21519", course_name: courseName, title: courseName, teesheet_id: "8117",
+      online_booking: "1", block_online_booking: "0",
+      booking_classes: [{ name, booking_class_id: "10638", teesheet_id: "8117", active: "1", hidden: "0",
+        online_booking_protected: "0", deleted: "0", block_online_booking: "1", pass_item_ids: [""], ...flags }] };
+    return readForeupStandardPublicSchedule({ bookingUrl: "https://foreupsoftware.com/index.php/booking/21519/8117#teetimes",
+      courseName, scheduleId: 8117, fetchImpl: async () => new Response("SCHEDULES = " + JSON.stringify([row]) + ";",
+        { headers: { "content-type": "text/html" } }) });
+  };
+  it("keeps generic and matching branded calendars read-only until reopening", async () => {
+    const label = "Online Reservations - Wheeler Traditions ";
+    expect(await read(label)).toMatchObject({ calendarOnly: true, bookingClassId: 10638 });
+    expect(await read("Online Booking", {}, "Esmeralda Golf Course")).toMatchObject({ calendarOnly: true });
+    expect(await read(label, { block_online_booking: "0" })).toMatchObject({ calendarOnly: false });
+    expect(await read("Online Reservations - Other Club")).toBeNull();
+    for (const delta of [{ hidden: "1" }, { active: "0" }, { online_booking_protected: "1" },
+      { pass_item_ids: ["123"] }, { deleted: "1" }, { block_online_booking: undefined }]) {
+      expect(await read(label, delta)).toBeNull();
+    }
+  });
+});
 const schedules = [
   { course_id: "19021", title: "Bridges", teesheet_id: "792", booking_classes: [
     { teesheet_id: "792", booking_class_id: "4931", active: "1", hidden: "0" },

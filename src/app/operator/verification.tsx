@@ -100,9 +100,6 @@ export function Verification({
   compact: boolean;
 }) {
   const now = overview.generatedAt;
-  const outdoor = new Map(
-    (compact ? [] : overview.courseFleet.courses).map((c) => [c.id, c]),
-  );
   const rows = data.rows;
   const cohorts = [
     {
@@ -531,8 +528,6 @@ export function Verification({
               </thead>
               <tbody>
                 {filtered.slice((page - 1) * 25, page * 25).map((r) => {
-                  const c =
-                    r.mode === "OUTDOOR" ? outdoor.get(r.id) : undefined;
                   return (
                     <tr key={r.id + r.mode}>
                       <td data-label="Venue">
@@ -548,6 +543,7 @@ export function Verification({
                         >
                           {verdict(r, now)}
                         </b>
+                        {r.reservationsPaused && <small>Online reservations paused</small>}
                         <small>
                           {r.source} {r.outcome?.replaceAll("_", " ")} ·{" "}
                           {date(r.last)}
@@ -563,12 +559,13 @@ export function Verification({
                         <small>{r.demand} saves in 60 days</small>
                       </td>
                       <td data-label="Support">
-                        {c ? (
+                        {r.mode === "OUTDOOR" ? (
                           <Link
                             prefetch={false}
                             href={pageLink({ tab: "responder" }, { q: r.name })}
                           >
-                            {c.statusLabel}
+                            {r.support === "AUTO_INVESTIGATING" ? "In queue" :
+                              r.support === "NEEDS_HUMAN" ? "Review" : r.support === "RESOLVED" ? "Resolved" : "View course"}
                           </Link>
                         ) : (
                           (r.support?.replaceAll("_", " ") ?? "No incident")

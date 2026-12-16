@@ -129,6 +129,17 @@ function buildCourse(
 }
 
 describe("fetchCourseTeeSheet", () => {
+  it("validates the calendar but never exposes displayed times during a reservation pause", async () => {
+    foreupPublicMocks.readForeupStandardPublicSchedule.mockResolvedValueOnce({ bookingClassId: 10638,
+      calendarOnly: true, bookingBaseUrl: "https://foreupsoftware.com/index.php/booking/21519/8117#teetimes" });
+    adapterMocks.fetchForeupTeeSheet.mockResolvedValueOnce({ slots: [{ availableSpots: 4 }],
+      targetDateStatus: "OPEN", bookingWindowEvidence: null });
+    expect(await fetchCourseTeeSheet(buildCourse("FOREUP"), date, 2, true))
+      .toMatchObject({ slots: [], reservationsPaused: true });
+    expect(adapterMocks.fetchForeupTeeSheet).toHaveBeenCalledWith(expect.objectContaining({
+      requireMatchingIds: true, discoverBookingWindow: false
+    }));
+  });
   it("saves detected facility members after a successful ordinary read and returns their public card data", async () => {
     const detection = { method: "FOREUP_PUBLIC_CATALOG", courses: [{ key: "792" }, { key: "793" }] };
     foreupPublicMocks.readForeupStandardPublicSchedule.mockResolvedValueOnce({ bookingClassId: 4931,

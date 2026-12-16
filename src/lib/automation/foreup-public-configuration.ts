@@ -60,6 +60,7 @@ export type ForeupPublicConfiguration = {
   bookingBaseUrl: string;
   scheduleId: number;
   bookingClassId: number;
+  calendarOnly?: boolean;
   detectedFacility?: DetectedFacility;
 };
 
@@ -219,6 +220,10 @@ export function parseForeupPublicConfiguration(input: {
   html: string;
   date?: Date;
 }): ForeupPublicConfiguration | null {
+  return parseSchedule(input, false);
+}
+
+function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
   let url: URL;
   try { url = new URL(input.bookingUrl); }
   catch { return null; }
@@ -277,6 +282,23 @@ export function parseForeupPublicConfiguration(input: {
       String(entry.active) === "1" && String(entry.hidden) === "0" &&
       positiveProviderId(entry.booking_class_id) !== null;
   });
+  // Some venues keep publishing a calendar while reservations are paused.
+  // Only the ordinary reader can observe this class, never shared facility
+  // discovery or recipes. A branded caption must match the selected venue.
+  const only = visibleClasses.length === 1 ? visibleClasses[0] : null;
+  if (ordinaryRead && only && classes.length === 1 && selected.online_booking === "1" &&
+      selected.block_online_booking === "0" && only.online_booking_protected === "0" &&
+      only.deleted === "0" && ["0", "1"].includes(only.block_online_booking) &&
+      Array.isArray(only.pass_item_ids) && only.pass_item_ids.length <= 30 &&
+      only.pass_item_ids.every((id: unknown) => id === "") && typeof only.name === "string") {
+    const caption = /^online (?:booking|reservations?)(?: - ([a-z0-9 ]{5,100}))?$/iu.exec(only.name.trim());
+    const branded = caption?.[1] && normalizeName(caption[1]) === targetName.replace(/\bfamily\b/gu, "").replace(/ +/gu, " ").trim();
+    if (caption && (branded || (!caption[1] && only.block_online_booking === "1"))) {
+      return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
+        scheduleId, bookingClassId: positiveProviderId(only.booking_class_id)!,
+        calendarOnly: only.block_online_booking === "1" };
+    }
+  }
   const labelledPublic = visibleClasses.filter(bookingClass => {
     const weekdays = publicClassWeekdays(bookingClass.name);
     return isStandardForeupPublicClass(bookingClass) && (weekdays === null ||
@@ -366,10 +388,11 @@ export async function readForeupStandardPublicSchedule(input: {
     if (document.html.length < 512 && MAINTENANCE_PAGE.test(document.html.trim())) {
       throw new ForeupMaintenanceError();
     }
-    const config = parseForeupPublicConfiguration({ ...input, html: document.html });
+    const config = parseSchedule({ ...input, html: document.html }, true);
     if (!config || config.scheduleId !== input.scheduleId ||
-      (input.bookingClassId !== undefined && config.bookingClassId !== input.bookingClassId) ||
-      !isExplicitForeupPublicClass({ html: document.html, facilityId: document.facilityId,
+      (input.bookingClassId !== undefined && config.bookingClassId !== input.bookingClassId)) return null;
+    if (config.calendarOnly !== undefined) return linkedSheet ? config : null;
+    if (!isExplicitForeupPublicClass({ html: document.html, facilityId: document.facilityId,
         scheduleId: config.scheduleId, bookingClassId: config.bookingClassId })) return null;
     // This ordinary check covers only the named Course's exact sheet/class.
     // Managed recipes still use hasCompleteForeupPublicScheduleScope: checking

@@ -12,6 +12,7 @@ export type Evidence = {
   customer: Date | null;
   testing: Date | null;
   outcome: string | null;
+  reservationsPaused?: boolean;
   source: string | null;
   demand: number;
   active: number;
@@ -43,6 +44,7 @@ export async function loadCoverage(now: Date) {
         WHERE s."trafficClass"='PUBLIC' GROUP BY 1,2
       ), evidence AS (
         SELECT p."courseId",s.mode,p."observedAt" AS at, p.id, s."trafficClass"::text AS source,
+          CASE WHEN s.mode='OUTDOOR' AND p.outcome='NO_MATCH' THEN p."rawSummary"->>'reservationsPaused'='true' ELSE false END AS paused,
           CASE WHEN p.outcome='NO_MATCH' AND (p.message LIKE 'Booking for % opens at %' OR p.message LIKE 'Booking for % is expected to open%' OR p.message LIKE 'Based on recent releases, online tee times%' OR (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
             THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END AS outcome
         FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
@@ -53,10 +55,12 @@ export async function loadCoverage(now: Date) {
           max(at) FILTER (WHERE source='PUBLIC') AS customer,
           max(at) FILTER (WHERE source='TEST') AS testing,
           (array_agg(outcome ORDER BY at DESC,id DESC))[1] AS outcome,
+          (array_agg(paused ORDER BY at DESC,id DESC))[1] AS paused,
           (array_agg(source ORDER BY at DESC,id DESC))[1] AS source
         FROM evidence GROUP BY 1,2
       )
       SELECT v.*,e.last,e.success,e.customer,e.testing,e.outcome,e.source,
+        coalesce(e.paused,false) AS "reservationsPaused",
         coalesce(d.demand,0) AS demand,coalesce(d.active,0) AS active
       FROM venues v LEFT JOIN observations e ON e."courseId"=v.id AND e.mode=v.mode
       LEFT JOIN demand d ON d."courseId"=v.id AND d.mode=v.mode

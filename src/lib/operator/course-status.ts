@@ -1026,7 +1026,14 @@ function withStatus(
   };
 }
 
-function isCourseWaitingForMaterialChange(course: CourseStatusInput) {
+export function isCourseWaitingForMaterialChange(course: {
+  activeAlertCount: number;
+  incident: Pick<NonNullable<CourseStatusInput["incident"]>, "id" | "cycle" | "status" |
+    "humanReviewReason" | "activeRealSearchCount" | "activeBatchId" | "nextAttemptAt" |
+    "escalatedAt" | "escalationDeadlineAt" | "monitoringEvents"> | null;
+  monitoringStatus?: Pick<NonNullable<CourseStatusInput["monitoringStatus"]>,
+    "state" | "nextAutomaticAttemptAt" | "revalidationRequestedAt"> | null;
+}) {
   const incident = course.incident;
   const monitoringStatus = course.monitoringStatus;
   if (
