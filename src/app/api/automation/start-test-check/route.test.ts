@@ -27,6 +27,7 @@ it("cannot start an existing customer alert or a different recipient", async () 
   expect(mocks.start).not.toHaveBeenCalled();
 });
 it("starts only a fresh no-send test once under a version guard", async () => {
+  vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
   mocks.findFirst.mockResolvedValue(test);
   mocks.start.mockResolvedValueOnce({ runId: "private" }).mockResolvedValueOnce({ outcome: "not_eligible" });
   const response = await post();
@@ -34,10 +35,20 @@ it("starts only a fresh no-send test once under a version guard", async () => {
   expect(await response.json()).toEqual({ started: true });
   expect(mocks.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
     status: "ACTIVE", checkStatus: "IDLE", trafficClass: "TEST", syntheticMultiCycle: true, scheduleVersion: 0,
+    mode: { in: ["OUTDOOR", "SIMULATOR"] },
     additionalEmails: { isEmpty: true }, createdAt: { gte: expect.any(Date), lte: expect.any(Date) },
   }) }));
   expect(mocks.start).toHaveBeenCalledWith(searchId, { expectedState: {
     observedAt: expect.any(Date), updatedAt: test.updatedAt, workflowRunId: null, checkStatus: "IDLE", scheduleVersion: 0,
   } });
   expect((await post()).status).toBe(409);
+});
+it("excludes simulators when the feature is disabled", async () => {
+  vi.stubEnv("SIMULATOR_MODE_ENABLED", "false");
+  mocks.findFirst.mockResolvedValue(null);
+  expect((await post()).status).toBe(409);
+  expect(mocks.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ mode: "OUTDOOR", syntheticMultiCycle: true, trafficClass: "TEST" }),
+  }));
+  expect(mocks.start).not.toHaveBeenCalled();
 });

@@ -41,7 +41,8 @@ export async function fetchUpperHandAvailability(input: SimulatorAvailabilityInp
     throw new SimulatorAvailabilityError("PARTY_TOO_LARGE", "The party exceeds the verified simulator capacity");
   }
   const eventUrl = new URL(`https://api.upperhand.io/api/events/${eventId}`);
-  eventUrl.search = new URLSearchParams([["fields[]", "image"], ["fields[]", "exclusive_membership_ids"]]).toString();
+  eventUrl.search = new URLSearchParams([["fields[]", "image"], ["fields[]", "exclusive_membership_ids"],
+    ["fields[]", "exclusive_membership_tier_ids"]]).toString();
   const event = object(await publicJson(eventUrl, customerId, fetchImpl));
   const schedules = event?.schedules;
   if (!event || String(event.id) !== eventId || event.url !== booking.toString() || event.privacy !== false || event.status !== "active" ||

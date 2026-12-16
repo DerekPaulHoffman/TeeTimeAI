@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertAutomationRequest } from "@/lib/api/automation-auth";
 import { startSearchSchedule } from "@/lib/automation/search-scheduler";
 import { prisma } from "@/lib/prisma";
+import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 
 // Time the deployed initial Workflow independently of the operator recovery
 // cron. No caller-supplied recipients, alert creation, or replay of saved work.
@@ -15,7 +16,8 @@ export async function POST(request: NextRequest) {
   const now = new Date();
   const search = await prisma.teeSearch.findFirst({
     where: {
-      id: body.data.searchId, mode: "OUTDOOR", trafficClass: "TEST", syntheticMultiCycle: true,
+      id: body.data.searchId, trafficClass: "TEST", syntheticMultiCycle: true,
+      mode: isSimulatorModeEnabled() ? { in: ["OUTDOOR", "SIMULATOR"] } : "OUTDOOR",
       createdAt: { gte: new Date(now.getTime() - 60_000), lte: now },
       status: "ACTIVE", checkStatus: "IDLE", scheduleVersion: 0, alertGeneration: 0,
       lastCheckedAt: null, workflowRunId: null, additionalEmails: { isEmpty: true },

@@ -12,7 +12,7 @@ const event = () => ({ id: 100948, url: input.offering.bookingUrl, privacy: fals
 const row = () => ({ date: input.date, start_time: "10:00:00", end_time: "11:00:00", spots_remaining: 2, staff: [],
   resources: [{ resource_id: 3859, spots_remaining: 1 }, { resource_id: 3860, spots_remaining: 1 }] });
 const inventory = () => ({ spots_remaining: 0, available_times: [row()], request_hash: null });
-const reader = (rental = event(), data: unknown = inventory()) => vi.fn<typeof fetch>()
+const reader = (rental: unknown = event(), data: unknown = inventory()) => vi.fn<typeof fetch>()
   .mockResolvedValueOnce(new Response(JSON.stringify(rental), { headers: { "content-type": "application/json" } }))
   .mockResolvedValueOnce(new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } }));
 
@@ -21,6 +21,8 @@ describe("public Upper Hand simulator calendar", () => {
     const fetch = reader();
     const result = await fetchSimulatorAvailability(input, fetch);
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetch.mock.calls[0][0])).searchParams.getAll("fields[]"))
+      .toEqual(expect.arrayContaining(["exclusive_membership_ids", "exclusive_membership_tier_ids"]));
     expect(String(fetch.mock.calls[1][0])).toBe("https://api.upperhand.io/api/events/100948/availability?date=2026-10-13");
     for (const [, init] of fetch.mock.calls) expect(init).toMatchObject({ method: "GET", credentials: "omit", redirect: "manual",
       headers: { Accept: "application/json", "X-Customer-Id": "1683" } });
@@ -43,6 +45,7 @@ describe("public Upper Hand simulator calendar", () => {
     await expect(fetchSimulatorAvailability(input, reader(event(), { ...inventory(), available_times: [{ ...row(), ...change }] }))).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
   });
   it.each([{ privacy: true }, { status: "draft" }, { id: 123 }, { exclusive_membership_ids: [1] },
+    { exclusive_membership_tier_ids: [1] }, { exclusive_membership_tier_ids: undefined },
     { schedules: [{ ...event().schedules[0], resource_usage_mode: "use_all" }] },
     { schedules: [{ ...event().schedules[0], duration: 1800 }] }])("rejects changed rental identity before inventory I/O %j", async change => {
     const fetch = reader({ ...event(), ...change });

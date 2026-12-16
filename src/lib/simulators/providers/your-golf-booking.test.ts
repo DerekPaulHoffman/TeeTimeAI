@@ -24,6 +24,38 @@ describe("YourGolfBooking public simulator calendar", () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-06T16:00:00.000Z")); });
   afterEach(() => vi.useRealTimers());
   it.each([
+    ["2026 Oct 10-2026 Oct 11 10:00-11:00 open", 5],
+    ["2026 Oct 9-2026 Oct 10 off", 0],
+    ["2026 Oct 8-2026 Oct 9 off", 55],
+  ] as const)("applies inclusive venue-local holiday overrides %s", async (holiday, count) => {
+    const result = await fetchYourGolfBookingAvailability(input, responses([], config({ openingHours: openingHours + ";" + holiday })));
+    expect(result.slots).toHaveLength(count);
+    if (count === 5) expect(result.slots[0].startsAt.toISOString()).toBe("2026-10-10T14:00:00.000Z");
+  });
+  it.each(["2026 Oct 11-2026 Oct 10 off", "2026 Feb 30 off", "2026 Oct 10 off;2026 Oct 9-2026 Oct 11 10:00-20:00 open"])(
+    "rejects ambiguous or invalid holiday dates %s", async holiday => {
+      await expect(fetchYourGolfBookingAvailability(input, responses([], config({ openingHours: openingHours + ";" + holiday }))))
+        .rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+    });
+  const restriction = { __component: "time-ranges.date-range", effect: "restricted",
+    fromDate: "2026-10-10T21:00:00.000Z", toDate: "2026-10-10T22:00:00.000Z" };
+  const withRestriction = (value: unknown) => config().replace('"restrictedTimes":[]', '"restrictedTimes":' + JSON.stringify([value]));
+  it("removes partial and full overlaps on the restricted bay only, including across UTC midnight", async () => {
+    const result = await fetchYourGolfBookingAvailability(input, responses([], withRestriction({
+      ...restriction, fromDate: "2026-10-10T23:30:00.000Z", toDate: "2026-10-11T00:30:00.000Z",
+    })));
+    expect(result.slots.filter(x => x.resourceId === "9224").map(x => x.startsAt.toISOString().slice(11, 16)))
+      .toEqual(["20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "00:30", "01:00"]);
+    expect(result.slots.filter(x => x.resourceId === "9225")).toHaveLength(11);
+  });
+  it.each([{ effect: "unknown" }, { __component: "weekly" }, { toDate: restriction.fromDate },
+    { fromDate: "2026-02-30T21:00:00.000Z" }, { fromDate: "2026-10-10T21:00:00" }])(
+    "does not infer availability for unrecognized bay restrictions %j", async patch => {
+      const fetchImpl = responses([], withRestriction({ ...restriction, ...patch }));
+      await expect(fetchYourGolfBookingAvailability(input, fetchImpl)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    });
+  it.each([
     ["Sa 16:75-22:00 open", "The public simulator opening interval has invalid clock minutes"],
     ["Sa 22:00-16:00 open", "The public simulator opening interval is not increasing"],
     ["Sa 16:00-25:00 open", "The public simulator opening interval exceeds the venue day"],

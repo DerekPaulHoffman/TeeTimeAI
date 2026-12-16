@@ -167,6 +167,18 @@ query parameters remain rejected, as do mismatched tenant/configuration facts.
 
 YourGolfBooking / Trackman reads the signed-out venue's published bay configuration and its public occupancy GET. The reviewed venue, range and public rental option must match the live source. Opening hours, the current booking horizon, eligible named bays, rental duration limits and restrictions are verified before an empty occupied list can produce openings. A complete session stays on one bay and excludes every overlapping booking, including member bookings. Neither the basket nor booking creation is invoked.
 
+Holiday hours can override a single local date or an inclusive range of dates.
+Explicit UTC restrictions on an individual bay exclude all overlapping sessions
+on that bay. Ambiguous overrides or unfamiliar restrictions stop the read.
+Upper Hand requests both membership and tier restrictions explicitly. Both lists
+must be present and empty before the reader can check the public calendar.
+
+With simulator mode enabled, the authenticated `/api/automation/start-test-check`
+route accepts a newly created simulator test under the same controls as outdoor
+tests. It requires an unused schedule, TEST traffic, a synthetic multi-cycle
+search, the owner's reserved example address and no other recipients.
+The outbox suppresses actual delivery for these tests.
+
 Availability requires fresh successful offering evidence for the current source
 fingerprint and a complete supported interval inside the saved venue-local
 window. Keep the same bay or the provider's explicit pooled availability resource

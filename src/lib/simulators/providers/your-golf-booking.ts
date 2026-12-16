@@ -83,8 +83,10 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
     if (!item || item.venue !== venue.id) source("The published simulator bay changed venue identity");
     return [String(integer(item.id)), integer(item.range)] as const;
   })) : undefined;
+  const restrictions = new Map<string, [number, number][]>();
   const resources = resourceItems.filter(item => item && (selectedIds ? selectedIds.includes(String(item.id)) : item.range === range.id)).map(item => {
-    if (!item || item.range !== range.id || item.venue !== venue.id || item.type !== "simulator" || item.bookable !== true || list(item.restrictedTimes, 100).length !== 0 || !list(item.options, 100).map(value => String(integer(value))).includes(String(option.id)) || !list(item.appliedOptions, 100).map(value => String(integer(value))).includes(String(option.id))) source("The public simulator bay settings changed");
+    if (!item || item.range !== range.id || item.venue !== venue.id || item.type !== "simulator" || item.bookable !== true || !list(item.options, 100).map(value => String(integer(value))).includes(String(option.id)) || !list(item.appliedOptions, 100).map(value => String(integer(value))).includes(String(option.id))) source("The public simulator bay settings changed");
+    restrictions.set(String(item.id), list(item.restrictedTimes, 100).map(parseBayRestriction));
     return String(integer(item.id));
   });
   if (!resources.length || resources.length > 40 || new Set(resources).size !== resources.length) source("The public simulator bay list is missing or ambiguous");
@@ -110,7 +112,7 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
   let payload: unknown;
   try { payload = JSON.parse(await publicRead(apiUrl, "application/json", 400_000, fetchImpl)); }
   catch (error) { if (error instanceof SimulatorAvailabilityError) throw error; fail("The public simulator bookings response is invalid JSON"); }
-  const slots = buildSlots(input, resources, option.id, range.id, venue.id, maxPartySize, hours, payload, venueBayRanges);
+  const slots = buildSlots(input, resources, option.id, range.id, venue.id, maxPartySize, hours, payload, venueBayRanges, restrictions);
   return { slots, complete: true, observedAt: new Date(), evidenceUrl: apiUrl.toString() };
 }
 
@@ -127,6 +129,30 @@ function parsePublicConfig(html: string): Json {
   fail("The public simulator configuration is unreadable");
 }
 
+function parseBayRestriction(value: unknown): [number, number] {
+  const item = record(value);
+  if (item?.__component !== "time-ranges.date-range" || item.effect !== "restricted")
+    source("The public simulator bay restriction changed");
+  const instant = (raw: unknown) => {
+    if (typeof raw !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(raw) ||
+        !Number.isFinite(Date.parse(raw)) || new Date(raw).toISOString() !== raw)
+      source("The public simulator restriction time is invalid");
+    return Date.parse(raw);
+  };
+  const start = instant(item.fromDate), end = instant(item.toDate);
+  if (end <= start) source("The public simulator restriction interval is invalid");
+  return [start, end];
+}
+
+function holidayDate(value: string) {
+  const [year, month, day] = value.split(" ");
+  const monthNumber = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].indexOf(month) + 1;
+  const iso = [year, String(monthNumber).padStart(2, "0"), day.padStart(2, "0")].join("-");
+  if (!Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso)
+    fail("The public simulator dated hours are invalid");
+  return iso;
+}
+
 function parseHours(value: unknown, date: string, slotContract = false): [number, number][] {
   if (typeof value !== "string" || value.length > 2_000) fail("The public simulator opening hours are invalid");
   const weekday = WEEKDAYS[new Date(`${date}T12:00:00Z`).getUTCDay()];
@@ -135,7 +161,7 @@ function parseHours(value: unknown, date: string, slotContract = false): [number
   const seen = new Set<string>();
   for (const part of value.split(";")) {
     const line = part.trim();
-    const match = line.match(/^(Mo|Tu|We|Th|Fr|Sa|Su|\d{4} [A-Z][a-z]{2} \d{1,2}) (off|\d{2}:\d{2}-\d{2}:\d{2} open)$/u);
+    const match = line.match(/^(Mo|Tu|We|Th|Fr|Sa|Su|\d{4} [A-Z][a-z]{2} \d{1,2}(?:-\d{4} [A-Z][a-z]{2} \d{1,2})?) (off|\d{2}:\d{2}-\d{2}:\d{2} open)$/u);
     if (!match || seen.has(match[1])) fail("The public simulator opening hours format changed");
     seen.add(match[1]);
     const intervals: [number, number][] = [];
@@ -154,18 +180,21 @@ function parseHours(value: unknown, date: string, slotContract = false): [number
     }
     if (match[1] === weekday) weekly = intervals;
     if (match[1].length > 2) {
-      const parsed = new Date(`${match[1]} 12:00:00 GMT`);
-      if (!Number.isFinite(parsed.getTime())) fail("The public simulator dated hours are invalid");
-      if (parsed.toISOString().slice(0, 10) === date) dated = intervals;
+      const [first, last = first] = match[1].split("-").map(holidayDate);
+      if (first > last) fail("The public simulator dated hours are invalid");
+      if (first <= date && date <= last) {
+        if (dated !== null) fail("The public simulator dated hours overlap");
+        dated = intervals;
+      }
     }
   }
   if (!weekly) fail("The public simulator weekday hours are missing");
   return dated ?? weekly;
 }
 
-export function buildSlots(input: SimulatorAvailabilityInput, resources: string[], productId: unknown, rangeId: unknown, venueId: unknown, maxPartySize: number | null, hours: [number, number][], occupancy: unknown, venueBayRanges?: ReadonlyMap<string, number>): SimulatorAvailabilitySlot[] {
+export function buildSlots(input: SimulatorAvailabilityInput, resources: string[], productId: unknown, rangeId: unknown, venueId: unknown, maxPartySize: number | null, hours: [number, number][], occupancy: unknown, venueBayRanges?: ReadonlyMap<string, number>, restrictions?: ReadonlyMap<string, [number, number][]>): SimulatorAvailabilitySlot[] {
   const items = list(occupancy, 1_000).map(record);
-  const blocked = new Map(resources.map(id => [id, [] as [number, number][]]));
+  const blocked = new Map(resources.map(id => [id, [...(restrictions?.get(id) ?? [])]]));
   for (const item of items) {
     // Some public bookings omit the range but still name a published bay. Only
     // the freshly verified venue map can supply that identity; never skip them.
