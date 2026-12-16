@@ -63,6 +63,46 @@ describe("priority outdoor monitoring", () => {
     expect(result.nextCheckAt).toBe(new Date(Date.now() + 85_000).toISOString());
   });
 
+  it.each([
+    ["both calendars recovered", 120, 55],
+    ["earlier retry", 20, 20],
+    ["still investigating", 120, 120],
+    ["later attempt pending", 120, 120],
+    ["awaiting revalidation", 120, 120],
+    ["missing refreshed timing", 120, 120],
+    ["wrong course", 120, 120],
+    ["incomplete result", 120, 120],
+    ["browser observation", 120, 120],
+  ] as const)("resumes the direct cadence after an outage only on fresh proof (%s)", async (scenario, retry, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
+    const timing = {
+      date, startTime: "08:00", endTime: "13:00", userTimeZone: course.timeZone, cadenceMinutes: 5,
+      trafficClass: "PUBLIC", preferences: ["first", "second"].map(id => ({ course: {
+        ...course, id, monitoringStatus: {
+          state: "HEALTHY",
+          nextAutomaticAttemptAt: scenario === "later attempt pending" && id === "second" ? new Date(Date.now() + 120_000) : null,
+          revalidationRequestedAt: scenario === "awaiting revalidation" && id === "second" ? new Date() : null,
+        },
+        supportIncident: { status: scenario === "still investigating" && id === "second" ? "AUTO_INVESTIGATING" : "RESOLVED" },
+      } })),
+    };
+    dbMocks.getSearchScheduleTiming.mockResolvedValueOnce(timing)
+      .mockResolvedValueOnce(scenario === "missing refreshed timing" ? null : timing);
+    runSearchCheck.mockResolvedValue({
+      outcome: "success", supportRetryNeeded: true, supportRetryAt: new Date(Date.now() + retry * 1000),
+      oldestReaderObservation: scenario === "browser observation" ? new Date() : undefined,
+      courseResults: [
+        { courseId: "first", outcome: "NO_MATCH" },
+        { courseId: scenario === "wrong course" ? "first" : "second",
+          outcome: scenario === "incomplete result" ? "CHECK_PENDING" : "MATCH_FOUND" },
+      ],
+      availableMatches: 1, newlyAlertedMatches: 0,
+    });
+    const result = await executeScheduledSearchCheck("search-1", 3);
+    expect(result.nextCheckAt).toBe(new Date(Date.now() + expected * 1000).toISOString());
+  });
+
   it("keeps at least 30 seconds of rest after a slow priority check", () => {
     const started = new Date("2026-07-20T14:00:00Z");
     const now = new Date(started.getTime() + 46_000);

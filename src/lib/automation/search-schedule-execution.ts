@@ -96,6 +96,16 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
       refreshedTiming?.preferences.map((preference) => preference.course) ??
       timing.preferences.map((preference) => preference.course);
     const simulator = timing.mode === "SIMULATOR";
+    // A retry can be requested during discovery even though the calendar
+    // succeeds later in the same run. Only a fresh read of the schedule can
+    // prove recovery. Keep the retry as an upper bound on the next wake.
+    const recoveredBeforeRetry = result.supportRetryNeeded && result.supportRetryAt &&
+      !result.oldestReaderObservation && refreshedTiming?.preferences.every(({ course }) =>
+        course.monitoringStatus?.state === "HEALTHY" &&
+        !course.monitoringStatus.nextAutomaticAttemptAt &&
+        !course.monitoringStatus.revalidationRequestedAt &&
+        (!course.supportIncident || course.supportIncident.status === "RESOLVED") &&
+        result.courseResults.some(row => row.courseId === course.id));
     const nextCheckAt = completeSyntheticSearch
       ? null
       : simulator
@@ -123,7 +133,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                 // A wake checks every ready course. Pilot rapid polling only
                 // when the whole check succeeded on proven public readers.
                 priorityStartTime: timing.cadenceMinutes === 5 &&
-                  result.outcome === "success" && !result.supportRetryNeeded &&
+                  result.outcome === "success" && (!result.supportRetryNeeded || recoveredBeforeRetry) &&
                   result.courseResults.length === schedulingCourses.length &&
                   result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH") &&
                   schedulingCourses.every(c =>
