@@ -44,6 +44,8 @@
 }
 
 .popover {
+  z-index: 1000;
+  overflow-y: auto;
   background: #ffffff;
   border: 1px solid #d8e2dd;
   border-radius: 16px;
@@ -128,6 +130,38 @@
   color: #a9b8b0;
   cursor: default;
 }
+
+.day[data-unavailable] {
+  color: #a9b8b0;
+  cursor: default;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.actions button, .count {
+  border: 0;
+  border-radius: 10px;
+  background: #edf4ef;
+  color: #18332b;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  flex: 1;
+  min-height: 42px;
+  padding: 6px;
+}
+
+.actions button:last-child {
+  background: #18332b;
+  color: white;
+}
+
+.actions button:disabled { opacity: .5; cursor: default; }
 
 .day[data-outside-month] {
   visibility: hidden;

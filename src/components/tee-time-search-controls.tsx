@@ -61,6 +61,8 @@ export function TeeTimeSearchControls({
   durationMinutes = null,
   onDurationChange,
   date,
+  dates,
+  onDatesChange,
   endTime,
   holeFilter,
   isDateFuture,
@@ -92,6 +94,8 @@ export function TeeTimeSearchControls({
   durationMinutes?: number | null;
   onDurationChange?: (value: number | null) => void;
   date: string;
+  dates?: string[];
+  onDatesChange?: (dates: string[]) => void;
   endTime: string;
   holeFilter: CourseLayoutFilter;
   isDateFuture: boolean;
@@ -182,7 +186,7 @@ export function TeeTimeSearchControls({
         </div>
         <div className={`${styles.field} ${styles.date}`} data-filter="date">
           <label htmlFor="date">
-            Date
+            Date{onDatesChange ? " · One or more" : ""}
           </label>
           <div className={styles.dateValue}>
             <AlertDatePicker
@@ -192,6 +196,8 @@ export function TeeTimeSearchControls({
               id="date"
               min={minSearchDate}
               value={date}
+              dates={dates}
+              onDatesChange={onDatesChange}
               onChange={onDateChange}
             />
           </div>

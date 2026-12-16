@@ -2063,6 +2063,7 @@ async function checkSearch(
             ? { sourceEvidenceAccepted: false as const }
             : await recordCourseMonitoringSuccess({
                 courseId: course.id,
+                ...(search.alertGroupId ? { alertDate: searchWindow.date } : {}),
                 outcome: "NO_MATCH",
                 message:
                   "Fresh public monitoring confirmed the booking release window.",
@@ -2228,6 +2229,7 @@ async function checkSearch(
             ? { sourceEvidenceAccepted: false as const }
             : await recordCourseMonitoringSuccess({
                 courseId: course.id,
+                ...(search.alertGroupId ? { alertDate: searchWindow.date } : {}),
                 outcome,
                 message:
                   currentMatches.length > 0

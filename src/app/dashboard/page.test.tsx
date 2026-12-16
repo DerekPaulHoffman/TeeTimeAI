@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FeedbackWidget } from "@/components/feedback-widget";
@@ -67,6 +68,34 @@ function fixture(mode: "SIMULATOR" | "GOLF", name: string) {
 }
 
 describe("dashboard course and simulator presentation", () => {
+  it.each(["GOLF", "SIMULATOR"] as const)("switches results without splitting the %s alert or editing just one day", async mode => {
+    const first = { ...fixture(mode, "Fairway"), alertGroupId: "one-group" };
+    const second = { ...first, id: "next", date: new Date("2026-10-17T00:00:00Z"), matches: [] };
+    vi.mocked(listTeeSearchesForUser).mockResolvedValue([second, first] as never);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { container } = render(await DashboardPage());
+      const screen = within(container);
+      expect(container.querySelectorAll(".dashboard-row")).toHaveLength(1);
+      expect(container.textContent).toContain("1/5");
+      expect(container.querySelector(".dashboard-settings")?.textContent).toContain("Sat, Oct 10");
+      fireEvent.click(screen.getByRole("button", { name: "Sat, Oct 17" }));
+      expect(container.querySelector(".dashboard-settings")?.textContent).toContain("Sat, Oct 17");
+      expect(container.querySelectorAll(".known-tee-time")).toHaveLength(0);
+      fireEvent.click(container.querySelector("summary")!);
+      fireEvent.click(screen.getByText("Edit"));
+      expect(screen.getByRole("button", { name: "2 dates" })).toBeTruthy();
+      fireEvent.click(screen.getByText("Save"));
+      expect(fetchMock.mock.calls[0][0]).toBe("/api/searches/next");
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+        date: "2026-10-10", dates: ["2026-10-10", "2026-10-17"],
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
   it("shows both courses in a saved Knolls card without silently adding Glen to the alert", async () => {
     const { prisma } = await import("@/lib/prisma");
     const search = fixture("GOLF", "knolls");

@@ -1674,6 +1674,7 @@ describe("search email delivery outbox", () => {
         courseId: true,
         state: true,
         lastSuccessfulAt: true,
+        successfulAlertDates: true,
         lastFailureAt: true,
       },
     });
@@ -1681,6 +1682,23 @@ describe("search email delivery outbox", () => {
       expect.any(Function),
       expect.objectContaining({ timeout: 60_000 }),
     );
+  });
+
+  it("retains an exact date confirmation across a newer check for another date", async () => {
+    const earlier = new Date(now.getTime() - 15_000);
+    mockedPrisma.searchEmailDelivery.findMany.mockResolvedValue([delivery("delivery-1", "owner@example.com")] as never);
+    mockedPrisma.teeTimeMatch.findMany.mockResolvedValue([{
+      ...currentMatch, lastConfirmedAt: earlier,
+      teeSearch: { date: new Date("2080-06-01"), alertGroupId: "group" },
+    }] as never);
+    mockedPrisma.courseMonitoringStatus.findMany.mockResolvedValue([{
+      courseId: currentMatch.courseId, state: "HEALTHY", lastSuccessfulAt: now, lastFailureAt: null,
+      successfulAlertDates: { "2080-06-01": earlier.getTime(), "2080-06-08": now.getTime() },
+    }] as never);
+    const send = vi.fn().mockResolvedValue({ deliveryStatus: "sent" });
+    await drainSearchEmailDeliveryGroup({ searchId: "search-1", alertGeneration: 3, checkLeaseToken: "check-lease",
+      kind: "MATCH", groupKey: "match-group", send, now: () => now });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("suppresses a claimed match after a course-wide final classification", async () => {

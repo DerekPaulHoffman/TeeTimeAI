@@ -15,6 +15,7 @@ import {
 import { Dialog, DialogTrigger } from "react-aria-components/Dialog";
 import { Heading } from "react-aria-components/Heading";
 import { Popover } from "react-aria-components/Popover";
+import { MAX_ALERT_DATES } from "@/lib/searches/alert-dates";
 
 import styles from "./alert-date-picker.module.css";
 
@@ -30,6 +31,8 @@ export function AlertDatePicker({
   id,
   ariaLabel,
   value,
+  dates,
+  onDatesChange,
   min,
   isInvalid,
   describedBy,
@@ -38,19 +41,35 @@ export function AlertDatePicker({
   id: string;
   ariaLabel?: string;
   value: string;
+  dates?: string[];
+  onDatesChange?: (dates: string[]) => void;
   min: string;
   isInvalid?: boolean;
   describedBy?: string;
   onChange: (value: string) => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const grouped = dates && dates.length > 1;
   const selected = calendarDate(value);
   const minimum = calendarDate(min) ?? undefined;
+  function openCalendar(open: boolean) {
+    setDraft(open && grouped ? dates : null);
+    setIsOpen(open);
+  }
+  function applyDates(next: string[]) {
+    onDatesChange?.(next);
+    openCalendar(false);
+  }
 
   return (
-    <DialogTrigger isOpen={isOpen} onOpenChange={setIsOpen}>
+    <DialogTrigger isOpen={isOpen} onOpenChange={openCalendar}>
       <div className={styles.control}>
-        <input
+        {grouped ? (
+          <button aria-label={`${dates.length} dates`} className={styles.count} id={id} type="button" onClick={() => openCalendar(true)}>
+            {dates.length} dates
+          </button>
+        ) : <input
           aria-label={ariaLabel}
           aria-describedby={describedBy}
           aria-invalid={isInvalid}
@@ -61,7 +80,7 @@ export function AlertDatePicker({
           onInput={(event) => onChange(event.currentTarget.value)}
           type="date"
           value={value}
-        />
+        />}
         <Button
           aria-label="Choose alert date"
           className={styles.trigger}
@@ -74,6 +93,7 @@ export function AlertDatePicker({
         <Dialog aria-label="Choose alert date" className={styles.dialog}>
           <Calendar
             aria-label="Alert date"
+            selectionMode={draft ? "multiple" : "single"}
             autoFocus
             className={styles.calendar}
             defaultFocusedValue={
@@ -82,12 +102,17 @@ export function AlertDatePicker({
                 : minimum
             }
             minValue={minimum}
+            isDateUnavailable={day => !!draft && draft.length >= MAX_ALERT_DATES && !draft.includes(day.toString())}
             onChange={(date) => {
               // A calendar date stays YYYY-MM-DD; never convert it through UTC.
+              if (Array.isArray(date)) {
+                if (date.length <= MAX_ALERT_DATES) setDraft(date.map(day => day.toString()).sort());
+                return;
+              }
               onChange(date.toString());
               setIsOpen(false);
             }}
-            value={selected}
+            value={draft ? draft.map(day => parseDate(day)) : selected}
           >
             <header className={styles.header}>
               <Button className={styles.navigation} slot="previous" type="button">
@@ -111,7 +136,24 @@ export function AlertDatePicker({
               </CalendarGridBody>
             </CalendarGrid>
           </Calendar>
-          <p className={styles.help}>Choose a future date for your alert.</p>
+          {onDatesChange && (draft ? (
+            <>
+              <p className={styles.help} aria-live="polite">
+                {draft.length} of {MAX_ALERT_DATES} dates selected. Tap a date again to remove it.
+              </p>
+              <div className={styles.actions}>
+                <button type="button" onClick={() => setDraft([])}>Clear</button>
+                <button type="button" disabled={!draft.length || draft[0] < min}
+                  onClick={() => applyDates(draft)}>Apply dates</button>
+              </div>
+            </>
+          ) : (
+            <div className={styles.actions}>
+              <button type="button" onClick={() => setDraft(selected && value >= min ? [value] : [])}>
+                Choose multiple dates
+              </button>
+            </div>
+          ))}
         </Dialog>
       </Popover>
     </DialogTrigger>

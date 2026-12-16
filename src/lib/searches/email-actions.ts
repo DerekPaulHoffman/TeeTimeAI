@@ -3,12 +3,15 @@ import { Prisma } from "@prisma/client";
 import type { EmailStopReason } from "@/lib/email/search-actions";
 import { lockSearchForAlertMutation } from "@/lib/email/search-delivery-outbox";
 import { prisma } from "@/lib/prisma";
+import { groupMemberWhere, groupTransactionOptions, lockAlertOwner } from "./alert-group";
 
 export async function getEmailStopSearchSummary(searchId: string) {
-  return prisma.teeSearch.findUnique({
+  const search = await prisma.teeSearch.findUnique({
     where: { id: searchId },
     select: {
       id: true,
+      userId: true,
+      alertGroupId: true,
       date: true,
       startTime: true,
       endTime: true,
@@ -23,19 +26,22 @@ export async function getEmailStopSearchSummary(searchId: string) {
       }
     }
   });
+  return withStopDates(search);
 }
 
 export async function getOwnerEmailStopSearchSummary(
   searchId: string,
   clerkUserId: string
 ) {
-  return prisma.teeSearch.findFirst({
+  const search = await prisma.teeSearch.findFirst({
     where: {
       id: searchId,
       user: { clerkUserId }
     },
     select: {
       id: true,
+      userId: true,
+      alertGroupId: true,
       date: true,
       startTime: true,
       endTime: true,
@@ -50,6 +56,17 @@ export async function getOwnerEmailStopSearchSummary(
       }
     }
   });
+  return withStopDates(search);
+}
+
+async function withStopDates<T extends { userId: string; alertGroupId: string | null; date: Date; status: string }>(search: T | null) {
+  if (!search) return null;
+  const remaining = search.alertGroupId ? await prisma.teeSearch.findMany({
+    where: { userId: search.userId, alertGroupId: search.alertGroupId, status: { in: ["ACTIVE", "PAUSED"] } },
+    select: { date: true, status: true }, orderBy: { date: "asc" },
+  }) : [];
+  return { ...search, status: remaining[0]?.status ?? search.status,
+    dates: remaining.length ? remaining.map(member => member.date) : [search.date] };
 }
 
 export async function stopTeeSearchFromEmail(
@@ -78,24 +95,32 @@ async function stopTeeSearch(
         id: searchId,
         ...(clerkUserId ? { user: { clerkUserId } } : {})
       },
-      select: { id: true, status: true }
+      select: { id: true, status: true, userId: true }
     });
 
     if (!search) {
       return null;
     }
 
-    if (search.status !== "ACTIVE" && search.status !== "PAUSED") {
-      return { ...search, changed: false };
-    }
-
-    const lockedSearch = await lockSearchForAlertMutation(transaction, { searchId });
-    if (lockedSearch.status !== "ACTIVE" && lockedSearch.status !== "PAUSED") {
-      return { id: lockedSearch.id, status: lockedSearch.status, changed: false };
-    }
+    await lockAlertOwner(transaction, search.userId);
+    const current = await transaction.teeSearch.findFirst({
+      where: { id: searchId, userId: search.userId, ...(clerkUserId ? { user: { clerkUserId } } : {}) },
+      select: { alertGroupId: true, status: true },
+    });
+    if (!current) return null;
+    const members = await transaction.teeSearch.findMany({
+      where: { ...groupMemberWhere(search.userId, searchId, current.alertGroupId), status: { in: ["ACTIVE", "PAUSED"] } },
+      select: { id: true }, orderBy: { date: "asc" },
+    });
     const status = reason === "booked" ? "COMPLETED" : "CANCELLED";
-    const updated = await transaction.teeSearch.update({
-      where: { id: searchId },
+    const ids: string[] = [];
+    for (const member of members) {
+      const locked = await lockSearchForAlertMutation(transaction, { searchId: member.id, userId: search.userId });
+      if (locked.status === "ACTIVE" || locked.status === "PAUSED") ids.push(locked.id);
+    }
+    if (!ids.length) return { id: searchId, status: current.status, changed: false };
+    await transaction.teeSearch.updateMany({
+      where: { id: { in: ids }, userId: search.userId },
       data: {
         status,
         scheduleVersion: { increment: 1 },
@@ -110,13 +135,12 @@ async function stopTeeSearch(
           reason === "booked"
             ? "Stopped from email after the golfer booked."
             : "Cancelled from an email alert."
-      },
-      select: { id: true, status: true }
+      }
     });
 
     await transaction.teeTimeMatch.updateMany({
       where: {
-        teeSearchId: searchId,
+        teeSearchId: { in: ids },
         alertStatus: "PENDING"
       },
       data: {
@@ -136,6 +160,6 @@ async function stopTeeSearch(
       }
     });
 
-    return { ...updated, changed: true };
-  });
+    return { id: searchId, status, changed: true };
+  }, groupTransactionOptions);
 }

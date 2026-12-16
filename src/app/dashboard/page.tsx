@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { AlertCheckTiming } from "@/components/alert-check-timing";
+import { AlertDateSwitcher } from "@/components/alert-date-switcher";
 import Link from "next/link";
 import { auth } from "@clerk/nextjs/server";
 import {
@@ -146,16 +147,27 @@ function DashboardView({
   notice?: string;
 }) {
   const now = searches[0]?.availabilityObservedAt ?? new Date();
-  const { active: activeSearches, history: historySearches, slotsUsed, monitoredCourseCount } = groupDashboardNotifications(searches, now);
-  const activeCount = activeSearches.length;
-  const availableMatches = activeSearches.flatMap((search) =>
-    search.matches.filter(
+  const { activeGroups, historyGroups, slotsUsed, monitoredCourseCount } = groupDashboardNotifications(searches, now);
+  const activeCount = activeGroups.length;
+  const currentMatches = (search: DashboardSearches[number]) => search.matches.filter(
       (match) =>
         match.availabilityStatus === "AVAILABLE" &&
         match.startsAt > now &&
         (search.mode === "SIMULATOR" ? isCurrentSimulatorMatch(match, now) : evaluateMonitoringGate({ ...match.course, now }).disposition === "ACTIONABLE")
-    )
-  );
+    );
+  const availableMatches = activeGroups.flat().flatMap(currentMatches);
+  function renderGroup(group: DashboardSearches) {
+    const dates = group[0].alertGroupId ? group.map(row => row.date.toISOString().slice(0, 10)) : undefined;
+    const card = (search: DashboardSearches[number]) => <DashboardSearchCard
+      key={search.id} search={search} dates={dates} facilityById={facilityById} canManage={canManage}
+      coursePhotos={coursePhotos} ownerEmailState={ownerEmailStates.get(search.id) ?? "FIRST_CHECK_PENDING"}
+      showRecipientEmail={showRecipientEmail} />;
+    if (group.length === 1) return card(group[0]);
+    return <AlertDateSwitcher key={group[0].alertGroupId} panels={group.map(search => ({
+      id: search.id, label: formatDashboardDate(search.date), card: card(search),
+      hasMatches: search.status === "ACTIVE" && currentMatches(search).length > 0,
+    }))} />;
+  }
   const selectedCourseCount = monitoredCourseCount;
   const alertStatusCopy = `${activeCount} ${
     activeCount === 1 ? "alert" : "alerts"
@@ -181,7 +193,7 @@ function DashboardView({
             <h2>Active alerts</h2>
             <span className="status-pill active-count">{activeCount} active</span>
           </div>
-          {activeSearches.length === 0 ? (
+          {activeGroups.length === 0 ? (
             <div className="empty-state">
               <CalendarClock size={28} />
               <h3>{searches.length === 0 ? "No alerts yet" : "No active alerts"}</h3>
@@ -191,24 +203,14 @@ function DashboardView({
             </div>
           ) : (
             <div className="dashboard-list">
-              {activeSearches.map((search) => (
-                <DashboardSearchCard
-                  facilityById={facilityById}
-                  canManage={canManage}
-                  coursePhotos={coursePhotos}
-                  ownerEmailState={ownerEmailStates.get(search.id) ?? "FIRST_CHECK_PENDING"}
-                  key={search.id}
-                  search={search}
-                  showRecipientEmail={showRecipientEmail}
-                />
-              ))}
+              {activeGroups.map(renderGroup)}
             </div>
           )}
-          {historySearches.length > 0 ? (
+          {historyGroups.length > 0 ? (
             <details className="dashboard-alert-history">
-              <summary>Alert history <span>{historySearches.length} paused, past or finished alerts</span></summary>
+              <summary>Alert history <span>{historyGroups.length} paused, past or finished alerts</span></summary>
               <div className="dashboard-list dashboard-list-inactive">
-                {historySearches.map(search => <DashboardSearchCard facilityById={facilityById} canManage={canManage} coursePhotos={coursePhotos} ownerEmailState={ownerEmailStates.get(search.id) ?? "FIRST_CHECK_PENDING"} key={search.id} search={search} showRecipientEmail={showRecipientEmail} />)}
+                {historyGroups.map(renderGroup)}
               </div>
             </details>
           ) : null}
@@ -243,6 +245,7 @@ function DashboardView({
 }
 
 function DashboardSearchCard({
+  dates,
   facilityById,
   search,
   canManage,
@@ -252,13 +255,14 @@ function DashboardSearchCard({
 }: {
   facilityById: ReadonlyMap<string, import("@/lib/places/google").CourseCandidate[]>;
   search: DashboardSearches[number];
+  dates?: string[];
   canManage: boolean;
   coursePhotos: ReadonlyMap<string, GooglePlacePhoto>;
   ownerEmailState: OwnerEmailState;
   showRecipientEmail: boolean;
 }) {
   const now = search.availabilityObservedAt ?? new Date();
-  if (search.mode === "SIMULATOR") return <SimulatorDashboardCard search={search} canManage={canManage} coursePhotos={coursePhotos} ownerEmailState={ownerEmailState} showRecipientEmail={showRecipientEmail} />;
+  if (search.mode === "SIMULATOR") return <SimulatorDashboardCard dates={dates} search={search} canManage={canManage} coursePhotos={coursePhotos} ownerEmailState={ownerEmailState} showRecipientEmail={showRecipientEmail} />;
   const date = search.date.toISOString().slice(0, 10);
   const windowEnded = notificationWindowEnded(date, search.endTime, search.preferences.map(preference => preference.course.timeZone), now);
   const pendingSetupDeadline = nextPendingSetupDeadline(search, now);
@@ -454,7 +458,9 @@ function DashboardSearchCard({
               searchId={search.id}
               status={search.status}
               windowEnded={windowEnded}
-              initialDate={date}
+              initialDate={dates?.[0] ?? date}
+              initialDates={dates}
+              courseTimeZones={search.preferences.map(p => p.course.timeZone)}
               initialStartTime={search.startTime}
               initialEndTime={search.endTime}
               initialUserTimeZone={search.userTimeZone}
@@ -837,7 +843,8 @@ function CourseImage({
   );
 }
 
-function SimulatorDashboardCard({ search, canManage, coursePhotos, ownerEmailState, showRecipientEmail }: {
+function SimulatorDashboardCard({ search, dates, canManage, coursePhotos, ownerEmailState, showRecipientEmail }: {
+  dates?: string[];
   search: DashboardSearches[number]; canManage: boolean; coursePhotos: ReadonlyMap<string, GooglePlacePhoto>;
   ownerEmailState: OwnerEmailState; showRecipientEmail: boolean;
 }) {
@@ -893,7 +900,8 @@ function SimulatorDashboardCard({ search, canManage, coursePhotos, ownerEmailSta
             </p>
           </div>
           {canManage ? <SearchStatusActions mode="SIMULATOR" searchId={search.id} windowEnded={ended} status={search.status}
-            initialDate={date} initialStartTime={search.startTime} initialEndTime={search.endTime} initialUserTimeZone={search.userTimeZone}
+            initialDate={dates?.[0] ?? date} initialDates={dates} courseTimeZones={search.preferences.map(p => p.course.timeZone)}
+            initialStartTime={search.startTime} initialEndTime={search.endTime} initialUserTimeZone={search.userTimeZone}
             initialPlayers={search.players} initialRequestedLayoutHoles={null}
             initialAdditionalEmails={search.additionalEmails} initialCheckStatus={search.checkStatus} initialScheduleVersion={search.scheduleVersion}
             initialLastCheckedAt={search.lastCheckedAt?.toISOString() ?? null} initialNextCheckAt={search.nextCheckAt?.toISOString() ?? null}

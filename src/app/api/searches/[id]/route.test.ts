@@ -35,6 +35,7 @@ describe("PATCH /api/searches/[id]", () => {
     vi.clearAllMocks();
     mocks.hasDatabaseConfig.mockReturnValue(true);
     mocks.hasClerkConfig.mockReturnValue(true);
+    mocks.startSearchSchedule.mockResolvedValue({ runId: "run-1", reused: false });
     mocks.getRequiredAppUser.mockResolvedValue({ id: "user-1", email: "owner@example.com" });
   });
 
@@ -115,7 +116,7 @@ describe("PATCH /api/searches/[id]", () => {
       "search-1",
       { status: "PAUSED", alertEmail: "owner@example.com" }
     );
-    expect(mocks.stopSearchSchedule).toHaveBeenCalledWith("search-1");
+    expect(mocks.stopSearchSchedule).not.toHaveBeenCalled();
     await expect(response.json()).resolves.toEqual({
       search: {
         id: "search-1",
@@ -142,7 +143,7 @@ describe("PATCH /api/searches/[id]", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.startSearchSchedule).not.toHaveBeenCalled();
-    expect(mocks.stopSearchSchedule).toHaveBeenCalledWith("search-1");
+    expect(mocks.stopSearchSchedule).not.toHaveBeenCalled();
     await expect(response.json()).resolves.toEqual({ search: {
       id: "search-1", status: "PAUSED", date: "2026-09-30T00:00:00.000Z", matches: [],
     }, schedule: null });

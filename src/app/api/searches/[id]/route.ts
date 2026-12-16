@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getRequiredAppUser } from "@/lib/auth/current-user";
-import { startSearchSchedule } from "@/lib/automation/search-scheduler";
-import { stopSearchSchedule } from "@/lib/automation/db-service";
+import { startAlertSchedules } from "@/lib/searches/alert-schedules";
 import { hasClerkConfig, hasDatabaseConfig } from "@/lib/env";
 import { SearchEmailDeliveryInProgressError } from "@/lib/email/search-delivery-outbox";
 import {
@@ -74,12 +73,9 @@ export async function PATCH(
     const { id } = await context.params;
     const input = updateSearchSchema.parse(await request.json());
     const search = await updateOwnedSearch(id, input);
-    let schedule = null;
-    if (search.status === "ACTIVE") {
-      schedule = await startSearchSchedule(search.id);
-    } else {
-      await stopSearchSchedule(search.id);
-    }
+    // Pausing/stopping was fenced atomically with the edit. A later unlocked
+    // stop could shut down a concurrent resume.
+    const schedule = search.status === "ACTIVE" ? await startAlertSchedules(search) : null;
     return NextResponse.json({ search, schedule });
   } catch (error) {
     if (error instanceof SearchEmailDeliveryInProgressError) {

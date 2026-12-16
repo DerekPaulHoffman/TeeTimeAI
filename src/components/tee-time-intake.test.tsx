@@ -206,6 +206,23 @@ describe("TeeTimeIntake", () => {
     expect(layout.getByRole("button", { name: "Any" }).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("restores the date list after sign-in and saves one alert using the earliest date", async () => {
+    const course = dateBoundaryCourse("Selected Course", "America/New_York");
+    const dates = ["2080-06-01", "2080-06-08", "2080-06-15"];
+    window.sessionStorage.setItem(SEARCH_DRAFT_STORAGE_KEY, JSON.stringify({
+      date: dates[0], dates, courses: [course], selectedCourses: [course],
+    }));
+    const fetchMock = mockDateBoundaryRequests();
+    render(<TeeTimeIntake {...signedInAccountProps} />);
+    const dialog = await screen.findByRole("dialog", { name: "Notify me" });
+    expect(dialog.textContent).toMatch(/Jun 1.*Jun 8.*Jun 15/);
+    fireEvent.click(screen.getByRole("button", { name: "Start getting alerts" }));
+    await screen.findByText("Your alert is created");
+    const requests = fetchMock.mock.calls.filter(([url]) => url === "/api/searches");
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(String(requests[0][1]?.body))).toMatchObject({ date: dates[0], dates });
+  });
+
   it("closes setup after saving and offers alert navigation or more courses without redirecting", async () => {
     const first = dateBoundaryCourse("First Public Course", "America/New_York");
     const second = dateBoundaryCourse("Second Public Course", "America/New_York");

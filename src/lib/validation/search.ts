@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { isValidSearchCalendarDate } from "@/lib/validation/search-date";
+import { MAX_ALERT_DATES } from "@/lib/searches/alert-dates";
 import { MAX_SIMULATOR_PLAYERS, SEARCH_MODES } from "@/lib/searches/search-mode";
 
 import {
@@ -69,6 +70,8 @@ export const teeSearchDetailsSchema = z
     mode: z.enum(SEARCH_MODES).default("OUTDOOR"),
     durationMinutes: z.number().int().min(30).max(480).refine((value) => value % 15 === 0).nullable().optional(),
     date: z.string().refine(isValidSearchCalendarDate, "Use a valid YYYY-MM-DD date"),
+    dates: z.array(z.string().refine(isValidSearchCalendarDate, "Use a valid YYYY-MM-DD date"))
+      .min(1).max(MAX_ALERT_DATES).transform(values => [...new Set(values)].sort()).optional(),
     startTime: timeSchema,
     endTime: z.union([timeSchema, z.literal("24:00")]),
     userTimeZone: timeZoneSchema.default(DEFAULT_SEARCH_TIME_ZONE),
@@ -90,6 +93,9 @@ export const teeSearchDetailsSchema = z
       .default([])
   })
   .superRefine((value, context) => {
+    if (value.dates && value.dates[0] !== value.date) {
+      context.addIssue({ code: "custom", path: ["dates"], message: "Use the earliest selected date as the alert date" });
+    }
     if (value.mode === "SIMULATOR") {
       if (value.players > MAX_SIMULATOR_PLAYERS) {
         context.addIssue({ code: "custom", path: ["players"], message: "Select up to 4 players" });

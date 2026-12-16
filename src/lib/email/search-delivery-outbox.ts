@@ -13,6 +13,7 @@ import { getCourseProviderObservationFenceInTransaction } from "@/lib/automation
 import { evaluateMonitoringGate } from "@/lib/automation/policy";
 import { prisma } from "@/lib/prisma";
 import { preserveAlertGenerationClockInStatusSnapshot } from "@/lib/searches/generation-clock";
+import { hasCurrentConfirmation } from "@/lib/searches/date-confirmations";
 import {
   EmailDeliveryNotAcceptedError,
   type TeeTimeAlertInput,
@@ -1205,6 +1206,7 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
                 availabilityStatus: true,
                 alertStatus: true,
                 lastConfirmedAt: true,
+                teeSearch: { select: { date: true, alertGroupId: true } },
               },
             }),
         transaction.courseMonitoringStatus.findMany({
@@ -1213,6 +1215,7 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
             courseId: true,
             state: true,
             lastSuccessfulAt: true,
+            successfulAlertDates: true,
             lastFailureAt: true,
           },
         }),
@@ -1435,11 +1438,7 @@ async function runWithCurrentAvailabilityDeliverySourceFence<T>(input: {
             !["FINAL_MANUAL", "FINAL_TECHNICAL", "FINAL_IDENTITY"].includes(
               monitoring.state,
             ) &&
-            monitoring?.lastSuccessfulAt instanceof Date &&
-            monitoring.lastSuccessfulAt.getTime() ===
-              match.lastConfirmedAt.getTime() &&
-            (!(monitoring.lastFailureAt instanceof Date) ||
-              monitoring.lastFailureAt < match.lastConfirmedAt),
+            hasCurrentConfirmation(monitoring, match.lastConfirmedAt, match.teeSearch, input.now),
           );
         });
       if (!sourceEvidenceAccepted) {
@@ -3514,13 +3513,16 @@ async function hasStrictlyNewerCanonicalProviderReconfirmation(
         availabilityStatus: true,
         alertStatus: true,
         lastConfirmedAt: true,
+        teeSearch: { select: { date: true, alertGroupId: true } },
       },
     }),
     transaction.courseMonitoringStatus.findMany({
       where: { courseId: { in: courseIds } },
       select: {
         courseId: true,
+        state: true,
         lastSuccessfulAt: true,
+        successfulAlertDates: true,
         lastFailureAt: true,
       },
     }),
@@ -3582,11 +3584,7 @@ async function hasStrictlyNewerCanonicalProviderReconfirmation(
     }
     const monitoring = monitoringByCourseId.get(match.courseId);
     if (
-      !(monitoring?.lastSuccessfulAt instanceof Date) ||
-      monitoring.lastSuccessfulAt.getTime() !==
-        match.lastConfirmedAt.getTime() ||
-      (monitoring.lastFailureAt instanceof Date &&
-        monitoring.lastFailureAt >= match.lastConfirmedAt)
+      !monitoring || !hasCurrentConfirmation(monitoring, match.lastConfirmedAt, match.teeSearch)
     ) {
       return false;
     }

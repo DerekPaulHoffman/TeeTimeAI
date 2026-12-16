@@ -4,6 +4,7 @@ import { courseSelectionKey } from "@/lib/courses/shared-facility";
 import { MAX_COURSE_PREFERENCES } from "@/lib/validation/search-constraints";
 
 import { sanitizeSearchPrefill } from "./search-prefill";
+import { alertDates } from "./alert-dates";
 import type { SearchMode } from "./search-mode";
 
 export const SEARCH_DRAFT_STORAGE_KEY = "tee-time-spot:search-draft:v1";
@@ -33,6 +34,7 @@ export type SearchDraft = {
   location?: string;
   players?: number;
   date?: string;
+  dates?: string[];
   startTime?: string;
   endTime?: string;
   holes?: "any" | "9" | "18";
@@ -95,11 +97,20 @@ function searchDraftStorageKey(mode: SearchMode) {
 export function sanitizeSearchDraft(value: unknown, mode: SearchMode = "OUTDOOR"): SearchDraft {
   const record = isRecord(value) ? value : {};
   const prefill = sanitizeSearchPrefill({ ...record, mode });
+  let dates: string[] | undefined;
+  if (prefill.date && Array.isArray(record.dates)) {
+    try {
+      dates = alertDates({ date: prefill.date, dates: record.dates });
+    } catch {
+      // Untrusted session storage can contain stale or malformed dates.
+    }
+  }
 
   return {
     location: prefill.location,
     players: prefill.players,
     date: prefill.date,
+    ...(dates ? { dates } : {}),
     startTime: prefill.startTime,
     endTime: prefill.endTime,
     holes: prefill.holes,

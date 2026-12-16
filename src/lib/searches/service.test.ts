@@ -72,6 +72,10 @@ vi.mock(
 );
 
 const mockedPrisma = vi.mocked(prisma, { deep: true });
+function mockQueue(count: number) {
+  mockedPrisma.teeSearch.findMany.mockResolvedValue(Array.from({ length: count }, (_, i) =>
+    ({ id: `other-${i}`, alertGroupId: null })) as never);
+}
 let databaseSaveTime: Date | undefined;
 
 function mockLatestProbeSnapshot(probeIds: string[] = [], availabilityObservedAt = new Date()) {
@@ -850,7 +854,7 @@ describe("createTeeSearchForUser", () => {
     mockedPrisma.course.findMany.mockResolvedValue([]);
     mockedPrisma.course.update.mockResolvedValue({ id: "course-1" } as never);
     mockedPrisma.googlePlaceReview.findMany.mockResolvedValue([]);
-    mockedPrisma.teeSearch.count.mockResolvedValue(0);
+    mockQueue(0);
     mockedPrisma.courseOffering.findMany.mockReset().mockResolvedValue([]);
     mockedPrisma.courseOffering.upsert.mockReset();
     simulatorDemandMocks.getSimulatorVenueForDemand.mockReset();
@@ -1323,7 +1327,7 @@ describe("createTeeSearchForUser", () => {
       layoutHolesVerifiedAt: null,
     } as never);
     mockedPrisma.googlePlaceReview.findMany.mockResolvedValue([]);
-    mockedPrisma.teeSearch.count.mockResolvedValue(0);
+    mockQueue(0);
     mockedPrisma.teeSearch.create.mockResolvedValue({
       id: "search-2",
     } as never);
@@ -2363,7 +2367,7 @@ describe("createTeeSearchForUser", () => {
   });
 
   it.each([3, 4])("allows another alert with %i active or paused searches", async (count) => {
-    mockedPrisma.teeSearch.count.mockResolvedValue(count);
+    mockQueue(count);
     mockedPrisma.course.findUnique.mockResolvedValue({
       id: "course-1",
       name: "Public Golf Course",
@@ -2388,14 +2392,15 @@ describe("createTeeSearchForUser", () => {
       }],
     })).resolves.toEqual({ id: "search-1" });
 
-    expect(mockedPrisma.teeSearch.count).toHaveBeenCalledWith({
+    expect(mockedPrisma.teeSearch.findMany).toHaveBeenCalledWith({
+      select: { id: true, alertGroupId: true },
       where: { userId: "user-1", status: { in: ["ACTIVE", "PAUSED"] } },
     });
     expect(mockedPrisma.teeSearch.create).toHaveBeenCalledOnce();
   });
 
   it("rejects a sixth queued search for the same user", async () => {
-    mockedPrisma.teeSearch.count.mockResolvedValue(5);
+    mockQueue(5);
 
     await expect(
       createTeeSearchForUser("user-1", {
@@ -2426,7 +2431,7 @@ describe("createTeeSearchForUser", () => {
 describe("updateTeeSearchForUser", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedPrisma.teeSearch.count.mockResolvedValue(0);
+    mockQueue(0);
     mockedPrisma.googlePlaceReview.findMany.mockResolvedValue([]);
     mockedPrisma.teeSearch.findUniqueOrThrow.mockReset().mockResolvedValue({
       ...currentSearchSettings(), mode: "OUTDOOR", durationMinutes: null, preferences: [],
@@ -2443,24 +2448,24 @@ describe("updateTeeSearchForUser", () => {
   });
 
   it("resumes an alert when four other active or paused alerts exist", async () => {
-    mockedPrisma.teeSearch.count.mockResolvedValue(4);
+    mockQueue(4);
 
     await expect(updateTeeSearchForUser("user-1", "search-1", {
       status: "ACTIVE",
     })).resolves.toBeDefined();
 
-    expect(mockedPrisma.teeSearch.count).toHaveBeenCalledWith({
+    expect(mockedPrisma.teeSearch.findMany).toHaveBeenCalledWith({
+      select: { id: true, alertGroupId: true },
       where: {
         userId: "user-1",
         status: { in: ["ACTIVE", "PAUSED"] },
-        id: { not: "search-1" },
       },
     });
     expect(mockedPrisma.teeSearch.update).toHaveBeenCalledOnce();
   });
 
   it("rejects resuming an alert when five other active or paused alerts exist", async () => {
-    mockedPrisma.teeSearch.count.mockResolvedValue(5);
+    mockQueue(5);
 
     await expect(updateTeeSearchForUser("user-1", "search-1", {
       status: "ACTIVE",
@@ -2853,6 +2858,7 @@ describe("updateTeeSearchForUser", () => {
 
 describe("deleteTeeSearchForUser", () => {
   it("records an owner-deletion tombstone before the search row is removed", async () => {
+    mockedPrisma.teeSearch.findUniqueOrThrow.mockResolvedValue({ alertGroupId: null } as never);
     mockedPrisma.courseSupportBatchSearch.updateMany.mockResolvedValue({
       count: 1,
     } as never);

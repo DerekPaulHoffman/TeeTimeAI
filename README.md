@@ -100,6 +100,16 @@ Users must select at least 1 course and can select up to 5 courses. Ranking matt
 - The automation should prefer higher-ranked courses when presenting/alerting equivalent matches.
 - Course preferences are durable data, not temporary UI state.
 
+### Several dates in one alert
+
+Select **Choose multiple dates** in the calendar to watch up to 12 dates with the same ranked courses, time window, players and recipients. Search previews use the earliest date. The dashboard shows one alert with results by date. Checking, pausing, resuming, editing, removing and confirming a stop from an email apply to the group. A date that reaches the end of its local window expires independently.
+
+Create and full edit requests accept `dates?: string[]` alongside the required `date`. Use calendar strings in `YYYY-MM-DD` format and put the earliest selected day in `date`. A weekly picker can submit the same bounded list. The server rejects empty or oversized lists and invalid dates, sorts and deduplicates the list, and checks eligibility in the selected venues' time zones. A full edit of a grouped alert must include the complete desired date list. A status-only change needs no dates.
+
+Each date uses a separate `TeeSearch` with its own workflow, booking window, probes, matches and delivery retries. Setup and matching emails remain date-specific. The owner and `alertGroupId` identify one alert slot, with a unique date per group. Single-date legacy rows retain a null group. Outdoor matches can retain their exact confirmation across a later successful check of a different date for up to 30 minutes. A failure, a newer check for the same date or a gap in dated evidence invalidates that earlier confirmation.
+
+Apply the additive `20261216190000_group_alert_dates` and `20261216190100_keep_date_confirmations` migrations before deploying this code. To exercise the persistence tests, point both `DATABASE_URL` and `ALERT_DATES_TEST_DATABASE_URL` to the same isolated, migrated local `alert_dates_test` database and run `npx vitest run src/lib/searches/alert-dates.postgres.test.ts`.
+
 ### Extra Alert Emails
 
 Each search can include up to `3` additional alert recipients. This supports sending alerts to playing partners without adding SMS or account complexity in v1.

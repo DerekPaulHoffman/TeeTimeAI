@@ -62,6 +62,7 @@ import {
 import { getGoogleMapsSearchUrl } from "@/lib/maps";
 import { CURRENT_LOCATION_LABEL } from "@/lib/places/location-input";
 import type { CourseCandidate } from "@/lib/places/google";
+import { formatAlertDates } from "@/lib/searches/alert-dates";
 import { KnownTeeTimes, SimulatorSessions, filterVisibleTeeTimes, useKnownTeeTimes, useCourseTimeChecks, CourseTimeCheckStatus, type CourseTimeCheck } from "@/components/known-tee-times";
 import { filterVisibleSimulatorSessions } from "@/lib/simulators/public-sessions";
 import { CourseStatusEmoji } from "@/components/course-status-emoji";
@@ -318,6 +319,8 @@ function TeeTimeIntakeContent({
       ? getMinimumSearchDateInputValue()
       : getNextSaturdayDateInputValue())
   );
+  const [dates, setDates] = useState<string[]>();
+  const dateSummary = dates ? formatAlertDates(dates) : formatAlertDate(date);
   const [minSearchDate, setMinSearchDate] = useState(() =>
     getMinimumSearchDateInputValue()
   );
@@ -414,7 +417,14 @@ function TeeTimeIntakeContent({
 
   function reconcileDateFromControl(value: string) {
     dateWasEditedRef.current = true;
+    setDates(undefined);
     setDate(value);
+  }
+
+  function applyAlertDates(values: string[]) {
+    dateWasEditedRef.current = true;
+    setDate(values[0]);
+    setDates(values.length > 1 ? values : undefined);
   }
 
   useEffect(() => {
@@ -448,7 +458,8 @@ function TeeTimeIntakeContent({
       } else if (draft) {
         if (draft.location !== undefined) setLocationText(draft.location);
         if (draft.radius !== undefined) setSearchRadiusMiles(draft.radius);
-        if (draft.date !== undefined) setDate(draft.date);
+        if (draft.dates?.length) applyAlertDates(draft.dates);
+        else if (draft.date !== undefined) setDate(draft.date);
         if (draft.startTime !== undefined) setStartTime(draft.startTime);
         if (draft.endTime !== undefined) setEndTime(initialMode === "OUTDOOR" && draft.endTime === "24:00" ? "23:59" : draft.endTime);
         if (draft.players !== undefined) setPlayers(draft.players);
@@ -478,6 +489,7 @@ function TeeTimeIntakeContent({
       location: locationText,
       radius: searchRadiusMiles,
       date,
+      dates,
       startTime,
       endTime,
       players,
@@ -490,6 +502,7 @@ function TeeTimeIntakeContent({
     courses,
     createdAlert,
     date,
+    dates,
     draftReady,
     durationMinutes,
     endTime,
@@ -651,6 +664,7 @@ function TeeTimeIntakeContent({
         durationMinutes: mode === "SIMULATOR" ? durationMinutes : null,
         alertEmail: alertEmail.trim().toLowerCase(),
         date,
+        dates,
         startTime,
         endTime,
         players,
@@ -666,6 +680,7 @@ function TeeTimeIntakeContent({
       alertEmail,
       durationMinutes,
       date,
+      dates,
       endTime,
       normalizedAdditionalEmails,
       mode,
@@ -914,7 +929,7 @@ function TeeTimeIntakeContent({
     shouldScrollToResultsRef.current = false;
     discoveryRequestRef.current?.abort();
     lookupRequestRef.current?.abort();
-    storeSearchDraft({ location: locationText, radius: searchRadiusMiles, date, startTime, endTime, players, durationMinutes,
+    storeSearchDraft({ location: locationText, radius: searchRadiusMiles, date, dates, startTime, endTime, players, durationMinutes,
       holes: holeFilter, coordinates: searchCoordinates ?? undefined, courses, selectedCourses: selected }, mode);
     const nextDraft = readSearchDraft(nextMode);
     const sameLocation = nextDraft?.location === locationText;
@@ -1246,6 +1261,7 @@ function TeeTimeIntakeContent({
           mode,
           ...(mode === "SIMULATOR" ? { durationMinutes } : {}),
           date,
+          dates,
           startTime,
           endTime,
           userTimeZone,
@@ -1307,7 +1323,7 @@ function TeeTimeIntakeContent({
         href: createdSearchId
           ? `/dashboard?created=${encodeURIComponent(createdSearchId)}`
           : "/dashboard",
-        receipt: `${selected.map(course => course.name).join(", ")} · ${formatAlertDate(date)} · ${formatCompactTimeWindow(startTime, endTime)} local to each course · ${players} ${players === 1 ? "player" : "players"} · ${alertEmail}`,
+        receipt: `${selected.map(course => course.name).join(", ")} · ${dateSummary} · ${formatCompactTimeWindow(startTime, endTime)} local to each course · ${players} ${players === 1 ? "player" : "players"} · ${alertEmail}`,
         message: responseBody?.schedule === null
           ? "Your alert is saved. The first check is delayed. Follow its progress on your dashboard or check the official site now. You don’t need to save it again."
           : buildSearchSavedMessage(selected)
@@ -1373,6 +1389,8 @@ function TeeTimeIntakeContent({
         durationMinutes={durationMinutes}
         onDurationChange={setDurationMinutes}
         date={date}
+        dates={dates}
+        onDatesChange={applyAlertDates}
         endTime={endTime}
         holeFilter={holeFilter}
         isDateFuture={isDateFuture}
@@ -1406,6 +1424,10 @@ function TeeTimeIntakeContent({
         searchRadiusMiles={searchRadiusMiles}
         startTime={startTime}
       />
+
+      {dates && <p className="meta" aria-live="polite">
+        <strong>{dates.length} dates</strong> · {dateSummary}. Results preview {formatAlertDate(date)}. Your alert checks every selected date.
+      </p>}
 
       <MissingCourseLookup
         mode={mode}
@@ -1635,7 +1657,7 @@ function TeeTimeIntakeContent({
         {selected.length > 0 ? (
           <section className="figma-alert-preview" aria-labelledby="alert-preview-title">
             <p id="alert-preview-title">
-              {formatAlertDate(date)} · {formatCompactTimeWindow(startTime, endTime)} ·{" "}
+              {dateSummary} · {formatCompactTimeWindow(startTime, endTime)} ·{" "}
               {players} {players === 1 ? "player" : "players"}.
             </p>
             <small>Matching openings link to the official site. You book direct.</small>

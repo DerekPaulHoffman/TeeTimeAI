@@ -1,6 +1,8 @@
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
+import { groupAlertDates } from "./alert-dates";
 
 type NotificationSearch = {
+  alertGroupId?: string | null;
   status: string;
   date: Date;
   endTime: string;
@@ -18,12 +20,28 @@ export function groupDashboardNotifications<T extends NotificationSearch>(search
     search.date.toISOString().slice(0, 10), search.endTime,
     search.preferences.map(preference => preference.course.timeZone), now
   );
-  const active = searches.filter(isCurrent);
-  const paused = searches.filter(search => search.status === "PAUSED");
-  const history = searches.filter(search => !isCurrent(search));
+  const groups = groupAlertDates(searches);
+  const activeGroups: T[][] = [];
+  const historyGroups: T[][] = [];
+  const paused: T[] = [];
+  for (const group of groups) {
+    const current = group.filter(isCurrent);
+    if (current.length) {
+      activeGroups.push(current);
+      continue;
+    }
+    const pending = group.filter(row => row.status === "PAUSED");
+    const upcoming = pending.filter(row => !notificationWindowEnded(row.date.toISOString().slice(0, 10),
+      row.endTime, row.preferences.map(p => p.course.timeZone), now));
+    const visible = upcoming.length ? upcoming : pending.length ? pending : group;
+    if (pending.length) paused.push(visible[0]);
+    historyGroups.push(visible);
+  }
+  const active = activeGroups.map(group => group[0]);
+  const history = historyGroups.map(group => group[0]);
   return {
-    active, paused, history,
-    slotsUsed: searches.filter(search => search.status === "ACTIVE" || search.status === "PAUSED").length,
+    active, paused, history, activeGroups, historyGroups,
+    slotsUsed: groups.filter(group => group.some(search => search.status === "ACTIVE" || search.status === "PAUSED")).length,
     monitoredCourseCount: new Set(active.flatMap(search => search.preferences.map(preference => preference.course.id))).size
   };
 }

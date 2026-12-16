@@ -699,6 +699,7 @@ model GooglePlaceReview {
 model TeeSearch {
   id                             String                         @id @default(cuid())
   userId                         String
+  alertGroupId                   String?
   date                           DateTime
   startTime                      String
   endTime                        String
@@ -741,6 +742,7 @@ model TeeSearch {
   localReaderJobs                LocalReaderJob[]
   operatorNotificationDeliveries OperatorNotificationDelivery[]
 
+  @@unique([userId, alertGroupId, date])
   @@index([status, date])
   @@index([status, nextCheckAt])
   @@index([checkLeaseExpiresAt])
@@ -1064,6 +1066,7 @@ model CourseMonitoringStatus {
   reference               String                @unique
   state                   CourseMonitoringState @default(UNKNOWN)
   lastSuccessfulAt        DateTime?
+  successfulAlertDates    Json?
   lastFailureAt           DateTime?
   consecutiveFailures     Int                   @default(0)
   failureFingerprint      String?
