@@ -29,7 +29,10 @@ export default async function LocationHubPage({ params }: PageProps) {
   if (!hub) notFound();
   const data = await loadQualifiedLocationHub(hub);
   if (!data) notFound();
-  const parentPath = hub.county ? "/locations/connecticut" : null;
+  const parent = hub.slug.includes("/") ? getLocationHub(hub.slug.split("/").slice(0, -1)) : null;
+  const searchHref = hub.municipalities && !hub.county
+    ? `/search?location=${encodeURIComponent(hub.shortName + ", " + hub.stateCode)}`
+    : "/search";
   const childHubs = (
     await Promise.all(
       getChildLocationHubs(hub).map(async (childHub) => ({
@@ -49,7 +52,7 @@ export default async function LocationHubPage({ params }: PageProps) {
     "@graph": [
       { "@type": "CollectionPage", "@id": `${absoluteUrl(hub.path)}#webpage`, url: absoluteUrl(hub.path), name: `Public golf tee time alerts in ${hub.name}`, description: hub.description, dateModified: data.lastVerifiedAt?.toISOString(), mainEntity: { "@id": `${absoluteUrl(hub.path)}#courses` } },
       { "@type": "ItemList", "@id": `${absoluteUrl(hub.path)}#courses`, numberOfItems: data.courses.length, itemListElement: data.courses.map((course, index) => ({ "@type": "ListItem", position: index + 1, name: course.name, url: absoluteUrl(`/courses/${course.profile?.canonicalSlug}`) })) },
-      { "@type": "BreadcrumbList", itemListElement: [{ "@type": "ListItem", position: 1, name: "Home", item: absoluteUrl("/") }, ...(parentPath ? [{ "@type": "ListItem", position: 2, name: "Connecticut", item: absoluteUrl(parentPath) }] : []), { "@type": "ListItem", position: parentPath ? 3 : 2, name: hub.shortName, item: absoluteUrl(hub.path) }] }
+      { "@type": "BreadcrumbList", itemListElement: [{ "@type": "ListItem", position: 1, name: "Home", item: absoluteUrl("/") }, ...(parent ? [{ "@type": "ListItem", position: 2, name: parent.name, item: absoluteUrl(parent.path) }] : []), { "@type": "ListItem", position: parent ? 3 : 2, name: hub.shortName, item: absoluteUrl(hub.path) }] }
     ]
   };
 
@@ -59,7 +62,7 @@ export default async function LocationHubPage({ params }: PageProps) {
       <StructuredData data={structuredData} />
       <section className="knowledge-hero location-hero">
         <div className="knowledge-hero-inner">
-          <nav aria-label="Breadcrumb" className="knowledge-breadcrumbs"><Link href="/">Home</Link><span>/</span>{parentPath ? <><Link href={parentPath}>Connecticut</Link><span>/</span></> : null}<span>{hub.shortName}</span></nav>
+          <nav aria-label="Breadcrumb" className="knowledge-breadcrumbs"><Link href="/">Home</Link><span>/</span>{parent ? <><Link href={parent.path}>{parent.name}</Link><span>/</span></> : null}<span>{hub.shortName}</span></nav>
           <div className="knowledge-hero-copy">
             <p className="eyebrow">Free local golf tee time alerts</p>
             <h1>Golf tee time alerts in {hub.name}</h1>
@@ -71,9 +74,9 @@ export default async function LocationHubPage({ params }: PageProps) {
                 {data.knownBookingWindowCount === 1 ? "window" : "windows"} verified
               </span>
             </div>
-            <Link className="button button-primary" href="/search">
+            <Link className="button button-primary" href={searchHref}>
               <Bell aria-hidden="true" size={17} />
-              Create a {hub.shortName} alert
+              Create an alert for {hub.shortName}
             </Link>
           </div>
           <aside className="knowledge-verification">
@@ -93,8 +96,7 @@ export default async function LocationHubPage({ params }: PageProps) {
               <h2>Find public course alerts near you</h2>
             </div>
             <p>
-              Browse county pages with enough verified public-course coverage to help you compare
-              local options and create a focused alert.
+              Compare nearby courses and choose an area for your alert.
             </p>
           </div>
           <div className="location-region-list">
@@ -158,7 +160,7 @@ export default async function LocationHubPage({ params }: PageProps) {
                 {verifiedBookingWindows.map((course) => (
                   <li key={course.id}>
                     <Link href={`/courses/${course.profile?.canonicalSlug}`}>{course.name}</Link>
-                    <span>{course.bookingWindowDaysAhead} days ahead{course.bookingReleaseTimeLocal ? ` at ${course.bookingReleaseTimeLocal} local time` : ""}</span>
+                    <span>{course.bookingWindowDaysAhead} {course.bookingWindowDaysAhead === 1 ? "day" : "days"} ahead{course.bookingReleaseTimeLocal ? ` at ${course.bookingReleaseTimeLocal} local time` : ""}</span>
                     <small>Checked {formatDate(course.bookingWindowCheckedAt)}</small>
                   </li>
                 ))}
@@ -178,7 +180,7 @@ export default async function LocationHubPage({ params }: PageProps) {
             booking link when a matching opening appears.
           </p>
         </div>
-        <Link className="button button-primary" href="/search">
+        <Link className="button button-primary" href={searchHref}>
           Start an alert <ArrowRight size={16} />
         </Link>
       </section>

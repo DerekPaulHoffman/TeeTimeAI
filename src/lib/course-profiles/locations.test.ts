@@ -35,6 +35,19 @@ describe("location hub registry", () => {
     expect(getLocationHub(["new-york"])).toBeNull();
   });
 
+  it("limits Arizona city pages to supported local courses", async () => {
+    const state = getLocationHub(["arizona"])!;
+    const cities = getChildLocationHubs(state);
+    expect(cities.map(city => city.shortName)).toEqual(["Phoenix", "Scottsdale"]);
+    for (const city of cities) {
+      mockedPrisma.course.findMany.mockResolvedValueOnce([] as never);
+      expect(await loadQualifiedLocationHub(city)).toBeNull();
+      expect(mockedPrisma.course.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ stateCode: "AZ", city: city.shortName, isPublic: true, automationEligibility: "ALLOWED" })
+      }));
+    }
+  });
+
   it("lists the registered county hubs beneath their state page", () => {
     const connecticut = getLocationHub(["connecticut"]);
     const fairfield = getLocationHub(["connecticut", "fairfield-county"]);

@@ -12,6 +12,8 @@ const footerGroups = [
       { href: "/search", label: "Find a tee time" },
       { href: "/golf-simulators", label: "Golf simulators" },
       { href: "/methodology", label: "Methodology" },
+      { href: "/courses", label: "Browse all courses" },
+      { href: "/locations/arizona", label: "Arizona courses" },
       { href: "/locations/connecticut", label: "Connecticut courses" },
       { href: "/dashboard", label: "My alerts" }
     ]

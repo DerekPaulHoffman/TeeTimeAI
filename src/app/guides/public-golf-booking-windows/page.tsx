@@ -153,6 +153,11 @@ export default function BookingWindowsGuide() {
           window. Read <Link href="/guides/tee-time-cancellation-alerts">how cancellation alerts
           work</Link> and remember that every reopened slot remains first come, first served.
         </p>
+        <p>
+          Compare release times for <Link href="/locations/connecticut">Connecticut courses</Link> or
+          browse <Link href="/locations/arizona">Arizona courses</Link>. For other states, find
+          your course in the <Link href="/courses">public golf directory</Link>.
+        </p>
         <EditorialCta title="Watch for a second chance at your preferred courses." />
       </EditorialSection>
     </EditorialPage>

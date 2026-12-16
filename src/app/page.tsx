@@ -343,6 +343,16 @@ export default function HomePage() {
               <span>See how we identify public courses, check availability, and handle access limits.</span>
               <ArrowRight aria-hidden="true" size={18} />
             </Link>
+            <Link href="/courses">
+              <strong>Browse public golf courses</strong>
+              <span>Compare booking options and see which courses offer tee time alerts.</span>
+              <ArrowRight aria-hidden="true" size={18} />
+            </Link>
+            <Link href="/locations/arizona">
+              <strong>Arizona golf tee time alerts</strong>
+              <span>Explore Phoenix and Scottsdale courses and check when public tee times open.</span>
+              <ArrowRight aria-hidden="true" size={18} />
+            </Link>
             <Link href="/locations/connecticut">
               <strong>Connecticut golf tee time alerts</strong>
               <span>Browse public courses where Tee Time Spot can check for matching openings.</span>

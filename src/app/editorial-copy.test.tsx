@@ -37,6 +37,8 @@ describe("public SEO copy", () => {
     expect(html).toContain("Golf tee time alerts for the courses you want to play.");
     expect(html).toContain("last-minute tee times");
     expect(html).toContain('href="/locations/connecticut"');
+    expect(html).toContain('href="/locations/arizona"');
+    expect(html).toContain('href="/courses"');
     expect(html).not.toMatch(/supported availability|policy-safe|around the clock/i);
   });
 

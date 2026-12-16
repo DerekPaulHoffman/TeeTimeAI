@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight, Bell, BookOpen } from "lucide-react";
 
 import "../knowledge.css";
+import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES } from "@/lib/course-profiles/locations";
 import { StructuredData } from "@/components/structured-data";
 import {
   listPublishedCourseAlertProfiles,
@@ -23,6 +24,13 @@ export default async function CourseAlertsPage() {
     listPublishedCourseAlertProfiles(),
     listPublishedDirectCourseProfiles()
   ]);
+  const destinations = Object.values(LOCATION_HUBS).filter((hub) => {
+    if (hub.county) return false;
+    const city = hub.municipalities?.[0];
+    return profiles.filter(({ course }) =>
+      course.stateCode === hub.stateCode && (!city || course.city === city)
+    ).length >= LOCATION_HUB_MINIMUM_COURSES;
+  });
   const listedProfiles = [
     ...profiles.map((profile) => ({ profile, supportsAlerts: true })),
     ...directProfiles.map((profile) => ({ profile, supportsAlerts: false }))
@@ -84,6 +92,19 @@ export default async function CourseAlertsPage() {
           </div>
         </div>
       </section>
+
+      {destinations.length > 0 && (
+        <section className="location-course-section">
+          <h2>Browse by state and city</h2>
+          <div className="location-region-list">
+            {destinations.map((hub) => (
+              <Link href={hub.path} key={hub.slug}>
+                <strong>{hub.name}</strong><ArrowRight aria-hidden="true" size={18} />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="location-course-section">
         <div className="location-section-heading">

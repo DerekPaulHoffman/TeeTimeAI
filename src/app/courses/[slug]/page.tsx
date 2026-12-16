@@ -51,7 +51,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
   const supported = course.automationEligibility === "ALLOWED";
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
-  const hasConnecticutHub = course.stateCode === "CT";
+  const stateHub = course.stateCode === "CT" ? { name: "Connecticut", path: "/locations/connecticut" }
+    : course.stateCode === "AZ" ? { name: "Arizona", path: "/locations/arizona" } : null;
   const verifiedLabel = formatDate(profile.profileVerifiedAt);
   const bookingWindow = getBookingWindowPresentation(course);
   const courseType = formatCourseType(profile.courseType);
@@ -163,8 +164,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
         itemListElement: [
           { "@type": "ListItem", position: 1, name: "Home", item: absoluteUrl("/") },
           { "@type": "ListItem", position: 2, name: "Public course directory", item: absoluteUrl("/courses") },
-          ...(hasConnecticutHub ? [{ "@type": "ListItem", position: 3, name: "Connecticut courses", item: absoluteUrl("/locations/connecticut") }] : []),
-          { "@type": "ListItem", position: hasConnecticutHub ? 4 : 3, name: course.name, item: absoluteUrl(path) }
+          ...(stateHub ? [{ "@type": "ListItem", position: 3, name: stateHub.name, item: absoluteUrl(stateHub.path) }] : []),
+          { "@type": "ListItem", position: stateHub ? 4 : 3, name: course.name, item: absoluteUrl(path) }
         ]
       },
       {
@@ -189,7 +190,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
       <section className="knowledge-hero course-hero">
         <div className="knowledge-hero-inner">
           <nav aria-label="Breadcrumb" className="knowledge-breadcrumbs">
-            <Link href="/">Home</Link><span>/</span><Link href="/courses">Public courses</Link><span>/</span>{hasConnecticutHub ? <><Link href="/locations/connecticut">Connecticut</Link><span>/</span></> : null}<span>{course.name}</span>
+            <Link href="/">Home</Link><span>/</span><Link href="/courses">Public courses</Link><span>/</span>{stateHub ? <><Link href={stateHub.path}>{stateHub.name}</Link><span>/</span></> : null}<span>{course.name}</span>
           </nav>
           <div className="knowledge-hero-copy">
             <p className="eyebrow">{supported ? "Public golf tee time alerts" : "Public golf Course Guide"}</p>

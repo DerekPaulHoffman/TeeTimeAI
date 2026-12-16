@@ -106,6 +106,7 @@ function InfoNavLinks({ simulatorEnabled }: { simulatorEnabled: boolean }) {
   return (
     <span className="nav-info-links">
       <Link href="/how-it-works">How it works</Link>
+      <Link href="/courses">Courses</Link>
       <Link href="/guides">Guides</Link>
       {simulatorEnabled ? <Link href="/golf-simulators">Simulators</Link> : null}
     </span>
