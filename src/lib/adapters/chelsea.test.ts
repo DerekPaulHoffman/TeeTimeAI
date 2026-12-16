@@ -17,6 +17,26 @@ const metadata: ChelseaMetadata = {
 };
 
 describe("Chelsea Reservations adapter", () => {
+  it("confirms the public nonresident adult default, course and date before reading results", async () => {
+    const defaults = '<select id="ddlCourse1"><option selected value="2">Highland</option></select>' +
+      '<select id="ddlMemberType"><option selected value="11">BG NonResident Adult</option>' +
+      '<option value="13">BG NonResident Jr</option></select>';
+    const read = (fetchImpl: typeof fetch) => fetchChelseaTeeSheet({
+      courseId:"public",date:new Date("2026-07-18"),players:2,metadata:{ ...metadata,publicMemberTypeCode:"11" }
+    },fetchImpl,new Date("2026-07-13"));
+    const page = calendarHtml("07/13/2026") + defaults;
+    const fetchImpl = vi.fn().mockResolvedValueOnce(htmlResponse(page))
+      .mockResolvedValueOnce(htmlResponse(calendarHtml("07/18/2026") + defaults))
+      .mockResolvedValueOnce(htmlResponse(resultsHtml()));
+    await read(fetchImpl);
+    expect(String(fetchImpl.mock.calls[1][1].body)).toContain("ddlMemberType=11");
+    for (const bad of [page.replace("NonResident Adult","Member"), page.replace("Highland","Other"),
+      page.replace('selected value="11"', 'disabled selected value="11"'), page + defaults]) {
+      const reject = vi.fn().mockResolvedValue(htmlResponse(bad));
+      await expect(read(reject)).rejects.toThrow("not corroborated");
+      expect(reject).toHaveBeenCalledTimes(1);
+    }
+  });
   it("recognizes bounded public Chelsea metadata", () => {
     expect(isChelseaMetadata(metadata)).toBe(true);
     expect(

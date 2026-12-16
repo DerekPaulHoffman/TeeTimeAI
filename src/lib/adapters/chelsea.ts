@@ -91,6 +91,7 @@ export async function fetchChelseaTeeSheet(
   ).toString();
   const cookies = new Map<string, string>();
   let page = await requestChelseaPage(bookingPageUrl, undefined, cookies, fetchImpl);
+  let confirmAdultDefault = false;
   if (input.metadata.publicMemberTypeCode) {
     const memberSelect = page.html.match(
       /<select[^>]+(?:id|name)=["']ddlMemberType["'][^>]*>([\s\S]*?)<\/select>/i
@@ -98,7 +99,8 @@ export async function fetchChelseaTeeSheet(
     const publicCode = memberSelect?.match(
       /<option[^>]+value=["'](\d{2})["'][^>]*>\s*General Public\s*<\/option>/i
     )?.[1];
-    if (publicCode !== input.metadata.publicMemberTypeCode) {
+    confirmAdultDefault = !publicCode && matchesPublicAdultDefaults(page.html, input.metadata);
+    if (publicCode !== input.metadata.publicMemberTypeCode && !confirmAdultDefault) {
       throw new Error("Chelsea public member type is not corroborated by the current page");
     }
   }
@@ -121,6 +123,9 @@ export async function fetchChelseaTeeSheet(
   if (!dayButton) {
     throw chelseaSchemaError("Chelsea tee sheet did not show the requested date");
   }
+  if (confirmAdultDefault && !matchesPublicAdultDefaults(page.html, input.metadata)) {
+    throw chelseaSchemaError("Chelsea public defaults changed while finding a date");
+  }
 
   page = await postChelseaForm(
     page,
@@ -136,6 +141,9 @@ export async function fetchChelseaTeeSheet(
   }
 
   const selectedDatePage = page.html;
+  if (confirmAdultDefault && !matchesPublicAdultDefaults(selectedDatePage, input.metadata)) {
+    throw chelseaSchemaError("Chelsea public defaults changed while selecting a date");
+  }
   page = await postChelseaForm(
     page,
     {
@@ -166,6 +174,35 @@ export async function fetchChelseaTeeSheet(
     targetDateStatus: "OPEN",
     bookingWindowEvidence
   };
+}
+
+// Some public calendars use a venue-prefixed nonresident adult rate instead
+// of General Public. Confirm the provider's live selection on the public route.
+function matchesPublicAdultDefaults(html: string, metadata: ChelseaMetadata) {
+  if (metadata.publicBookingPath) return false;
+  const values = new Map<string, { code: string; text: string }>();
+  const pending: DefaultTreeAdapterMap["node"][] = [parse(html)];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("tagName" in node && node.tagName === "select") {
+      const id = node.attrs.find(a => a.name === "id")?.value;
+      if (id !== "ddlCourse1" && id !== "ddlMemberType") continue;
+      if (values.has(id) || node.attrs.some(a => a.name === "disabled")) return false;
+      const options = node.childNodes.filter((n): n is DefaultTreeAdapterMap["element"] =>
+        "tagName" in n && n.tagName === "option");
+      const selected = options.filter(n => n.attrs.some(a => a.name === "selected"));
+      if (selected.length !== 1 || selected[0].attrs.some(a => a.name === "disabled" || a.name === "hidden")) return false;
+      const code = selected[0].attrs.find(a => a.name === "value")?.value;
+      if (!code || options.filter(n => n.attrs.some(a => a.name === "value" && a.value === code)).length !== 1) return false;
+      const text = selected[0].childNodes.map(n => "value" in n ? n.value : "").join("").trim();
+      values.set(id, { code, text });
+    } else if ("childNodes" in node) pending.push(...node.childNodes);
+  }
+  const course = values.get("ddlCourse1");
+  const type = values.get("ddlMemberType");
+  return course?.code === String(metadata.courseCode) && course.text === metadata.courseLabel &&
+    type?.code === metadata.publicMemberTypeCode && !!type &&
+    /^(?:[A-Z]{2,4} )?NonResident Adult$/u.test(type.text);
 }
 
 function readChelseaResultEnvelope(html: string): string | null {
