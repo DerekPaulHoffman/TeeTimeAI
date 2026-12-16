@@ -31,7 +31,7 @@ export default async function LocationHubPage({ params }: PageProps) {
   if (!data) notFound();
   const parent = hub.slug.includes("/") ? getLocationHub(hub.slug.split("/").slice(0, -1)) : null;
   const searchHref = hub.municipalities && !hub.county
-    ? `/search?location=${encodeURIComponent(hub.shortName + ", " + hub.stateCode)}`
+    ? `/search?location=${encodeURIComponent(hub.shortName + ", " + hub.stateCode)}` as const
     : "/search";
   const childHubs = (
     await Promise.all(

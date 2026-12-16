@@ -9,6 +9,7 @@ import { KnowledgePageTracker } from "@/components/knowledge-page-tracker";
 import { StructuredData } from "@/components/structured-data";
 import { getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
 import { getPublishedCourseProfile, getRelatedSupportedCourses } from "@/lib/course-profiles/service";
+import { LOCATION_HUBS } from "@/lib/course-profiles/locations";
 import { absoluteUrl, buildPageMetadata } from "@/lib/seo";
 import {
   buildCoursePriceEstimate,
@@ -51,8 +52,9 @@ export default async function CourseProfilePage({ params }: PageProps) {
   const supported = course.automationEligibility === "ALLOWED";
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
-  const stateHub = course.stateCode === "CT" ? { name: "Connecticut", path: "/locations/connecticut" }
-    : course.stateCode === "AZ" ? { name: "Arizona", path: "/locations/arizona" } : null;
+  const stateHub = Object.values(LOCATION_HUBS).find(
+    hub => hub.stateCode === course.stateCode && !hub.slug.includes("/")
+  );
   const verifiedLabel = formatDate(profile.profileVerifiedAt);
   const bookingWindow = getBookingWindowPresentation(course);
   const courseType = formatCourseType(profile.courseType);
