@@ -23,7 +23,7 @@ const structuredData = buildPageStructuredData({
   path,
   type: "Article",
   datePublished: "2026-07-13",
-  dateModified: "2026-07-29",
+  dateModified: "2026-12-16",
   breadcrumbs: [
     { name: "Home", path: "/" },
     { name: "Guides", path: "/guides" },
@@ -38,7 +38,7 @@ export default function BookingWindowsGuide() {
       title="When do golf courses release tee times?"
       intro="A public golf booking window determines how far in advance a golfer can reserve a tee time. Knowing the course's exact rule gives you the best first chance at a high-demand round."
       summary="Booking windows vary by course, player status, season, and booking channel. Confirm the official rule, calculate the release moment in the course's local time, and use alerts as a second chance after the initial inventory is gone."
-      updated="July 29, 2026"
+      updated="December 16, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
         { href: "/guides", label: "Guides" }
@@ -48,6 +48,7 @@ export default function BookingWindowsGuide() {
         { id: "variation", label: "Why rules vary" },
         { id: "find-rule", label: "Find the official rule" },
         { id: "calculate", label: "Calculate release time" },
+        { id: "saturday", label: "Saturday morning example" },
         { id: "release-plan", label: "A release-day plan" },
         { id: "after", label: "After inventory is gone" }
       ]}
@@ -125,6 +126,21 @@ export default function BookingWindowsGuide() {
           Also confirm whether the course counts the day of play, treats holidays differently, or
           gives one group earlier access. When wording is ambiguous, the course is the only reliable
           source for clarification.
+        </p>
+      </EditorialSection>
+
+      <EditorialSection id="saturday" eyebrow="Weekend example" title="When should you check for a Saturday morning tee time?">
+        <p>
+          For a Saturday the 16th, a seven-day release opens on Saturday the 9th.
+          An eight-day release opens Friday the 8th. A fourteen-day release opens Saturday the 2nd.
+          If the course releases the entire day at 6 a.m., that’s when to check for an 8:30 start.
+          A rolling seven-day window would instead put that start on sale at 8:30 a.m. one week earlier.
+        </p>
+        <p>
+          Compare <Link href="/locations/connecticut/hartford-county">Hartford County</Link> or{" "}
+          <Link href="/locations/ohio/cincinnati">Cincinnati courses</Link> and check each course’s own
+          schedule. If the first release has passed, try the{" "}
+          <Link href="/guides/last-minute-tee-times">last-minute Saturday plan</Link>.
         </p>
       </EditorialSection>
 

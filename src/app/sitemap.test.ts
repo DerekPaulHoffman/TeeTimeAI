@@ -4,8 +4,7 @@ import { prisma } from "@/lib/prisma";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    courseProfile: { findMany: vi.fn() },
-    course: { findMany: vi.fn() }
+    courseProfile: { findMany: vi.fn() }
   }
 }));
 
@@ -15,20 +14,20 @@ describe("sitemap", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("lists static routes, public current or stale profiles, and only qualified locations", async () => {
-    vi.mocked(prisma.courseProfile.findMany).mockResolvedValue([
-      { canonicalSlug: "tashua-knolls-golf-course-trumbull-ct", updatedAt: new Date("2026-07-15T12:00:00Z") }
-    ] as never);
-    vi.mocked(prisma.course.findMany)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce([] as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce([] as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce(qualifiedCourses() as never)
-      .mockResolvedValueOnce([] as never);
+    const group = (stateCode: string, city: string, count = 5, automationEligibility = "ALLOWED") =>
+      Array.from({ length: count }, (_, index) => ({
+        canonicalSlug: `course-${city.toLowerCase()}-${index}`,
+        updatedAt: new Date("2026-07-15T12:00:00Z"),
+        course: { stateCode, city, county: null, automationEligibility }
+      }));
+    const profiles = [
+      ...group("CT", "Trumbull"), ...group("CT", "Berlin"), ...group("AZ", "Phoenix"),
+      ...group("AZ", "Scottsdale", 4), ...group("AZ", "Scottsdale", 1, "UNSUPPORTED"),
+      ...group("MA", "Springfield"), ...group("MA", "Wareham"), ...group("FL", "Orlando"),
+      ...group("NY", "Rochester"), ...group("OH", "Cincinnati"), ...group("GA", "Atlanta"),
+      ...group("KY", "Lexington")
+    ];
+    vi.mocked(prisma.courseProfile.findMany).mockResolvedValue(profiles as never);
 
     const result = await sitemap();
 
@@ -48,6 +47,7 @@ describe("sitemap", () => {
       { url: "https://teetimespot.com/methodology" },
       { url: "https://teetimespot.com/courses" },
       { url: "https://teetimespot.com/guides" },
+      { url: "https://teetimespot.com/guides/last-minute-tee-times" },
       { url: "https://teetimespot.com/guides/tee-time-cancellation-alerts" },
       { url: "https://teetimespot.com/guides/public-golf-booking-windows" },
       { url: "https://teetimespot.com/guides/booking-indoor-golf" },
@@ -55,34 +55,21 @@ describe("sitemap", () => {
       { url: "https://teetimespot.com/contact" },
       { url: "https://teetimespot.com/privacy" },
       { url: "https://teetimespot.com/terms" },
-      { url: "https://teetimespot.com/courses/tashua-knolls-golf-course-trumbull-ct", lastModified: new Date("2026-07-15T12:00:00Z") },
+      ...profiles.map(p => ({ url: "https://teetimespot.com/courses/" + p.canonicalSlug, lastModified: p.updatedAt })),
       { url: "https://teetimespot.com/locations/connecticut", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/connecticut/fairfield-county", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/arizona", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/arizona/phoenix", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/massachusetts", lastModified: new Date("2026-07-15T12:00:00Z") },
       { url: "https://teetimespot.com/locations/massachusetts/hampden-county", lastModified: new Date("2026-07-15T12:00:00Z") },
-      { url: "https://teetimespot.com/locations/massachusetts/plymouth-county", lastModified: new Date("2026-07-15T12:00:00Z") }
+      { url: "https://teetimespot.com/locations/massachusetts/plymouth-county", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/connecticut/hartford-county", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/florida", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/new-york", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/ohio", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/ohio/cincinnati", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/georgia", lastModified: new Date("2026-07-15T12:00:00Z") },
+      { url: "https://teetimespot.com/locations/kentucky", lastModified: new Date("2026-07-15T12:00:00Z") }
     ]);
   });
 });
-
-function qualifiedCourses() {
-  return Array.from({ length: 5 }, (_, index) => ({
-    id: `course-${index}`,
-    name: `Course ${index}`,
-    city: "Trumbull",
-    stateCode: "CT",
-    automationEligibility: "ALLOWED",
-    bookingWindowDaysAhead: null,
-    bookingReleaseTimeLocal: null,
-    bookingWindowEvidenceUrl: null,
-    bookingWindowCheckedAt: null,
-    profile: {
-      canonicalSlug: `course-${index}-trumbull-ct`,
-      accessSummary: "Public course.",
-      profileVerifiedAt: new Date("2026-07-15T12:00:00Z"),
-      updatedAt: new Date("2026-07-15T12:00:00Z")
-    }
-  }));
-}

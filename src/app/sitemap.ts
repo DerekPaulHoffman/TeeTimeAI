@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 
 import { absoluteUrl } from "@/lib/seo";
-import { LOCATION_HUBS, loadQualifiedLocationHub } from "@/lib/course-profiles/locations";
+import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES, matchesLocation } from "@/lib/course-profiles/locations";
 import { PUBLIC_COURSE_PROFILE_STATUSES } from "@/lib/course-profiles/service";
 import { prisma } from "@/lib/prisma";
 
@@ -16,6 +16,7 @@ const STATIC_ROUTES = [
   "/methodology",
   "/courses",
   "/guides",
+  "/guides/last-minute-tee-times",
   "/guides/tee-time-cancellation-alerts",
   "/guides/public-golf-booking-windows",
   "/guides/booking-indoor-golf",
@@ -26,24 +27,30 @@ const STATIC_ROUTES = [
 ];
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const [profiles, locationResults] = await Promise.all([
-    prisma.courseProfile.findMany({
-      where: {
-        status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] },
-        course: { isPublic: true }
-      },
-      orderBy: { canonicalSlug: "asc" },
-      select: { canonicalSlug: true, updatedAt: true }
-    }),
-    Promise.all(Object.values(LOCATION_HUBS).map(async (hub) => ({ hub, data: await loadQualifiedLocationHub(hub) })))
-  ]);
+  const profiles = await prisma.courseProfile.findMany({
+    where: {
+      status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] },
+      course: { isPublic: true }
+    },
+    orderBy: { canonicalSlug: "asc" },
+    select: {
+      canonicalSlug: true, updatedAt: true,
+      course: { select: { stateCode: true, county: true, city: true, automationEligibility: true } }
+    }
+  });
+  // Use one snapshot for the directory and all regions, regardless of the number of hubs.
+  const supported = profiles.filter(({ course }) => course.automationEligibility === "ALLOWED");
+  const locations = Object.values(LOCATION_HUBS).flatMap(hub => {
+    const members = supported.filter(({ course }) => matchesLocation(hub, course));
+    if (members.length < LOCATION_HUB_MINIMUM_COURSES) return [];
+    const newest = members.reduce((a, b) => a.updatedAt > b.updatedAt ? a : b);
+    return [{ url: absoluteUrl(hub.path), lastModified: newest.updatedAt }];
+  });
 
   return [
     ...STATIC_ROUTES.map((path) => ({ url: absoluteUrl(path) })),
     ...profiles.map((profile) => ({ url: absoluteUrl(`/courses/${profile.canonicalSlug}`), lastModified: profile.updatedAt })),
-    ...locationResults
-      .filter((result) => result.data)
-      .map((result) => ({ url: absoluteUrl(result.hub.path), ...(result.data?.lastModifiedAt ? { lastModified: result.data.lastModifiedAt } : {}) }))
+    ...locations
   ];
 }
 

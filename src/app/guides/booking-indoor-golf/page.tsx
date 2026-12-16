@@ -24,7 +24,7 @@ const structuredData = buildPageStructuredData({
   path,
   type: "Article",
   datePublished: "2026-10-07",
-  dateModified: "2026-10-07",
+  dateModified: "2026-12-16",
   breadcrumbs: [
     { name: "Home", path: "/" },
     { name: "Guides", path: "/guides" },
@@ -41,7 +41,7 @@ export default function BookingIndoorGolfGuide() {
       title="How to book indoor golf simulator bays."
       intro="A simulator reservation is usually a bay and a block of time. Before you pay, check who the price covers, how long you have the bay, and which venue rules apply."
       summary="Compare the total bay cost, session length, and group rules on each venue's official booking page. Tee Time Spot can watch for a full one-hour opening at supported public rentals, then email a direct link so you can book with the venue."
-      updated="October 7, 2026"
+      updated="December 16, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
         { href: "/guides", label: "Guides" }
@@ -119,6 +119,11 @@ export default function BookingIndoorGolfGuide() {
       </EditorialSection>
 
       <EditorialSection id="alerts" eyebrow="A second look" title="Use an alert when a suitable hour is missing.">
+        <p>
+          If your group can play from 6 to 8 p.m., a 6:30–7:30 opening fits. Two separate
+          half-hour gaps at 6 and 7 won’t give you a continuous hour. Check that the same bay
+          is available for the entire session and allows your group size.
+        </p>
         <p>
           Search for nearby indoor golf venues, rank up to five, and save your date and time window.
           Discovery works across the United States, but calendar monitoring depends on each

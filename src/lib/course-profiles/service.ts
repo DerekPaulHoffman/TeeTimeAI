@@ -546,6 +546,7 @@ export async function listPublishedCourseAlertProfiles() {
         select: {
           name: true,
           city: true,
+          county: true,
           stateCode: true
         }
       }

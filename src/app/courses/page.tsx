@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ArrowRight, Bell, BookOpen } from "lucide-react";
 
 import "../knowledge.css";
-import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES } from "@/lib/course-profiles/locations";
+import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES, matchesLocation } from "@/lib/course-profiles/locations";
 import { StructuredData } from "@/components/structured-data";
 import {
   listPublishedCourseAlertProfiles,
@@ -24,13 +24,9 @@ export default async function CourseAlertsPage() {
     listPublishedCourseAlertProfiles(),
     listPublishedDirectCourseProfiles()
   ]);
-  const destinations = Object.values(LOCATION_HUBS).filter((hub) => {
-    if (hub.county) return false;
-    const city = hub.municipalities?.[0];
-    return profiles.filter(({ course }) =>
-      course.stateCode === hub.stateCode && (!city || course.city === city)
-    ).length >= LOCATION_HUB_MINIMUM_COURSES;
-  });
+  const destinations = Object.values(LOCATION_HUBS).filter(hub =>
+    profiles.filter(({ course }) => matchesLocation(hub, course)).length >= LOCATION_HUB_MINIMUM_COURSES
+  ).sort((a, b) => a.stateCode.localeCompare(b.stateCode) || a.slug.localeCompare(b.slug));
   const listedProfiles = [
     ...profiles.map((profile) => ({ profile, supportsAlerts: true })),
     ...directProfiles.map((profile) => ({ profile, supportsAlerts: false }))
@@ -95,7 +91,7 @@ export default async function CourseAlertsPage() {
 
       {destinations.length > 0 && (
         <section className="location-course-section">
-          <h2>Browse by state and city</h2>
+          <h2>Browse by state, county or city</h2>
           <div className="location-region-list">
             {destinations.map((hub) => (
               <Link href={hub.path} key={hub.slug}>

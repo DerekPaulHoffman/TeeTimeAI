@@ -9,6 +9,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:learning-worker": "node --test scripts/automation/stagehand/*.test.mjs",
+    "seo:audit": "node scripts/automation/seo-audit.mjs",
     "check:cycles": "knip --no-progress --include cycles",
     "check:dead-code": "knip --no-progress --include files,dependencies,unlisted,unresolved",
     "typecheck": "prisma generate && tsc --noEmit -p tsconfig.ci.json",

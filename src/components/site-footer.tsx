@@ -13,6 +13,7 @@ const footerGroups = [
       { href: "/golf-simulators", label: "Golf simulators" },
       { href: "/methodology", label: "Methodology" },
       { href: "/courses", label: "Browse all courses" },
+      { href: "/locations/florida", label: "Florida courses" },
       { href: "/locations/arizona", label: "Arizona courses" },
       { href: "/locations/massachusetts", label: "Massachusetts courses" },
       { href: "/locations/connecticut", label: "Connecticut courses" },
@@ -23,6 +24,7 @@ const footerGroups = [
     title: "Golf guides",
     links: [
       { href: "/guides", label: "All guides" },
+      { href: "/guides/last-minute-tee-times", label: "Last-minute tee times" },
       { href: "/guides/tee-time-cancellation-alerts", label: "Cancellation alerts" },
       { href: "/guides/public-golf-booking-windows", label: "Booking windows" },
       { href: "/guides/booking-indoor-golf", label: "Indoor golf booking" },

@@ -16,10 +16,15 @@ const structuredData = buildPageStructuredData({
   description,
   path,
   type: "CollectionPage",
-  dateModified: "2026-10-07"
+  dateModified: "2026-12-16"
 });
 
 const guides = [
+  {
+    href: "/guides/last-minute-tee-times",
+    title: "How to find last-minute golf tee times",
+    description: "Plan a Saturday morning round, find a spot as a single or keep your foursome together when your first choice is full."
+  },
   {
     href: "/guides/tee-time-cancellation-alerts",
     title: "How golf tee time cancellation alerts work",

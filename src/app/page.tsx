@@ -348,6 +348,11 @@ export default function HomePage() {
               <span>Compare booking options and see which courses offer tee time alerts.</span>
               <ArrowRight aria-hidden="true" size={18} />
             </Link>
+            <Link href="/locations/florida">
+              <strong>Florida golf tee time alerts</strong>
+              <span>Compare Orlando, Jacksonville and South Florida courses for your travel dates.</span>
+              <ArrowRight aria-hidden="true" size={18} />
+            </Link>
             <Link href="/locations/arizona">
               <strong>Arizona golf tee time alerts</strong>
               <span>Explore Phoenix and Scottsdale courses and check when public tee times open.</span>

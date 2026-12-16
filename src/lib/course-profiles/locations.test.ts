@@ -17,7 +17,7 @@ const mockedPrisma = vi.mocked(prisma, { deep: true });
 describe("location hub registry", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("allows only the three intentionally registered Connecticut routes", () => {
+  it("allows the registered Connecticut routes", () => {
     const connecticut = getLocationHub(["connecticut"]);
     const fairfield = getLocationHub(["connecticut", "fairfield-county"]);
     const newHaven = getLocationHub(["connecticut", "new-haven-county"]);
@@ -31,8 +31,9 @@ describe("location hub registry", () => {
     expect([connecticut, fairfield, newHaven].map((hub) => hub?.description).join(" ")).not.toMatch(
       /signed-out|supported public golf alert coverage|monitoring path/i
     );
-    expect(getLocationHub(["connecticut", "hartford-county"])).toBeNull();
-    expect(getLocationHub(["new-york"])).toBeNull();
+    expect(getLocationHub(["connecticut", "hartford-county"])?.municipalities).toContain("Bloomfield");
+    expect(getLocationHub(["new-york"])?.stateCode).toBe("NY");
+    expect(getLocationHub(["florida", "orlando"])).toBeNull();
   });
 
   it("limits Arizona city pages to supported local courses", async () => {
@@ -54,7 +55,8 @@ describe("location hub registry", () => {
 
     expect(connecticut && getChildLocationHubs(connecticut).map((hub) => hub.path)).toEqual([
       "/locations/connecticut/fairfield-county",
-      "/locations/connecticut/new-haven-county"
+      "/locations/connecticut/new-haven-county",
+      "/locations/connecticut/hartford-county"
     ]);
     expect(fairfield && getChildLocationHubs(fairfield)).toEqual([]);
   });

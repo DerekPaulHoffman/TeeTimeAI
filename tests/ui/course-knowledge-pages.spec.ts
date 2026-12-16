@@ -6,6 +6,7 @@ const directCoursePath = "/courses/goose-run-golf-course-groton-ct";
 const locationPaths = [
   "/locations/connecticut",
   "/locations/connecticut/fairfield-county",
+  "/locations/connecticut/hartford-county",
   "/locations/connecticut/new-haven-county"
 ] as const;
 
@@ -164,7 +165,7 @@ test("renders a verified booking window as a direct course fact", async ({ page 
   expect(errors).toEqual([]);
 });
 
-test("renders the exact three qualified Connecticut location hubs", async ({ page }, testInfo) => {
+test("renders the four qualified Connecticut location hubs", async ({ page }, testInfo) => {
   const errors = watchForBrowserErrors(page);
   for (const path of locationPaths) {
     const response = await page.goto(path, { waitUntil: "networkidle" });
@@ -200,7 +201,7 @@ test("renders the exact three qualified Connecticut location hubs", async ({ pag
   await page.screenshot({ path: testInfo.outputPath("new-haven-location.png"), fullPage: true });
   expect(errors).toEqual([]);
 
-  const missing = await page.goto("/locations/connecticut/hartford-county", { waitUntil: "networkidle" });
+  const missing = await page.goto("/locations/connecticut/unknown-county", { waitUntil: "networkidle" });
   expect(missing?.status()).toBe(404);
 });
 

@@ -23,7 +23,7 @@ const structuredData = buildPageStructuredData({
   path,
   type: "Article",
   datePublished: "2026-07-13",
-  dateModified: "2026-07-29",
+  dateModified: "2026-12-16",
   breadcrumbs: [
     { name: "Home", path: "/" },
     { name: "Guides", path: "/guides" },
@@ -38,7 +38,7 @@ export default function CancellationAlertsGuide() {
       title="How golf tee time cancellation alerts work."
       intro="A full tee sheet is a snapshot, not always the final answer. Plans change, groups shrink, and individual openings can return to the public booking page."
       summary="A cancellation alert checks public booking pages for your date, time, courses, and group size. When a match appears, it sends the official link. It cannot reserve the opening or guarantee you will get it."
-      updated="July 29, 2026"
+      updated="December 16, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
         { href: "/guides", label: "Guides" }
@@ -46,6 +46,7 @@ export default function CancellationAlertsGuide() {
       toc={[
         { id: "why-open", label: "Why tee times reopen" },
         { id: "alert", label: "How an alert works" },
+        { id: "timing", label: "When to check again" },
         { id: "strategy", label: "A practical strategy" },
         { id: "speed", label: "How quickly to act" },
         { id: "backup", label: "Handling a backup" },
@@ -83,6 +84,21 @@ export default function CancellationAlertsGuide() {
         <p>
           When those conditions line up, the service can email the observed details and official
           booking link. The course&apos;s live page remains the final source of truth.
+        </p>
+      </EditorialSection>
+
+      <EditorialSection id="timing" eyebrow="Timing" title="When is the best time to check for cancellations?">
+        <p>
+          Start with the course’s own deadline. If a group can cancel until 24 hours before a
+          9 a.m. Saturday start, check before 9 a.m. Friday and again afterward. A 48-hour
+          deadline moves that check to Thursday. Some courses set a fixed cutoff instead.
+        </p>
+        <p>
+          There’s no universal release hour for cancellations. Keep your alert running while
+          the round is still practical. If only one spot opens, see{" "}
+          <Link href="/guides/last-minute-tee-times#singles">how to play as a single</Link> or
+          compare alternatives in <Link href="/locations/new-york">New York</Link> and{" "}
+          <Link href="/locations/georgia">Georgia</Link> for your full group.
         </p>
       </EditorialSection>
 

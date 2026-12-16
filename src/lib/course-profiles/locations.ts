@@ -154,13 +154,123 @@ export const LOCATION_HUBS = {
       "For a start south of Worcester, compare Pakachoag in Auburn with Blackstone National in Sutton. From the east, look at Grafton and Northborough.",
       "Before ranking a shorter course alongside a full round, check the layout and the number of holes offered for the time you want."
     ]
+  },
+  "connecticut/hartford-county": {
+    slug: "connecticut/hartford-county",
+    path: "/locations/connecticut/hartford-county",
+    name: "Hartford County, Connecticut",
+    shortName: "Hartford County",
+    stateCode: "CT",
+    county: "Hartford",
+    municipalities: ["Avon", "Berlin", "Bloomfield", "Bristol", "Burlington", "Canton", "East Granby", "East Hartford", "East Windsor", "Enfield", "Farmington", "Glastonbury", "Granby", "Hartford", "Hartland", "Manchester", "Marlborough", "New Britain", "Newington", "Plainville", "Rocky Hill", "Simsbury", "Southington", "South Windsor", "Suffield", "West Hartford", "Wethersfield", "Windsor", "Windsor Locks"],
+    description: "Compare public golf tee times around Hartford, Windsor and Berlin. Set free alerts for openings that fit your drive and group size.",
+    considerations: [
+      "For a round near Hartford, compare the Hartford and East Hartford listings. If you’re driving south, check Berlin before widening your search north to Windsor.",
+      "Check the public rate and release time before relying on a municipal calendar. A resident or pass holder may see different times."
+    ]
+  },
+  "florida": {
+    slug: "florida",
+    path: "/locations/florida",
+    name: "Florida",
+    shortName: "Florida",
+    stateCode: "FL",
+    county: null,
+    municipalities: null,
+    description: "Find public tee times in Florida, from Jacksonville to Miami Beach. Compare Orlando and Palm City courses and get free alerts for openings on your travel dates.",
+    considerations: [
+      "Staying near Orlando? Compare Dubsdread, Rio Pinar and Ventura before widening your search to Winter Park. Check the drive from your hotel for the earliest start you select.",
+      "For a Treasure Coast round, compare Hammock Creek and Martin Downs in Palm City. Check whether your rate includes a cart and whether the course lists maintenance dates."
+    ]
+  },
+  "new-york": {
+    slug: "new-york",
+    path: "/locations/new-york",
+    name: "New York",
+    shortName: "New York",
+    stateCode: "NY",
+    county: null,
+    municipalities: null,
+    description: "Find New York public golf tee times in the city, the Hudson Valley and around Rochester. Compare courses and get free email alerts when a spot opens.",
+    considerations: [
+      "For a New York City round, compare Dyker Beach in Brooklyn with Forest Park in Queens. Check which entrance to use and allow time to reach the first tee.",
+      "Around Rochester, compare Durand Eastman and Genesee Valley. For a shorter round, check the course layout and the number of holes included in the posted rate."
+    ]
+  },
+  "ohio": {
+    slug: "ohio",
+    path: "/locations/ohio",
+    name: "Ohio",
+    shortName: "Ohio",
+    stateCode: "OH",
+    county: null,
+    municipalities: null,
+    description: "Compare public tee times in Columbus and Cincinnati. Get free email alerts when an Ohio golf course has room for your group.",
+    considerations: [
+      "Near Columbus, start with Raymond Memorial, Champions and Wilson Road. Check the layout before choosing a shorter round or a full morning of golf.",
+      "If you’re staying outside Columbus, compare the drive to Galloway or Pickerington before adding those courses to the same time window."
+    ]
+  },
+  "ohio/cincinnati": {
+    slug: "ohio/cincinnati",
+    path: "/locations/ohio/cincinnati",
+    name: "Cincinnati, Ohio",
+    shortName: "Cincinnati",
+    stateCode: "OH",
+    county: null,
+    municipalities: ["Cincinnati"],
+    description: "Find Cincinnati public golf tee times at courses including Avon Fields, California and Reeves. Watch for new openings and cancellations for free.",
+    considerations: [
+      "For an east-side start, compare California and Reeves. If you’re closer to the west side, check Neumann before setting an early morning alert.",
+      "For a short outing, look at Woodland and confirm the round length on the booking page. Use a separate alert if you’d play a longer course only on another day."
+    ]
+  },
+  "georgia": {
+    slug: "georgia",
+    path: "/locations/georgia",
+    name: "Georgia",
+    shortName: "Georgia",
+    stateCode: "GA",
+    county: null,
+    municipalities: null,
+    description: "Compare public golf tee times in Atlanta and Savannah. Rank Georgia courses and get a free email when your group can play.",
+    considerations: [
+      "For a shorter Atlanta outing, compare Candler Park and Cupp Links. Check the layout and the number of holes on offer before comparing prices.",
+      "Near Savannah, compare Bacon Park and Mary Calder. If you’re considering Hunter, confirm visitor access and arrival requirements before choosing a start time."
+    ]
+  },
+  "kentucky": {
+    slug: "kentucky",
+    path: "/locations/kentucky",
+    name: "Kentucky",
+    shortName: "Kentucky",
+    stateCode: "KY",
+    county: null,
+    municipalities: null,
+    description: "Find public tee times around Lexington and Richmond, Kentucky. Compare courses and get free alerts for openings that fit your schedule.",
+    considerations: [
+      "For a Lexington round, compare Kearney Hill, Lakeside and Tates Creek. Check which rate applies to your group and whether a cart is included.",
+      "If you’re heading toward Richmond, check Gibson Bay separately. Set a later start if you’ll need more driving time from Lexington."
+    ]
   }
 } as const;
 
 export type LocationHub = (typeof LOCATION_HUBS)[keyof typeof LOCATION_HUBS];
 
+export function matchesLocation(hub: LocationHub, course: {
+  stateCode: string | null;
+  city: string | null;
+  county: string | null;
+}) {
+  if (course.stateCode !== hub.stateCode) return false;
+  if (!hub.municipalities) return true;
+  return (hub.county !== null && course.county === hub.county)
+    || hub.municipalities.some(city => course.city === city);
+}
+
 export function getLocationHub(segments: string[]) {
-  return LOCATION_HUBS[segments.join("/") as keyof typeof LOCATION_HUBS] ?? null;
+  const slug = segments.join("/");
+  return Object.hasOwn(LOCATION_HUBS, slug) ? LOCATION_HUBS[slug as keyof typeof LOCATION_HUBS] : null;
 }
 
 export function getChildLocationHubs(parent: LocationHub) {
