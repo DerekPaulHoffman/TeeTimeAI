@@ -50,6 +50,15 @@ const manifest = {
   evidenceUrl: "https://venue.example/public-rentals", verifiedAt: "2026-09-01T12:00:00.000Z",
   publicAccessStatus: "PUBLIC", maxPartySize: 6, supportedDurationsMinutes: [120, 60, 120],
 };
+it("preserves 55 minutes only for a reviewed four-player GroupEx simulator calendar", () => {
+  const reviewed = { ...manifest, providerFamilyKey: "GROUPEXPRO", maxPartySize: 4,
+    supportedDurationsMinutes: [55], providerMetadata: { publicUrl: manifest.bookingUrl } };
+  expect(parseSimulatorOfferingManifest(reviewed)[0].supportedDurationsMinutes).toEqual([55]);
+  for (const change of [{ providerFamilyKey: "GOLFBOOK" }, { maxPartySize: 5 }, { supportedDurationsMinutes: [55,60] },
+    { supportedDurationsMinutes: [60] }, { bookingUrl: manifest.website }])
+    expect(() => parseSimulatorOfferingManifest({ ...reviewed, ...change })).toThrow();
+});
+
 const classification = (reason: "MEMBERS_ONLY" | "NOT_SIMULATOR_RENTAL" = "MEMBERS_ONLY") => ({
   ...manifest, publicAccessStatus: "NOT_PUBLIC", notPublicReason: reason,
   verifiedAt: now.toISOString(), supportedDurationsMinutes: [],

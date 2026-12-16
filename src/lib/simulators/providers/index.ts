@@ -5,14 +5,19 @@ import { fetchYourGolfBookingAvailability } from "./your-golf-booking";
 import { fetchUScheduleAvailability } from "./uschedule";
 import { fetchTeeSheetAvailability } from "./teesheet";
 import { fetchUpperHandAvailability } from "./upper-hand";
+import { fetchAlbaSimulator, fetchGroupExSimulator, fetchTenForeSimulator } from "./public-bay-calendars";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput } from "./types";
 
 export type { SimulatorAvailabilityInput, SimulatorAvailabilityResult, SimulatorAvailabilitySlot, SimulatorProviderOffering } from "./types";
 export { SimulatorAvailabilityError } from "./types";
 
-export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND"] as const;
+export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
+  "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO"] as const;
 
 export function fetchSimulatorAvailability(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch = fetch) {
+  if (input.offering.providerFamilyKey === "ALBA_PLAY") return fetchAlbaSimulator(input, fetchImpl);
+  if (input.offering.providerFamilyKey === "TENFORE_ACTIVITIES") return fetchTenForeSimulator(input, fetchImpl);
+  if (input.offering.providerFamilyKey === "GROUPEXPRO") return fetchGroupExSimulator(input, fetchImpl);
   if (input.offering.providerFamilyKey === "TEESHEET") return fetchTeeSheetAvailability(input, fetchImpl);
   if (input.offering.providerFamilyKey === "UPPER_HAND") return fetchUpperHandAvailability(input, fetchImpl);
   if (input.offering.providerFamilyKey === "GOLF_LOUNGE_18") {

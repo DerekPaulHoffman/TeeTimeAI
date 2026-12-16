@@ -12,7 +12,10 @@ simulator resources. An explicitly published provider unit may refine a
 canonical building address; an existing canonical unit cannot be discarded.
 Other rooms are excluded. The saved immutable method contains identifiers and a
 hash of the normalized public identity and rules. Replay independently rereads
-that configuration and fails when it changes.
+that configuration and fails when it changes, except for one reviewed
+December 2026 transition between two exact full configuration digests.
+The saved venue and resource IDs must still match. A further change needs
+a fresh review.
 
 Chrome's anonymous verification header remains inside its fresh profile. Only
 the publisher's own same-origin GETs to `/webs` and `/bookingslists` may carry it.
@@ -33,7 +36,10 @@ capacity remains metadata; it does not turn several bays into one opening.
 
 The initial rule grammar supports the publisher's duration, relative start/end
 and anonymous tag predicates; inclusive tag-scoped booking windows; and quotas
-restricted to named tags. Recurrences, free-calendar event overrides, approval
+restricted to named tags. Weekly reservations must have a single weekday,
+an interval of one, an explicit end date and at most one excluded date. The
+projected occupied times must agree with the calendar's date index.
+Other recurrences, free-calendar event overrides, approval
 rules, buffers, public quotas, unrecognized predicates and ambiguous hour
 precedence require additional support. They return incomplete evidence, never
 an empty successful check. A recipe failure follows the existing repair path.

@@ -22,7 +22,19 @@ function rawCalendar(){return{bookings:[] as Array<Record<string,unknown>>,visit
 function fixture(){const web=skeddaWebSchema.parse(rawWeb()),calendar=skeddaCalendarSchema.parse(rawCalendar()),metadata=deriveSkeddaMetadata(source,web,["Golf Simulator"],input),
   requestUrl="https://harbor.skedda.com/bookingslists?start=2030-01-01T00%3A00%3A00&end=2030-01-05T23%3A59%3A59.999";return{web,calendar,metadata,requestUrl};}
 
+import { matchesReviewedSkeddaRules } from "./skedda-executor";
+
 describe("anonymous public Skedda simulator evidence",()=>{
+  it("pins both sides of a reviewed rules update without accepting another resource or a rollback",()=>{
+    const { metadata } = fixture();
+    const previous = { ...metadata, configurationSha256: "100bbdb042aab00d77c14a5f951449c7617dee04d3f2993f2bc286cef198b54c" };
+    const reviewed = { ...metadata, configurationSha256: "f873e282089799ce95108fdc7fb10b9f0e03681538e076bb8f8e0bad26dbee58" };
+    expect(matchesReviewedSkeddaRules(previous,reviewed)).toBe(true);
+    expect(matchesReviewedSkeddaRules(reviewed,previous)).toBe(false);
+    expect(matchesReviewedSkeddaRules(previous,{...reviewed,resourceIds:["2"]})).toBe(false);
+    expect(matchesReviewedSkeddaRules(metadata,reviewed)).toBe(false);
+    expect(matchesReviewedSkeddaRules(previous,metadata)).toBe(false);
+  });
   it("binds the exact tenant, official backlink, complete building address and visible simulator",()=>{
     const f=fixture();expect(f.metadata).toMatchObject({family:"SKEDDA",tenant:"harbor",venueId:"42",resourceIds:["1"],requiredCapability:"LOCAL_CHROME"});
     expect(skeddaMetadataSchema.parse(f.metadata)).toEqual(f.metadata);

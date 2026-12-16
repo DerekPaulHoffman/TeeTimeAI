@@ -32,11 +32,16 @@ const offeringManifestSchema = z.object({
   publicAccessStatus: z.enum(["PUBLIC", "UNVERIFIED", "NOT_PUBLIC"]),
   notPublicReason: z.enum(["MEMBERS_ONLY", "NOT_SIMULATOR_RENTAL"]).optional(),
   maxPartySize: z.number().int().min(1).max(8).nullable().default(null),
-  supportedDurationsMinutes: z.array(z.number().int().min(60).max(240).multipleOf(30)).max(7),
+  supportedDurationsMinutes: z.array(z.union([z.literal(55), z.number().int().min(60).max(240).multipleOf(30)])).max(7),
   providerFamilyKey: z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/).optional(),
   bookingWindowDaysAhead: z.number().int().min(1).max(365).optional(),
   providerMetadata: z.record(z.string(), z.json()).optional()
 }).strict().superRefine((row, context) => {
+  if (row.providerFamilyKey === "GROUPEXPRO" ? row.supportedDurationsMinutes.length !== 1 ||
+      row.supportedDurationsMinutes[0] !== 55 || row.maxPartySize !== 4 || row.providerMetadata?.publicUrl !== row.bookingUrl
+      : row.supportedDurationsMinutes.includes(55)) {
+    context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "Only the reviewed GroupEx golf calendar supports 55-minute rentals" });
+  }
   if (row.providerFamilyKey === "USCHEDULE") {
     const tenant = uschedulePublicTenant(row.bookingUrl);
     const metadata = row.providerMetadata;
