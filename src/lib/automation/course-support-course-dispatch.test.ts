@@ -1,10 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { collectCurrentCourseDispatchSourceUsage, isOwnedFullRepairContinuationReady, selectCourseDispatchTargets } from "./course-support-course-dispatch";
+import { collectCurrentCourseDispatchSourceUsage, isOwnedFullRepairContinuationReady, parseCourseDispatchAudit, selectCourseDispatchTargets } from "./course-support-course-dispatch";
 import { createCourseDispatchIntentDigest } from "./course-support-dispatch-intent";
 import { createSimulatorSupportIntentDigest, type SimulatorEngineeringAuthority, type SimulatorSupportSource } from "./simulator-support-policy";
 
 const source = (id: string) => [{ id, scheduleVersion: 1, alertGeneration: 1, trafficClass: "PUBLIC" }];
+
+it("requires an explicit fingerprinted outdoor synthetic assignment for an empty source list", () => {
+  const timestamp = new Date().toISOString();
+  const target = { incidentId: "i", courseId: "c", cycle: 1, providerFamilyKey: "FOREUP", failureFingerprint: "f",
+    updatedAt: timestamp, incidentFingerprint: "a".repeat(64), trafficClass: "SYNTHETIC", searchRefs: [], detachedOutdoor: true };
+  const audit = { schemaVersion: 1, assignmentRef: "a", tickRef: "t", ownerThreadId: "owner", childThreadId: null,
+    reservedAt: timestamp, expiresAt: timestamp, baseSha: "a".repeat(40), state: "RESERVED", target };
+  expect(parseCourseDispatchAudit(audit)).toEqual(audit);
+  for (const patch of [{ detachedOutdoor: undefined }, { trafficClass: "REAL" }, { incidentFingerprint: undefined },
+    { mode: "SIMULATOR" }, { searchRefs: source("unexpected") }]) {
+    expect(parseCourseDispatchAudit({ ...audit, target: { ...target, ...patch } })).toBeNull();
+  }
+});
+
+it("admits fingerprinted outdoor engineering work after the test expires without reviving it or displacing live demand", () => {
+  const incident = { courseId: "ended", activeRealSearchCount: 0, engineeringOnly: true, incidentFingerprint: "a".repeat(64) };
+  const input = { candidates: [incident, { ...incident, courseId: "missing", incidentFingerprint: undefined },
+    { ...incident, courseId: "real", engineeringOnly: false }, { ...incident, courseId: "occupied" },
+    { ...incident, courseId: "active", activeRealSearchCount: 1, engineeringOnly: false }],
+    sourceSearchesByCourse: new Map([["active", source("live")]]),
+    occupiedCourses: new Set(["occupied"]), priorSearchIds: new Set<string>(), maxStarts: 2 };
+  const result = selectCourseDispatchTargets(input);
+  expect(result.selected.map(({candidate}) => candidate.courseId)).toEqual(["active", "ended"]);
+  expect(result.selected[1].source).toBeUndefined();
+  expect(result.admittedSearchCount).toBe(1);
+  expect(selectCourseDispatchTargets({ ...input, maxStarts: 1 }).selected.map(x => x.candidate.courseId)).toEqual(["active"]);
+});
 
 describe("same-owner continuation waits for recovery capacity", () => {
   const now = new Date("2030-01-01T12:00:00Z");

@@ -85,7 +85,7 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
     ? params.tab! : params.courseView || params.issue || params.q || params.state ? "responder" : "overview";
   const days = parseOperatorRange(params.range);
   const now = new Date();
-  const [overview,coverage] = await Promise.all([loadOperatorOverview({ days,now }),
+  const [overview,coverage] = await Promise.all([loadOperatorOverview({ days,now,tab }),
     tab==="overview" || tab==="coverage" ? loadCoverage(now) : null]);
   const filters = {
     diagnostic: parseCourseDiagnosticFilter(params.issue),

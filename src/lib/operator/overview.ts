@@ -7,6 +7,7 @@ import type {
 
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { prisma } from "@/lib/prisma";
+import { isCourseWaitingForMaterialChange, summarizeCourseInventory } from "./course-status";
 
 import { loadOperatorCourseSupportCampaign } from "./course-support-campaign";
 import { loadOperatorCourseFleet } from "./course-fleet";
@@ -89,7 +90,39 @@ export function isFailedAutomationWorkerOutcome(value: string | null | undefined
   return typeof value === "string" && value.endsWith("_failed");
 }
 
-export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) {
+// Keep the same parked-work proof as the full inventory without fetching
+// discovery documents, reader results and every course's probe history.
+async function countOutdoorQueue() {
+  const rows = await prisma.courseSupportIncident.findMany({
+    where: { status: { not: "RESOLVED" }, course: { OR: [
+      { offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }
+    ] } },
+    select: {
+      id: true, cycle: true, status: true, humanReviewReason: true, escalatedAt: true,
+      escalationDeadlineAt: true, nextAttemptAt: true, activeBatchId: true,
+      course: { select: {
+        monitoringStatus: { select: { state: true, nextAutomaticAttemptAt: true, revalidationRequestedAt: true } },
+        _count: { select: { preferences: { where: { teeSearch: {
+          mode: "OUTDOOR", status: "ACTIVE", trafficClass: NON_SYNTHETIC_TRAFFIC
+        } } } } }
+      } },
+      monitoringEvents: { where: { eventType: "HUMAN_REVIEW_REQUESTED" },
+        orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 5,
+        select: { incidentId: true, eventType: true, occurredAt: true, audit: true } }
+    }
+  });
+  return rows.filter(i => {
+    const activeAlertCount = i.course._count.preferences;
+    return !isCourseWaitingForMaterialChange({
+      activeAlertCount, monitoringStatus: i.course.monitoringStatus,
+      incident: { ...i, activeRealSearchCount: activeAlertCount }
+    });
+  }).length;
+}
+
+export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; tab?: string }) {
+  const responder = !input.tab || input.tab === "responder";
+  const customers = !input.tab || input.tab === "customers";
   const now = input.now ?? new Date();
   const range = getOperatorDateRange(input.days, now);
   const recentProbeSince = new Date(now.getTime() - RECENT_PROBE_HOURS * 60 * 60 * 1000);
@@ -113,7 +146,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
     problemDeliveries,
     probeCounts,
     courseFleet,
-    courseSupportCampaign
+    courseSupportCampaign,
+    queueCount
   ] = await Promise.all([
     prisma.websiteEvent.findMany({
       where: {
@@ -139,7 +173,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         createdAt: true
       }
     }),
-    prisma.coursePreference.findMany({
+    !customers ? [] : prisma.coursePreference.findMany({
       where: {
         createdAt: { gte: range.start, lt: range.end },
         teeSearch: {
@@ -212,7 +246,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         }
       }
     }),
-    prisma.courseSupportIncident.findMany({
+    !responder ? [] : prisma.courseSupportIncident.findMany({
       where: {
         status: { not: "RESOLVED" }
       },
@@ -255,7 +289,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         }
       }
     }),
-    prisma.courseSupportIncident.findMany({
+    !responder ? [] : prisma.courseSupportIncident.findMany({
       where: {
         status: "RESOLVED",
         resolvedAt: { gte: range.start, lt: range.end }
@@ -297,7 +331,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
       }
     }),
     prisma.courseProbe.count({ where: { observedAt: { gte: recentProbeSince, lte: now }, teeSearch: { trafficClass: "TEST" } } }),
-    prisma.user.findMany({
+    !customers ? [] : prisma.user.findMany({
       where: {
         OR: [
           {
@@ -419,8 +453,9 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
         _all: true
       }
     }),
-    loadOperatorCourseFleet({ now }),
-    loadOperatorCourseSupportCampaign({ now })
+    responder ? loadOperatorCourseFleet({ now }) : { courses: [], counts: summarizeCourseInventory([]) },
+    responder ? loadOperatorCourseSupportCampaign({ now }) : null,
+    responder ? null : countOutdoorQueue()
   ]);
 
   const topCourses = buildTopCourses(rangePreferences);
@@ -521,7 +556,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
   );
   const courseSupportAlert = buildCourseSupportResponderAlert({
     now,
-    openIncidentCount: operatorWorkIncidents.length,
+    openIncidentCount: queueCount ?? operatorWorkIncidents.length,
     worker: courseSupportWorker
   });
 
@@ -535,7 +570,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date }) 
       pageViews: todayActivity?.pageViews ?? 0,
       matchesFound: matchesFoundToday,
       matchEmailsSent: matchEmailsSentToday,
-      openIssues: operatorWorkIncidents.length,
+      openIssues: queueCount ?? operatorWorkIncidents.length,
       brokenFeedback: brokenFeedbackCount
     },
     funnel: {

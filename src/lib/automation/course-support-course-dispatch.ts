@@ -99,6 +99,7 @@ export type CourseDispatchAudit = {
     failureFingerprint: string;
     updatedAt: string;
     incidentFingerprint?: string;
+    detachedOutdoor?: true;
     searchRefs: CourseDispatchSourceRef[];
     trafficClass: "REAL" | "SYNTHETIC";
     engineeringAuthority?: SimulatorEngineeringAuthority;
@@ -136,7 +137,11 @@ export function parseCourseDispatchAudit(value: unknown): CourseDispatchAudit | 
       (audit.boundAt !== undefined && !Number.isFinite(Date.parse(audit.boundAt))) ||
       !Number.isFinite(Date.parse(audit.target.updatedAt)) ||
       (audit.target.incidentFingerprint !== undefined && (typeof audit.target.incidentFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(audit.target.incidentFingerprint))) ||
-      audit.target.searchRefs.length < 1 || audit.target.searchRefs.length > 3 ||
+      (audit.target.detachedOutdoor !== undefined
+        ? audit.target.detachedOutdoor !== true || audit.target.mode !== undefined ||
+          audit.target.trafficClass !== "SYNTHETIC" || !audit.target.incidentFingerprint ||
+          audit.target.searchRefs.length !== 0
+        : audit.target.searchRefs.length < 1) || audit.target.searchRefs.length > 3 ||
       audit.target.searchRefs.some((ref) => !ref || typeof ref.id !== "string" || !ref.id ||
         !Number.isInteger(ref.scheduleVersion) || ref.scheduleVersion < 0 ||
         !Number.isInteger(ref.alertGeneration) || ref.alertGeneration < 0 ||
@@ -250,6 +255,8 @@ function matchesOriginalDispatchSourceRefs(summary: unknown, assignmentRefs: rea
 export function selectCourseDispatchTargets<T extends {
   courseId: string;
   activeRealSearchCount: number;
+  engineeringOnly?: boolean;
+  incidentFingerprint?: string;
   selectionKey?: string;
   engineeringAuthority?: SimulatorEngineeringAuthority;
 }>(input: {
@@ -286,6 +293,17 @@ export function selectCourseDispatchTargets<T extends {
     searchCounts.set(source.id, (searchCounts.get(source.id) ?? 0) + 1);
     eligibleCount += 1;
     if (selected.length < input.maxStarts) selected.push({ candidate, source });
+  }
+  // A durable engineering incident can outlive the opted-in test that
+  // revealed it. Use spare capacity only, never revive the ended alert.
+  for (const candidate of ordered) {
+    if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority ||
+        !candidate.engineeringOnly || candidate.activeRealSearchCount !== 0 ||
+        !/^[a-f0-9]{64}$/u.test(candidate.incidentFingerprint ?? "") ||
+        input.sourceSearchesByCourse.get(candidate.courseId)?.length) continue;
+    seen.add(candidate.courseId);
+    eligibleCount++;
+    if (selected.length < input.maxStarts) selected.push({ candidate });
   }
   return { selected, eligibleCount, admittedSearchCount: admitted.size };
 }
@@ -406,7 +424,7 @@ async function revokeStaleBound(
       incident.failureFingerprint !== audit.target.failureFingerprint ||
       !isCourseDispatchIncidentSnapshotCurrent(audit.target, incident, audit.target.incidentFingerprint
         ? buildCourseSupportProviderSnapshotFingerprint(incident.course) : "") ||
-      incident.activeBatchId !== null;
+      incident.activeBatchId !== null || (audit.target.detachedOutdoor && !incident.engineeringOnly);
     if (!stale) {
       const searches = await tx.coursePreference.findMany({
         where: { courseId: audit.target.courseId, teeSearchId: { in: audit.target.searchRefs.map((ref) => ref.id) }, teeSearch: { mode: "OUTDOOR" } },
@@ -638,7 +656,8 @@ export async function planCourseSupportCourseDispatch(input: {
             failureFingerprint: candidate.failureFingerprint,
             updatedAt: candidate.updatedAt,
             ...("incidentFingerprint" in candidate && candidate.incidentFingerprint ? { incidentFingerprint: candidate.incidentFingerprint } : {}),
-            searchRefs: "engineeringSearchRefs" in candidate && candidate.engineeringAuthority ? candidate.engineeringSearchRefs! : [{
+            ...(!source && !("mode" in candidate) ? { detachedOutdoor: true as const } : {}),
+            searchRefs: "engineeringSearchRefs" in candidate && candidate.engineeringAuthority ? candidate.engineeringSearchRefs! : !source ? [] : [{
               id: source!.id,
               scheduleVersion: source!.scheduleVersion,
               alertGeneration: source!.alertGeneration,
@@ -776,7 +795,7 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
       providerFamilyKey: true, failureFingerprint: true,
       leaseExpiresAt: true, verificationRuntimeHold: true, recheckDispatchKey: true, recheckDispatchStartedAt: true, recheckDispatchedAt: true,
       incidents: { select: { courseId: true, incidentId: true, cycle: true, result: true, course: true,
-        incident: { select: { cycle: true, status: true, activeBatchId: true, providerFamilyKey: true, failureFingerprint: true,
+        incident: { select: { cycle: true, status: true, engineeringOnly: true, activeBatchId: true, providerFamilyKey: true, failureFingerprint: true,
           resolution: true, resolvedAt: true, decisionAt: true, lastSeenAt: true, updatedAt: true } } } } },
   });
   const refs = batches.flatMap(batch => {
@@ -845,7 +864,8 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
       where: { courseId: entry.courseId, teeSearchId: { in: audit.target.searchRefs.map(ref => ref.id) }, teeSearch: { mode: "OUTDOOR" } },
       select: { teeSearch: { select: COURSE_DISPATCH_SOURCE_SELECT } },
     });
-    if (searches.length === 0 || searches.length !== audit.target.searchRefs.length) continue;
+    if (searches.length !== audit.target.searchRefs.length ||
+        (!searches.length && !(audit.target.detachedOutdoor && entry.incident.engineeringOnly))) continue;
     const boundSources = searches.flatMap(({ teeSearch }) => {
       const ref = audit.target.searchRefs.find(value => value.id === teeSearch.id);
       return ref ? [{ ref, search: teeSearch, courseTimeZone: entry.course.timeZone, now }] : [];

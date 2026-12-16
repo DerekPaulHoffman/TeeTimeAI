@@ -57,6 +57,7 @@ export type AutomationCourseProviderRead = {
 };
 
 export type CourseTeeSheetResult = {
+  reservationsPaused?: boolean;
   facilityCourses?: CourseCandidate[];
   slots: TeeTimeSlot[];
   targetDateStatus: "OPEN" | "NOT_OPEN" | "UNKNOWN";
@@ -112,9 +113,12 @@ async function readCourseTeeSheet(
       players,
       metadata: { ...metadata, bookingClassId: publicSchedule.bookingClassId,
         bookingBaseUrl: publicSchedule.bookingBaseUrl },
-      discoverBookingWindow,
+      discoverBookingWindow: discoverBookingWindow && !publicSchedule.calendarOnly,
       requireMatchingIds: true,
     });
+    if (publicSchedule.calendarOnly) {
+      return { ...result, slots: [], reservationsPaused: true };
+    }
     const detection = publicSchedule.detectedFacility;
     if (!detection || detection.courses.length < 2 && !readSharedFacilityScope(course.bookingMetadata, course.id)?.detectionMethod) return result;
     if (options.onSharedFacilityDetected) {

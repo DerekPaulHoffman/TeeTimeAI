@@ -5941,6 +5941,8 @@ export async function claimCourseSupportBatch(input: {
           const target = assignment.target;
           const current = currentIncidentById.get(target.incidentId);
           if (!current || current.courseId !== target.courseId ||
+              (target.detachedOutdoor && (!current.engineeringOnly || lockedSelection.selectionLane !== "BACKGROUND" ||
+                lockedSelection.incidents[0]?.activeRealSearchCount !== 0)) ||
               current.cycle !== target.cycle ||
               current.providerFamilyKey !== target.providerFamilyKey ||
               current.failureFingerprint !== target.failureFingerprint ||
