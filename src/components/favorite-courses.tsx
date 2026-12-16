@@ -83,17 +83,24 @@ export function FavoriteCoursesProvider({ enabled, children }: { enabled: boolea
   </FavoritesContext.Provider>;
 }
 
-export function FavoriteStar({ course }: { course: CourseCandidate }) {
+export function CourseNameWithFavorite({ children, course, showFavorite = true }: {
+  children: ReactNode;
+  course: CourseCandidate;
+  showFavorite?: boolean;
+}) {
   const favorites = useContext(FavoritesContext);
-  if (!favorites || course.mode === "SIMULATOR") return null;
+  if (!showFavorite || !favorites || course.mode === "SIMULATOR") return children;
   const saved = favorites.courses?.find(item => sameCourse(item, course));
-  if (!saved && course.publicAccessStatus === "REVIEW_REQUIRED") return null;
+  if (!saved && course.publicAccessStatus === "REVIEW_REQUIRED") return children;
   const label = saved ? `Remove ${course.name} from favorites` : `Add ${course.name} to favorites`;
-  return <button type="button" className={styles.star} aria-label={label} title={label}
-    aria-pressed={Boolean(saved)} disabled={favorites.busy || !favorites.courses}
-    onClick={() => favorites.toggle(course, saved)}>
-    <Star aria-hidden size={19} fill={saved ? "currentColor" : "none"} />
-  </button>;
+  return <div className={styles.nameLine}>
+    {children}
+    <button type="button" className={styles.star} aria-label={label} title={label}
+      aria-pressed={Boolean(saved)} disabled={favorites.busy || !favorites.courses}
+      onClick={() => favorites.toggle(course, saved)}>
+      <Star aria-hidden size={14} fill={saved ? "currentColor" : "none"} />
+    </button>
+  </div>;
 }
 
 function unavailableReason(course: CourseCandidate, holes: CourseLayoutHoleCount | null) {
@@ -132,8 +139,8 @@ export function FavoriteCourses({ holes, onNotify }: {
       {courses.map(course => {
         const reason = unavailableReason(course, holes);
         return <div className={styles.row} key={course.courseId}>
-          <FavoriteStar course={course} />
-          <div className={styles.details}><strong>{course.name}</strong>
+          <div className={styles.details}>
+            <CourseNameWithFavorite course={course}><strong>{course.name}</strong></CourseNameWithFavorite>
             <small>{course.address}</small>
             {course.publicAccessStatus === "UNVERIFIED" && <small>Public access unconfirmed</small>}
             {reason && <small>{reason}</small>}

@@ -3,7 +3,7 @@
 import type { SearchMode } from "@/lib/searches/search-mode";
 import { getFacilityCourses, courseSelectionKey } from "@/lib/courses/shared-facility";
 import { FacilityCourseRows } from "@/components/facility-course-rows";
-import { FavoriteCourses, FavoriteCoursesProvider, FavoriteStar, RankedAlertCourses } from "@/components/favorite-courses";
+import { CourseNameWithFavorite, FavoriteCourses, FavoriteCoursesProvider, RankedAlertCourses } from "@/components/favorite-courses";
 import { CourseCheckSpinner } from "@/components/course-check-spinner";
 
 import Image from "next/image";
@@ -1959,7 +1959,6 @@ function CourseResultCard({
 
       <div className="course-copy">
         <div className="figma-course-badges">
-          {!isSimulator && !hasFacilityCourses && <FavoriteStar course={course} />}
           {!requiresPublicAccessReview ? (
             <span
               className={
@@ -2019,13 +2018,15 @@ function CourseResultCard({
             preferredHoleCounts={cardHoleCount ? [cardHoleCount] : undefined}
           /> : null}
         </div>
-        <h3>
-          {!isSimulator && course.profileUrl ? (
-            <Link href={course.profileUrl as `/courses/${string}`}>{course.name}</Link>
-          ) : (
-            course.name
-          )}
-        </h3>
+        <CourseNameWithFavorite course={course} showFavorite={!isSimulator && !hasFacilityCourses}>
+          <h3>
+            {!isSimulator && course.profileUrl ? (
+              <Link href={course.profileUrl as `/courses/${string}`}><span>{course.name}</span></Link>
+            ) : (
+              course.name
+            )}
+          </h3>
+        </CourseNameWithFavorite>
         <CourseAddressLink course={course} />
         {hasFacilityCourses ? <FacilityCourseRows courses={course.facilityCourses!} checks={facilityChecks} timeFilters={timeFilters} onNotify={onToggle} signInKey={signInKey} requestedLayoutHoles={requestedLayoutHoles} /> : <>
           {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator /> : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport} /> : <CourseMonitoringStatus course={course} />}

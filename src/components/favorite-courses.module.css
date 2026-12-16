@@ -21,7 +21,7 @@
 }
 
 .panel summary::-webkit-details-marker { display: none; }
-.panel summary svg:first-child, .star[aria-pressed="true"] { color: #a66804; }
+.panel summary svg:first-child { color: #117447; }
 .panel summary svg:last-child { margin-left: auto; }
 .panel[open] summary svg:last-child { transform: rotate(180deg); }
 .panel p, .details small {
@@ -55,9 +55,40 @@
   min-height: 44px;
   min-width: 44px;
 }
-.star { background: #f2f6f3; }
-.star[aria-pressed="true"] { background: #fff4d9; }
-.star:hover, .rank button:hover:enabled { background: #e4efe6; }
+.nameLine {
+  align-items: center;
+  display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nameLine > :first-child { min-width: 0; }
+/* Center the circle on the lettering, keeping the full link and button hit areas. */
+.nameLine > strong,
+.nameLine > h3:not(:has(a)),
+.nameLine > h3 a > span {
+  text-box: trim-both cap alphabetic;
+}
+.nameLine > h3:has(a) { display: flex; }
+.star {
+  color: #487460;
+  flex: 0 0 44px;
+  justify-content: flex-start;
+  padding: 0 0 0 8px;
+}
+.star svg {
+  background: #eff5f1;
+  border-radius: 50%;
+  box-sizing: content-box;
+  padding: 5px;
+}
+.star[aria-pressed="true"] svg {
+  background: #d5f4df;
+  color: #117447;
+}
+.star:is(:hover:enabled, :focus-visible) svg {
+  box-shadow: 0 0 0 1px currentColor;
+}
+.rank button:hover:enabled { background: #e4efe6; }
 .rank button:disabled, .star:disabled { cursor: default; opacity: 0.45; }
 .notify {
   background: #185739;

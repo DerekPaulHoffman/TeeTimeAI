@@ -46,7 +46,10 @@ describe("favorite courses in search", () => {
   it("stars without creating an alert, reuses the result next visit and ranks up to five independent courses", async () => {
     const fetchMock = setup();
     const first = render(<TeeTimeIntake {...owner} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Add Golf Course 0 to favorites" }));
+    const favorite = await screen.findByRole("button", { name: "Add Golf Course 0 to favorites" });
+    expect(favorite.previousElementSibling).toBe(screen.getByRole("heading", { name: "Golf Course 0" }));
+    expect(favorite.querySelector("svg")?.getAttribute("width")).toBe("14");
+    fireEvent.click(favorite);
     await screen.findByText("Favorite courses (6)");
     expect(fetchMock).toHaveBeenCalledWith("/api/favorites", expect.objectContaining({
       method: "PUT", body: JSON.stringify({ courseId: "course-0" })
