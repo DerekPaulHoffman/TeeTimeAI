@@ -2,6 +2,18 @@
 
 Course profiles are fail-closed editorial records layered over the current operational `Course` facts. Saving an alert never waits for profile research, and an unpublished or blocked profile never disables the underlying alert.
 
+## Tee time history
+
+Public profiles calculate course history from retained outdoor matches. This sample follows alert demand and shrinks when searches are deleted. It cannot establish full inventory, release times, cancellations or bookings. The section runs independently of profile publishing and makes no new provider requests or writes.
+
+- Use only `PUBLIC` searches, excluding synthetic windows, multi-cycle tests, stress addresses and test domains. The query substitutes a per-query rank for owner identity. The page receives aggregate results only.
+- Include past course-local play dates and first sightings from the last 180 days. Each measure requires six distinct starts across three play dates, three observation dates, at least two contributing accounts and a sighting within 90 days. Suppress the entire section’s figures if the underlying match query exceeds 2,000 rows. Display observation months and sample counts.
+- Count the first retained match per course and start instant once, even across searches, rates and reopening cycles. The chart groups those first sightings by local hour. A match’s mutable spot count describes its latest confirmation. Never attach it to the original sighting.
+- Only ForeUP currently qualifies for four-spot and fee calculations. Its adapter reads explicit available spots and green fees. For each start use the latest retained four-spot confirmation and, separately, the latest positive US weekend fee per known round length. Report the median of daily medians so a busy play date gets one vote. A final confirmation can precede the actual disappearance by hours.
+- For repeat sightings inspect a successful public snapshot from the same course, alert and play date 10–15 minutes after first detection, before tee-off. Count the same start with any positive standard spot count. Exclude missing follow-ups. Neither a repeat nor an absence proves what happened between observations.
+
+To exercise the SQL test, point `COURSE_HISTORY_TEST_DATABASE_URL` at an isolated schema-ready Postgres database named `history` on `127.0.0.1` and run `npx vitest run src/lib/course-profiles/history.postgres.test.ts`.
+
 ## Durable profile verification
 
 Apply the additive migration before running profile commands against an environment:
