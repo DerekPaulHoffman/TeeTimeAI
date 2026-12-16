@@ -165,7 +165,11 @@ function runtimeVersionProbe(run, command, args, settings, pattern) {
   let firstFailure;
   for (;;) {
     attempts++;
-    const result = run(command, args, settings);
+    // Several isolated workers can be installing dependencies at once. Give
+    // only a timed-out version read more startup time, never replay setup.
+    const result = run(command, args, {
+      ...settings, timeout: firstFailure === "timed_out" ? 45_000 : 10_000,
+    });
     const value = typeof result.stdout === "string" ? result.stdout.trim() : "";
     const status = result.errorCode === "EACCES" || result.errorCode === "EPERM" ? "permission_denied"
       : result.errorCode === "ENOENT" ? "unavailable"

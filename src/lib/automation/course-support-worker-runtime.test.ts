@@ -372,6 +372,11 @@ describe("private Windows worker runtime", () => {
     expect(dependencies.browserSmoke).toHaveBeenCalledOnce();
     expect(receipt.runtime.probeRecoveryCount).toBe(1);
     expect(receipt.runtime.probeRecoveries).toEqual([{ probe, failure: "timed_out" }]);
+    const calls = dependencies.runCommand.mock.calls as unknown as [string, string[], { timeout: number }][];
+    const versions = calls.filter(([, args]) => args.at(-1) === "--version" &&
+      (probe === "node" ? args.length === 1 : args[0] === dependencies.runtime.npmCliPath));
+    // A later independent readiness check starts with the normal budget.
+    expect(versions.slice(-3).map(([, , options]) => options.timeout)).toEqual([10000, 45000, 10000]);
     expect(JSON.stringify(receipt)).not.toContain("private-spawn-diagnostic");
   });
 
