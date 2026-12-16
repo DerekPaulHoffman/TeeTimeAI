@@ -4,7 +4,7 @@ import { parse as parseJavaScript, type Node as JavaScriptNode } from "acorn";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { z } from "zod";
 import { fullCourseName } from "./teeitup-official-identity";
-import { parsePublicUSBusinessAddress, parsePublicUSBusinessAddressParts } from "./public-us-business-address";
+import { normalizePublicUSState, parsePublicUSBusinessAddress, parsePublicUSBusinessAddressParts } from "./public-us-business-address";
 
 const positiveId = z.number().int().min(1).max(2_147_483_647);
 const tenant = z
@@ -348,8 +348,8 @@ function configuration(entries: Element[]) {
   };
 }
 
-function publicFlags(value: Record<string, unknown>) {
-  for (const key of ["enabled", "customer_enabled"])
+function publicFlags(value: Record<string, unknown>, bookingSiteRoot = false) {
+  for (const key of bookingSiteRoot ? ["enabled", "golf_enabled"] : ["enabled", "customer_enabled"])
     if (Object.hasOwn(value, key) && value[key] !== true) fail();
   for (const key of [
     "private",
@@ -491,7 +491,49 @@ async function rootDocument(source: TeesnapIdentitySource, read: TeesnapConfigur
   return body;
 }
 async function publicProperty(source: TeesnapIdentitySource, read: TeesnapConfigurationRead, venueMatches?: TeesnapVenueMatches) {
-  const url = teesnapPublicPropertyUrl(source.bookingUrl), response = await read(url);
+  const url = teesnapPublicPropertyUrl(source.bookingUrl);
+  return parseTeesnapPublicProperty(source, await readPublicProperty(url, await read(url)), venueMatches);
+}
+
+// A previously verified tenant and numeric sheet ID survive a migration of
+// the public API. This does not authorize discovery of a new sheet by name.
+export async function verifySavedTeesnapSheet(input: {
+  bookingUrl: string; courseId: number; address: string | null; timeZone: string;
+  holes: number; addons: string; players: number;
+}, response: Response) {
+  const url = teesnapPublicPropertyUrl(input.bookingUrl);
+  const payload = await readPublicProperty(url, response);
+  if (!object(payload) || payload.success !== true || !object(payload.data)) fail();
+  const site = payload.data;
+  // A highway address without a building number needs an exact street,
+  // locality, state and ZIP match. Do not infer a missing street number.
+  const state = normalizePublicUSState(site.address_region);
+  const route = typeof site.address_street === "string" && /^[A-Z]{2}-\d{1,4}$/u.test(site.address_street) &&
+    typeof site.address_city === "string" && state && typeof site.address_code === "string" && /^\d{5}$/u.test(site.address_code) &&
+    input.address === [site.address_street, site.address_city, state + " " + site.address_code, "USA"].join(", ");
+  const address = parsePublicUSBusinessAddress(input.address)?.canonicalAddress;
+  if (!positiveId.safeParse(site.id).success || site.enabled !== true || site.address_country !== "US" ||
+      (!route && (!address || site.address_code !== address.postalCode || state !== address.region)) ||
+      site.time_zone !== input.timeZone || !Array.isArray(site.courses) || site.courses.length > 40 ||
+      !site.courses.every(row => object(row) && positiveId.safeParse(row.id).success && row.property_id === site.id)) fail();
+  // In the current booking site, golf_enabled controls the tee-times tab.
+  // customer_enabled filters individual sheets in the signed-out selector.
+  // Keep legacy discovery rules separate from this saved-ID revalidation.
+  if (site.golf_enabled !== true || typeof site.customer_enabled !== "boolean") fail();
+  publicFlags(site, true);
+  const matches = site.courses.filter(row => row.id === input.courseId);
+  if (matches.length !== 1) fail();
+  const sheet = matches[0];
+  publicFlags(sheet);
+  if (sheet.enabled !== true || sheet.customer_enabled !== true || typeof sheet.name !== "string" || !sheet.name.trim() ||
+      /\b(?:range|tracer|disc|mini|members?|private|events?|lessons?|simulators?)\b/iu.test(sheet.name) ||
+      sheet.course_type !== null || ![9, 18].includes(input.holes) || !["on", "off"].includes(input.addons) ||
+      !Array.isArray(sheet.players_array) || !sheet.players_array.includes(input.players) ||
+      !Array.isArray(sheet.holes_array) || !sheet.holes_array.includes(input.holes) ||
+      !Array.isArray(sheet.addons_array) || !sheet.addons_array.includes(input.addons)) fail();
+}
+
+async function readPublicProperty(url: string, response: Response) {
   if (!response.ok || response.status !== 200) fail("ADAPTER_TRANSPORT_FAILED");
   if (response.redirected || response.url && response.url !== url || !/^application\/json(?:\s*;|$)/iu.test(response.headers.get("content-type") ?? "")) fail();
   const body = await response.text(); if (Buffer.byteLength(body) > 2_000_000) fail("ADAPTER_RESPONSE_LIMIT");
@@ -519,7 +561,7 @@ async function publicProperty(source: TeesnapIdentitySource, read: TeesnapConfig
     };
     visit(program, 0);
   } catch { fail(); }
-  return parseTeesnapPublicProperty(source, payload, venueMatches);
+  return payload;
 }
 
 /** Pure bounded parser for the fetched public root; no JavaScript is executed. */

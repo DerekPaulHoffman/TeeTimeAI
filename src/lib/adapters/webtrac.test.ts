@@ -18,6 +18,18 @@ const singleCourseMetadata = {
 };
 
 describe("WebTrac adapter", () => {
+  it("requires a complete, matching public golf form before accepting an explicit empty result", async () => {
+    const html = '<html><input id="module" name="module" value="GR"><input id="begindate" name="begindate" value="07/18/2026">' +
+      '<select id="secondarycode" name="secondarycode"><option selected value="25">Casa Linda</option></select>' +
+      '<select id="numberofplayers" name="numberofplayers"><option selected value="2">2</option></select>' +
+      '<div id="grwebsearch_noresultsmessage"><p>Your search did not return any matching results. Please try changing some of your filter settings and search again.</p></div></html>';
+    const run = async (text: string) => (await fetchWebTracTeeSheet({ courseId: "sample", metadata,
+      date: new Date("2026-07-18"), players: 2 }, async () => new Response(text))).targetDateStatus;
+    expect(await run(html)).toBe("OPEN");
+    for (const change of ["07/18", '"25"', '"2"', "matching", "</html>", "GR"]) {
+      expect(await run(html.replace(change, "wrong"))).toBe("UNKNOWN");
+    }
+  });
   it("accepts only exact Navy WebTrac golf-search metadata", () => {
     expect(isWebTracMetadata(metadata)).toBe(true);
     expect(isWebTracMetadata({ ...metadata, courseCode: "26" })).toBe(false);

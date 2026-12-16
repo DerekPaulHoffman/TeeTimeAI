@@ -322,6 +322,7 @@ enum LocalReaderJobPurpose {
   COURSE_VERIFICATION
   OFFICIAL_SOURCE_DISCOVERY
   RECIPE_CHECK
+  COURSE_HISTORY
 }
 
 enum CourseDiscoveryJobStatus {

@@ -15,6 +15,20 @@ import {
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
 
 describe("ordinary public calendars with paused reservations", () => {
+  it("requires a single exact public sheet for short course names and explicit evidence for seasonal closure", async () => {
+    const bookingUrl = "https://foreupsoftware.com/index.php/booking/21006/6582#teetimes";
+    const courseName = "OGA Golf Course";
+    const row = { title: courseName, course_name: courseName, course_id: "21006", teesheet_id: "6582",
+      booking_classes: [{ name: "Public", active: "1", hidden: "0", teesheet_id: "6582", booking_class_id: "7884" }] };
+    const check = (html: string) => readForeupStandardPublicSchedule({ bookingUrl, courseName, scheduleId: 6582,
+      fetchImpl: async () => new Response(html, { headers: { "content-type": "text/html" } }) });
+    const page = "SCHEDULES = " + JSON.stringify([row]) + ";";
+    expect(await check(page)).toMatchObject({ scheduleId: 6582, bookingClassId: 7884 });
+    expect(await check(page.replace(courseName, "OGA Golf Club"))).toBeNull();
+    expect(await check("SCHEDULES = false;")).toBeNull();
+    await expect(check("<title>OGA Golf Course - Online Booking</title>SCHEDULES = false;<b>The golf course has closed for the season.</b>"))
+      .rejects.toThrow("closed for the season");
+  });
   it("requires both paused halves to identify the same venue and public audience", async () => {
     const courseName = "Genesee Valley Golf Course";
     const rows = ["North","South"].map((direction, i) => ({

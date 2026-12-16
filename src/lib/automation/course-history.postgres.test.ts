@@ -6,6 +6,7 @@ import { GET } from "@/app/api/cron/course-history/route";
 import { getCourseHistory } from "@/lib/course-profiles/history";
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { claimProviderRequestLease, releaseProviderRequestLease } from "./provider-request-lease";
+import { claimNextLocalReaderJob, completeLocalReaderJob } from "@/lib/local-reader/service";
 
 const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
 let db: PrismaClient;
@@ -105,5 +106,80 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     });
     expect(await tick()).toMatchObject({ skipped: 1 });
     expect(await db.courseAvailabilityDay.count({ where: { courseId: id } })).toBe(3);
+  }, 30000);
+
+  it("keeps signed history separate from alerts, honors leases and rejects stale results", async () => {
+    vi.useRealTimers();
+    vi.stubEnv("COURSE_HISTORY_ENABLED", "true");
+    const reader = { deviceId: id, readerVersion: "1.13.8", buildId: "history-test",
+      capabilities: [{ key: "CHRONOGOLF_RENDERED" as const, parserVersion: 1 }] };
+    const link = "https://www.chronogolf.com/club/sample-golf-club";
+    const courseId = id + "-calendar";
+    await db.course.create({ data: { ...course, id: courseId, detectedBookingUrl: link, bookingWindowDaysAhead: 7,
+      providerFamilyKey: "CHRONOGOLF", detectedPlatform: "CHRONOGOLF",
+      bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: link },
+      monitoringStatus: { create: { reference: courseId, state: "HEALTHY" } }
+    } });
+    await db.localReaderAgent.create({ data: { ...reader, lastSeenAt: new Date() } });
+    const calls = read.mock.calls.length;
+    expect(await tick()).toMatchObject({ queued: 1 });
+    expect(await tick()).toMatchObject({ queued: 0 });
+    expect(read.mock.calls.length).toBe(calls);
+    const lock = await claimProviderRequestLease("CHRONOGOLF");
+    try {
+      expect(await claimNextLocalReaderJob(reader)).toBeNull();
+    } finally { await releaseProviderRequestLease(lock!); }
+    const complete = async (stale: boolean) => {
+      const job = await claimNextLocalReaderJob(reader);
+      if (!job || "purpose" in job) throw new Error("Missing signed calendar job");
+      expect(await claimProviderRequestLease("CHRONOGOLF")).toBeNull();
+      if (stale) await db.course.update({ where: { id: courseId }, data: { isPublic: false } });
+      const now = new Date();
+      const result = { jobId: job.id, courseKey: job.courseKey, pageUrl: job.bookingUrl, pageTitle: "Sample Club",
+        readerVersion: reader.readerVersion, observedAt: now.toISOString(), status: "AVAILABLE" as const,
+        slots: [{ startsAtLocal: job.targetDate + "T23:55:00", holes: [18 as const], minimumPlayers: 1,
+          availableSpots: 4, timeLabel: "11:55 PM", priceCents: 4100, cartIncluded: true }] };
+      const input = { jobId: job.id, leaseToken: job.leaseToken, receivedAt: now, deviceRequestAt: now, result };
+      await expect(completeLocalReaderJob({ ...input, leaseToken: "wrong" })).rejects.toThrow();
+      await expect(completeLocalReaderJob(input)).resolves.toMatchObject({ searchId: null });
+      await expect(completeLocalReaderJob(input)).rejects.toThrow();
+      const stored = await db.localReaderJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(stored).toMatchObject({ purpose: "COURSE_HISTORY", result: null, verificationKey: null, teeSearchId: null });
+      expect(await db.providerRequestLease.count({ where: { leaseToken: job.leaseToken } })).toBe(0);
+      return db.courseAvailabilityDay.findUniqueOrThrow({ where: {
+        courseId_playDate: { courseId, playDate: new Date(job.targetDate) }
+      } });
+    };
+    const checked = await complete(false);
+    expect(checked).toMatchObject({ successfulReads: 1, outcome: "CHECKED" });
+    expect(checked.observations).toHaveLength(1);
+    expect(JSON.stringify(checked.observations)).not.toMatch(/four|eighteen|4100|https/u);
+    expect(await tick()).toMatchObject({ queued: 1 });
+    expect(await complete(true)).toMatchObject({ successfulReads: 0, observations: [] });
+    expect(await db.teeTimeMatch.count({ where: { courseId } })).toBe(0);
+    const alias = "sample-golf-course";
+    const root = "https://" + alias + ".book.teeitup.com/";
+    const teeId = id + "-directory";
+    await db.course.create({ data: { ...course, id: teeId, detectedBookingUrl: root, bookingWindowDaysAhead: 7,
+      providerFamilyKey: "TEEITUP", detectedPlatform: "TEEITUP",
+      bookingMetadata: { aliases: [alias], bookingBaseUrl: root },
+      monitoringStatus: { create: { reference: teeId, state: "HEALTHY" } }
+    } });
+    read.mockRejectedValueOnce({ status: 404 });
+    expect(await tick()).toMatchObject({ failed: 1, queued: 0 });
+    // No TeeItUp capability yet. Do not send a job or continue hitting the missing directory.
+    expect(await tick()).toMatchObject({ queued: 0 });
+    const teeReader = { ...reader, capabilities: [{ key: "TEEITUP_RENDERED" as const, parserVersion: 2 }] };
+    await db.localReaderAgent.update({ where: { deviceId: id }, data: { capabilities: teeReader.capabilities } });
+    expect(await tick()).toMatchObject({ queued: 1 });
+    const pending = await db.localReaderJob.findFirstOrThrow({ where: { courseId: teeId } });
+    expect(pending.courseKey).toBe("teeitup:sample-golf-course.book.teeitup.com:root");
+    expect(pending.bookingUrl).toContain(root + "?date=" + pending.targetDate);
+    await db.courseAvailabilityDay.updateMany({ where: { courseId: teeId, outcome: "READER_PENDING" },
+      data: { nextCheckAt: new Date(0) } });
+    await db.localReaderAgent.delete({ where: { deviceId: id } });
+    expect(await tick()).toMatchObject({ queued: 0 });
+    expect(await db.courseAvailabilityDay.findFirst({ where: { courseId: teeId, outcome: "READER_TIMEOUT" } }))
+      .toMatchObject({ successfulReads: 0 });
   }, 30000);
 });

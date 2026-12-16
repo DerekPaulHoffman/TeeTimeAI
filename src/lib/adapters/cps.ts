@@ -364,6 +364,9 @@ async function fetchCpsAvailability(
         throw error;
       }
     });
+    // Public API-key sites can return the exact no-times message directly.
+    // Token-based sites and discovery still require the success envelope.
+    if (credential.apiKey && isCpsEmptyMessage(payload)) continue;
     const content = getCpsSearchContent(payload, input.date.toISOString().slice(0, 10), courseIds);
 
     for (const slot of content) {
@@ -1423,7 +1426,12 @@ export function isCpsNoTeeTimesSentinel(value: unknown) {
   ) {
     return false;
   }
-  const content = envelope.content as Record<string, unknown>;
+  return isCpsEmptyMessage(envelope.content);
+}
+
+function isCpsEmptyMessage(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const content = value as Record<string, unknown>;
   const contentKeys = Object.keys(content);
   return (
     contentKeys.length === 5 &&
@@ -1438,7 +1446,8 @@ export function isCpsNoTeeTimesSentinel(value: unknown) {
     content.messageKey === CPS_NO_TEE_TIMES_MESSAGE_KEY &&
     content.messageTemplate === CPS_NO_TEE_TIMES_MESSAGE_TEMPLATE &&
     content.messageAppearance === CPS_NO_TEE_TIMES_MESSAGE_APPEARANCE &&
-    content.messageDetail === CPS_NO_TEE_TIMES_MESSAGE_DETAIL &&
+    (content.messageDetail === CPS_NO_TEE_TIMES_MESSAGE_DETAIL ||
+      content.messageDetail === "<p>No tee times are currently&nbsp;available. Please try different search criteria.</p>\n") &&
     content.messageType === CPS_NO_TEE_TIMES_MESSAGE_TYPE
   );
 }

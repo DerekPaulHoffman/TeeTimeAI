@@ -4,7 +4,7 @@ import type { BookingWindowEvidence } from "@/lib/courses/booking-window";
 import { getBookingWindowFromEvidence } from "@/lib/courses/booking-window";
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
 
-import { providerHttpError } from "./fetch-with-timeout";
+import { providerHttpError, ReservationsPausedError } from "./fetch-with-timeout";
 
 const CHELSEA_REQUEST_TIMEOUT_MS = 10_000;
 const CHELSEA_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -154,6 +154,17 @@ export async function fetchChelseaTeeSheet(
     fetchImpl
   );
   const results = readChelseaResultEnvelope(page.html);
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "UTC"
+  }).format(input.date).replace(", ", " - ");
+  const notice = readChelseaResultEnvelope(page.html, "lblCardVal")?.replace(/\s+/gu, " ");
+  if (normalizeChelseaDate(readHiddenValue(page.html, "hdSelectedDate")) === targetDate &&
+      !/garesultMainDiv|garesultReserveButton/iu.test(results ?? "") && (
+        (!results && notice === '<font color="Red">' + formatted +
+          ' is no longer available for bookings. Please select another date.</font>') ||
+        (notice === '<font color="Red">This date is not available for bookings. Please see the Pro Shop for more information.</font>' &&
+          results?.replace(/<[^>]+>/gu, "").trim() === "Tee Times for " + input.metadata.courseLabel + " Course on " + formatted)
+      )) throw new ReservationsPausedError("Chelsea has closed this date for reservations");
   if (normalizeChelseaDate(readHiddenValue(page.html, "hdSelectedDate")) !== targetDate ||
     results === null || (results === "" && readChelseaResultEnvelope(selectedDatePage) === "")) {
     throw chelseaSchemaError("Chelsea tee sheet did not confirm results for the requested date");
@@ -205,12 +216,12 @@ function matchesPublicAdultDefaults(html: string, metadata: ChelseaMetadata) {
     /^(?:[A-Z]{2,4} )?NonResident Adult$/u.test(type.text);
 }
 
-function readChelseaResultEnvelope(html: string): string | null {
+function readChelseaResultEnvelope(html: string, id = "lblTimes"): string | null {
   const pending: DefaultTreeAdapterMap["node"][] = [parse(html, { sourceCodeLocationInfo: true })];
   let results: string | null = null;
   while (pending.length) {
     const node = pending.pop()!;
-    if ("tagName" in node && node.attrs.some(attribute => attribute.name === "id" && attribute.value === "lblTimes")) {
+    if ("tagName" in node && node.attrs.some(attribute => attribute.name === "id" && attribute.value === id)) {
       const location = node.sourceCodeLocation;
       if (results !== null || node.tagName !== "span" || !location?.startTag || !location.endTag ||
         node.attrs.some(attribute => attribute.name === "hidden" || attribute.name === "aria-hidden" && attribute.value === "true" ||

@@ -1,4 +1,4 @@
-import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import { fetchWithProviderTimeout, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { BOOKING_SITE_MAINTENANCE } from "@/lib/customer-monitoring-status";
 import { createHash } from "node:crypto";
 import { isPhysicalCourseName, type DetectedFacility } from "@/lib/courses/shared-facility-detection";
@@ -254,8 +254,13 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
     const validOwnerName = typeof entry.course_name === "string" && entry.course_name.trim().length > 0 &&
       entry.course_name.length <= 300 && !/[\u0000-\u001f\u007f]/u.test(entry.course_name);
     const ownerName = validOwnerName ? normalizeName(entry.course_name) : "";
+    // Stripping "Golf Course" can leave a short acronym. Require the full
+    // official name on both fields of a single, explicitly linked sheet.
+    const acronym = ordinaryRead && schedules.length === 1 && /^[A-Z]{3,4} Golf (Course|Club)$/u.test(comparisonName) &&
+      entry.title === comparisonName && entry.course_name === comparisonName &&
+      url.pathname === `/index.php/booking/${facilityId}/${positiveProviderId(entry.teesheet_id)}`;
     return positiveProviderId(entry.course_id) === facilityId &&
-      title.length >= 5 && (!hasOwnerName || validOwnerName) &&
+      (title.length >= 5 || acronym) && (!hasOwnerName || validOwnerName) &&
       (hasOwnerName && (targetName === ownerName ||
         (targetName.length >= 8 && ownerName === `the ${targetName}` &&
           (title === ownerName || title === `${ownerName} 18` || title === `${ownerName} 9`))) ||
@@ -435,6 +440,11 @@ export async function readForeupStandardPublicSchedule(input: {
     if (document.html.length < 512 && MAINTENANCE_PAGE.test(document.html.trim())) {
       throw new ForeupMaintenanceError();
     }
+    if (linkedSheet && document.html.includes("<title>" + input.courseName + " - Online Booking</title>") &&
+        /\bSCHEDULES\s*=\s*false;/u.test(document.html) && !/\bSCHEDULES\s*=\s*\[/u.test(document.html) &&
+        document.html.includes(">The golf course has closed for the season.<")) {
+      throw new ReservationsPausedError("The course has closed for the season");
+    }
     const config = parseSchedule({ ...input, html: document.html }, true);
     if (!config || config.scheduleId !== input.scheduleId ||
       (input.bookingClassId !== undefined && config.bookingClassId !== input.bookingClassId)) return null;
@@ -446,7 +456,7 @@ export async function readForeupStandardPublicSchedule(input: {
     // one course here never proves absence across a whole shared facility.
     return withDetectedForeupFacility(config, input.courseName, document.html, document.facilityId);
   } catch (error) {
-    if (error instanceof ForeupMaintenanceError) throw error;
+    if (error instanceof ForeupMaintenanceError || error instanceof ReservationsPausedError) throw error;
     return null;
   }
 }

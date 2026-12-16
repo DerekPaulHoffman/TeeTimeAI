@@ -191,6 +191,18 @@ describe("Chelsea Reservations adapter", () => {
     const unchanged = selectedDay + emptyResults;
     await expect(readRequestedDate(unchanged, unchanged)).rejects.toMatchObject({ failureClass: "SCHEMA" });
   });
+
+  it("distinguishes a dated reservation pause from an unconfirmed or empty response", async () => {
+    const date = "Saturday - July 18, 2026";
+    const notice = (text: string) => selectedDay + '<span id="lblCardVal"><font color="Red">' + text + '</font></span>';
+    const closed = notice(date + " is no longer available for bookings. Please select another date.");
+    const header = '<span id="lblTimes"><table><tr><td>Tee Times for Highland Course on ' + date + '</td></tr></table></span>';
+    const pause = notice("This date is not available for bookings.  Please see the Pro Shop for more information.") + header;
+    for (const html of [closed, pause]) {
+      await expect(readRequestedDate(html)).rejects.toThrow("closed this date");
+      await expect(readRequestedDate(html.replace(date, "Friday - July 17, 2026"))).rejects.toMatchObject({ failureClass: "SCHEMA" });
+    }
+  });
 });
 
 function htmlResponse(html: string, setCookie = false) {
