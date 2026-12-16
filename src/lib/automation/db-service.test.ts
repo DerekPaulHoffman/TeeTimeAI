@@ -1378,7 +1378,7 @@ describe("guarded schedule dispatch", () => {
     return tx;
   }
 
-  it("carries only live sibling readers across the same alert's completion wake", async () => {
+  it("carries live readers and fresh completed results across sibling wakes without extending their expiry", async () => {
     const tx = mockGuardedTransaction(1);
     await queueSearchCheck("search-1", undefined, {
       scheduleVersion: 8, updatedAt, observedAt, checkStatus: "WAITING", readerResumeGeneration: 0,
@@ -1388,8 +1388,12 @@ describe("guarded schedule dispatch", () => {
     }));
     expect(tx.localReaderJob.updateMany).toHaveBeenCalledWith({
       where: {
-        purpose: "RECIPE_CHECK", scheduleVersion: 8, jobExpiresAt: { gt: expect.any(Date) },
-        OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { gt: expect.any(Date) } }],
+        purpose: "RECIPE_CHECK", scheduleVersion: 8,
+        OR: [
+          { status: "PENDING", jobExpiresAt: { gt: expect.any(Date) } },
+          { status: "LEASED", jobExpiresAt: { gt: expect.any(Date) }, leaseExpiresAt: { gt: expect.any(Date) } },
+          { status: "COMPLETED", resultExpiresAt: { gt: expect.any(Date) } },
+        ],
         AND: [
           { sourceContext: { path: ["searchId"], equals: "search-1" } },
           { sourceContext: { path: ["alertGeneration"], equals: 0 } },

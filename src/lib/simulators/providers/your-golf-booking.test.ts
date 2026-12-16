@@ -23,6 +23,38 @@ function responses(payload: unknown = [], html = config()) {
 describe("YourGolfBooking public simulator calendar", () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-06T16:00:00.000Z")); });
   afterEach(() => vi.useRealTimers());
+  describe("separate public hours on a 24-hour member calendar", () => {
+    const offering = { ...input.offering, maxPartySize: 4, providerMetadata: {
+      ...input.offering.providerMetadata as object, rentalContract: "PUBLIC_SIMULATOR_BAYS_V1",
+      resourceIds: ["9224"], slotIntervalStart: null, category: null, maintenanceMode: false,
+      publicCapacity: 4, publicStartMinute: 480, publicEndMinute: 1200, bookingWindowDaysAhead: 27,
+    } };
+    const range = { slug: "simulator-bays", slotIntervalStart: null, maxBookAheadValue: 1,
+      maxBookAheadUnit: "month", openingHours: "Mo open;Tu open;We open;Th open;Fr open;Sa open;Su open" };
+    const rate = { category: null, price: 2250, slotSchedules: [{ from: null, to: null,
+      schedule: { Sa: { 0: "unavailable", 420: null, 720: "unavailable", 780: 3000, 900: null, 1260: "unavailable" } } }] };
+    it("intersects public hours with rental blocks, merges adjoining rates and respects occupied bays", async () => {
+      const read = responses([booking(9224, "2026-10-10T12:00:00Z", "2026-10-10T13:00:00Z")], config(range, rate));
+      const result = await fetchSimulatorAvailability({ ...input, offering }, read);
+      expect(String(read.mock.calls[0][0])).toBe(input.offering.bookingUrl + "/simulator-bays");
+      expect(result.slots.map(s => s.startsAt.toISOString().slice(11, 16))).toEqual([
+        "13:00", "13:30", "14:00", "14:30", "15:00",
+        "17:00", "17:30", "18:00", "18:30", "19:00", "19:30", "20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "23:00",
+      ]);
+    });
+    it.each([
+      config(range, { ...rate, name: "Members" }),
+      config(range, { ...rate, slotSchedules: [] }),
+      config(range, { ...rate, slotSchedules: [{ from: null, to: null, schedule: { Sa: { 0: "special" } } }] }),
+      config({ ...range, slotIntervalStart: 0 }, rate),
+      config({ ...range, maxBookAheadUnit: "week" }, rate),
+      config({ ...range, openingHours: range.openingHours + ";2026 Oct 10 off" }, rate),
+    ])("rejects changed public access before reading bookings %#", async html => {
+      const read = responses([], html);
+      await expect(fetchSimulatorAvailability({ ...input, offering }, read)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+  });
   it.each([
     ["2026 Oct 10-2026 Oct 11 10:00-11:00 open", 5],
     ["2026 Oct 9-2026 Oct 10 off", 0],

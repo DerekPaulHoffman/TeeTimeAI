@@ -3912,15 +3912,19 @@ export async function queueSearchCheck(
         throw new Error("Guarded search schedule changed after it was queued.");
       }
       // Completion of one venue wakes this alert on the next schedule version.
-      // Carry pending siblings under the search lock used by completion. An
-      // edit, manual recheck, recovery or expired lease cannot revive old work.
+      // Carry live siblings under the search lock used by completion. If a
+      // second venue finishes later, the first result must still be usable
+      // until its original expiry or each wake will requeue the other venue.
       if (expectedState.readerResumeGeneration !== undefined && expectedCheckStatus === "WAITING") {
         const now = new Date();
         await tx.localReaderJob.updateMany({
           where: {
             purpose: "RECIPE_CHECK", scheduleVersion: expectedState.scheduleVersion,
-            jobExpiresAt: { gt: now },
-            OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { gt: now } }],
+            OR: [
+              { status: "PENDING", jobExpiresAt: { gt: now } },
+              { status: "LEASED", jobExpiresAt: { gt: now }, leaseExpiresAt: { gt: now } },
+              { status: "COMPLETED", resultExpiresAt: { gt: now } },
+            ],
             AND: [
               { sourceContext: { path: ["searchId"], equals: searchId } },
               { sourceContext: { path: ["alertGeneration"], equals: expectedState.readerResumeGeneration } },

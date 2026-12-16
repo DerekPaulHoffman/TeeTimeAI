@@ -39,7 +39,12 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
   if (!metadata || metadata.venueSlug !== slug || !ID.test(String(metadata.venueId)) || !ID.test(String(metadata.rangeId)) || !ID.test(String(metadata.publicOptionId))) source("The public simulator venue and rental identity are not verified");
   // This contract is explicitly reviewed per offering. Null is an observed
   // source value, never a conversion to a public category or false flag.
-  const slotContract = metadata.rentalContract === "PUBLIC_SLOT_V1";
+  const publicBays = metadata.rentalContract === "PUBLIC_SIMULATOR_BAYS_V1";
+  const slotContract = publicBays || metadata.rentalContract === "PUBLIC_SLOT_V1";
+  if (publicBays && (input.offering.bookingUrl !== BOOKING_ORIGIN + "/venues/" + slug + "/booking" ||
+      metadata.slotIntervalStart !== null || metadata.bookingWindowDaysAhead !== 27)) {
+    source("The reviewed public simulator calendar changed");
+  }
   if (!slotContract && (new URL(input.offering.bookingUrl).origin !== BOOKING_ORIGIN ||
       /\/bays\/?$/u.test(new URL(input.offering.bookingUrl).pathname))) source("The public slot source requires a reviewed rental contract");
   const selectedIds = slotContract ? list(metadata.resourceIds, 40) : null;
@@ -51,7 +56,8 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
   const horizonDays = slotContract ? integer(metadata.bookingWindowDaysAhead, 1, 365) : 14;
   const htmlUrl = new URL(input.offering.bookingUrl);
   htmlUrl.pathname = htmlUrl.pathname.replace(/\/$/u, "");
-  if (!htmlUrl.pathname.endsWith("/bays")) htmlUrl.pathname += "/bays";
+  if (publicBays) htmlUrl.pathname += "/simulator-bays";
+  else if (!htmlUrl.pathname.endsWith("/bays")) htmlUrl.pathname += "/bays";
   const html = await publicRead(htmlUrl, "text/html", 1_500_000, fetchImpl);
   const config = parsePublicConfig(html);
   const venue = record(config.venue);
@@ -63,10 +69,13 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
   // The official UI applies slotIntervalStart only when slotInterval > 30.
   // On this strictly 30-minute grid, a reviewed offset of 30 is inert. Keep
   // its exact observed value fenced; do not shift or invent interval starts.
-  if (!range || rangeItems.filter(item => item && String(item.id) === String(metadata.rangeId)).length !== 1 || range.venue !== venue.id || range.slug !== "bays" || range.bookable !== true || range.slotDuration !== 30 || range.slotInterval !== 30 || range.slotIntervalStart !== (slotContract ? metadata.slotIntervalStart ?? 0 : 0) || range.assumeOpen !== true || (!slotContract && range.bookingUi !== "standard") || range.customerBookingUi !== "slots" || list(range.openingTimes, 100).length !== 0) source("The public simulator range settings changed");
+  const expectedOffset = publicBays ? null : slotContract ? metadata.slotIntervalStart ?? 0 : 0;
+  if (!range || rangeItems.filter(item => item && String(item.id) === String(metadata.rangeId)).length !== 1 || range.venue !== venue.id || range.slug !== (publicBays ? "simulator-bays" : "bays") || range.bookable !== true || range.slotDuration !== 30 || range.slotInterval !== 30 || range.slotIntervalStart !== expectedOffset || range.assumeOpen !== true || (!slotContract && range.bookingUi !== "standard") || range.customerBookingUi !== "slots" || list(range.openingTimes, 100).length !== 0) source("The public simulator range settings changed");
   const observedHorizon = integer(range.maxBookAheadValue, 1, 365) *
     (range.maxBookAheadUnit === "day" ? 1 : range.maxBookAheadUnit === "week" ? 7 : 0);
-  if (observedHorizon !== horizonDays || (!slotContract && (range.maxBookAheadValue !== 2 || range.maxBookAheadUnit !== "week"))) source("The reviewed simulator booking horizon changed");
+  // A rolling month always includes the next 27 complete local dates.
+  if (publicBays ? range.maxBookAheadValue !== 1 || range.maxBookAheadUnit !== "month" :
+      observedHorizon !== horizonDays || (!slotContract && (range.maxBookAheadValue !== 2 || range.maxBookAheadUnit !== "week"))) source("The reviewed simulator booking horizon changed");
   const options = list(bays?.bayOptions, 100).map(record);
   const option = options.find(item => item && String(item.id) === String(metadata.publicOptionId));
   if (!option || options.filter(item => item && String(item.id) === String(metadata.publicOptionId)).length !== 1 || option.venue !== venue.id || (!slotContract && option.name !== "Public Rate") || option.adminOnly !== false || option.disabled !== false || option.waitlisted !== false || option.type !== "simulator" || option.category !== (slotContract ? metadata.category : "baytime") || option.duration !== 1 || option.durationType !== "slot" || option.bufferPeriodMinutes !== 0 || list(option.appliedRequiredPerks, 20).length !== 0 || list(option.restrictions, 20).length !== 0) source("The published simulator rental changed");
@@ -90,7 +99,7 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
     return String(integer(item.id));
   });
   if (!resources.length || resources.length > 40 || new Set(resources).size !== resources.length) source("The public simulator bay list is missing or ambiguous");
-  const hours = parseHours(range.openingHours, input.date, slotContract);
+  const hours = publicBays ? publicRentalHours(range, option, metadata, input.date) : parseHours(range.openingHours, input.date, slotContract);
   const localParts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: input.timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date()).map(part => [part.type, part.value]));
   const localToday = `${localParts.year}-${localParts.month}-${localParts.day}`;
   const requestedDay = Date.parse(`${input.date}T00:00:00Z`);
@@ -114,6 +123,38 @@ export async function fetchYourGolfBookingAvailability(input: SimulatorAvailabil
   catch (error) { if (error instanceof SimulatorAvailabilityError) throw error; fail("The public simulator bookings response is invalid JSON"); }
   const slots = buildSlots(input, resources, option.id, range.id, venue.id, maxPartySize, hours, payload, venueBayRanges, restrictions);
   return { slots, complete: true, observedAt: new Date(), evidenceUrl: apiUrl.toString() };
+}
+
+// An all-day range includes membership access. Intersect the venue's reviewed
+// public window with the named public rate, including closures mid-session.
+function publicRentalHours(range: Json, option: Json, metadata: Json, date: string): [number, number][] {
+  if (range.openingHours !== WEEKDAYS.slice(1).concat("Su").map(day => day + " open").join(";") ||
+      option.name !== "Public Rate" || option.minPlayers !== 1 || option.maxPlayers !== metadata.publicCapacity ||
+      !Number.isInteger(option.price) || Number(option.price) <= 0) source("The public rental terms changed");
+  const opening = integer(metadata.publicStartMinute, 1, 1439);
+  const closing = integer(metadata.publicEndMinute, opening + 1, 1440);
+  if (opening % 30 || closing % 30) source("The public hours are off the simulator grid");
+  const sheet = record(list(option.slotSchedules, 1)[0]);
+  const weekday = WEEKDAYS[new Date(date + "T12:00:00Z").getUTCDay()];
+  const prices = record(record(sheet?.schedule)?.[weekday]);
+  if (!sheet || sheet.from !== null || sheet.to !== null || !prices || !Object.hasOwn(prices, "0"))
+    source("The public rental schedule changed");
+  const windows: [number, number][] = [];
+  const changes = Object.entries(prices);
+  for (const [i, [key, rate]] of changes.entries()) {
+    const minute = Number(key);
+    if (String(minute) !== key || !Number.isInteger(minute) || minute < 0 || minute >= 1440 || minute % 30)
+      source("The public rental schedule has an invalid transition");
+    if (rate === "unavailable") continue;
+    if (rate !== null && (!Number.isInteger(rate) || Number(rate) <= 0)) source("The public rental rate changed");
+    const start = Math.max(opening, minute);
+    const end = Math.min(closing, Number(changes[i + 1]?.[0] ?? 1440));
+    if (end <= start) continue;
+    const last = windows.at(-1);
+    if (last && last[1] === start) last[1] = end;
+    else windows.push([start, end]);
+  }
+  return windows;
 }
 
 function parsePublicConfig(html: string): Json {
