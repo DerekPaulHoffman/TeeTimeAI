@@ -5,6 +5,8 @@ import { notFound, permanentRedirect } from "next/navigation";
 import { ArrowRight, Bell, CalendarClock, CheckCircle2, ExternalLink, MapPin } from "lucide-react";
 
 import { CourseProfileActions } from "@/components/course-profile-actions";
+import { CourseHistorySection } from "@/components/course-history";
+import { getCourseHistory } from "@/lib/course-profiles/history";
 import { KnowledgePageTracker } from "@/components/knowledge-page-tracker";
 import { StructuredData } from "@/components/structured-data";
 import { saturdayBookingExample, getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
@@ -48,7 +50,10 @@ export default async function CourseProfilePage({ params }: PageProps) {
 
   const { profile } = result;
   const { course } = profile;
-  const related = await getRelatedSupportedCourses(course);
+  const [related, history] = await Promise.all([
+    getRelatedSupportedCourses(course),
+    getCourseHistory(course)
+  ]);
   const supported = course.automationEligibility === "ALLOWED";
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
@@ -284,6 +289,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
               <div><strong>You book directly with the course.</strong><p>Tee Time Spot sends you to the official booking page; it does not reserve or book the tee time.</p></div>
             </div>
           </section>
+
+          <CourseHistorySection history={history} />
 
           <section>
             <p className="knowledge-kicker">Common questions</p>

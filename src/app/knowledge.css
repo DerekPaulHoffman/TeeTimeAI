@@ -217,6 +217,21 @@
 .knowledge-callout p, .knowledge-boundary p { margin: 0; }
 .knowledge-callout a { align-items: center; display: inline-flex; gap: 5px; margin-top: 12px; }
 .knowledge-date { font-size: 0.78rem !important; }
+.course-history h3 { color: #14231d; font-size: 1.05rem; margin: 0 0 6px; }
+.course-history small { color: #465a50; display: block; font-size: .84rem; line-height: 1.55; }
+.course-history small span { white-space: nowrap; }
+.history-chart { background: #edf5ef; margin: 24px 0; padding: clamp(16px, 3vw, 28px); }
+.history-chart ul { display: grid; gap: 10px; list-style: none; margin: 22px 0; padding: 0; }
+.history-chart li { align-items: center; display: grid; font-size: .88rem; gap: 12px; grid-template-columns: 7.5rem 1fr 4ch; }
+.history-chart li span { background: #d6e5da; border-radius: 4px; display: block; height: 10px; }
+.history-chart li span span { background: #1f7a4d; }
+.history-chart strong { color: #105338; font-variant-numeric: tabular-nums; text-align: right; }
+.history-measures { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.history-measures > div { border-top: 1px solid #d4dfd8; padding: 20px 0 8px; }
+.history-measures > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.history-measures strong { color: #105338; display: block; font-size: 1.8rem; letter-spacing: -.03em; }
+.history-measures p, .course-history details p { font-size: .93rem; margin: 8px 0 12px; }
+.course-history summary { color: #105338; cursor: pointer; font-weight: 750; padding: 15px 0; }
 .knowledge-faq-list { border-top: 1px solid #d4dfd8; }
 .knowledge-faq-list > div { border-bottom: 1px solid #d4dfd8; padding: 24px 0; }
 .knowledge-faq-list h3 { color: #14231d; font-size: 1.12rem; line-height: 1.35; margin: 0 0 8px; }
