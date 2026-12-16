@@ -1,0 +1,1 @@
+ALTER TYPE "LocalReaderJobPurpose" ADD VALUE 'COURSE_HISTORY';

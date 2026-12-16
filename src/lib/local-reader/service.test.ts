@@ -1689,7 +1689,7 @@ describe("local reader job service", () => {
               expect.objectContaining({
                 OR: expect.arrayContaining([
                   expect.objectContaining({
-                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION"] },
+                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
                     jobExpiresAt: {
                       gt: new Date("2026-07-24T16:01:30.000Z"),
                     },
@@ -2157,7 +2157,7 @@ describe("local reader job service", () => {
     expect(prismaMocks.localReaderJob.findMany.mock.calls.length).toBeGreaterThan(1);
     expect(prismaMocks.localReaderJob.findMany).toHaveBeenNthCalledWith(1,
       expect.objectContaining({ where: expect.objectContaining({
-        purpose: { in: ["OFFICIAL_SOURCE_DISCOVERY", "ALERT_CHECK", "COURSE_VERIFICATION"] },
+        purpose: { in: ["OFFICIAL_SOURCE_DISCOVERY", "ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
       }) }));
   });
 

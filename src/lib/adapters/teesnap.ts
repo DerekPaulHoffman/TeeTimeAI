@@ -1,4 +1,5 @@
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
+import { teesnapPublicPropertyUrl, verifySavedTeesnapSheet } from "@/lib/course-discovery/teesnap-source";
 
 import { fetchWithProviderTimeout, providerHttpError } from "./fetch-with-timeout";
 import {
@@ -90,6 +91,23 @@ export async function fetchTeesnapSlots(input: TeesnapTeeSheetInput, fetchImpl: 
   return (await fetchTeesnapTeeSheet(input, fetchImpl)).slots;
 }
 
+export async function fetchSavedTeesnapHistory(input: TeesnapTeeSheetInput & {
+  address: string | null; timeZone: string;
+}, fetchImpl: typeof fetch = fetch) {
+  const { metadata } = input;
+  const url = teesnapPublicPropertyUrl(metadata.bookingBaseUrl);
+  const response = await fetchWithProviderTimeout(url, {
+    redirect: "error", headers: teesnapHeaders(metadata.bookingBaseUrl)
+  }, fetchImpl);
+  if (!response.ok) throw providerHttpError("Teesnap public property", response);
+  await verifySavedTeesnapSheet({
+    bookingUrl: metadata.bookingBaseUrl, courseId: metadata.courseId, address: input.address,
+    timeZone: input.timeZone, players: input.players, holes: metadata.defaultHoles ?? 18,
+    addons: metadata.defaultAddons ?? "off"
+  }, response);
+  return fetchTeesnapTeeSheet({ ...input, metadata: { ...metadata, publicApiVersion: "BOOKINGSITE_V1" } }, fetchImpl);
+}
+
 export async function fetchTeesnapTeeSheet(input: TeesnapTeeSheetInput, fetchImpl: typeof fetch = fetch): Promise<TeesnapTeeSheetResult> {
   const availability = await fetchTeesnapAvailability(input, fetchImpl);
   const bookingWindowEvidence = input.discoverBookingWindow
@@ -111,6 +129,7 @@ async function fetchTeesnapAvailability(input: TeesnapTeeSheetInput, fetchImpl: 
   const holes = input.metadata.defaultHoles ?? 18;
   const url = buildTeeTimesUrl(input.metadata, input.date, input.players, holes);
   const response = await fetchWithProviderTimeout(url, {
+    ...(modern ? { redirect: "error" } : {}),
     headers: teesnapHeaders(input.metadata.bookingBaseUrl)
   }, fetchImpl);
   const body: unknown = await response.json().catch(() => null);
@@ -246,7 +265,9 @@ function strictPublicDay(value: unknown, date: Date, modern = false): TeesnapRes
   const globalGolfers = new Set<number>();
   let overrides = new Map<number, PublicBookingOverride>();
   if (modern) {
-    if (Object.keys(value).length !== 1 || Object.keys(day).sort().join(",") !== "bookings,golfers,teeSheetPriceOverrides,teeTimes" ||
+    if (Object.keys(value).length !== 1 ||
+        (Object.hasOwn(day, "showSectionNames") && typeof day.showSectionNames !== "boolean") ||
+        Object.keys(day).filter(key => key !== "showSectionNames").sort().join(",") !== "bookings,golfers,teeSheetPriceOverrides,teeTimes" ||
         !Array.isArray(day.golfers) || day.golfers.length > 8_000 ||
         !Array.isArray(day.teeSheetPriceOverrides)) incomplete();
     overrides = publicBookingOverrides(day.teeSheetPriceOverrides);

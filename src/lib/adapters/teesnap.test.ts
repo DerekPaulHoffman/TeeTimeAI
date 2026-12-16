@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchTeesnapSlots, fetchTeesnapTeeSheet, isTeesnapMetadata, TEESNAP_PUBLIC_EVIDENCE_INCOMPLETE, TEESNAP_PUBLIC_USER_AGENT, type TeesnapTeeSheetInput } from "./teesnap";
+import { fetchSavedTeesnapHistory, fetchTeesnapSlots, fetchTeesnapTeeSheet, isTeesnapMetadata, TEESNAP_PUBLIC_EVIDENCE_INCOMPLETE, TEESNAP_PUBLIC_USER_AGENT, type TeesnapTeeSheetInput } from "./teesnap";
 
 describe("isTeesnapMetadata", () => {
   it("recognizes reusable Teesnap metadata", () => {
@@ -211,6 +211,7 @@ describe("strict learned Teesnap evidence", () => {
   const read = (payload: unknown) => vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(payload));
 
 
+
   it("uses only the injected public reader and retains max-free section semantics", async () => {
     const fetch = read(day());
     const result = await fetchTeesnapTeeSheet(input(), fetch);
@@ -313,6 +314,31 @@ describe("modern signed-out Teesnap public day", () => {
   const day = () => ({ teeTimes: { bookings: [{ bookingId: 11, golfers: [1, 2] }, { bookingId: 12, golfers: [3] }],
     golfers: [{ id: 1 }, { id: 2 }, { id: 3 }], teeSheetPriceOverrides: [] as unknown[], teeTimes: [row(30, [11])] } });
   const read = (payload: unknown) => vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(payload));
+
+  it("revalidates an existing sheet against the current public catalog before reading the new calendar", async () => {
+    const saved = { ...input(), timeZone: "America/New_York", address: "MA-32, Monson, MA 01057, USA" };
+    delete saved.metadata.publicApiVersion;
+    const sheet = { id: 81, property_id: 2, enabled: true, customer_enabled: true, course_type: null,
+      name: "Test Golf Club", players_array: [1, 2, 3, 4], holes_array: [9, 18], addons_array: ["off"] };
+    const data = { id: 2, enabled: true, customer_enabled: false, golf_enabled: true, address_country: "US", address_region: "Massachusetts",
+      address_code: "01057", address_city: "Monson", address_street: "MA-32", time_zone: saved.timeZone, courses: [sheet] };
+    const mock = (change = {}, display: unknown = false) => vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { ...data, ...change } }))
+      .mockResolvedValueOnce(jsonResponse({ teeTimes: { ...day().teeTimes, showSectionNames: display } }));
+    const fetchImpl = mock();
+    await expect(fetchSavedTeesnapHistory(saved, fetchImpl)).resolves.toMatchObject({ slots: [{ availableSpots: 2 }] });
+    expect(fetchImpl.mock.calls.map(call => new URL(String(call[0])).pathname)).toEqual([
+      "/api/bookingsite/property", "/api/bookingsite/teetimes-day"
+    ]);
+    await expect(fetchSavedTeesnapHistory(saved, mock({}, "false"))).rejects.toThrow(TEESNAP_PUBLIC_EVIDENCE_INCOMPLETE);
+    for (const change of [{ address_code: "01056" }, { enabled: false }, { golf_enabled: false }, { requires_login: true }, { courses: [sheet, sheet] },
+      { courses: [{ ...sheet, id: 82 }] }, { courses: [{ ...sheet, name: "Disc Golf" }] },
+      { courses: [{ ...sheet, customer_enabled: false }] }, { courses: [{ ...sheet, players_array: [4] }] }]) {
+      const bad = mock(change);
+      await expect(fetchSavedTeesnapHistory(saved, bad)).rejects.toThrow();
+      expect(bad).toHaveBeenCalledOnce();
+    }
+  });
 
   function publicPaymentRule() {
     return { id: 77, roundTypes: [], channel: "BOOKING_SITE", requiresPrepayment: true, startDate: "2030-06-01", endDate: "2030-06-30",

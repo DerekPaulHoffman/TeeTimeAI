@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type LocalReaderJob } from "@prisma/client";
 
 import { readerRefreshAfterMs } from "./cadence";
+import { finishHistoryReader, reserveHistoryReader } from "@/lib/automation/course-history-reader";
+import { releaseHistorySlots } from "@/lib/automation/provider-request-lease";
 import {
   acquireCourseMonitoringWriteLockInTransaction,
   getCourseMonitoringEscalationDeadline,
@@ -903,11 +905,10 @@ function pickReaderCandidate(
   candidates: LocalReaderJob[],
   activeFamilies: Set<string>,
 ) {
+  const priority = (job: LocalReaderJob) => job.purpose === "ALERT_CHECK" ? 0 : job.purpose === "COURSE_HISTORY" ? 2 : 1;
   return candidates
     .sort((left, right) => {
-      const purposeDifference =
-        (left.purpose === "ALERT_CHECK" ? 0 : 1) -
-        (right.purpose === "ALERT_CHECK" ? 0 : 1);
+      const purposeDifference = priority(left) - priority(right);
       if (purposeDifference) return purposeDifference;
       const createdAtDifference =
         left.createdAt.getTime() - right.createdAt.getTime();
@@ -962,7 +963,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           }
           const activeJobs = await transaction.localReaderJob.findMany({
             where: {
-              purpose: { in: ["OFFICIAL_SOURCE_DISCOVERY", "ALERT_CHECK", "COURSE_VERIFICATION"] },
+              purpose: { in: ["OFFICIAL_SOURCE_DISCOVERY", "ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
               status: "LEASED",
               jobExpiresAt: { gt: databaseNow },
               leaseExpiresAt: { gt: databaseNow },
@@ -988,7 +989,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                 OR: [
                   { purpose: "OFFICIAL_SOURCE_DISCOVERY" },
                   {
-                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION"] },
+                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
                     jobExpiresAt: { gt: minimumAvailabilityExpiresAt },
                   },
                 ],
@@ -1035,6 +1036,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               pickReaderCandidate(backgroundCandidates, activeFamilies) ?? null;
           }
           if (!candidate) return null;
+          if (candidate.purpose === "COURSE_HISTORY" && activeJobs.length) return null;
 
           const leaseToken = randomUUID();
           const remainingJobLifetimeMs =
@@ -1067,6 +1069,16 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               observationLease.leaseExpiresAt.getTime(),
             ),
           );
+          if (candidate.purpose === "COURSE_HISTORY") {
+            // A background read cannot reconcile an abandoned customer check.
+            const prior = observationLease.supersededUnresolvedObservationStartedAt;
+            if (prior && !await transaction.localReaderJob.findFirst({ where: {
+              courseId: candidate.courseId, purpose: "COURSE_HISTORY", claimedAt: prior
+            }, select: { id: true } })) throw new LocalReaderClaimRollbackError();
+            if (!await reserveHistoryReader(transaction, candidate, leaseToken, databaseNow, leaseExpiresAt)) {
+              throw new LocalReaderClaimRollbackError();
+            }
+          }
           const claimed = await transaction.localReaderJob.updateMany({
             where: {
               id: candidate.id,
@@ -1176,6 +1188,7 @@ export async function claimNextLocalReaderJob(
       candidate.id,
       leaseToken,
       observationLease,
+      candidate.purpose === "COURSE_HISTORY",
     );
     if (candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY") {
       await expireInvalidOfficialSourceClaim(candidate.id);
@@ -1188,6 +1201,7 @@ async function returnUnstartedLocalReaderClaim(
   jobId: string,
   leaseToken: string,
   observationLease: CourseProviderObservationLease,
+  history: boolean,
 ) {
   await runSerializedCourseMonitoringWrite(
     observationLease.courseId,
@@ -1202,6 +1216,7 @@ async function returnUnstartedLocalReaderClaim(
           deviceId: null,
         },
       });
+      if (history) await releaseHistorySlots(transaction, leaseToken);
       if (observationLease.supersededUnresolvedObservationStartedAt) {
         await markCourseProviderObservationUnreconciledInTransaction(
           transaction,
@@ -1366,8 +1381,8 @@ export async function completeLocalReaderJob(input: {
         },
         data: {
           status: "COMPLETED",
-          result: normalizedResult as Prisma.InputJsonValue,
-          resultExpiresAt: new Date(databaseNow.getTime() + RESULT_LIFETIME_MS),
+          result: current.purpose === "COURSE_HISTORY" ? Prisma.DbNull : normalizedResult as Prisma.InputJsonValue,
+          resultExpiresAt: current.purpose === "COURSE_HISTORY" ? null : new Date(databaseNow.getTime() + RESULT_LIFETIME_MS),
           readerVersion: normalizedResult.readerVersion,
           resumeFromScheduleVersion: null,
           resumeScheduleVersion: null,
@@ -1378,6 +1393,10 @@ export async function completeLocalReaderJob(input: {
       });
       if (updated.count !== 1) {
         throw new Error("The local reader lease changed");
+      }
+      if (current.purpose === "COURSE_HISTORY") {
+        await finishHistoryReader(transaction, lockedCurrent, normalizedResult, claimedAt);
+        await releaseHistorySlots(transaction, input.leaseToken);
       }
       let resumeScheduleVersion: number | null = null;
       if (lockedCurrent.teeSearchId) {

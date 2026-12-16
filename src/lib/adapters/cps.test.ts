@@ -300,7 +300,7 @@ describe("fetchCpsSlots", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("resolves a published placeholder course id through public course options", async () => {
+  it.each([{ payload: [] }, { payload: cpsNoTeeTimesResponse().content }])("resolves a published placeholder and accepts a public empty result %#", async ({ payload }) => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input, init) => {
         const url = input.toString();
@@ -339,7 +339,7 @@ describe("fetchCpsSlots", () => {
           expect((init?.headers as Record<string, string>)["x-apikey"]).toBe(
             "provider-published-key"
           );
-          return jsonResponse([]);
+          return jsonResponse(payload);
         }
         if (url.includes("/BookingRuleModels?")) {
           expect(new URL(url).searchParams.get("courseIds")).toBe("41,42");
@@ -946,6 +946,17 @@ describe("fetchCpsSlots", () => {
     await expect(
       fetchCpsTeeSheet(persistedCpsInput({ holes: [18] }))
     ).rejects.toThrow("CPS tee times returned an invalid response schema");
+  });
+
+  it("recognizes the alternate exact no-times template only inside successful token responses", async () => {
+    const payload = cpsNoTeeTimesResponse({ content: {
+      messageDetail: "<p>No tee times are currently&nbsp;available. Please try different search criteria.</p>\n"
+    } });
+    let bare = false;
+    mockPersistedCpsFetch(() => jsonResponse(bare ? payload.content : payload));
+    await expect(fetchCpsSlots(persistedCpsInput({ holes: [18] }))).resolves.toEqual([]);
+    bare = true;
+    await expect(fetchCpsSlots(persistedCpsInput({ holes: [18] }))).rejects.toThrow("invalid response schema");
   });
 
   it("rejects a near-miss 18-hole CPS sentinel instead of reporting no match", async () => {

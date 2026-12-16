@@ -119,10 +119,14 @@ export function tryBackgroundProviderRead<T>(family: string, worker: () => Promi
 export async function claimProviderRequestLease(providerFamilyKey: string, background = false) {
   providerFamilyKey = normalizeProviderFamilyKey(providerFamilyKey);
   const now = new Date();
-  const leaseExpiresAt = new Date(now.getTime() + PROVIDER_REQUEST_LEASE_MS);
-  const leaseToken = randomUUID();
+  return prisma.$transaction(transaction => claimProviderSlot(transaction, providerFamilyKey,
+    background, randomUUID(), now, new Date(+now + PROVIDER_REQUEST_LEASE_MS)));
+}
 
-  return prisma.$transaction(async (transaction) => {
+// The signed reader can reserve the same background slot atomically with its
+// bounded browser lease. An abandoned claim expires with that lease.
+export async function claimProviderSlot(transaction: Prisma.TransactionClient, providerFamilyKey: string,
+  background: boolean, leaseToken: string, now: Date, leaseExpiresAt: Date) {
     const familyRows = await transaction.$queryRaw<Array<{ leaseToken: string }>>(
       Prisma.sql`
         INSERT INTO "ProviderRequestLease" (
@@ -179,7 +183,6 @@ export async function claimProviderRequestLease(providerFamilyKey: string, backg
       }
     });
     return null;
-  });
 }
 
 async function renewProviderRequestLease(lease: ProviderRequestLease) {
@@ -238,4 +241,10 @@ export async function releaseProviderRequestLease(lease: ProviderRequestLease) {
       }
     })
   ]);
+}
+
+export function releaseHistorySlots(transaction: Prisma.TransactionClient, leaseToken: string) {
+  return transaction.providerRequestLease.deleteMany({
+    where: { leaseToken, slot: { in: [PROVIDER_FAMILY_MUTEX_SLOT, 1] } }
+  });
 }

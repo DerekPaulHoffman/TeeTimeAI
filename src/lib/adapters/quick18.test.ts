@@ -85,6 +85,31 @@ function parseSolitude(html: string, players = 2) {
 }
 
 describe("Quick18 public read-only tee sheet", () => {
+  it("only reads a dated replacement matrix for a matching sheet and unambiguous public group size", async () => {
+    const target = "/book?teedate=20260929";
+    const rate = { priceColumnName: "Daily Fee", effectivePrice: 100, groupSize: "1 to 4 players" };
+    const option = { teeDateTime: "2026-09-29T08:30:00", courseName: "Desert Canyon Course", courseId: 18435,
+      teeTimeId: "20260929083001", holes: 18, allowedGroupSizes: [1,2,3,4], validPrices: [rate] };
+    const run = async (changes = {}, location = target) => {
+      const rows = [{ key: "18435:20260929083001", teeDateTime: option.teeDateTime, courseName: option.courseName,
+        options: [{ ...option, ...changes }] }];
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }))
+        .mockResolvedValueOnce(new Response("<html><script>\nteedate: '20260929',\nwindow.teeTimeRows = " +
+          JSON.stringify(rows) + ";\n</script></html>", { headers: { "content-type": "text/html" } }));
+      try {
+        return await fetchQuick18TeeSheet({ courseId: "desert", historyCourseName: "Desert Canyon Golf Club",
+          date: new Date("2026-09-29"), players: 2, metadata: { ...metadata, providerCourseId: "18435" } }, fetchImpl);
+      } finally {
+        expect(fetchImpl).toHaveBeenCalledTimes(location === target ? 2 : 1);
+      }
+    };
+    await expect(run()).resolves.toMatchObject({ slots: [{ startsAt: "2026-09-29T08:30", availableSpots: 4 }] });
+    for (const location of ["https://example.com" + target, "/book?teedate=20260928", target + "&reserve=1"]) {
+      await expect(run({}, location)).rejects.toThrow("302");
+    }
+    for (const changes of [{ courseId: 2 }, { allowedGroupSizes: [1,3] }, { teeDateTime: "2026-09-30T08:30:00" },
+      { validPrices: [{ ...rate, priceColumnName: "Members" }] }]) await expect(run(changes)).rejects.toThrow();
+  });
   it("scopes a named course without borrowing another course's inventory", () => {
     const html = page(solitudeRow({ course: "The Roadrunner (18 Holes)", providerCourseId: "1770" }) +
       solitudeRow({ time: "12:00PM", course: "The Snake (12 Holes)", providerCourseId: "1771" }), "9/29/2026", solitudeHeaders);

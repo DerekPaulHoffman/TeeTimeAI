@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { z } from "zod";
 
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
 import { haveCompatibleCourseNames } from "@/lib/places/course-identity";
@@ -78,6 +79,7 @@ export async function fetchQuick18TeeSheet(
     date: Date;
     players: number;
     metadata: Quick18Metadata;
+    historyCourseName?: string;
   },
   fetchImpl: typeof fetch = fetch
 ): Promise<{
@@ -109,6 +111,24 @@ export async function fetchQuick18TeeSheet(
     },
     fetchImpl
   );
+  if (response.status === 302 && input.historyCourseName && input.metadata.providerCourseId) {
+    // Only the provider's dated, same-tenant replacement matrix. Never
+    // navigate to a rate, tee-time selection or any further redirect.
+    const target = new URL("/book?teedate=" + compactDate, evidenceUrl);
+    const location = response.headers.get("location");
+    if (location && new URL(location, evidenceUrl).href === target.href) {
+      await response.body?.cancel();
+      const matrix = await fetchWithProviderTimeout(target.href, {
+        redirect: "error", headers: { Accept: "text/html", "User-Agent": "TeeTimeSpot/1.0 (+https://teetimespot.com)" }
+      }, fetchImpl);
+      if (!matrix.ok) throw providerHttpError("Quick18 public calendar", matrix);
+      if (matrix.redirected || matrix.url && matrix.url !== target.href ||
+          !/^text\/html(?:;|$)/iu.test(matrix.headers.get("content-type") ?? "")) throw schemaError("Quick18 unexpected calendar");
+      const slots = publicCalendar(await readBoundedHtml(matrix, 1_024_000), targetDate,
+        input.courseId, input.historyCourseName, input.metadata.providerCourseId, input.players, evidenceUrl.href);
+      return { slots, targetDateStatus: "OPEN", bookingWindowEvidence: null };
+    }
+  }
   if (!response.ok) throw providerHttpError("Quick18 tee times", response);
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType && !/^text\/html(?:\s*;|$)/iu.test(contentType)) {
@@ -134,6 +154,57 @@ export async function fetchQuick18TeeSheet(
     targetDateStatus: "OPEN",
     bookingWindowEvidence: null
   };
+}
+
+const calendarRows = z.array(z.object({
+  key: z.string(), teeDateTime: z.string(), courseName: z.string().min(3).max(200),
+  options: z.array(z.object({
+    teeDateTime: z.string(), teeTimeId: z.string().regex(/^\d{14}$/u),
+    courseId: z.number().int().positive(), courseName: z.string(),
+    holes: z.union([z.literal(9), z.literal(18)]),
+    allowedGroupSizes: z.array(z.number().int().min(1).max(4)).max(4),
+    validPrices: z.array(z.object({
+      priceColumnName: z.string(), groupSize: z.string(), effectivePrice: z.number().nonnegative()
+    })).max(50)
+  })).min(1).max(8)
+})).min(1).max(MAX_SLOTS);
+
+function publicCalendar(html: string, date: string, courseId: string, name: string, sheet: string,
+  players: number, bookingUrl: string) {
+  // Read inert JSON only. Empty matrices have no sheet ID proof.
+  const matches = [...html.matchAll(/^\s*window\.teeTimeRows = (\[[^\r\n]*\]);\s*$/gmu)];
+  const dates = [...html.matchAll(/^\s*teedate: '(\d{8})',/gmu)];
+  if (matches.length !== 1 || dates.length !== 1 || dates[0][1] !== date.replaceAll("-", "") ||
+      !/<\/html>/iu.test(html)) throw schemaError("Quick18 calendar is incomplete");
+  let rows;
+  try { rows = calendarRows.parse(JSON.parse(matches[0][1])); }
+  catch { throw schemaError("Quick18 calendar rows are incomplete"); }
+  const seen = new Set<string>();
+  const slots: TeeTimeSlot[] = [];
+  for (const row of rows) {
+    const start = row.teeDateTime;
+    if (start.slice(0, 10) !== date || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:00$/u.test(start) ||
+        !haveCompatibleQuick18CourseNames(name, row.courseName) || seen.has(start)) {
+      throw schemaError("Quick18 calendar changed date or course");
+    }
+    seen.add(start);
+    for (const option of row.options) {
+      if (String(option.courseId) !== sheet || option.courseName !== row.courseName || option.teeDateTime !== start ||
+          row.key !== sheet + ":" + option.teeTimeId ||
+          !option.teeTimeId.startsWith(start.slice(0, 16).replace(/\D/gu, ""))) throw schemaError("Quick18 calendar changed sheet");
+      const rates = option.validPrices.filter(rate => rate.priceColumnName === "Daily Fee");
+      if (rates.length !== 1 || !rates[0].effectivePrice) throw schemaError("Quick18 public rate is unverified");
+      const label = rates[0].groupSize;
+      const size = label === "1 player" ? 1 : label === "1 or 2 players" ? 2 :
+        Number(/^1 to ([34]) players$/u.exec(label)?.[1]);
+      if (!size || option.allowedGroupSizes.join(",") !== [1, 2, 3, 4].slice(0, size).join(",")) {
+        throw schemaError("Quick18 public group size is unverified");
+      }
+      if (size >= players) slots.push({ courseId, sourceId: "quick18-" + row.key,
+        startsAt: start.slice(0, 16), availableSpots: size, holes: option.holes, bookingUrl });
+    }
+  }
+  return slots;
 }
 
 export function parseQuick18Slots(input: {
@@ -507,9 +578,9 @@ function visibleText(node: HtmlNode): string {
   return "childNodes" in node ? node.childNodes.map(visibleText).join(" ") : "";
 }
 
-async function readBoundedHtml(response: Response) {
+async function readBoundedHtml(response: Response, limit = MAX_HTML_BYTES) {
   const length = Number(response.headers.get("content-length"));
-  if (Number.isFinite(length) && length > MAX_HTML_BYTES) {
+  if (Number.isFinite(length) && length > limit) {
     throw schemaError("Quick18 tee sheet exceeded the response limit");
   }
   if (!response.body) throw schemaError("Quick18 tee sheet body is missing");
@@ -521,7 +592,7 @@ async function readBoundedHtml(response: Response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_HTML_BYTES) {
+      if (size > limit) {
         await reader.cancel();
         throw schemaError("Quick18 tee sheet exceeded the response limit");
       }

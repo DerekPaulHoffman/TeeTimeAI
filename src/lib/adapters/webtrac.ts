@@ -1,5 +1,6 @@
 import type { BookingWindowEvidence } from "@/lib/courses/booking-window";
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 import { fetchWithProviderTimeout, providerHttpError } from "./fetch-with-timeout";
 
@@ -112,9 +113,48 @@ export async function fetchWebTracTeeSheet(
 
   return {
     slots,
-    targetDateStatus: hasTeeTimeRows && /Tee Time Search Results/i.test(html) ? "OPEN" : "UNKNOWN",
+    targetDateStatus: (hasTeeTimeRows && /Tee Time Search Results/i.test(html)) ||
+      (!hasTeeTimeRows && confirmsEmptySearch(html, new URL(url))) ? "OPEN" : "UNKNOWN",
     bookingWindowEvidence
   };
+}
+
+function confirmsEmptySearch(html: string, requested: URL) {
+  if (html.length > 512_000 || !requested.searchParams.get("secondarycode") ||
+      !html.includes("</html>") || /GRFMIDList=|Open Slots|captcha|access denied/iu.test(html)) return false;
+  type Element = DefaultTreeAdapterMap["element"];
+  const attr = (el: Element, key: string) => el.attrs.find(a => a.name === key)?.value;
+  const fields = new Map<string, Element>();
+  const nodes: DefaultTreeAdapterMap["node"][] = [parse(html)];
+  while (nodes.length) {
+    const node = nodes.pop()!;
+    if ("tagName" in node) {
+      const id = attr(node, "id");
+      if (id && ["module", "secondarycode", "numberofplayers", "begindate", "grwebsearch_noresultsmessage"].includes(id)) {
+        if (fields.has(id)) return false;
+        fields.set(id, node);
+      }
+      if (attr(node, "hidden") !== undefined || attr(node, "aria-hidden") === "true" ||
+          /display\s*:\s*none|visibility\s*:\s*hidden/iu.test(attr(node, "style") ?? "")) continue;
+    }
+    if ("childNodes" in node) nodes.push(...node.childNodes);
+  }
+  for (const key of ["module", "secondarycode", "numberofplayers", "begindate"]) {
+    const field = fields.get(key);
+    if (!field || attr(field, "name") !== key) return false;
+    const selected = field.childNodes.filter((n): n is Element =>
+      "tagName" in n && n.tagName === "option" && attr(n, "selected") !== undefined);
+    const value = field.tagName === "input" ? attr(field, "value") :
+      field.tagName === "select" && selected.length === 1 ? attr(selected[0], "value") : null;
+    if (value !== requested.searchParams.get(key)) return false;
+  }
+  const message = fields.get("grwebsearch_noresultsmessage");
+  const paragraph = message?.childNodes[0];
+  if (message?.tagName !== "div" || message.childNodes.length !== 1 || !paragraph ||
+      !("tagName" in paragraph) || paragraph.tagName !== "p" || paragraph.childNodes.length !== 1 ||
+      message.attrs.some(a => ["hidden", "aria-hidden", "style"].includes(a.name))) return false;
+  const text = paragraph.childNodes[0];
+  return "value" in text && text.value === "Your search did not return any matching results. Please try changing some of your filter settings and search again.";
 }
 
 function buildSearchUrl(metadata: WebTracMetadata, date: Date, players: number) {
