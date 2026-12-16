@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
+import { observations, type Opening } from "./sampling";
 
 const day = 86_400_000;
 const rowLimit = 2000;
@@ -21,6 +23,23 @@ export type HistoryRow = {
 // Project only the next comparable snapshot, never a search, recipient, URL or
 // raw provider response. The time range uses the search + observedAt index.
 export async function getCourseHistory(course: Course, now = new Date()) {
+  // Never blend demand-selected matches with scheduled snapshots. Prefer
+  // the independent series as soon as it meets the coverage thresholds.
+  if (process.env.COURSE_HISTORY_ENABLED === "true") {
+    try {
+      const days = await prisma.courseAvailabilityDay.findMany({
+        where: {
+          courseId: course.id, successfulReads: { gt: 0 },
+          playDate: { gte: new Date(+now - 181 * day), lt: new Date(getCourseLocalDate(now, course.timeZone)) }
+        },
+        select: { observations: true, successfulReads: true, playDate: true }
+      });
+      const scheduled = summarizeScheduledHistory(days, course, now);
+      if (scheduled.status === "ready") return scheduled;
+    } catch {
+      console.warn("[course-history:scheduled-summary-unavailable]");
+    }
+  }
   try {
     const rows = await prisma.$queryRaw<HistoryRow[]>`
       WITH matches AS MATERIALIZED (
@@ -79,6 +98,24 @@ function median(values: number[]) {
 
 export function summarizeCourseHistory(rows: HistoryRow[], course: Course, now: Date) {
   if (rows.length > rowLimit || !course.timeZone) return { status: "unavailable" as const };
+  return summarize(rows, course, now, null);
+}
+
+export function summarizeScheduledHistory(
+  days: { playDate: Date; successfulReads: number; observations: unknown }[], course: Course, now: Date
+) {
+  const local = new Intl.DateTimeFormat("sv-SE", { timeZone: course.timeZone });
+  const openings = days.flatMap(d => {
+    const playDate = d.playDate.toISOString().slice(0, 10);
+    return observations.parse(d.observations).filter(o => local.format(o.start) === playDate);
+  });
+  return summarize([], course, now, {
+    openings, checks: days.reduce((n, d) => n + d.successfulReads, 0), playDates: days.length
+  });
+}
+
+function summarize(rows: HistoryRow[], course: Course, now: Date,
+  scheduled: { openings: Opening[]; checks: number; playDates: number } | null) {
   const date = new Intl.DateTimeFormat("sv-SE", { timeZone: course.timeZone });
   const hour = new Intl.DateTimeFormat("en-US", {
     timeZone: course.timeZone, hour: "2-digit", hourCycle: "h23"
@@ -86,8 +123,31 @@ export function summarizeCourseHistory(rows: HistoryRow[], course: Course, now: 
   const today = date.format(now);
   const sightings = new Map<number, Sample>();
   const prices = { 9: new Map<number, Sample>(), 18: new Map<number, Sample>() };
+  const listed = { 9: new Map<number, Sample>(), 18: new Map<number, Sample>() };
   const foursomes = new Map<number, Sample>();
   const repeats = new Map<number, Sample>();
+
+  for (const item of scheduled?.openings ?? []) {
+    const { start, first, four, recheck } = item;
+    const playDate = date.format(start);
+    if (playDate >= today || first >= start || first < +now - 180 * day) continue;
+    const sample = { date: playDate, contributor: 0, observed: first };
+    sightings.set(start, { ...sample, value: Number(hour.format(first)) });
+    if (four && four >= first && four < start) {
+      foursomes.set(start, { ...sample, observed: four, value: (start - four) / 3_600_000 });
+    }
+    if (recheck && recheck.at < start && recheck.at - first >= 600_000 && recheck.at - first <= 900_000) {
+      repeats.set(start, { ...sample, value: Number(recheck.visible) });
+    }
+    if (course.countryCode !== "US" || ![0, 6].includes(new Date(playDate).getUTCDay())) continue;
+    for (const holes of [9, 18] as const) {
+      const fee = holes === 9 ? item.nine : item.eighteen;
+      if (fee && fee.at >= first && fee.at < start) {
+        const series = fee.basis === "listed" ? listed : prices;
+        series[holes].set(start, { ...sample, observed: fee.at, value: fee.cents });
+      }
+    }
+  }
 
   // A time can match many searches, rates and availability cycles. Pick one
   // observation per start per measure, never sum spots or count a reopening twice.
@@ -130,13 +190,13 @@ export function summarizeCourseHistory(rows: HistoryRow[], course: Course, now: 
     }
     if (points.length < 6 || dates.size < 3 ||
         new Set(points.map(p => date.format(p.observed))).size < 3 ||
-        new Set(points.map(p => p.contributor)).size < 2) return null;
+        (!scheduled && new Set(points.map(p => p.contributor)).size < 2)) return null;
     const times = points.map(p => p.observed);
-    const latest = Math.max(...times);
+    const latest = times.reduce((a, b) => Math.max(a, b));
     if (+now - latest > 90 * day) return null;
     return {
       count: points.length, dates: dates.size,
-      from: date.format(Math.min(...times)).slice(0, 7), to: date.format(latest).slice(0, 7),
+      from: date.format(times.reduce((a, b) => Math.min(a, b))).slice(0, 7), to: date.format(latest).slice(0, 7),
       // Give each play date equal weight even if one sheet had dozens of times.
       typical: median([...dates.values()].map(median)),
       total: points.reduce((sum, point) => sum + point.value, 0)
@@ -145,12 +205,19 @@ export function summarizeCourseHistory(rows: HistoryRow[], course: Course, now: 
 
   const firstSeen = measure(sightings);
   if (!firstSeen) return { status: "sparse" as const };
+  function weekendRate(holes: 9 | 18) {
+    const greenFee = measure(prices[holes]);
+    const listedRate = measure(listed[holes]);
+    if (listedRate && (!greenFee || listedRate.to > greenFee.to)) return { ...listedRate, bundled: true };
+    return greenFee && { ...greenFee, bundled: false };
+  }
   const hours = [...sightings.values()].map(p => p.value);
   const ranges = [0, 6, 12, 18].map(begin =>
     hours.filter(h => h >= begin && h < begin + 6).length);
   return {
     status: "ready" as const, firstSeen, ranges,
-    nine: measure(prices[9]), eighteen: measure(prices[18]),
+    scheduled: scheduled ? { checks: scheduled.checks, playDates: scheduled.playDates } : null,
+    nine: weekendRate(9), eighteen: weekendRate(18),
     foursomes: measure(foursomes), repeats: measure(repeats)
   };
 }
