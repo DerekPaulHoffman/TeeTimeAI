@@ -4,6 +4,7 @@ import CourseProfilePage from "./[slug]/page";
 import { getPublishedCourseProfile } from "@/lib/course-profiles/service";
 
 vi.mock("@/components/course-profile-actions", () => ({ CourseProfileActions: () => null }));
+vi.mock("@/lib/course-profiles/history", () => ({ getCourseHistory: async () => ({ status: "sparse" }) }));
 vi.mock("@/lib/course-profiles/service", () => ({
   getPublishedCourseProfile: vi.fn(),
   getRelatedSupportedCourses: async () => [],
@@ -27,6 +28,7 @@ it.each([true, false])("matches course answers and structured data when evidence
   } as never);
   const html = renderToStaticMarkup(await CourseProfilePage({ params: Promise.resolve({ slug: "sample-ma" }) }));
   const doc = new DOMParser().parseFromString(html, "text/html");
+  expect(doc.querySelector(".course-history")?.textContent).toContain("Too few recent observations");
   expect(doc.querySelector('a[href="/locations/massachusetts"]')?.textContent).toBe("Massachusetts");
   const questions = JSON.parse(doc.querySelector('script[type="application/ld+json"]')!.textContent!)["@graph"]
     .find((entry: { "@type": string }) => entry["@type"] === "FAQPage").mainEntity;
