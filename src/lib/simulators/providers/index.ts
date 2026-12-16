@@ -8,6 +8,7 @@ import { fetchUpperHandAvailability } from "./upper-hand";
 import { fetchAlbaSimulator, fetchGroupExSimulator, fetchTenForeSimulator } from "./public-bay-calendars";
 import { fetchPracticeBay } from "./practice-bay";
 import { fetchSquareBays } from "./square-bays";
+import { fetchSesamiBays } from "./sesami-bays";
 import { fetchBirrdiBay, fetchClubPool, fetchFiveIron, fetchPassFactory, fetchTeeItUpBays, fetchTenForeBays } from "./venue-calendars";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput } from "./types";
 
@@ -15,10 +16,11 @@ export type { SimulatorAvailabilityInput, SimulatorAvailabilityResult, Simulator
 export { SimulatorAvailabilityError } from "./types";
 
 export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
-  "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY",
+  "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY", "SESAMI_BAYS",
   "FIVE_IRON", "CLUB_SIM_POOL", "TEEITUP_SIMULATOR", "TENFORE_BAYS", "PASSFACTORY", "SQUARE_BAYS", "BIRRDI_SINGLE_BAY"] as const;
 
 export function fetchSimulatorAvailability(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch = fetch) {
+  if (input.offering.providerFamilyKey === "SESAMI_BAYS") return fetchSesamiBays(input, fetchImpl);
   if (input.offering.providerFamilyKey === "BIRRDI_SINGLE_BAY") return fetchBirrdiBay(input, fetchImpl);
   if (input.offering.providerFamilyKey === "SQUARE_BAYS") return fetchSquareBays(input, fetchImpl);
   if (input.offering.providerFamilyKey === "FIVE_IRON") return fetchFiveIron(input, fetchImpl);
