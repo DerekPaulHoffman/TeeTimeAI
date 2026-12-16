@@ -130,7 +130,8 @@ export async function claimNextRecipeExecution(workerId: string) {
         search.status !== "ACTIVE" || search.alertGeneration !== context.alertGeneration || search.scheduleVersion !== row.scheduleVersion ||
         !search.preferences.some(pref => pref.courseId === context.target.courseId && (!context.target.offeringId || pref.offeringId === context.target.offeringId)) ||
         !isSearchWindowActive({ date: search.date, endTime: search.endTime, courseTimeZones: [context.input.timeZone], fallbackTimeZone: search.userTimeZone, now: new Date() })) {
-      await prisma.localReaderJob.updateMany({ where: { id: row.id, status: row.status, leaseToken: row.leaseToken }, data: { status: "EXPIRED" } });
+      await prisma.localReaderJob.updateMany({ where: { id: row.id, status: row.status, leaseToken: row.leaseToken,
+        scheduleVersion: row.scheduleVersion }, data: { status: "EXPIRED" } });
       continue;
     }
     const token = randomUUID();

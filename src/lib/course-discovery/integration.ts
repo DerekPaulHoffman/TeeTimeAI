@@ -21,6 +21,7 @@ export async function queueDiscoverySearchRecheck(searchId: string, executionJob
   }
   if (current.checkStatus !== "WAITING") return false;
   const queued = await queueSearchCheck(current.id, undefined, { scheduleVersion: current.scheduleVersion,
+    ...(executionJobId ? { readerResumeGeneration: current.alertGeneration } : {}),
     updatedAt: current.updatedAt, observedAt: new Date(), checkStatus: "WAITING", workflowRunId: current.workflowRunId });
   if (!queued || "outcome" in queued) return false;
   // Publish the resume version before Workflow can consume the completed result.

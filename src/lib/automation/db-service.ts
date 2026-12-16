@@ -3809,6 +3809,8 @@ export type SearchScheduleExpectedState = {
   checkStatus?: "WAITING" | "QUEUED" | "IDLE";
   workflowRunId?: string | null;
   recoveryDispatchKey?: string;
+  /** Only a completed reader may continue sibling checks on unchanged demand. */
+  readerResumeGeneration?: number;
 };
 
 export type SearchScheduleNotEligible = {
@@ -3863,6 +3865,8 @@ export async function queueSearchCheck(
             trafficClass: "TEST" as const, syntheticMultiCycle: true, lastCheckedAt: null,
             additionalEmails: { isEmpty: true }, workflowRunId: null,
           } : {}),
+          ...(expectedState.readerResumeGeneration !== undefined
+            ? { alertGeneration: expectedState.readerResumeGeneration } : {}),
           ...(hasExpectedWorkflowRunId
             ? { workflowRunId: expectedState.workflowRunId }
             : {}),
@@ -3906,6 +3910,24 @@ export async function queueSearchCheck(
       });
       if (!queued) {
         throw new Error("Guarded search schedule changed after it was queued.");
+      }
+      // Completion of one venue wakes this alert on the next schedule version.
+      // Carry pending siblings under the search lock used by completion. An
+      // edit, manual recheck, recovery or expired lease cannot revive old work.
+      if (expectedState.readerResumeGeneration !== undefined && expectedCheckStatus === "WAITING") {
+        const now = new Date();
+        await tx.localReaderJob.updateMany({
+          where: {
+            purpose: "RECIPE_CHECK", scheduleVersion: expectedState.scheduleVersion,
+            jobExpiresAt: { gt: now },
+            OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { gt: now } }],
+            AND: [
+              { sourceContext: { path: ["searchId"], equals: searchId } },
+              { sourceContext: { path: ["alertGeneration"], equals: expectedState.readerResumeGeneration } },
+            ],
+          },
+          data: { scheduleVersion: queued.scheduleVersion },
+        });
       }
       return queued;
     }

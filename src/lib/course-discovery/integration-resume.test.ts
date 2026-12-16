@@ -11,11 +11,12 @@ import { queueDiscoverySearchRecheck } from "./integration";
 describe("completed recipe continuation", () => {
   beforeEach(() => { vi.resetAllMocks(); });
   it("repairs resume attachment after a crash following queue publication", async () => {
-    const waiting = { id: "search", status: "ACTIVE", checkStatus: "WAITING", scheduleVersion: 1, updatedAt: new Date(), workflowRunId: null };
+    const waiting = { id: "search", status: "ACTIVE", checkStatus: "WAITING", scheduleVersion: 1, alertGeneration: 3, updatedAt: new Date(), workflowRunId: null };
     mocks.find.mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...waiting, checkStatus: "QUEUED", scheduleVersion: 2 });
     mocks.queue.mockResolvedValue({ id: "search", scheduleVersion: 2 });
     mocks.attach.mockRejectedValueOnce(new Error("process lost before attachment")).mockResolvedValueOnce(true);
     await expect(queueDiscoverySearchRecheck("search", "execution")).rejects.toThrow("process lost");
+    expect(mocks.queue).toHaveBeenCalledWith("search", undefined, expect.objectContaining({ readerResumeGeneration: 3 }));
     expect(await queueDiscoverySearchRecheck("search", "execution")).toBe(true);
     expect(mocks.attach).toHaveBeenLastCalledWith("execution", 2, "search");
     expect(mocks.recheck).toHaveBeenCalledWith("search", 2);

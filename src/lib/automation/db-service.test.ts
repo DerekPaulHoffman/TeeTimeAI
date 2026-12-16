@@ -1370,12 +1370,42 @@ describe("guarded schedule dispatch", () => {
         updateMany: vi.fn().mockResolvedValue({ count: updateCount }),
         findUnique: vi.fn().mockResolvedValue(findResult),
       },
+      localReaderJob: { updateMany: vi.fn().mockResolvedValue({ count: 2 }) },
     };
     mockedPrisma.$transaction.mockImplementationOnce(async (worker) =>
       (worker as (client: typeof tx) => Promise<unknown>)(tx),
     );
     return tx;
   }
+
+  it("carries only live sibling readers across the same alert's completion wake", async () => {
+    const tx = mockGuardedTransaction(1);
+    await queueSearchCheck("search-1", undefined, {
+      scheduleVersion: 8, updatedAt, observedAt, checkStatus: "WAITING", readerResumeGeneration: 0,
+    });
+    expect(tx.teeSearch.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ alertGeneration: 0, scheduleVersion: 8, status: "ACTIVE" }),
+    }));
+    expect(tx.localReaderJob.updateMany).toHaveBeenCalledWith({
+      where: {
+        purpose: "RECIPE_CHECK", scheduleVersion: 8, jobExpiresAt: { gt: expect.any(Date) },
+        OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { gt: expect.any(Date) } }],
+        AND: [
+          { sourceContext: { path: ["searchId"], equals: "search-1" } },
+          { sourceContext: { path: ["alertGeneration"], equals: 0 } },
+        ],
+      },
+      data: { scheduleVersion: 9 },
+    });
+    const lost = mockGuardedTransaction(0);
+    await queueSearchCheck("search-1", undefined, {
+      scheduleVersion: 8, updatedAt, observedAt, readerResumeGeneration: 0,
+    });
+    expect(lost.localReaderJob.updateMany).not.toHaveBeenCalled();
+    const ordinary = mockGuardedTransaction(1);
+    await queueSearchCheck("search-1", undefined, { scheduleVersion: 8, updatedAt, observedAt });
+    expect(ordinary.localReaderJob.updateMany).not.toHaveBeenCalled();
+  });
 
   it("atomically queues the exact waiting version with no live lease", async () => {
     const tx = mockGuardedTransaction(1);

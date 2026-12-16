@@ -29,6 +29,11 @@ describe("simulator Places discovery", () => {
       searchSimulatorVenuesByName({ query }, reviews, buildSimulatorOfferingIndex([{ ...row, ...change }]));
     expect(await lookup()).toMatchObject([{ offeringId: "bay", monitoringReadiness: "VERIFYING", publicAccessStatus: "UNVERIFIED" }]);
     expect(await lookup({}, "Hillside Golf Club Elsewhere")).toEqual([]);
+    const legalName = { course: { ...row.course, name: "Hillside Golf Club LLC" } };
+    expect(await lookup(legalName)).toMatchObject([{ offeringId: "bay" }]);
+    expect(await lookup(legalName, "Hillside Golf Club LLC Example CT")).toHaveLength(1);
+    expect(await lookup(legalName, "Hillside Golf Club Elsewhere CT")).toEqual([]);
+    expect(await lookup(legalName, "Golf Club LLC")).toEqual([]);
     expect(await lookup({}, "Golf Club")).toEqual([]);
     expect(await lookup({ active: false })).toEqual([]);
     expect(await lookup({ publicAccessStatus: "NOT_PUBLIC" })).toEqual([]);

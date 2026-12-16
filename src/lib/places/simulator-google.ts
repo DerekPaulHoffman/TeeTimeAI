@@ -286,7 +286,9 @@ export async function searchSimulatorVenuesByName(input: CourseNameSearchInput, 
     if (excludedIds.has(candidate.googlePlaceId)) return false;
     const name = words(candidate.name);
     const identity = new Set([...name, ...words(candidate.address ?? "")]);
-    return name.length > 0 && name.every(word => query.has(word)) && [...query].every(word => identity.has(word));
+    // The legal suffix is often missing from a golfer's name-and-town query.
+    const required = name.length > 1 && /^(llc|inc|ltd)$/u.test(name.at(-1)!) ? name.slice(0, -1) : name;
+    return required.length > 0 && required.every(word => query.has(word)) && [...query].every(word => identity.has(word));
   });
   const live = mergeSimulatorCandidates(mapSimulatorPlaces(ordinary, reviews, offerings), recovered);
   const matches = exact.map(row => live.find(candidate => candidate.googlePlaceId === row.googlePlaceId) ?? row);
