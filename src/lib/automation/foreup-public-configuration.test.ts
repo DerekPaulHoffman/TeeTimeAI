@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { classifyProviderFailure } from "./provider-capabilities";
 
 import {
   FOREUP_STANDARD_PUBLIC_SCOPE,
@@ -194,6 +195,25 @@ describe("ordinary Standard Public schedule read", () => {
   const read = (fetchImpl: typeof fetch, overrides: Partial<Parameters<typeof readForeupStandardPublicSchedule>[0]> = {}) =>
     readForeupStandardPublicSchedule({ bookingUrl, courseName: "Columbia Bridges", scheduleId: 792, fetchImpl, ...overrides });
   const response = (body: string, status = 200) => new Response(body, { status, headers: { "content-type": "text/html" } });
+
+  const maintenance = 'Scheduled Maintenance, please visit <a href="https://foreup.status.io"> foreup.status.io </a> for additional information.';
+  it("retries a maintenance-only HTTP 200 and revalidates the public sheet on recovery", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(response(maintenance))
+      .mockResolvedValueOnce(response(makeHtml()));
+    const error = await read(fetchImpl).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ message: "The booking site reported scheduled maintenance." });
+    expect(classifyProviderFailure({ error })).toMatchObject({ failureClass: "NETWORK", httpStatus: null });
+    await expect(read(fetchImpl)).resolves.toMatchObject({ scheduleId: 792, bookingClassId: 4931 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not misclassify a banner, an unrelated status link or an invalid catalog", async () => {
+    await expect(read(vi.fn<typeof fetch>().mockResolvedValue(response(maintenance + makeHtml()))))
+      .resolves.toMatchObject({ scheduleId: 792, bookingClassId: 4931 });
+    for (const body of [maintenance.replace("foreup.status.io", "other.example"), "Scheduled maintenance", ""]) {
+      await expect(read(vi.fn<typeof fetch>().mockResolvedValue(response(body)))).resolves.toBeNull();
+    }
+  });
 
   it("selects only the explicit Public class from a fresh mixed catalog with one HTML request", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response(makeHtml()));

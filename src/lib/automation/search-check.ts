@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { BOOKING_SITE_MAINTENANCE } from "@/lib/customer-monitoring-status";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
@@ -2624,11 +2625,13 @@ async function checkSearch(
                 : providerRequestStarted
                   ? "TYPED_PROVIDER_ADAPTER"
                   : "PUBLIC_PROVIDER_PRECHECK",
-          nextAction: localReaderOnly
-            ? "Keep the local reader enabled; this course intentionally skips server adapters and browser discovery."
-            : localReaderEligible && !supportedAdapterAvailable
-              ? "Build and test an exact fail-closed local reader parser and allowlist. If the installed extension bundle must change, request that precise pull and reload action."
-              : "Inspect the adapter failure, repair or reclassify the course, and verify with a focused search check.",
+          nextAction: message === BOOKING_SITE_MAINTENANCE
+            ? "Retry the existing public calendar after scheduled maintenance. Keep the verified booking link."
+            : localReaderOnly
+              ? "Keep the local reader enabled; this course intentionally skips server adapters and browser discovery."
+              : localReaderEligible && !supportedAdapterAvailable
+                ? "Build and test an exact fail-closed local reader parser and allowlist. If the installed extension bundle must change, request that precise pull and reload action."
+                : "Inspect the adapter failure, repair or reclassify the course, and verify with a focused search check.",
         } satisfies Omit<
           CourseSupportIssueInput,
           "failureObservedAt" | "providerObservedAt" | "now"

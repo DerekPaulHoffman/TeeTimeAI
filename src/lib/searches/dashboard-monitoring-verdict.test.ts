@@ -11,6 +11,21 @@ const base = {
 } as const;
 
 describe("dashboard monitoring verdict", () => {
+  it("explains active maintenance even with earlier matches and retires the explanation on recovery", () => {
+    const latestProbe = { outcome: "FETCH_FAILED" as const, observedAt: new Date(),
+      message: "The booking site reported scheduled maintenance." };
+    const input = { ...base, latestProbe, monitoringState: "DEGRADED_RETRYING" as const };
+    const verdict = getDashboardMonitoringVerdict({ ...input, currentMatchCount: 2 });
+    expect(verdict.label).toBe("Booking site maintenance");
+    expect(verdict.detail).toContain("check again automatically");
+    expect(verdict.icon).toBe("unavailable");
+    expect(getDashboardMonitoringVerdict({ ...input, alertStatus: "PAUSED" }).label).toBe("Alert paused");
+    expect(getDashboardMonitoringVerdict({ ...input, setupDeadlineReached: true }).label)
+      .toBe("Automatic availability not confirmed");
+    expect(getDashboardMonitoringVerdict({ ...input, latestProbe: { ...latestProbe, outcome: "NO_MATCH" },
+      monitoringState: "HEALTHY" }).label).toBe("Tee-time alerts available");
+  });
+
   it("uses current terminal discovery proof instead of retry promises or older healthy/book-window facts", () => {
     const verdict = getDashboardMonitoringVerdict({ ...base, alertStatus: "ACTIVE", monitoringState: "HEALTHY",
       discoveryStatus: { state: "TERMINAL_FAILURE", completedAt: new Date("2026-10-22T00:37:34Z") },

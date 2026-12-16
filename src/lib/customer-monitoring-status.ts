@@ -1,5 +1,9 @@
 import type { MonitoringDisposition } from "@/lib/automation/policy";
 
+export const BOOKING_SITE_MAINTENANCE = "The booking site reported scheduled maintenance.";
+export const BOOKING_SITE_MAINTENANCE_DETAIL =
+  "The booking site was down for maintenance at our last check. Your alert is still active. We'll check again automatically.";
+
 export const CUSTOMER_MONITORING_STATUSES = [
   "CHECKING",
   "MONITORED",

@@ -13,6 +13,7 @@ import {
 } from "@/lib/courses/intelligence";
 import {
   getCustomerMonitoringStatus,
+  BOOKING_SITE_MAINTENANCE,
   isCustomerMonitoringStatusReportable,
   type CustomerMonitoringStatus
 } from "@/lib/customer-monitoring-status";
@@ -349,8 +350,10 @@ function toMonitoringCourse(
     : customerStatus === "RETRYING_AUTOMATICALLY" ? "retrying"
     : "direct";
 
-  const facts = ["window", "expected", "watching", "outside", "invalid", "direct", "phone"].includes(state)
-    ? `${description.stateLabel}. ${description.detail}` : undefined;
+  const facts = state === "retrying" && course.outcome === "FETCH_FAILED" && course.message === BOOKING_SITE_MAINTENANCE
+    ? BOOKING_SITE_MAINTENANCE
+    : ["window", "expected", "watching", "outside", "invalid", "direct", "phone"].includes(state)
+      ? `${description.stateLabel}. ${description.detail}` : undefined;
   const copy = getCustomerStatusCopy(state, { facts });
   return {
     state,

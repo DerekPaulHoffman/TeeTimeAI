@@ -1,10 +1,22 @@
 import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import { BOOKING_SITE_MAINTENANCE } from "@/lib/customer-monitoring-status";
 import { createHash } from "node:crypto";
 import { isPhysicalCourseName, type DetectedFacility } from "@/lib/courses/shared-facility-detection";
 
 const MAX_DOCUMENT_BYTES = 512_000;
 const MAX_SCHEDULE_JSON_CHARS = 256_000;
 const MAX_SCHEDULES = 30;
+
+// The provider replaces the entire calendar with this short notice under
+// HTTP 200. Use the temporary service failure path without inventing a 503.
+class ForeupMaintenanceError extends Error {
+  readonly failureClass = "NETWORK";
+  constructor() {
+    super(BOOKING_SITE_MAINTENANCE);
+  }
+}
+
+const MAINTENANCE_PAGE = /^Scheduled Maintenance,\s*please visit\s*<a\s+href=["']https:\/\/foreup\.status\.io\/?["']>\s*foreup\.status\.io\s*<\/a>\s*for additional information\.$/iu;
 export const FOREUP_STANDARD_PUBLIC_SCOPE = "STANDARD_PUBLIC_CLASS_V1" as const;
 function publicClassWeekdays(value: unknown): number[] | null {
   if (typeof value !== "string") return null;
@@ -350,6 +362,9 @@ export async function readForeupStandardPublicSchedule(input: {
     if (linkedSheet && Number(linkedSheet[1]) !== input.scheduleId) return null;
     const document = await readForeupPublicDocument(input);
     if (!document) return null;
+    if (document.html.length < 512 && MAINTENANCE_PAGE.test(document.html.trim())) {
+      throw new ForeupMaintenanceError();
+    }
     const config = parseForeupPublicConfiguration({ ...input, html: document.html });
     if (!config || config.scheduleId !== input.scheduleId ||
       (input.bookingClassId !== undefined && config.bookingClassId !== input.bookingClassId) ||
@@ -359,7 +374,8 @@ export async function readForeupStandardPublicSchedule(input: {
     // Managed recipes still use hasCompleteForeupPublicScheduleScope: checking
     // one course here never proves absence across a whole shared facility.
     return withDetectedForeupFacility(config, input.courseName, document.html, document.facilityId);
-  } catch {
+  } catch (error) {
+    if (error instanceof ForeupMaintenanceError) throw error;
     return null;
   }
 }

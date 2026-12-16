@@ -145,6 +145,20 @@ describe("search status email cadence", () => {
 });
 
 describe("renderSearchStatusHtml", () => {
+  it("explains a temporary booking outage without suggesting the site has no tee times", () => {
+    const html = renderSearchStatusHtml({
+      searchId: "search-maintenance", to: "player@example.com", kind: "setup",
+      targetDate: "2026-08-12", startTime: "08:00", endTime: "11:00",
+      players: 2, checkedAt: new Date("2026-08-10T14:10:00.000Z"),
+      courses: [{ courseId: "course-1", courseName: "Harbor Golf", outcome: "FETCH_FAILED",
+        availableMatches: 0, message: "The booking site reported scheduled maintenance.",
+        bookingUrl: "https://course.example/tee-times", supportStatus: "IN_OPERATOR_QUEUE" }],
+    });
+    expect(html).toContain("The booking site reported scheduled maintenance.");
+    expect(html).toContain("check again automatically");
+    expect(html).not.toMatch(/no matching tee times|class could not be verified|course coverage queue/i);
+  });
+
   it("uses customer-safe manual-review copy and the official site", () => {
     const html = renderSearchStatusHtml({
       searchId: "search-human-review",

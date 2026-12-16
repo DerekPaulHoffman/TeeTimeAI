@@ -1,5 +1,7 @@
 import type { CourseAlertSupport } from "@/lib/courses/intelligence";
 import {
+  BOOKING_SITE_MAINTENANCE,
+  BOOKING_SITE_MAINTENANCE_DETAIL,
   getCustomerMonitoringStatus,
   type CustomerMonitoringStatusInput
 } from "@/lib/customer-monitoring-status";
@@ -13,6 +15,7 @@ export type DashboardMonitoringVerdictInput = {
   automationEligibility: string;
   automationReason: string;
   latestProbe?: {
+    message?: string | null;
     outcome:
       | "MATCH_FOUND"
       | "NO_MATCH"
@@ -91,6 +94,18 @@ export function getDashboardMonitoringVerdict(
       emoji: "📅",
       icon: "scheduled" as const,
       className: "is-detail"
+    };
+  }
+
+  if (active && !terminalDiscovery && !setupDeadlineReached &&
+    customerStatus === "RETRYING_AUTOMATICALLY" && input.latestProbe?.outcome === "FETCH_FAILED" &&
+    input.latestProbe.message === BOOKING_SITE_MAINTENANCE) {
+    return {
+      label: "Booking site maintenance",
+      detail: BOOKING_SITE_MAINTENANCE_DETAIL,
+      emoji: "🔄",
+      icon: "unavailable" as const,
+      className: "is-official-site-only"
     };
   }
 
