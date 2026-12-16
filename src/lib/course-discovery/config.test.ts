@@ -1,7 +1,28 @@
 import type { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { activeDiscoveryPilotSearchIds, automaticDiscoveryPilot, discoveryPilotSearchIds, isCourseDiscoveryEnabled, isDiscoveryPilotSearch, matchingDiscoveryPilotTargetKey } from "./config";
+import { activeDiscoveryPilotSearchIds, automaticDiscoveryPilot, discoveryPilotSearchIds, isCourseDiscoveryEnabled, isDiscoveryPilotSearch, isExistingSimulatorTest, matchingDiscoveryPilotTargetKey } from "./config";
+
+it("permits only a reserved no-send simulator check with existing public readers in general rollout", async () => {
+  const env = { COURSE_DISCOVERY_ENABLED: "true", COURSE_DISCOVERY_ROLLOUT_MODE: "GENERAL", SIMULATOR_MODE_ENABLED: "true" };
+  const findFirst = vi.fn();
+  const reader = { teeSearch: { findFirst } } as unknown as Prisma.TransactionClient;
+  for (const change of [{ COURSE_DISCOVERY_ROLLOUT_MODE: "PILOT" }, { SIMULATOR_MODE_ENABLED: "false" }, { COURSE_DISCOVERY_ENABLED: "false" }])
+    expect(await isExistingSimulatorTest("a", { ...env, ...change }, reader)).toBe(false);
+  expect(findFirst).not.toHaveBeenCalled();
+  for (const email of ["a@venue.test", "a@example.org", "a@example.org.other"]) {
+    findFirst.mockResolvedValue({ alertEmail: email, user: { email } });
+    expect(await isExistingSimulatorTest("a", env, reader)).toBe(email === "a@example.org");
+  }
+  findFirst.mockResolvedValue({ alertEmail: "a@example.org", user: { email: "other@example.org" } });
+  expect(await isExistingSimulatorTest("a", env, reader)).toBe(false);
+  expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+    id: "a", mode: "SIMULATOR", status: "ACTIVE", syntheticMultiCycle: true, trafficClass: "TEST",
+    additionalEmails: { isEmpty: true }, preferences: { some: {}, every: { offeringId: { not: null }, offering: { is: {
+      kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC", automationEligibility: "ALLOWED", activeAccessRecipeId: { not: null }
+    } } } },
+  } }));
+});
 
 describe("explicit three-alert rollout", () => {
   it("requires enabled mode and an exact pilot search id", async () => {

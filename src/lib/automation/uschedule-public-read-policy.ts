@@ -19,6 +19,7 @@ const publicNonMemberRental = /^(?:public\s*\/\s*)?non[- ]member\s+(?:simulators
 export function isUScheduleSimBookingLabel(value: string) { return simBooking.test(normalizedLabel(value)); }
 export function isUScheduleStandardSimulatorBookingLabel(value: string) { return standardSimulatorBooking.test(normalizedLabel(value)); }
 export function fixedUScheduleRentalDuration(value: string): 60 | 120 | undefined {
+  if (/^trackman simulator time - 1 hour$/iu.test(normalizedLabel(value))) return 60;
   const length = /^simulator rental - (one hour|1 hour|two hours|2 hours)$/iu.exec(normalizedLabel(value))?.[1].toLowerCase();
   if (length) return length.endsWith("hours") ? 120 : 60;
 }
@@ -27,7 +28,7 @@ export function isUSchedulePublicRentalLabel(value: string) {
   const label = normalizedLabel(value), publicTeeTimes = /^public tee times$/iu.test(label);
   // This complete public service label explicitly excludes membership. Do not
   // let its negated "Member" token classify it as a member-only service.
-  if (publicNonMemberRental.test(label)) return true;
+  if (publicNonMemberRental.test(label) || fixedUScheduleRentalDuration(label)) return true;
   return (rental.test(label) || /^suite rentals?$/iu.test(label) || publicTeeTimes || simBooking.test(label) || standardSimulatorBooking.test(label)) && !excluded.test(label);
 }
 function elements(node: Node): Element[] {

@@ -199,7 +199,9 @@ export function buildSlots(input: SimulatorAvailabilityInput, resources: string[
     // Some public bookings omit the range but still name a published bay. Only
     // the freshly verified venue map can supply that identity; never skip them.
     const occupiedRangeId = item?.rangeId === null ? venueBayRanges?.get(String(item.bayId)) : item?.rangeId;
-    if (!item || !ID.test(String(item.id)) || item.status !== "confirmed" || item.type !== "bay" || !ID.test(String(item.bayOptionId)) || !ID.test(String(occupiedRangeId)) || (!venueBayRanges && (occupiedRangeId !== rangeId || !blocked.has(String(item.bayId)))) || !ID.test(String(item.bayId)) || typeof item.bayRef !== "string" || !/^\d{1,3}$/u.test(item.bayRef)) fail("The public simulator occupancy changed shape or identity");
+    // Same-day reads include yesterday's attended sessions. They are still
+    // occupied intervals, including any part that crosses local midnight.
+    if (!item || !ID.test(String(item.id)) || (item.status !== "confirmed" && item.status !== "attended") || item.type !== "bay" || !ID.test(String(item.bayOptionId)) || !ID.test(String(occupiedRangeId)) || (!venueBayRanges && (occupiedRangeId !== rangeId || !blocked.has(String(item.bayId)))) || !ID.test(String(item.bayId)) || typeof item.bayRef !== "string" || !/^\d{1,3}$/u.test(item.bayRef)) fail("The public simulator occupancy changed shape or identity");
     if (venueBayRanges && venueBayRanges.get(String(item.bayId)) !== occupiedRangeId) fail("The public simulator occupancy does not match its published bay and range");
     const start = Date.parse(String(item.start));
     const end = Date.parse(String(item.end));

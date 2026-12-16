@@ -15,6 +15,26 @@ const oldKey = process.env.GOOGLE_PLACES_API_KEY;
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.mocked(readOfficialSimulatorEvidence).mockReset().mockResolvedValue("ABSENT"); if (oldKey === undefined) delete process.env.GOOGLE_PLACES_API_KEY; else process.env.GOOGLE_PLACES_API_KEY = oldKey; });
 
 describe("simulator Places discovery", () => {
+  it("recovers an exact pending venue by name and town without implying rental access or ignoring closure", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const row = { id: "bay", courseId: "course", active: true, publicAccessStatus: "UNVERIFIED",
+      bookingUrl: "https://venue.example/sims", evidenceUrl: "https://venue.example", verifiedAt: new Date(),
+      updatedAt: new Date(), maxPartySize: null, supportedDurationsMinutes: [], automationEligibility: "UNKNOWN", monitoringState: "UNKNOWN",
+      course: { id: "course", googlePlaceId: "place-1", name: "Hillside Golf Club", address: "2 Main St, Example, CT 06000",
+        latitude: 41.24, longitude: -73.2, timeZone: "America/New_York", website: "https://venue.example", phone: null } };
+    const input = { query: "Hillside Golf Club Example, CT" };
+    const results: GooglePlace[] = [];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ places: results })));
+    const lookup = (change = {}, query = input.query) =>
+      searchSimulatorVenuesByName({ query }, reviews, buildSimulatorOfferingIndex([{ ...row, ...change }]));
+    expect(await lookup()).toMatchObject([{ offeringId: "bay", monitoringReadiness: "VERIFYING", publicAccessStatus: "UNVERIFIED" }]);
+    expect(await lookup({}, "Hillside Golf Club Elsewhere")).toEqual([]);
+    expect(await lookup({}, "Golf Club")).toEqual([]);
+    expect(await lookup({ active: false })).toEqual([]);
+    expect(await lookup({ publicAccessStatus: "NOT_PUBLIC" })).toEqual([]);
+    results.push({ ...place, businessStatus: "CLOSED_PERMANENTLY" });
+    expect(await lookup()).toEqual([]);
+  });
   it.each(["golf_instructor", "sports_coaching", "sports_school", "indoor_golf_course"])("admits a coaching venue as unverified demand only after official bay evidence (%s)", async primaryType => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     const hybrid = { ...place, displayName: { text: "Example Golf Academy" }, primaryType, types: [primaryType] };

@@ -6,7 +6,7 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "../../src/lib/prisma";
 import { getTimeZoneForCoordinates } from "../../src/lib/timezones";
-import { uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
+import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
 import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry } from "../../src/lib/automation/course-support-batches";
 import { hasSimulatorSupportOwnership } from "../../src/lib/automation/simulator-support-incidents";
 
@@ -40,7 +40,8 @@ const offeringManifestSchema = z.object({
   if (row.providerFamilyKey === "USCHEDULE") {
     const tenant = uschedulePublicTenant(row.bookingUrl);
     const metadata = row.providerMetadata;
-    if (!tenant || !metadata || Object.keys(metadata).length !== 2 || metadata.tenant !== tenant ||
+    if (!tenant || !metadata || Object.keys(metadata).some(key => !["serviceName", "tenant", "serviceId"].includes(key)) ||
+        ("serviceName" in metadata && !reviewedUScheduleService.safeParse(metadata.serviceName).success) || metadata.tenant !== tenant ||
         typeof metadata.serviceId !== "string" || !/^[1-9]\d{0,9}$/u.test(metadata.serviceId) ||
         row.supportedDurationsMinutes.length !== 1 || row.supportedDurationsMinutes[0] !== 60 || row.maxPartySize !== null) {
       context.addIssue({ code: "custom", path: ["providerMetadata"], message: "USchedule requires the exact public tenant, selected service, opaque capacity and only the verified 60-minute rental" });

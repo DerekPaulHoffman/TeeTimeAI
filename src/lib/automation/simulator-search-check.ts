@@ -235,6 +235,15 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       return;
     }
     const learned = learnedRead?.read;
+    // A test outside the reader rollout cannot establish that a production
+    // calendar broke. Never run a recipe-only venue as an unknown adapter.
+    if (!learned && offering?.activeAccessRecipeId && !offering.providerFamilyKey &&
+        isSyntheticWebsiteTrafficClass(search.trafficClass)) {
+      retryNeeded = true;
+      courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
+        outcome: "CHECK_PENDING", availableMatches: 0 });
+      return;
+    }
     if (learned) {
       if (learned.state === "failed") {
         if (recipeFailureIsRetryable(learned.outcome ?? undefined)) retryNeeded = true;

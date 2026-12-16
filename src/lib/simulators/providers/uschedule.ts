@@ -10,7 +10,7 @@ import { isUSchedulePublicRentalLabel, isUScheduleSimBookingLabel, hasUScheduleS
 import { readUScheduleNextAvailableView } from "@/lib/automation/uschedule-public-view-control";
 import { readUSchedulePublicResourcePool, matchesUSchedulePublicResourceSelection, hasUSchedulePublicEmptyResult,
   type USchedulePublicResourceSelection } from "./uschedule-public-resources";
-import { simulatorPublicConfigurationSchema, uschedulePublicTenant, type USchedulePublicConfiguration } from "./public-configuration";
+import { reviewedUScheduleService, simulatorPublicConfigurationSchema, uschedulePublicTenant, type USchedulePublicConfiguration } from "./public-configuration";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput, type SimulatorAvailabilityResult,
   type SimulatorAvailabilitySlot } from "./types";
 import type { UScheduleConfigurationGate } from "@/lib/course-discovery/official-source-diagnostics";
@@ -32,7 +32,7 @@ const MAX_PUBLIC_GRID_STARTS = 64;
 const MAX_PUBLIC_DURATION_CHOICES = 20;
 const PUBLIC_ID = /^[1-9]\d{0,9}$/u;
 const metadataSchema = z.object({ tenant: z.string().regex(/^[a-z][a-z0-9-]{2,62}$/u),
-  serviceId: z.string().regex(PUBLIC_ID) }).strict();
+  serviceId: z.string().regex(PUBLIC_ID), serviceName: reviewedUScheduleService.optional() }).strict();
 
 const sourceError = (message: string) => new SimulatorAvailabilityError("INVALID_SOURCE", message);
 const schemaError = (message: string) => new SimulatorAvailabilityError("SCHEMA_CHANGED", message);
@@ -725,8 +725,16 @@ export async function prepareUScheduleLocationCatalog(official: UScheduleOfficia
 
 /** Fixed read-only learned path; every page proves selected product, one bay,
  * duration, chronological cursor progress and a later-day completeness witness. */
-export async function fetchUScheduleRecipeAvailability(input: SimulatorAvailabilityInput & { requestedPlayers?: number }, service: { serviceId: string; serviceName: string; publicLocationProof?: USchedulePublicLocationProof; resourceSelection?: USchedulePublicResourceSelection },
+type RentalService = { serviceId: string; serviceName: string; publicLocationProof?: USchedulePublicLocationProof; resourceSelection?: USchedulePublicResourceSelection };
+
+export async function fetchUScheduleRecipeAvailability(input: SimulatorAvailabilityInput & { requestedPlayers?: number }, service: RentalService,
   fetchImpl: typeof fetch, diagnostics?: { onListingPage?: (html: string) => void }): Promise<SimulatorAvailabilityResult & { publicPartyLimit?: number | null }> {
+  return readRental(input, service, fetchImpl, diagnostics);
+}
+
+async function readRental(input: SimulatorAvailabilityInput & { requestedPlayers?: number }, service: RentalService,
+  fetchImpl: typeof fetch, diagnostics?: { onListingPage?: (html: string) => void }, requireSelectedRental = false):
+  Promise<SimulatorAvailabilityResult & { publicPartyLimit?: number | null }> {
   let url = new URL(service.publicLocationProof?.official.entryUrl ?? input.offering.bookingUrl);
   const signal = AbortSignal.timeout(90_000);
   if (!(service.publicLocationProof ? parseUScheduleLocationSource(url.href) : uschedulePublicTenant(url.href)) ||
@@ -735,6 +743,17 @@ export async function fetchUScheduleRecipeAvailability(input: SimulatorAvailabil
   if (location) url = location.url;
   let page = location?.page ?? await publicResponse(url, { method: "GET", headers: { Accept: "text/html" } }, "text/html", MAX_HTML_BYTES, fetchImpl, signal);
   const config = location ? undefined : inspectUScheduleRecipeConfiguration(page.body, url.href);
+  if (requireSelectedRental) {
+    const options = elements(parse(page.body)).filter(node => node.tagName === "select" && attr(node, "id") === "select_service")
+      .flatMap(node => elements(node).filter(child => child.tagName === "option"));
+    const ids = options.map(node => attr(node, "value") ?? "");
+    if (!config || config.selected.serviceId !== service.serviceId || config.selected.serviceName !== service.serviceName ||
+        config.rentals.length !== 1 || config.resourcePoolProof || options.length > 20 ||
+        options.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
+        ids.some(id => !PUBLIC_ID.test(id)) || new Set(ids).size !== ids.length ||
+        config.fixedDuration !== (fixedUScheduleRentalDuration(service.serviceName) === 60))
+      throw sourceError("The public simulator service changed identity");
+  }
   if (location) {
     if (location.config.proof.catalogHash !== service.publicLocationProof!.catalogHash || location.config.service.serviceId !== service.serviceId ||
         location.config.service.serviceName !== service.serviceName || !location.config.durations.includes(input.durationMinutes))
@@ -858,6 +877,10 @@ export async function fetchUScheduleAvailability(input: SimulatorAvailabilityInp
   if (input.durationMinutes !== 60) throw new SimulatorAvailabilityError("UNSUPPORTED_DURATION", "Only the selected public one-hour rental is verified");
   try { new Intl.DateTimeFormat("en-US", { timeZone: input.timeZone }).format(); }
   catch { throw new SimulatorAvailabilityError("INVALID_REQUEST", "The venue timezone is invalid"); }
+  if (metadata.data.serviceName) {
+    const { serviceId, serviceName } = metadata.data;
+    return readRental(input, { serviceId, serviceName }, fetchImpl, undefined, true);
+  }
   const url = new URL(input.offering.bookingUrl), signal = AbortSignal.timeout(25_000);
   const first = await publicResponse(url, { method: "GET", headers: { Accept: "text/html" } },
     "text/html", MAX_HTML_BYTES, fetchImpl, signal);

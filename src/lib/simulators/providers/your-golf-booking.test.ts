@@ -288,6 +288,11 @@ describe("YourGolfBooking public simulator calendar", () => {
   it("rejects unrecognized occupancy instead of claiming free space", () => {
     expect(() => buildSlots(input, ["9224"], 21451, 1397, 1357, 4, [[960, 1320]], [{ ...booking(9224, "2026-10-10T21:00:00Z", "2026-10-10T22:00:00Z"), status: "mystery" }])).toThrow();
   });
+  it("keeps attended sessions occupied without rejecting the rest of the day", () => {
+    const attended = { ...booking(9224, "2026-10-10T20:00:00Z", "2026-10-10T21:00:00Z"), status: "attended" };
+    const slots = buildSlots(input, ["9224"], 21451, 1397, 1357, 4, [[960, 1080]], [attended]);
+    expect(slots.map(row => row.startsAt.toISOString())).toEqual(["2026-10-10T21:00:00.000Z"]);
+  });
   it("includes previous-day member bookings that overlap the requested day", async () => {
     const occupied = [booking(9225, "2026-10-10T01:00:00Z", "2026-10-10T21:00:00Z", 22797)];
     const fetchImpl = responses(occupied);

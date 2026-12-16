@@ -84,7 +84,12 @@ describe("protected simulator offering review command", () => {
       providerMetadata: { tenant: "syntheticvenue", serviceId: "29547" } };
     expect(parseSimulatorOfferingManifest(reviewed)[0]).toMatchObject({ providerFamilyKey: "USCHEDULE",
       providerMetadata: { tenant: "syntheticvenue", serviceId: "29547" }, supportedDurationsMinutes: [60] });
+    for (const serviceName of ["Simulator Rental", "Trackman Simulator Time - 1 Hour"]) {
+      const providerMetadata = { ...reviewed.providerMetadata, serviceName };
+      expect(parseSimulatorOfferingManifest({ ...reviewed, providerMetadata })[0].providerMetadata).toEqual(providerMetadata);
+    }
     for (const changed of [{ bookingUrl: "https://clients.uschedule.com/other/booking" },
+      { providerMetadata: { ...reviewed.providerMetadata, serviceName: "Members Only Simulator Rental" } },
       { bookingUrl: "https://clients.uschedule.com/syntheticvenue/booking/changefield" },
       { providerMetadata: { tenant: "syntheticvenue", serviceId: "29547", session: "private" } },
       { supportedDurationsMinutes: [60, 90] }, { maxPartySize: 5 }]) {

@@ -4,6 +4,16 @@ import { getSimulatorBookingOpening } from "./booking-window";
 
 const offering = { bookingWindowDaysAhead: 7, bookingReleaseTimeLocal: "09:00", verifiedAt: new Date("2026-10-01T12:00:00Z"), evidenceUrl: "https://official.example/sim" };
 describe("simulator booking-window scheduling", () => {
+  it.each([[23, 1], [25, 2], [73, 5]])("includes runtime in the check target %i hours before play", (hours, minutes) => {
+    const date = new Date("2026-10-10T00:00:00Z");
+    const started = new Date(Date.parse("2026-10-10T15:00:00Z") - hours * 3_600_000);
+    const input = { date, now: new Date(started.getTime() + 10_000), checkStartedAt: started, cadenceMinutes: 5,
+      priorityStartTime: "11:00", searchExpiresAt: new Date("2026-10-10T17:00:00Z"),
+      preferences: [{ course: { timeZone: "America/New_York" }, offering }] };
+    expect(calculateNextSimulatorCheckAt(input)?.getTime()).toBe(started.getTime() + minutes * 60_000 - 7_000);
+    expect(calculateNextSimulatorCheckAt({ ...input, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
+    expect(calculateNextSimulatorCheckAt({ ...input, priorityStartTime: undefined })?.getTime()).toBe(input.now.getTime() + 300_000);
+  });
   it("uses verified offering-local release time, including winter offset", () => {
     expect(getSimulatorBookingOpening("2026-11-15", offering, "America/New_York")?.toISOString()).toBe("2026-11-08T14:00:00.000Z");
     expect(getSimulatorBookingOpening("2026-11-15", { ...offering, evidenceUrl: null }, "America/New_York")).toBeNull();

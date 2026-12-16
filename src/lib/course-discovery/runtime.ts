@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isSearchWindowActive } from "@/lib/automation/date-boundary";
-import { isDiscoveryPilotSearch } from "./config";
+import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { assertActiveAccessRecipeInTransaction, getActiveAccessRecipe, type DiscoveryTarget } from "./service";
@@ -58,7 +58,8 @@ export function resumeColdStartTrace(prior: ColdStartTrace, now: Date): ColdStar
 
 /** Browser work remains on the local runner; the deployed workflow only queues and consumes evidence. */
 export async function getOrQueueRecipeExecution(input: { searchId: string; target: DiscoveryTarget; input: AccessExecutionInput }) {
-  if (!await isDiscoveryPilotSearch(input.searchId)) return null;
+  if (!await isDiscoveryPilotSearch(input.searchId) &&
+    !(input.target.kind === "SIMULATOR" && input.target.offeringId && await isExistingSimulatorTest(input.searchId))) return null;
   const active = await getActiveAccessRecipe(input.target);
   if (!active) return null;
   const parameters = accessExecutionInputSchema.parse(input.input);
@@ -119,7 +120,8 @@ export async function claimNextRecipeExecution(workerId: string) {
   for (const row of candidates) {
     const context = readContext(row.sourceContext);
     const searchId = (row.sourceContext as unknown as { searchId: string }).searchId;
-    if (!await isDiscoveryPilotSearch(searchId)) continue;
+    if (!await isDiscoveryPilotSearch(searchId) &&
+      !(context.target.kind === "SIMULATOR" && context.target.offeringId && await isExistingSimulatorTest(searchId))) continue;
     const active = await getActiveAccessRecipe(context.target);
     const search = await prisma.teeSearch.findUnique({ where: { id: searchId }, include: { preferences: true } });
     if (!active || active.record.id !== context.recipeId || active.record.hash !== context.recipeHash || !search ||
@@ -163,7 +165,9 @@ export async function completeRecipeExecution(id: string, leaseToken: string, va
     await tx.$queryRaw`SELECT "id" FROM "TeeSearch" WHERE "id" = ${searchId} FOR UPDATE`;
     const search = await tx.teeSearch.findUnique({ where: { id: searchId }, include: { preferences: true } });
     const target = context.target.offeringId ? await tx.courseOffering.findUnique({ where: { id: context.target.offeringId } }) : await tx.course.findUnique({ where: { id: context.target.courseId } });
-    if (!search || search.status !== "ACTIVE" || !await isDiscoveryPilotSearch(search.id) || search.alertGeneration !== context.alertGeneration ||
+    if (!search || search.status !== "ACTIVE" || search.alertGeneration !== context.alertGeneration ||
+        (!await isDiscoveryPilotSearch(search.id) &&
+          !(context.target.kind === "SIMULATOR" && context.target.offeringId && await isExistingSimulatorTest(search.id, process.env, tx))) ||
         search.scheduleVersion !== job.scheduleVersion || target?.activeAccessRecipeId !== context.recipeId ||
         !search.preferences.some(pref => pref.courseId === context.target.courseId && (!context.target.offeringId || pref.offeringId === context.target.offeringId)) ||
         result.evidence.recipeHash !== context.recipeHash || !job.claimedAt ||

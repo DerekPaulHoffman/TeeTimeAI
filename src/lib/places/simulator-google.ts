@@ -22,7 +22,7 @@ const NON_RENTAL_PRIMARY_TYPES = new Set([
   "store"
 ]);
 const LESSON_OR_FITTING_PATH = /\/(?:golf-lessons?|golf-school|club-fitting)(?:\/|$)/i;
-export const SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION = "public-rentals-v5";
+export const SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION = "public-rentals-v6";
 
 type SimulatorConfirmationDiagnostic = {
   reason: "CONFIGURATION_MISSING" | "REQUEST_FAILED" | "UPSTREAM_HTTP_ERROR" | "MALFORMED_RESPONSE";
@@ -269,7 +269,28 @@ export async function searchSimulatorVenuesByName(input: CourseNameSearchInput, 
   if (input.signal?.aborted) throw input.signal.reason;
   // Only likely identity is recovered; mapSimulatorCandidate keeps rental access unverified.
   const recovered = witnessed.map(place => mapSimulatorCandidate(mapGooglePlaceToCourseCandidate(place, reviews), offerings));
-  return mergeSimulatorCandidates(mapSimulatorPlaces(ordinary, reviews, offerings), recovered).map((candidate) => hasLocation ? {
+  // Some hybrid venues are listed only as a restaurant or outdoor course.
+  // Restore an exact venue-name lookup from the same offerings as nearby
+  // search. A current closure or explicit exclusion still wins.
+  const words = (value: string) => value.toLowerCase().replace(/['’]/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const query = new Set(words(input.query));
+  const excludedIds = new Set<string>();
+  for (const place of places) {
+    const id = (place.id ?? place.name ?? "").replace(/^places\//, "");
+    const reason = simulatorRejectionReason(place, reviews, offerings, true);
+    if (reason && reason !== "MISSING_SIMULATOR_EVIDENCE") {
+      excludedIds.add(reviews.byPlaceId.get(id)?.canonicalPlaceId ?? id);
+    }
+  }
+  const exact = getReviewedPersistedSimulatorCandidates(reviews, offerings).filter(candidate => {
+    if (excludedIds.has(candidate.googlePlaceId)) return false;
+    const name = words(candidate.name);
+    const identity = new Set([...name, ...words(candidate.address ?? "")]);
+    return name.length > 0 && name.every(word => query.has(word)) && [...query].every(word => identity.has(word));
+  });
+  const live = mergeSimulatorCandidates(mapSimulatorPlaces(ordinary, reviews, offerings), recovered);
+  const matches = exact.map(row => live.find(candidate => candidate.googlePlaceId === row.googlePlaceId) ?? row);
+  return mergeSimulatorCandidates(matches, live).slice(0, 8).map((candidate) => hasLocation ? {
     ...candidate, distanceMeters: simulatorDistanceMeters({ latitude: input.latitude as number, longitude: input.longitude as number }, candidate)
   } : candidate);
 }

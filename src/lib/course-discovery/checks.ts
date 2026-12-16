@@ -10,7 +10,7 @@ import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitori
 import { RUNNABLE_SIMULATOR_PROVIDER_FAMILIES } from "@/lib/simulators/providers";
 import { SimulatorAvailabilityError } from "@/lib/simulators/providers/types";
 import type { SearchCheckCourseResult } from "@/lib/automation/search-check";
-import { isDiscoveryPilotSearch } from "./config";
+import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
 import { ensureDiscoveryJob, getActiveAccessRecipe, type DiscoveryTarget } from "./service";
 import { assertRecipeObservationCurrent, getOrQueueRecipeExecution, recipeExecutionNeedsRepair, recipeFailureIsRetryable, recipeResultIsSuccessful } from "./runtime";
 import { refreshMissingDiscoverySource } from "./sources";
@@ -97,7 +97,9 @@ export function recipeRequestInput(search: ActiveAutomationSearch, preference: P
     ...(search.mode === "SIMULATOR" && search.durationMinutes ? { durationMinutes: search.durationMinutes } : {}) };
 }
 export async function getLearnedAvailability(search: ActiveAutomationSearch, preference: Preference) {
-  if (!await isDiscoveryPilotSearch(search.id)) return null;
+  const enrolled = await isDiscoveryPilotSearch(search.id);
+  if (!enrolled && !(search.mode === "SIMULATOR" && search.trafficClass === "TEST" &&
+    search.syntheticMultiCycle && preference.offering?.activeAccessRecipeId && await isExistingSimulatorTest(search.id))) return null;
   if (search.mode === "OUTDOOR" && preference.course.isPublic === false) return null;
   if (search.mode === "OUTDOOR" && preference.course.monitoringMode === "LOCAL_READER_ONLY") return null;
   const legacyOutdoorOffering = search.mode === "OUTDOOR" &&
@@ -108,6 +110,7 @@ export async function getLearnedAvailability(search: ActiveAutomationSearch, pre
   const target: DiscoveryTarget = { courseId: preference.courseId,
     ...(search.mode === "SIMULATOR" && preference.offeringId ? { offeringId: preference.offeringId } : {}), kind: search.mode };
   const recipe = await getActiveAccessRecipe(target);
+  if (!enrolled && !recipe) return { state: "failed" as const, target, outcome: "LOCAL_CAPABILITY_UNAVAILABLE" };
   if (!recipe) {
     // A dynamic reader key only recognizes a URL shape. It does not prove that
     // the course still uses that provider or that an executable method exists.
@@ -137,7 +140,7 @@ export async function getLearnedAvailability(search: ActiveAutomationSearch, pre
   }
   const execution = await getOrQueueRecipeExecution({ searchId: search.id, target, input: recipeRequestInput(search, preference) });
   if (execution?.state === "ready" && !recipeResultIsSuccessful(execution.result)) {
-    if (!recipeExecutionNeedsRepair(execution.result)) return { state: "failed" as const, target, outcome: execution.result.evidence.reason ?? "LOCAL_CAPABILITY_UNAVAILABLE" };
+    if (!enrolled || !recipeExecutionNeedsRepair(execution.result)) return { state: "failed" as const, target, outcome: execution.result.evidence.reason ?? "LOCAL_CAPABILITY_UNAVAILABLE" };
     // A failed read supplies no availability evidence, but does not invalidate a verified
     // immutable method. Repair that exact version while normal fresh reads can
     // recover independently, including after the repair exhausts its attempts.

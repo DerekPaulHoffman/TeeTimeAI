@@ -79,6 +79,25 @@ export async function isDiscoveryPilotSearch(searchId: string, env: NodeJS.Proce
   return Boolean(search && matchingDiscoveryPilotTargetKey(search, pilot.targetKeys) === enrolled.targetKey);
 }
 
+/** Test an already active simulator reader without enrolling synthetic demand
+ * in discovery, starting repairs or admitting a new source. */
+export async function isExistingSimulatorTest(searchId: string, env: NodeJS.ProcessEnv = process.env, reader?: PilotReader) {
+  if (!isGeneralDiscoveryEnabled(env) || env.SIMULATOR_MODE_ENABLED !== "true" || !/^[A-Za-z0-9_-]{1,128}$/u.test(searchId)) return false;
+  const client = await readerOrDefault(reader);
+  const row = await client.teeSearch.findFirst({
+    where: {
+      id: searchId, status: "ACTIVE", mode: "SIMULATOR", trafficClass: "TEST", syntheticMultiCycle: true,
+      additionalEmails: { isEmpty: true },
+      preferences: { some: {}, every: { offeringId: { not: null }, offering: { is: {
+        kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC", automationEligibility: "ALLOWED",
+        activeAccessRecipeId: { not: null },
+      } } } },
+    },
+    select: { alertEmail: true, user: { select: { email: true } } },
+  });
+  return Boolean(row?.alertEmail && row.alertEmail === row.user.email && /^[^@\s]+@example\.(org|net|com)$/i.test(row.alertEmail));
+}
+
 /** Current existing searches only; quota receipts themselves are never deleted. */
 export async function activeDiscoveryPilotSearchIds(env: NodeJS.ProcessEnv = process.env, reader?: PilotReader): Promise<string[]> {
   if (env.COURSE_DISCOVERY_ENABLED !== "true") return [];

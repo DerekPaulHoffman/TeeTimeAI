@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createUSchedulePublicSession } from "@/lib/automation/uschedule-public-session";
 import { matchesUScheduleOfficialShop } from "@/lib/course-discovery/uschedule-official-shop";
-import { fetchUScheduleRecipeAvailability, inspectUScheduleRecipeConfiguration } from "./uschedule";
+import { fetchUScheduleAvailability, fetchUScheduleRecipeAvailability, inspectUScheduleRecipeConfiguration } from "./uschedule";
 
 const bookingUrl = "https://clients.uschedule.com/exampleacademy/booking";
 const serviceName = "Simulator Rental - One Hour";
@@ -11,6 +11,31 @@ const controls = `<body class="exampleacademy"><select id="select_service"><opti
 const input = { date: "2026-11-14", durationMinutes: 60, partySize: 1, requestedPlayers: 2, timeZone: "America/New_York",
   offering: { id: "o", courseId: "c", bookingUrl, providerFamilyKey: "USCHEDULE", active: true, publicAccessStatus: "PUBLIC" as const,
     providerMetadata: {}, maxPartySize: null, supportedDurationsMinutes: [60] } };
+
+const namedRental = (label: string) => ({ ...input, offering: { ...input.offering,
+  providerMetadata: { tenant: "exampleacademy", serviceId: "81", serviceName: label } } });
+const mixed = (label: string) => controls.replace(serviceName, label).replace("Simulator rental - 2 Hours", "Trackman Simulator Time - 2 Hour Special")
+  + (label === "Simulator Rental" ? '<select id="select_length"><option value="60" selected>1 Hour</option></select>' : "");
+it.each(["Simulator Rental", "Trackman Simulator Time - 1 Hour"])("checks one reviewed %s beside unrelated lessons", async label => {
+  const last = "111520261000";
+  const pages = ["111420261000", last].map(value =>
+    '<div class="next_avail_results"><div class="next_avail_item" data-time="' + value + '" data-empid="0">' + label + ' - $45.00</div></div>').join("") +
+    "<script>var chosenDate = new Date(2026,10,14); var lastAvailTime = '" + last + "';</script>";
+  let gets = 0;
+  const read = vi.fn<typeof fetch>(async (_url, init) => init?.method === "POST" ? Response.json({ code: "refresh" }) :
+    new Response(mixed(label) + (++gets === (label === "Simulator Rental" ? 3 : 2) ? pages : "") + "</body>",
+      { headers: { "content-type": "text/html", "set-cookie": "ASP.NET_SessionId=OwnedAnonymous123; Secure" } }));
+  const result = await fetchUScheduleAvailability(namedRental(label), read);
+  expect(result.slots).toHaveLength(1);
+  expect(result.slots[0].endsAt.getTime() - result.slots[0].startsAt.getTime()).toBe(3_600_000);
+  expect(read.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(label === "Simulator Rental" ? 2 : 1);
+});
+it.each(["Trackman Simulator Time - 1 Hour Lesson", "Trackman Simulator Time - 2 Hour Special",
+  "Members Only Trackman Simulator Time - 1 Hour", "Private Lesson"])("rejects %s before changing filters", async label => {
+  const read = vi.fn<typeof fetch>().mockResolvedValue(new Response(mixed(label), { headers: { "content-type": "text/html" } }));
+  await expect(fetchUScheduleAvailability(namedRental("Trackman Simulator Time - 1 Hour"), read)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+  expect(read).toHaveBeenCalledOnce();
+});
 
 it("reads a named one-hour bay without posting a nonexistent duration control", async () => {
   const times = ["111420261000", "111520261000"];

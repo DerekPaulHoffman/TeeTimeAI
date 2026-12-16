@@ -111,6 +111,15 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
       : simulator
       ? capAtSyntheticExpiration(calculateNextSimulatorCheckAt({
           date: timing.date, cadenceMinutes: timing.cadenceMinutes, now: schedulingNow,
+          priorityStartTime: result.outcome === "success" && !result.supportRetryNeeded &&
+            refreshedTiming?.preferences.length && refreshedTiming.preferences.length === result.courseResults.length &&
+            refreshedTiming.preferences.every(({ course, offering }) => offering?.active &&
+              offering.kind === "SIMULATOR" && offering.publicAccessStatus === "PUBLIC" &&
+              offering.automationEligibility === "ALLOWED" && offering.monitoringState === "HEALTHY" &&
+              !offering.activeAccessRecipeId && offering.providerFamilyKey && !offering.observationToken &&
+              ["SERVER_ONLY", "AUTOMATIC"].includes(offering.monitoringMode) &&
+              result.courseResults.some(row => row.courseId === course.id && ["MATCH_FOUND", "NO_MATCH"].includes(row.outcome)))
+            ? timing.startTime : undefined,
           searchExpiresAt, preferences: (refreshedTiming ?? timing).preferences,
           supportRetryNeeded: result.supportRetryNeeded, supportRetryAt: result.supportRetryAt,
           checkStartedAt
@@ -225,6 +234,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
 /** Simulator release facts belong to its offering, never the venue's outdoor tee sheet. */
 export function calculateNextSimulatorCheckAt(input: {
   date: Date; cadenceMinutes: number; now: Date; searchExpiresAt: Date; checkStartedAt: Date;
+  priorityStartTime?: string;
   preferences: Array<{ course: { timeZone: string }; offering?: Parameters<typeof getSimulatorBookingOpening>[1] | null }>;
   supportRetryNeeded?: boolean; supportRetryAt?: Date | null;
 }) {
@@ -235,7 +245,21 @@ export function calculateNextSimulatorCheckAt(input: {
   if (openings.some(opening => opening && opening > input.checkStartedAt && opening <= input.now)) return input.now;
   const future = openings.filter((opening): opening is Date => Boolean(opening && opening > input.now));
   const ready = openings.length === 0 || openings.some(opening => !opening || opening <= input.now);
-  const cadence = input.now.getTime() + input.cadenceMinutes * 60_000;
+  let cadence = input.now.getTime() + input.cadenceMinutes * 60_000;
+  const startTime = input.priorityStartTime;
+  if (startTime && ready && input.cadenceMinutes === 5 && !input.supportRetryNeeded && input.preferences.length) {
+    const day = input.date.toISOString().slice(0, 10);
+    const minutes = Math.min(...input.preferences.map(({ course }, index) => {
+      const opening = openings[index];
+      if (opening && opening > input.now) return Infinity;
+      if (opening && input.now.getTime() - opening.getTime() < 10 * 60_000) return 1;
+      const start = parseCourseLocalDateTime(day + "T" + startTime + ":00", course.timeZone);
+      const hours = (start.getTime() - input.now.getTime()) / 3_600_000;
+      return hours <= 24 ? 1 : hours <= 72 ? 2 : 5;
+    }));
+    // Include the previous check and workflow handoff in the interval.
+    cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - 7_000);
+  }
   const next = new Date(Math.min(input.searchExpiresAt.getTime(), ...future.map(opening => opening.getTime()), ...(ready ? [cadence] : [])));
   return applySupportDiscoveryRetry(next, Boolean(input.supportRetryNeeded), input.now, input.searchExpiresAt, input.checkStartedAt, input.supportRetryAt);
 }

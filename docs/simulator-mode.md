@@ -177,7 +177,26 @@ With simulator mode enabled, the authenticated `/api/automation/start-test-check
 route accepts a newly created simulator test under the same controls as outdoor
 tests. It requires an unused schedule, TEST traffic, a synthetic multi-cycle
 search, the owner's reserved example address and no other recipients.
-The outbox suppresses actual delivery for these tests.
+The outbox suppresses actual delivery for these tests. In general rollout a
+simulator test may run an existing reader when every selected offering is an
+active, allowed public rental with a current recipe. This path cannot enroll
+test demand in new discovery or initiate a recipe repair. A skipped recipe
+is not evidence of a broken calendar.
+
+Successful checks of direct, healthy public simulator calendars on the default
+five-minute schedule target one minute within 24 hours of play, two minutes
+within 72 hours and five minutes otherwise. The scheduler includes check and
+handoff time, keeps at least 30 seconds of rest and honors sooner releases.
+Pending, failed, browser and explicitly slower schedules retain their own timing.
+These intervals measure availability checks. Receipt at the inbox is separate.
+
+Exact simulator name searches can recover a matching active offering from
+nearby search when the provider omits it. Extra town or state words must agree
+with the venue address. This never upgrades rental eligibility or monitoring.
+For a reviewed USchedule catalog shared with lessons, bind the exact tenant,
+service ID and selected public service label. Only the verified one-hour
+product is eligible. Attended sessions on Trackman continue to block their
+occupied intervals, including across midnight.
 
 Availability requires fresh successful offering evidence for the current source
 fingerprint and a complete supported interval inside the saved venue-local

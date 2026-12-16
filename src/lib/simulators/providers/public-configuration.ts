@@ -43,6 +43,10 @@ export function yourGolfBookingPublicSource(sourceUrl: string) {
 export function isUSchedulePublicHost(hostname: string) {
   return hostname === "clients.uschedule.com" || hostname === "iframe.uschedule.com";
 }
+// Only these observed public one-hour labels can be bound by an operator
+// on a scheduler that also sells lessons, clinics or multi-hour specials.
+export const reviewedUScheduleService = z.enum(["Simulator Rental", "Trackman Simulator Time - 1 Hour"]);
+
 export function uschedulePublicTenant(sourceUrl: string) {
   try {
     const url = new URL(sourceUrl);
