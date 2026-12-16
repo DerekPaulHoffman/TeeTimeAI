@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "feature/choose-weekly-alert-dates": false
+    }
+  },
   "functions": {
     "src/app/api/queues/search-schedule/route.ts": {
       "experimentalTriggers": [
