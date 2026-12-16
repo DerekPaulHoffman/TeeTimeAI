@@ -10,7 +10,11 @@ describe("simulator booking-window scheduling", () => {
     const input = { date, now: new Date(started.getTime() + 10_000), checkStartedAt: started, cadenceMinutes: 5,
       priorityStartTime: "11:00", searchExpiresAt: new Date("2026-10-10T17:00:00Z"),
       preferences: [{ course: { timeZone: "America/New_York" }, offering }] };
-    expect(calculateNextSimulatorCheckAt(input)?.getTime()).toBe(started.getTime() + minutes * 60_000 - 7_000);
+    expect(calculateNextSimulatorCheckAt(input)?.getTime()).toBe(started.getTime() + minutes * 60_000 - 10_000);
+    if (minutes === 1) {
+      const finished = new Date(started.getTime() + 40_000);
+      expect(calculateNextSimulatorCheckAt({ ...input, now: finished })?.getTime()).toBe(finished.getTime() + 30_000);
+    }
     expect(calculateNextSimulatorCheckAt({ ...input, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
     expect(calculateNextSimulatorCheckAt({ ...input, priorityStartTime: undefined })?.getTime()).toBe(input.now.getTime() + 300_000);
     const browser = { ...input, priorityStartTime: undefined, oldestReaderObservation: started };

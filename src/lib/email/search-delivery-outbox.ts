@@ -45,6 +45,7 @@ import {
 } from "@/lib/email/search-status";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
+import { simulatorDurationsForSearch } from "@/lib/searches/simulator-duration";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
@@ -4678,7 +4679,7 @@ async function validateCurrentStatusDeliveryPayload(
       // Availability claims still require independent verified rental and session facts.
       if (!offering.active || offering.publicAccessStatus !== "PUBLIC" || !offering.verifiedAt ||
           !offering.bookingUrl || !getSafeOfficialBookingUrl(offering.bookingUrl) ||
-          !offering.supportedDurationsMinutes.includes(search.durationMinutes!)) return "stale";
+          !simulatorDurationsForSearch(search.durationMinutes, offering.supportedDurationsMinutes).length) return "stale";
       if (venue.availability === "NO_MATCH" || venue.availability === "MATCH_FOUND") {
         const latestProbe = await transaction.courseProbe.findFirst({
           where: { teeSearchId: searchId, offeringId: offering.id },
