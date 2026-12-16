@@ -1,5 +1,19 @@
 # Course knowledge page operations
 
+## Baltimore guide refresh, December 16, 2026
+
+Refreshed [Clifton Park](https://classic5golf.com/clifton-park/),
+[Mount Pleasant](https://classic5golf.com/mount-pleasant/) and
+[Forest Park](https://classic5golf.com/forest-park/) using the course pages and
+[municipal operator history](https://classic5golf.com/about/). The source
+check failed with PDF scorecards included, so the published drafts omit
+scorecard claims and leave structured layout and par unchanged.
+
+All three guides returned to published status. Published profiles rose from
+245 to 248, stale profiles fell from 27 to 24 and 272 remained visible.
+Desktop and mobile checks confirmed the refreshed copy, metadata, canonical
+links and GolfCourse data. The directory and sitemap include all three URLs.
+
 Course profiles are fail-closed editorial records layered over the current operational `Course` facts. Saving an alert never waits for profile research, and an unpublished or blocked profile never disables the underlying alert.
 
 ## Tee time history
