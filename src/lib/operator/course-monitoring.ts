@@ -376,12 +376,7 @@ export async function correctOperatorCourseBookingLink(
             ...(identity ? { genericIdentityCorrected: true, exactAddressVerified: true } : {}),
             providerFamilyKey: provider.providerFamilyKey,
             priorCycle: current.incident?.cycle ?? null,
-            cycle: identity || shouldOpenFreshPlaybookCycleForProviderEvidence({
-              status: current.incident?.status ?? "",
-              humanReviewReason: current.incident?.humanReviewReason,
-            })
-              ? (current.incident?.cycle ?? 0) + 1
-              : (current.incident?.cycle ?? null),
+            cycle: incident.cycle,
             customerDataIncluded: false,
           },
         },
@@ -547,12 +542,7 @@ export async function updateOperatorCourseOfficialLinks(
             action: "update_official_links",
             providerFamilyKey: provider.providerFamilyKey,
             priorCycle: current.incident?.cycle ?? null,
-            cycle: shouldOpenFreshPlaybookCycleForProviderEvidence({
-              status: current.incident?.status ?? "",
-              humanReviewReason: current.incident?.humanReviewReason,
-            })
-              ? (current.incident?.cycle ?? 0) + 1
-              : (current.incident?.cycle ?? null),
+            cycle: incident.cycle,
             websiteChanged: website !== current.status.course.website,
             bookingUrlChanged:
               bookingUrl !== current.status.course.detectedBookingUrl,
@@ -1671,6 +1661,9 @@ async function ensureOperatorIncident(
 ) {
   const currentIncident = input.current.incident;
   if (currentIncident) {
+    if (currentIncident.activeBatchId && !hasClosedResponderBatch(currentIncident)) {
+      throw new Error("A responder is checking this course. Refresh after it finishes before changing the booking link.");
+    }
     return transaction.courseSupportIncident.update({
       where: {
         id: currentIncident.id,
@@ -1678,11 +1671,10 @@ async function ensureOperatorIncident(
         revision: currentIncident.revision,
       },
       data: {
-        cycle:
-          input.correctedIdentityName || currentIncident.status === "RESOLVED" ||
-          shouldOpenFreshPlaybookCycleForProviderEvidence(currentIncident)
-            ? { increment: 1 }
-            : undefined,
+        // Both correction paths move confirmedAt. A second correction must
+        // leave the earlier revalidation event in its original cycle.
+        cycle: { increment: 1 },
+        activeBatchId: null,
         status: "AUTO_INVESTIGATING",
         ...(input.correctedIdentityName ? { courseNameSnapshot: input.correctedIdentityName } : {}),
         kind: input.kind,
