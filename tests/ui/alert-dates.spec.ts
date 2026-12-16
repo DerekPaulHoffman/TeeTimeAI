@@ -1,5 +1,64 @@
 import { expect, test } from "@playwright/test";
 
+test("previews weekly dates, keeps canceled edits local and lets golfers skip a day", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto("/search", { waitUntil: "networkidle" });
+  const input = page.getByLabel("Date", { exact: true });
+  await input.fill("2080-06-01");
+  const trigger = page.getByRole("button", { name: "Choose alert date" });
+  const dialog = page.getByRole("dialog", { name: "Choose alert date" });
+  const weekly = dialog.getByRole("button", { name: "Repeat weekly" });
+  const preview = dialog.getByRole("group", { name: "Weekly alert dates" });
+  const selected = ["2080-06-01", "2080-06-02", "2080-06-08", "2080-06-09"];
+  const readDates = () => page.evaluate(() => {
+    const draft = sessionStorage.getItem("tee-time-spot:search-draft:v1");
+    return draft && JSON.parse(draft).dates;
+  });
+  await trigger.click();
+  await weekly.click();
+  await expect(preview.getByRole("button", { name: "Saturday" })).toBeFocused();
+  await preview.getByRole("button", { name: "Sunday" }).click();
+  await preview.getByLabel("Start date").fill("2080-05-30");
+  await preview.getByLabel("End date").fill("2080-09-01");
+  await expect(preview.getByRole("button", { name: "Use dates" })).toBeDisabled();
+  await expect(preview.getByRole("status")).toContainText("12 dates");
+  await preview.getByLabel("End date").fill("2080-06-09");
+  expect(await preview.locator("time").evaluateAll(nodes => nodes.map(node => node.getAttribute("datetime")))).toEqual(selected);
+  const bounds = (await preview.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect(await preview.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("weekly-dates.png") });
+  await preview.getByRole("button", { name: "Use 4 dates" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(readDates).toEqual(selected);
+  await expect(page.getByText(/Results preview Saturday, June 1/)).toBeVisible();
+  await page.reload({ waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "4 dates", exact: true }).click();
+  await dialog.getByRole("button", { name: /June 2, 2080/ }).click();
+  await weekly.click();
+  await preview.getByLabel("End date").fill("2080-06-01");
+  await preview.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toContainText("3 of 12");
+  expect(await readDates()).toEqual(selected);
+  await dialog.getByRole("button", { name: "Apply dates" }).click();
+  await expect.poll(readDates).toEqual([selected[0], selected[2], selected[3]]);
+  await trigger.click();
+  await weekly.click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "3 dates", exact: true })).toBeVisible();
+  await trigger.click();
+  await weekly.click();
+  await preview.getByRole("button", { name: "Saturday" }).click();
+  await preview.getByLabel("End date").fill("2080-06-02");
+  await preview.getByRole("button", { name: "Use 1 date" }).click();
+  await expect(input).toHaveValue("2080-06-02");
+  expect(errors).toEqual([]);
+});
+
 test("chooses, restores and edits dates across months without changing single-date behavior", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

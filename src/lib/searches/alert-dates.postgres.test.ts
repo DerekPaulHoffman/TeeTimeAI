@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET, POST } from "@/app/api/searches/route";
+import { PATCH } from "@/app/api/searches/[id]/route";
+import { expandWeeklyAlertDates } from "@/lib/dates/weekly-alert-dates";
+import { MAX_ALERT_DATES } from "./alert-dates";
 import { prisma } from "@/lib/prisma";
 import { recordCourseMonitoringSuccess } from "@/lib/automation/course-monitoring";
 import {
@@ -15,6 +20,22 @@ const url = process.env.ALERT_DATES_TEST_DATABASE_URL;
 const owners: string[] = [];
 const courseIds: string[] = [];
 const dates = ["2080-06-01", "2080-06-08", "2080-06-15"];
+
+// Exercise the actual route validation, storage and dashboard queries. Keep
+// account lookup and all background work inside this local test process.
+const account = vi.hoisted(() => vi.fn());
+const startSchedule = vi.hoisted(() => vi.fn(async () => ({ runId: "local-test", reused: false })));
+vi.mock("@/lib/auth/current-user", () => ({ getRequiredAppUser: account }));
+vi.mock("@/lib/automation/search-scheduler", () => ({ startSearchSchedule: startSchedule }));
+vi.mock("@/lib/env", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/env")>(), hasClerkConfig: () => true,
+}));
+vi.mock("next/server", async importOriginal => ({
+  ...await importOriginal<typeof import("next/server")>(), after: vi.fn(),
+}));
+vi.mock("@/lib/simulators/config", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/simulators/config")>(), isSimulatorModeEnabled: () => true,
+}));
 
 describe.skipIf(!url)("grouped alerts on an isolated local Postgres", () => {
   beforeAll(() => {
@@ -56,6 +77,43 @@ describe.skipIf(!url)("grouped alerts on an isolated local Postgres", () => {
       include: { preferences: { orderBy: { rank: "asc" } }, matches: true } });
     return { user, input, create, rows };
   }
+
+  it.each([false, true])("saves and revises a weekly preview through the owner API (simulator %s)", async simulator => {
+    const { user, input, rows } = await fixture(simulator);
+    account.mockResolvedValue(user);
+    startSchedule.mockClear();
+    function weekly(weekdays: number[]) {
+      const preview = expandWeeklyAlertDates({ startDate: "2080-05-30", endDate: "2080-06-09", weekdays },
+        { min: "2080-05-01", maxDates: MAX_ALERT_DATES });
+      if (!preview.ok) throw new Error(preview.error);
+      return preview.selection;
+    }
+    const request = (method: string, selection: ReturnType<typeof weekly>, id = "") =>
+      new NextRequest(`http://localhost/api/searches/${id}`, {
+        method, headers: { "content-type": "application/json", "x-tee-time-spot-traffic-class": "TEST" },
+        body: JSON.stringify({ ...input, ...selection, alertEmail: "ignored@example.test" }),
+      });
+    const weekends = weekly([0, 6]);
+    const response = await POST(request("POST", weekends));
+    expect(response.status).toBe(201);
+    const saved = await rows();
+    expect(saved.map(row => row.date.toISOString().slice(0, 10))).toEqual(weekends.dates);
+    expect(saved.every(row => row.alertEmail === user.email && row.checkStatus === "QUEUED")).toBe(true);
+    expect(startSchedule.mock.calls).toEqual(saved.map(row => [row.id]));
+    const id = saved[2].id;
+    const sundays = weekly([0]);
+    startSchedule.mockClear();
+    const edited = await PATCH(request("PATCH", sundays, id), { params: Promise.resolve({ id }) });
+    expect(edited.status).toBe(200);
+    const retained = [saved[1], saved[3]];
+    expect((await rows()).map(row => row.id)).toEqual(retained.map(row => row.id));
+    expect(startSchedule.mock.calls).toEqual(retained.map(row => [row.id]));
+    const result = await (await GET()).json();
+    expect(result.searches).toHaveLength(1);
+    expect(result.searches[0]).toMatchObject({ id: retained[0].id, dates: ["2080-06-02", "2080-06-09"] });
+    expect(await stopTeeSearchFromEmail(retained[1].id, "booked")).toMatchObject({ changed: true });
+    expect((await rows()).every(row => row.status === "COMPLETED")).toBe(true);
+  });
 
   it("deduplicates dates and matches, recovers each date and stops the remaining group from an expired date's link", async () => {
     const { user, create, rows } = await fixture();

@@ -161,6 +161,12 @@
   color: white;
 }
 
+.actions button {
+  flex: 1 1 auto;
+  line-height: 1.25;
+  min-height: 44px;
+}
+
 .actions button:disabled { opacity: .5; cursor: default; }
 
 .day[data-outside-month] {

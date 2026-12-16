@@ -206,6 +206,31 @@ describe("TeeTimeIntake", () => {
     expect(layout.getByRole("button", { name: "Any" }).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("submits the weekly preview in one alert after choosing a course", async () => {
+    const course = dateBoundaryCourse("Weekend Course", "America/New_York");
+    restoreDateBoundaryDraft([course], [], "2080-06-01");
+    const fetchMock = mockDateBoundaryRequests();
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    render(<TeeTimeIntake {...signedInAccountProps} />);
+    const notify = await screen.findByRole("button", { name: "Notify me for Weekend Course" });
+    fireEvent.click(screen.getByRole("button", { name: "Choose alert date" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Repeat weekly" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sunday" }));
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2080-05-30" } });
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2080-06-09" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use 4 dates" }));
+    fireEvent.click(notify);
+    const dialog = await screen.findByRole("dialog", { name: "Notify me" });
+    expect(dialog.textContent).toMatch(/Jun 1.*Jun 2.*Jun 8.*Jun 9/);
+    fireEvent.click(screen.getByRole("button", { name: "Start getting alerts" }));
+    await screen.findByText("Your alert is created");
+    const saves = fetchMock.mock.calls.filter(([url]) => url === "/api/searches");
+    expect(saves).toHaveLength(1);
+    expect(JSON.parse(String(saves[0][1]?.body))).toMatchObject({
+      date: "2080-06-01", dates: ["2080-06-01", "2080-06-02", "2080-06-08", "2080-06-09"],
+    });
+  });
+
   it("restores the date list after sign-in and saves one alert using the earliest date", async () => {
     const course = dateBoundaryCourse("Selected Course", "America/New_York");
     const dates = ["2080-06-01", "2080-06-08", "2080-06-15"];
