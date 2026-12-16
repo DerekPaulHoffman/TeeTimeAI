@@ -43,6 +43,20 @@ describe("POST /api/searches/[id]/check", () => {
     expect(mocks.startSearchSchedule).not.toHaveBeenCalled();
   });
 
+  it("checks every owned date and honors the cooldown separately", async () => {
+    mocks.hasClerkConfig.mockReturnValue(true);
+    mocks.getRequiredAppUser.mockResolvedValue({ id: "owner" });
+    mocks.getTeeSearchForUser.mockResolvedValue({ id: "second", status: "ACTIVE", occurrenceIds: ["first", "second"] });
+    mocks.startSearchSchedule.mockResolvedValueOnce({ reused: true }).mockResolvedValueOnce({ reused: false });
+    const response = await POST(new NextRequest("http://localhost/api/searches/second/check"), {
+      params: Promise.resolve({ id: "second" }),
+    });
+    expect(await response.json()).toMatchObject({ status: "queued" });
+    expect(mocks.startSearchSchedule.mock.calls).toEqual([
+      ["first", { reuseIfRecent: true }], ["second", { reuseIfRecent: true }],
+    ]);
+  });
+
   it("looks up the search through the authenticated owner's user id", async () => {
     mocks.hasClerkConfig.mockReturnValue(true);
     mocks.getRequiredAppUser.mockResolvedValue({ id: "user-1" });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getRequiredAppUser } from "@/lib/auth/current-user";
-import { startSearchSchedule } from "@/lib/automation/search-scheduler";
+import { startAlertSchedules } from "@/lib/searches/alert-schedules";
 import { hasClerkConfig, hasDatabaseConfig } from "@/lib/env";
 import { getTeeSearchForUser } from "@/lib/searches/service";
 import { SearchEmailDeliveryInProgressError } from "@/lib/users/pending-email";
@@ -30,7 +30,8 @@ export async function POST(
       return NextResponse.json({ error: "Resume this search before checking" }, { status: 409 });
     }
 
-    const schedule = await startSearchSchedule(id, { reuseIfRecent: true });
+    const schedule = await startAlertSchedules(search, true);
+    if (!schedule) return NextResponse.json({ error: "No active dates." }, { status: 409 });
     return NextResponse.json(
       { status: schedule.reused ? "already_running" : "queued", ...schedule },
       { status: 202 }

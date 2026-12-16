@@ -13,10 +13,12 @@ const deliveryOutboxMocks = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
     teeSearch: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
-      update: vi.fn()
+      findMany: vi.fn(),
+      updateMany: vi.fn()
     },
     teeTimeMatch: {
       updateMany: vi.fn()
@@ -33,6 +35,7 @@ const mockedPrisma = vi.mocked(prisma, { deep: true });
 describe("stopTeeSearchFromEmail", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedPrisma.teeSearch.findMany.mockResolvedValue([]);
     mockedPrisma.$transaction.mockImplementation(async (callback) =>
       (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
     );
@@ -45,12 +48,10 @@ describe("stopTeeSearchFromEmail", () => {
   it("marks a booked search complete and stops every future notification path", async () => {
     mockedPrisma.teeSearch.findFirst.mockResolvedValue({
       id: "search-1",
+      userId: "owner",
       status: "ACTIVE"
     } as never);
-    mockedPrisma.teeSearch.update.mockResolvedValue({
-      id: "search-1",
-      status: "COMPLETED"
-    } as never);
+    mockedPrisma.teeSearch.findMany.mockResolvedValue([{ id: "search-1" }] as never);
     mockedPrisma.teeTimeMatch.updateMany.mockResolvedValue({ count: 2 } as never);
     mockedPrisma.websiteEvent.create.mockResolvedValue({ id: "event-1" } as never);
 
@@ -59,9 +60,9 @@ describe("stopTeeSearchFromEmail", () => {
       status: "COMPLETED",
       changed: true
     });
-    expect(mockedPrisma.teeSearch.update).toHaveBeenCalledWith(
+    expect(mockedPrisma.teeSearch.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "search-1" },
+        where: { id: { in: ["search-1"] }, userId: "owner" },
         data: expect.objectContaining({
           status: "COMPLETED",
           checkStatus: "STOPPED",
@@ -74,11 +75,11 @@ describe("stopTeeSearchFromEmail", () => {
     );
     expect(deliveryOutboxMocks.lockSearchForAlertMutation).toHaveBeenCalledWith(
       prisma,
-      { searchId: "search-1" }
+      { searchId: "search-1", userId: "owner" }
     );
     expect(mockedPrisma.teeTimeMatch.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { teeSearchId: "search-1", alertStatus: "PENDING" },
+        where: { teeSearchId: { in: ["search-1"] }, alertStatus: "PENDING" },
         data: { alertStatus: "SUPPRESSED", sentAt: null }
       })
     );
@@ -92,6 +93,7 @@ describe("stopTeeSearchFromEmail", () => {
   it("leaves an already-cancelled search unchanged", async () => {
     mockedPrisma.teeSearch.findFirst.mockResolvedValue({
       id: "search-1",
+      userId: "owner",
       status: "CANCELLED"
     } as never);
 
@@ -100,7 +102,7 @@ describe("stopTeeSearchFromEmail", () => {
       status: "CANCELLED",
       changed: false
     });
-    expect(mockedPrisma.teeSearch.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.teeSearch.updateMany).not.toHaveBeenCalled();
     expect(mockedPrisma.teeTimeMatch.updateMany).not.toHaveBeenCalled();
   });
 
@@ -115,8 +117,8 @@ describe("stopTeeSearchFromEmail", () => {
         id: "search-1",
         user: { clerkUserId: "owner-1" }
       },
-      select: { id: true, status: true }
+      select: { id: true, status: true, userId: true }
     });
-    expect(mockedPrisma.teeSearch.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.teeSearch.updateMany).not.toHaveBeenCalled();
   });
 });

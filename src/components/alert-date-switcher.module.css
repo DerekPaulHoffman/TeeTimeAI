@@ -1,0 +1,31 @@
+.group {
+  background: #edf4ef;
+  padding: 10px;
+  border-radius: 18px;
+  min-width: 0;
+}
+.dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dates button {
+  background: white;
+  border: 1px solid #ccdbd2;
+  color: #18332b;
+  border-radius: 24px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 6px 12px;
+}
+.dates button[aria-pressed="true"] {
+  background: #18332b;
+  color: white;
+}
+.group > p {
+  color: #465e53;
+  font-size: 13px;
+  margin: 10px 4px;
+}

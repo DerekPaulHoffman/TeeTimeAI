@@ -195,6 +195,21 @@ describe("POST /api/searches", () => {
     expect(mocks.queuePendingCourseProfiles).toHaveBeenCalledWith(["course-1"]);
   });
 
+  it("starts every distinct occurrence even when one launch fails and keeps the saved alert", async () => {
+    mocks.hasClerkConfig.mockReturnValue(true);
+    mocks.getRequiredAppUser.mockResolvedValue({ id: "owner", email: "golfer@example.test" });
+    mocks.createTeeSearchForUser.mockResolvedValue({ id: "first", occurrenceIds: ["first", "second"], preferences: [] });
+    mocks.startSearchSchedule.mockRejectedValueOnce(new Error("launch failed")).mockResolvedValue({ runId: "run" });
+    const request = searchRequest();
+    const body = { ...await request.json(), date: "2080-06-01", dates: ["2080-06-08", "2080-06-01", "2080-06-08"] };
+    const response = await POST(new NextRequest(request.url, { method: "POST", body: JSON.stringify(body) }));
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ schedule: null, search: { id: "first" } });
+    expect(mocks.createTeeSearchForUser.mock.calls[0][1].dates).toEqual(["2080-06-01", "2080-06-08"]);
+    expect(mocks.startSearchSchedule.mock.calls).toEqual([["first"], ["second"]]);
+    expect(mocks.startOperatorNotificationForSearch).toHaveBeenCalledOnce();
+  });
+
   it("fails closed to unclassified provenance for an unknown traffic label", async () => {
     mocks.hasClerkConfig.mockReturnValue(true);
     mocks.getRequiredAppUser.mockResolvedValue({

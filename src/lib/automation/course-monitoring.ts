@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { recordDateConfirmation } from "@/lib/searches/date-confirmations";
 
 import {
   Prisma,
@@ -960,6 +961,7 @@ export async function recordCourseMonitoringFailure(input: {
 
 export async function recordCourseMonitoringSuccess(input: {
   courseId: string;
+  alertDate?: string;
   outcome: Extract<ProbeOutcome, "MATCH_FOUND" | "NO_MATCH">;
   source?: CourseMonitoringEventSource;
   message?: string;
@@ -1113,6 +1115,9 @@ export async function recordCourseMonitoringSuccess(input: {
         data: {
           state: "HEALTHY",
           lastSuccessfulAt: providerObservedAt,
+          ...(input.alertDate ? {
+            successfulAlertDates: recordDateConfirmation(current, input.alertDate, providerObservedAt),
+          } : {}),
           consecutiveFailures: 0,
           failureFingerprint: null,
           firstDegradedAt: null,

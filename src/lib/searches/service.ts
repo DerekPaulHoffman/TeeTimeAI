@@ -1,4 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { Prisma, type WebsiteTrafficClass } from "@prisma/client";
+import { alertDates, groupAlertDates } from "./alert-dates";
+import { groupTransactionOptions, lockAlertOwner } from "./alert-group";
+import { notificationWindowEnded } from "./dashboard-notifications";
+import { hasCurrentConfirmation } from "./date-confirmations";
 
 import { requestTechnicalFinalRevalidationForDemand } from "@/lib/automation/course-monitoring";
 import {
@@ -103,7 +108,7 @@ export async function createTeeSearchForUser(
   trafficClass: WebsiteTrafficClass = "UNCLASSIFIED",
   syntheticMultiCycle = false,
 ) {
-  await assertQueueCapacity(userId);
+  const dates = alertDates(input);
 
   if (input.mode === "SIMULATOR") {
     return createSimulatorTeeSearchForUser(userId, input, trafficClass, syntheticMultiCycle);
@@ -132,8 +137,8 @@ export async function createTeeSearchForUser(
     resolvedPreferences,
     input.requestedLayoutHoles,
   );
-  assertFutureCourseSearchDate(
-    input.date,
+  for (const date of dates) assertFutureCourseSearchDate(
+    date,
     resolvedPreferences.map((preference) => preference.course.timeZone),
   );
   const coursePreferences = resolvedPreferences.map(
@@ -141,6 +146,8 @@ export async function createTeeSearchForUser(
   );
 
   const teeSearch = await prisma.$transaction(async (transaction) => {
+    await lockAlertOwner(transaction, userId);
+    await assertQueueCapacity(transaction, userId);
     for (const preference of resolvedPreferences) {
       if (preference.ratingUpdate) {
         await transaction.course.update({
@@ -157,6 +164,7 @@ export async function createTeeSearchForUser(
     const created = await transaction.teeSearch.create({
       data: {
         userId,
+        ...(dates.length > 1 ? { alertGroupId: randomUUID(), checkStatus: "QUEUED", nextCheckAt: savedAt } : {}),
         createdAt: savedAt,
         setupStartedAt: savedAt,
         date: parseLocalDate(input.date),
@@ -179,8 +187,8 @@ export async function createTeeSearchForUser(
     await registerCourseSetupReceipts(transaction, created);
     await enrollDiscoveryPilotInTransaction(transaction, created);
     await enqueueOperatorNotification(transaction, created);
-    return created;
-  });
+    return addAlertDates(transaction, created, dates);
+  }, groupTransactionOptions);
 
   if (!isSyntheticWebsiteTrafficClass(trafficClass)) {
     try {
@@ -208,6 +216,7 @@ async function createSimulatorTeeSearchForUser(
   syntheticMultiCycle: boolean,
 ) {
   const durationMinutes = input.durationMinutes === undefined ? DEFAULT_SIMULATOR_DURATION_MINUTES : input.durationMinutes;
+  const dates = alertDates(input);
   if (input.players < 1 || input.players > 4) throw new Error("Choose 1 to 4 players.");
   const selected = [...input.courses].sort((a, b) => a.rank - b.rank);
   if (selected.some((candidate) => candidate.mode === "OUTDOOR" ||
@@ -264,11 +273,13 @@ async function createSimulatorTeeSearchForUser(
   if (new Set(identities).size !== canonical.length || new Set(canonicalPlaceIds).size !== canonicalPlaceIds.length) {
     throw new Error("Choose distinct simulator venues.");
   }
-  assertSimulatorSessionFitsWindow({ date: input.date, startTime: input.startTime,
+  for (const date of dates) assertSimulatorSessionFitsWindow({ date, startTime: input.startTime,
     endTime: input.endTime, durationMinutes,
     timeZones: canonical.map(({ venue }) => normalizeTimeZone(venue.timeZone)) });
 
   return prisma.$transaction(async (transaction) => {
+    await lockAlertOwner(transaction, userId);
+    await assertQueueCapacity(transaction, userId);
     const currentReviews = buildGooglePlaceReviewIndex(await transaction.googlePlaceReview.findMany({
       where: { active: true },
     }));
@@ -324,13 +335,14 @@ async function createSimulatorTeeSearchForUser(
       assertSimulatorOfferingAcceptsDemand(offering);
       assertSimulatorPlaceReview(offering.course.googlePlaceId, currentReviews, offering);
     }
-    assertSimulatorSessionFitsWindow({ date: input.date, startTime: input.startTime,
+    for (const date of dates) assertSimulatorSessionFitsWindow({ date, startTime: input.startTime,
       endTime: input.endTime, durationMinutes,
       timeZones: currentOfferings.map((offering) => offering.course.timeZone) });
     const savedAt = await readSearchSaveTime(transaction);
     const created = await transaction.teeSearch.create({
       data: {
         userId,
+        ...(dates.length > 1 ? { alertGroupId: randomUUID(), checkStatus: "QUEUED", nextCheckAt: savedAt } : {}),
         createdAt: savedAt,
         setupStartedAt: savedAt,
         mode: "SIMULATOR",
@@ -362,8 +374,42 @@ async function createSimulatorTeeSearchForUser(
     await registerCourseSetupReceipts(transaction, created);
     await enrollDiscoveryPilotInTransaction(transaction, created);
     await enqueueOperatorNotification(transaction, created);
-    return created;
+    return addAlertDates(transaction, created, dates);
+  }, groupTransactionOptions);
+}
+
+type SavedSearch = Prisma.TeeSearchGetPayload<{ include: typeof searchInclude }>;
+
+// Copy only intent. Each occurrence owns its lease, provider evidence, match
+// identity, delivery generation, local expiry and booking-window wake time.
+async function createOccurrence(tx: Prisma.TransactionClient, source: SavedSearch, date: string) {
+  const savedAt = await readSearchSaveTime(tx);
+  const created = await tx.teeSearch.create({
+    data: {
+      userId: source.userId, alertGroupId: source.alertGroupId, date: parseLocalDate(date),
+      createdAt: savedAt, setupStartedAt: savedAt, status: source.status,
+      checkStatus: source.status === "ACTIVE" ? "QUEUED" : "STOPPED",
+      nextCheckAt: source.status === "ACTIVE" ? savedAt : null,
+      mode: source.mode, startTime: source.startTime, endTime: source.endTime,
+      durationMinutes: source.durationMinutes, players: source.players,
+      userTimeZone: source.userTimeZone, requestedLayoutHoles: source.requestedLayoutHoles,
+      muteReopenedTimes: source.muteReopenedTimes, cadenceMinutes: source.cadenceMinutes,
+      alertEmail: source.alertEmail, additionalEmails: source.additionalEmails,
+      trafficClass: source.trafficClass, syntheticMultiCycle: source.syntheticMultiCycle,
+      preferences: { create: source.preferences.map(({ courseId, offeringId, rank, distanceMetersAtSelection }) =>
+        ({ courseId, offeringId, rank, distanceMetersAtSelection })) },
+    },
+    include: searchInclude,
   });
+  await registerCourseSetupReceipts(tx, created);
+  return created;
+}
+
+async function addAlertDates(tx: Prisma.TransactionClient, first: SavedSearch, dates: string[]) {
+  if (dates.length === 1) return first;
+  const occurrenceIds = [first.id];
+  for (const date of dates.slice(1)) occurrenceIds.push((await createOccurrence(tx, first, date)).id);
+  return { ...first, dates, occurrenceIds };
 }
 
 function assertSimulatorOfferingAcceptsDemand(offering: { active: boolean; publicAccessStatus: string; kind?: string }) {
@@ -795,7 +841,8 @@ export async function listTeeSearchesForUser(userId: string) {
 
     // Only active owner-selected requests need this small read-only status.
     // Cap status reads at the product's alert and course limits, including legacy overflow.
-    const discoveryTargets = searches.filter(search => search.status === "ACTIVE")
+    const discoveryTargets = groupAlertDates(searches.filter(search => search.status === "ACTIVE"))
+      .map(group => group[0])
       .flatMap(search => search.preferences.map(preference => ({ search, preference })))
       .slice(0, MAX_QUEUED_SEARCHES_PER_USER * MAX_COURSE_PREFERENCES);
     const discoveryJobs = new Map<string,
@@ -857,10 +904,16 @@ export async function listTeeSearchesForUser(userId: string) {
 }
 
 export async function getTeeSearchForUser(userId: string, searchId: string) {
-  return prisma.teeSearch.findUnique({
+  const search = await prisma.teeSearch.findUnique({
     where: { id: searchId, userId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, alertGroupId: true },
   });
+  if (!search?.alertGroupId || search.status !== "ACTIVE") return search;
+  const members = await prisma.teeSearch.findMany({
+    where: { userId, alertGroupId: search.alertGroupId, status: "ACTIVE" },
+    select: { id: true },
+  });
+  return { ...search, occurrenceIds: members.map(member => member.id) };
 }
 
 export async function updateTeeSearchForUser(
@@ -868,7 +921,93 @@ export async function updateTeeSearchForUser(
   searchId: string,
   input: TeeSearchUpdateInput,
 ) {
-  const modeAndOfferings = await prisma.teeSearch.findUniqueOrThrow({
+  return prisma.$transaction(async tx => {
+    await lockAlertOwner(tx, userId);
+    const anchor = await tx.teeSearch.findUniqueOrThrow({
+      where: { id: searchId, userId }, select: { alertGroupId: true },
+    });
+    if (input.status === "ACTIVE" || input.status === "PAUSED") {
+      await assertQueueCapacity(tx, userId, anchor.alertGroupId ? { alertGroupId: anchor.alertGroupId } : { id: searchId });
+    }
+    if (input.dates && !input.date) throw new Error("Choose the earliest date for this alert.");
+    const dates = input.date ? alertDates({ date: input.date, dates: input.dates }) : undefined;
+    if (!anchor.alertGroupId && (!dates || dates.length === 1)) {
+      return updateOccurrence(tx, userId, searchId, input);
+    }
+    return updateDateGroup(tx, userId, searchId, anchor.alertGroupId, input, dates);
+  }, groupTransactionOptions);
+}
+
+async function updateDateGroup(
+  tx: Prisma.TransactionClient, userId: string, searchId: string, groupId: string | null,
+  input: TeeSearchUpdateInput, dates?: string[],
+) {
+  const members = await tx.teeSearch.findMany({
+    where: { userId, ...(groupId ? { alertGroupId: groupId } : { id: searchId }),
+      status: { in: [...QUEUED_SEARCH_STATUSES] } },
+    orderBy: { date: "asc" },
+    include: { preferences: { include: { course: { select: { timeZone: true } } } } },
+  });
+  const anchor = members.find(member => member.id === searchId);
+  if (!anchor) throw new Error("This alert has ended. Refresh your dashboard.");
+  if (groupId && input.date && !input.dates) throw new Error("Choose all dates for this alert.");
+  const now = await readSearchSaveTime(tx);
+  const day = (member: typeof anchor) => member.date.toISOString().slice(0, 10);
+  const remaining = members.filter(member => !notificationWindowEnded(day(member), member.endTime,
+    member.preferences.map(p => p.course.timeZone), now));
+  const stopping = input.status === "CANCELLED" || input.status === "COMPLETED";
+  const selected = dates ?? (stopping || input.status === "PAUSED" ? members : remaining).map(day);
+  if (!selected.length) throw new Error("Choose a future date before resuming this alert.");
+  const alertGroupId = groupId ?? randomUUID();
+  const retained = members.filter(member => selected.includes(day(member)));
+  // Keep the exact search and match IDs of all retained dates. Only reuse a
+  // row for a different day when the golfer replaces the entire date list.
+  if (!retained.length) retained.push(anchor);
+  const ids = new Map<string, string>();
+  let source: SavedSearch | undefined;
+  for (const member of members) {
+    if (!retained.includes(member)) {
+      if (!remaining.includes(member)) {
+        // Let a past date's stop link reach its remaining siblings. Never
+        // revive an expired paused date or erase its match history on resume.
+        await updateOccurrence(tx, userId, member.id, { status: "COMPLETED" }, alertGroupId);
+        continue;
+      }
+      await lockSearchForAlertMutation(tx, { searchId: member.id, userId });
+      await removeOccurrence(tx, userId, member.id);
+      continue;
+    }
+    const date = selected.includes(day(member)) ? day(member) : selected[0];
+    const coursePreferences = input.coursePreferences?.map(({ id, rank }) => {
+      const courseId = anchor.preferences.find(p => p.id === id)?.courseId;
+      const target = member.preferences.find(p => p.courseId === courseId);
+      if (!target) throw new Error("The courses changed. Refresh your dashboard.");
+      return { id: target.id, rank };
+    });
+    const row = await updateOccurrence(tx, userId, member.id, {
+      ...input, date: dates ? date : undefined, coursePreferences,
+    }, alertGroupId);
+    ids.set(date, row.id);
+    source ??= row;
+  }
+  if (!source) throw new Error("Search not found");
+  for (const date of selected) {
+    if (ids.has(date)) continue;
+    const timeZones = source.preferences.map(p => p.course.timeZone);
+    if (source.mode === "SIMULATOR") assertSimulatorSessionFitsWindow({ ...source, date, timeZones }, now);
+    else assertFutureCourseSearchDate(date, timeZones, now);
+    const row = await createOccurrence(tx, source, date);
+    ids.set(date, row.id);
+    if (date === selected[0]) source = row;
+  }
+  return { ...source, dates: selected, occurrenceIds: selected.map(date => ids.get(date)!) };
+}
+
+async function updateOccurrence(
+  transaction: Prisma.TransactionClient, userId: string, searchId: string,
+  input: TeeSearchUpdateInput, alertGroupId?: string,
+) {
+  const modeAndOfferings = await transaction.teeSearch.findUniqueOrThrow({
     where: { id: searchId, userId },
     select: {
       mode: true,
@@ -924,20 +1063,12 @@ export async function updateTeeSearchForUser(
   } else if (nextPlayers < 1 || nextPlayers > 4 || nextDuration != null) {
     throw new Error("Outdoor alerts support 1 to 4 players without a session length.");
   }
-  if (
-    input.status &&
-    QUEUED_SEARCH_STATUSES.includes(
-      input.status as (typeof QUEUED_SEARCH_STATUSES)[number],
-    )
-  ) {
-    await assertQueueCapacity(userId, searchId);
-  }
 
   if (
     input.requestedLayoutHoles !== undefined &&
     input.requestedLayoutHoles !== null
   ) {
-    const existingSearch = await prisma.teeSearch.findUniqueOrThrow({
+    const existingSearch = await transaction.teeSearch.findUniqueOrThrow({
       where: { id: searchId, userId },
       select: {
         preferences: {
@@ -1003,90 +1134,101 @@ export async function updateTeeSearchForUser(
       durationMinutes, timeZones: current.preferences.flatMap(({ offering }) => offering ? [offering.course.timeZone] : []) });
   }
 
-  return runCustomerProjectionTransaction(async (transaction) => {
-    const lockedSearch = await lockSearchForAlertMutation(transaction, {
-      searchId,
-      userId,
-    });
-    await assertCurrentSimulatorIntent(transaction);
-    await assertUpdatedSearchDate(transaction, userId, searchId, input.date);
-    // The dashboard sends the full form even for an alert-only edit. Compare
-    // the persisted criteria under the same lock that fences email delivery.
-    const currentCriteria = Object.keys(availabilityUpdates).length === 0 && lockedSearch.alertGeneration !== 0 ? null
-      : await transaction.teeSearch.findUniqueOrThrow({
-        where: { id: searchId, userId },
-        select: { date: true, startTime: true, endTime: true, players: true, durationMinutes: true, requestedLayoutHoles: true,
-          setupStartedAt: true, createdAt: true },
-      });
-    const availabilityChanged = currentCriteria && (
-      (updatedDate !== undefined && input.date !== currentCriteria.date.toISOString().slice(0, 10)) ||
-      (availabilityUpdates.startTime !== undefined && availabilityUpdates.startTime !== currentCriteria.startTime) ||
-      (availabilityUpdates.endTime !== undefined && availabilityUpdates.endTime !== currentCriteria.endTime) ||
-      (availabilityUpdates.players !== undefined && availabilityUpdates.players !== currentCriteria.players) ||
-      (availabilityUpdates.durationMinutes !== undefined && availabilityUpdates.durationMinutes !== currentCriteria.durationMinutes) ||
-      (availabilityUpdates.requestedLayoutHoles !== undefined && availabilityUpdates.requestedLayoutHoles !== currentCriteria.requestedLayoutHoles)
-    );
-    for (const [index, preference] of coursePreferences.entries()) {
-      await transaction.coursePreference.updateMany({
-        where: {
-          id: preference.id,
-          teeSearchId: searchId,
-        },
-        data: { rank: -(index + 1) },
-      });
-    }
-    for (const preference of coursePreferences) {
-      await transaction.coursePreference.updateMany({
-        where: {
-          id: preference.id,
-          teeSearchId: searchId,
-        },
-        data: { rank: preference.rank },
-      });
-    }
-    const savedAt = await readSearchSaveTime(transaction);
-    const setupStartedAt = availabilityChanged && currentCriteria
-      // Receipt identity is unique per preference and millisecond. Keep history ordered.
-      ? new Date(Math.max(savedAt.getTime(), readCourseSetupStartedAt(currentCriteria).getTime() + 1))
-      : lockedSearch.alertGeneration === 0 && !currentCriteria?.setupStartedAt ? currentCriteria?.createdAt : undefined;
-    const updatedSearch = await transaction.teeSearch.update({
-      where: {
-        id: searchId,
-        userId,
-      },
-      data: {
-        ...availabilityUpdates,
-        ...(setupStartedAt ? { setupStartedAt } : {}),
-        scheduleVersion: { increment: 1 },
-        alertGeneration: { increment: 1 },
-        workflowRunId: null,
-        checkLeaseToken: null,
-        checkLeaseExpiresAt: null,
-        recheckRequestedAt: null,
-        ...((input.status ?? lockedSearch.status) === "ACTIVE"
-          ? {
-              statusEmailSentAt: null,
-              statusEmailSnapshot: buildAlertGenerationStartMarker({
-                alertGeneration: lockedSearch.alertGeneration + 1,
-                generationStartedAt: savedAt,
-              }),
-            }
-          : {}),
-        ...(input.userTimeZone ? { userTimeZone: normalizeTimeZone(input.userTimeZone) } : {}),
-        ...(input.cadenceMinutes ? { cadenceMinutes: input.cadenceMinutes } : {}),
-        ...(modeAndOfferings.mode === "OUTDOOR" && input.muteReopenedTimes !== undefined
-          ? { muteReopenedTimes: input.muteReopenedTimes } : {}),
-        ...(input.alertEmail ? { alertEmail: normalizeAlertEmail(input.alertEmail) } : {}),
-        ...(input.additionalEmails ? { additionalEmails: normalizeAdditionalEmails(input.additionalEmails) } : {}),
-        ...(input.status ? { status: input.status } : {}),
-      },
-      include: searchInclude,
-    });
-    if (availabilityChanged) {
-      await registerCourseSetupReceipts(transaction, updatedSearch, { supersedes: true });
-    }
-    return projectCurrentCustomerSearch(transaction, updatedSearch);
+  const lockedSearch = await lockSearchForAlertMutation(transaction, {
+    searchId,
+    userId,
   });
+  if (alertGroupId && lockedSearch.status !== "ACTIVE" && lockedSearch.status !== "PAUSED") {
+    throw new Error("This date has ended. Refresh your dashboard.");
+  }
+  await assertCurrentSimulatorIntent(transaction);
+  await assertUpdatedSearchDate(transaction, userId, searchId, input.date);
+  // The dashboard sends the full form even for an alert-only edit. Compare
+  // the persisted criteria under the same lock that fences email delivery.
+  const currentCriteria = Object.keys(availabilityUpdates).length === 0 && lockedSearch.alertGeneration !== 0 ? null
+    : await transaction.teeSearch.findUniqueOrThrow({
+      where: { id: searchId, userId },
+      select: { date: true, startTime: true, endTime: true, players: true, durationMinutes: true, requestedLayoutHoles: true,
+        setupStartedAt: true, createdAt: true },
+    });
+  const availabilityChanged = currentCriteria && (
+    (updatedDate !== undefined && input.date !== currentCriteria.date.toISOString().slice(0, 10)) ||
+    (availabilityUpdates.startTime !== undefined && availabilityUpdates.startTime !== currentCriteria.startTime) ||
+    (availabilityUpdates.endTime !== undefined && availabilityUpdates.endTime !== currentCriteria.endTime) ||
+    (availabilityUpdates.players !== undefined && availabilityUpdates.players !== currentCriteria.players) ||
+    (availabilityUpdates.durationMinutes !== undefined && availabilityUpdates.durationMinutes !== currentCriteria.durationMinutes) ||
+    (availabilityUpdates.requestedLayoutHoles !== undefined && availabilityUpdates.requestedLayoutHoles !== currentCriteria.requestedLayoutHoles)
+  );
+  for (const [index, preference] of coursePreferences.entries()) {
+    await transaction.coursePreference.updateMany({
+      where: {
+        id: preference.id,
+        teeSearchId: searchId,
+      },
+      data: { rank: -(index + 1) },
+    });
+  }
+  for (const preference of coursePreferences) {
+    await transaction.coursePreference.updateMany({
+      where: {
+        id: preference.id,
+        teeSearchId: searchId,
+      },
+      data: { rank: preference.rank },
+    });
+  }
+  const savedAt = await readSearchSaveTime(transaction);
+  const setupStartedAt = availabilityChanged && currentCriteria
+    // Receipt identity is unique per preference and millisecond. Keep history ordered.
+    ? new Date(Math.max(savedAt.getTime(), readCourseSetupStartedAt(currentCriteria).getTime() + 1))
+    : lockedSearch.alertGeneration === 0 && !currentCriteria?.setupStartedAt ? currentCriteria?.createdAt : undefined;
+  const updatedSearch = await transaction.teeSearch.update({
+    where: {
+      id: searchId,
+      userId,
+    },
+    data: {
+      ...availabilityUpdates,
+      ...(alertGroupId ? { alertGroupId } : {}),
+      ...((input.status ?? lockedSearch.status) === "ACTIVE"
+        ? { checkStatus: "QUEUED" as const, nextCheckAt: savedAt }
+        : { checkStatus: "STOPPED" as const, nextCheckAt: null }),
+      ...(setupStartedAt ? { setupStartedAt } : {}),
+      scheduleVersion: { increment: 1 },
+      alertGeneration: { increment: 1 },
+      workflowRunId: null,
+      checkLeaseToken: null,
+      checkLeaseExpiresAt: null,
+      recheckRequestedAt: null,
+      ...((input.status ?? lockedSearch.status) === "ACTIVE"
+        ? {
+            statusEmailSentAt: null,
+            statusEmailSnapshot: buildAlertGenerationStartMarker({
+              alertGeneration: lockedSearch.alertGeneration + 1,
+              generationStartedAt: savedAt,
+            }),
+          }
+        : {}),
+      ...(input.userTimeZone ? { userTimeZone: normalizeTimeZone(input.userTimeZone) } : {}),
+      ...(input.cadenceMinutes ? { cadenceMinutes: input.cadenceMinutes } : {}),
+      ...(modeAndOfferings.mode === "OUTDOOR" && input.muteReopenedTimes !== undefined
+        ? { muteReopenedTimes: input.muteReopenedTimes } : {}),
+      ...(input.alertEmail ? { alertEmail: normalizeAlertEmail(input.alertEmail) } : {}),
+      ...(input.additionalEmails ? { additionalEmails: normalizeAdditionalEmails(input.additionalEmails) } : {}),
+      ...(input.status ? { status: input.status } : {}),
+    },
+    include: searchInclude,
+  });
+  if (availabilityChanged) {
+    await registerCourseSetupReceipts(transaction, updatedSearch, { supersedes: true });
+  }
+  if (input.status === "COMPLETED" || input.status === "CANCELLED") {
+    await transaction.teeTimeMatch.updateMany({
+      where: { teeSearchId: searchId, alertStatus: "PENDING" },
+      data: { alertStatus: "SUPPRESSED", sentAt: null },
+    });
+  }
+  return projectCurrentCustomerSearch(transaction, updatedSearch);
 }
 
 async function assertUpdatedSearchDate(
@@ -1148,6 +1290,7 @@ function hideInternalGenerationMarker<
 
 function projectCurrentCustomerMatches<
   T extends CurrentMatchSearchSettings & {
+    alertGroupId?: string | null;
     mode?: string;
     durationMinutes?: number | null;
     alertGeneration?: number;
@@ -1176,6 +1319,7 @@ function projectCurrentCustomerMatches<
         monitoringStatus?: {
           state: string;
           lastSuccessfulAt: Date | null;
+          successfulAlertDates?: unknown;
           lastFailureAt: Date | null;
         } | null;
       };
@@ -1234,10 +1378,7 @@ function projectCurrentCustomerMatches<
         ) &&
         lastConfirmedAt instanceof Date &&
         Number.isFinite(lastConfirmedAt.getTime()) &&
-        monitoring?.lastSuccessfulAt instanceof Date &&
-        monitoring.lastSuccessfulAt.getTime() === lastConfirmedAt.getTime() &&
-        (!(monitoring.lastFailureAt instanceof Date) ||
-          monitoring.lastFailureAt < lastConfirmedAt) &&
+        !!monitoring && hasCurrentConfirmation(monitoring, lastConfirmedAt, search, now) &&
         !providerObservationFence &&
         (!completedLocalReaderSource ||
           completedLocalReaderSource.state === "CONSUMED" ||
@@ -1287,32 +1428,48 @@ function normalizeCoursePreferenceRankUpdates(
 
 export async function deleteTeeSearchForUser(userId: string, searchId: string) {
   return prisma.$transaction(async (transaction) => {
-    await lockSearchForAlertMutation(transaction, { searchId, userId });
-    const removedAt = new Date();
-    await transaction.courseSupportBatchSearch.updateMany({
-      where: { teeSearchId: searchId, removedAt: null },
-      data: {
-        removedAt,
-        removalReason: "SEARCH_DELETED_BY_OWNER",
-      },
+    await lockAlertOwner(transaction, userId);
+    const { alertGroupId } = await transaction.teeSearch.findUniqueOrThrow({
+      where: { id: searchId, userId }, select: { alertGroupId: true },
     });
-    return transaction.teeSearch.delete({
-      where: {
-        id: searchId,
-        userId,
-      },
-    });
+    const members = alertGroupId ? await transaction.teeSearch.findMany({
+      where: { userId, alertGroupId }, select: { id: true }, orderBy: { date: "asc" },
+    }) : [{ id: searchId }];
+    for (const member of members) {
+      await lockSearchForAlertMutation(transaction, { searchId: member.id, userId });
+      await removeOccurrence(transaction, userId, member.id);
+    }
+  }, groupTransactionOptions);
+}
+
+async function removeOccurrence(transaction: Prisma.TransactionClient, userId: string, searchId: string) {
+  const removedAt = new Date();
+  await transaction.courseSupportBatchSearch.updateMany({
+    where: { teeSearchId: searchId, removedAt: null },
+    data: {
+      removedAt,
+      removalReason: "SEARCH_DELETED_BY_OWNER",
+    },
+  });
+  return transaction.teeSearch.delete({
+    where: {
+      id: searchId,
+      userId,
+    },
   });
 }
 
-async function assertQueueCapacity(userId: string, excludeSearchId?: string) {
-  const queuedCount = await prisma.teeSearch.count({
+async function assertQueueCapacity(tx: Prisma.TransactionClient, userId: string, exclude?: { id: string } | { alertGroupId: string }) {
+  const rows = await tx.teeSearch.findMany({
     where: {
       userId,
       status: { in: [...QUEUED_SEARCH_STATUSES] },
-      ...(excludeSearchId ? { id: { not: excludeSearchId } } : {}),
     },
+    select: { id: true, alertGroupId: true },
   });
+  const queuedCount = new Set(rows.filter(row => !exclude ||
+    ("id" in exclude ? row.id !== exclude.id : row.alertGroupId !== exclude.alertGroupId))
+    .map(row => row.alertGroupId ?? row.id)).size;
 
   if (queuedCount >= MAX_QUEUED_SEARCHES_PER_USER) {
     throw new Error(
@@ -1388,6 +1545,7 @@ export const searchInclude = {
             select: {
               state: true,
               lastSuccessfulAt: true,
+              successfulAlertDates: true,
               lastFailureAt: true,
             },
           },
@@ -1415,6 +1573,7 @@ const searchListInclude = {
             select: {
               state: true,
               lastSuccessfulAt: true,
+              successfulAlertDates: true,
               lastFailureAt: true,
             },
           },

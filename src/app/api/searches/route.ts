@@ -2,7 +2,8 @@ import { after, NextRequest, NextResponse } from "next/server";
 
 import { getRequiredAppUser } from "@/lib/auth/current-user";
 import { startOperatorNotificationForSearch } from "@/lib/operator-notifications/launcher";
-import { startSearchSchedule } from "@/lib/automation/search-scheduler";
+import { startAlertSchedules } from "@/lib/searches/alert-schedules";
+import { groupAlertDates } from "@/lib/searches/alert-dates";
 import { hasClerkConfig, hasDatabaseConfig } from "@/lib/env";
 import { queuePendingCourseProfiles } from "@/lib/course-profiles/service";
 import {
@@ -33,7 +34,12 @@ export async function GET() {
   try {
     const user = await getRequiredAppUser();
     const searches = await listTeeSearchesForUser(user.id);
-    return NextResponse.json({ searches });
+    return NextResponse.json({ searches: groupAlertDates(searches).map(group => {
+      const current = group.filter(row => row.status === "ACTIVE" || row.status === "PAUSED");
+      const rows = current.length ? current : group;
+      if (!rows[0].alertGroupId) return rows[0];
+      return { ...rows[0], dates: rows.map(row => row.date.toISOString().slice(0, 10)), occurrences: group };
+    }) });
   } catch (error) {
     return handleAppError(error);
   }
@@ -113,22 +119,7 @@ export async function POST(request: NextRequest) {
     );
     if (input.mode !== "SIMULATOR") after(() => queuePendingCourseProfiles(search.preferences.map((preference) => preference.courseId)));
     after(() => startOperatorNotificationForSearch(search.id));
-    let schedule: Awaited<ReturnType<typeof startSearchSchedule>> | null = null;
-    try {
-      schedule = await startSearchSchedule(search.id);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: "error",
-          message: "Initial search workflow did not start",
-          method: "POST",
-          requestId,
-          route: "/api/searches",
-          searchId: search.id,
-          error: getErrorMessage(error)
-        })
-      );
-    }
+    const schedule = await startAlertSchedules(search);
     console.log(
       JSON.stringify({
         level: "info",

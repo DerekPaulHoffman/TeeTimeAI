@@ -2,6 +2,9 @@
 
 import { type DragEvent, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { AlertDatePicker } from "./alert-date-picker";
+import { getMinimumSearchDateInputValue } from "@/lib/dates/local-date";
+import { formatAlertDates } from "@/lib/searches/alert-dates";
 import {
   ArrowDown,
   ArrowUp,
@@ -38,6 +41,8 @@ export function SearchStatusActions({
   windowEnded = false,
   status,
   initialDate,
+  initialDates,
+  courseTimeZones,
   initialStartTime,
   initialEndTime,
   initialUserTimeZone,
@@ -58,6 +63,8 @@ export function SearchStatusActions({
   windowEnded?: boolean;
   status: SearchStatus;
   initialDate: string;
+  initialDates?: string[];
+  courseTimeZones?: string[];
   initialStartTime: string;
   initialEndTime: string;
   initialUserTimeZone: string;
@@ -75,6 +82,7 @@ export function SearchStatusActions({
 }) {
   const router = useRouter();
   const midnightHelpId = useId();
+  const dateId = useId();
   const [pending, setPending] = useState(false);
   const [removalRequested, setRemovalRequested] = useState(false);
   const removeButtonRef = useRef<HTMLButtonElement>(null);
@@ -113,6 +121,7 @@ export function SearchStatusActions({
   function getSavedForm() {
     return {
       date: initialDate,
+      dates: initialDates,
       startTime: initialStartTime,
       endTime: initialEndTime,
       userTimeZone: initialUserTimeZone,
@@ -331,14 +340,18 @@ export function SearchStatusActions({
     <div className={`search-actions${editing ? " is-editing" : ""}`}>
       {editing ? (
         <div className={`queue-edit-form${mode === "SIMULATOR" ? " is-simulator" : ""}`}>
-          <label>
-            Date
-            <input
-              type="date"
+          <div>
+            <label htmlFor={dateId}>Date</label>
+            <AlertDatePicker
+              id={dateId}
+              min={getMinimumSearchDateInputValue(new Date(), courseTimeZones, mode === "SIMULATOR")}
               value={form.date}
-              onChange={(event) => setForm({ ...form, date: event.target.value })}
+              dates={form.dates}
+              onChange={date => setForm({ ...form, date, dates: initialDates ? [date] : undefined })}
+              onDatesChange={dates => setForm({ ...form, date: dates[0], dates })}
             />
-          </label>
+            {form.dates && form.dates.length > 1 && <span className="field-hint">{formatAlertDates(form.dates)}</span>}
+          </div>
           <label>
             Start
             <input
@@ -501,7 +514,7 @@ export function SearchStatusActions({
       ) : (
         <>
           <div className="inline-actions dashboard-action-row">
-            <button
+            {(!initialDates || localStatus === "ACTIVE" || localStatus === "PAUSED") && <button
               className="button button-ghost dashboard-edit-button"
               type="button"
               onClick={() => {
@@ -513,7 +526,7 @@ export function SearchStatusActions({
             >
               <Pencil size={16} />
               Edit
-            </button>
+            </button>}
             {localStatus === "ACTIVE" ? (
               <button
                 className="button button-ghost dashboard-check-button"
@@ -578,7 +591,9 @@ export function SearchStatusActions({
             <div className="search-check-status" role="group" aria-label="Confirm alert removal">
               <div>
                 <strong>{mode === "SIMULATOR" ? "Remove this simulator alert?" : "Remove this tee-time alert?"}</strong>
-                <p>Checks and notifications for this alert will stop.</p>
+                <p>{initialDates && initialDates.length > 1
+                  ? "This removes all dates and stops every notification for this alert."
+                  : "Checks and notifications for this alert will stop."}</p>
                 <div className="inline-actions">
                   <button className="button button-ghost" type="button" disabled={pending} ref={keepButtonRef}
                     onClick={() => { setRemovalRequested(false); removeButtonRef.current?.focus(); }}>

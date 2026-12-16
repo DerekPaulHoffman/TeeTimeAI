@@ -101,7 +101,7 @@ export default async function StopAlertPage({ searchParams }: StopAlertPageProps
         <div className="email-action-summary">
           <div>
             <CalendarDays size={18} />
-            <span>{formatSearchDate(search.date)}</span>
+            <span>{search.dates.length > 1 ? "Stops all remaining dates · " : ""}{search.dates.map(formatSearchDate).join(" · ")}</span>
           </div>
           <div>
             <Users size={18} />
