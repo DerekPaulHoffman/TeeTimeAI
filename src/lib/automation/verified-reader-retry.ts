@@ -16,7 +16,13 @@ export async function verifiedReaderRetry(
   const status = course.monitoringStatus;
   const incident = course.supportIncident;
   const source = course.detectedBookingUrl;
-  if (search.mode !== "OUTDOOR" || search.remediationDispatchKey || course.id !== courseId ||
+  // The deadline cron wakes the whole search when one course needs help.
+  // Keep healthy siblings on their proven reader, without touching the
+  // incident that triggered recovery or any worker-owned remediation.
+  const siblingDeadline = status?.state === "HEALTHY" && incident?.status === "RESOLVED" &&
+    search.preferences?.some(({ course: other }) => other.id !== courseId && other.supportIncident &&
+      search.remediationDispatchKey === `endpoint-deadline:${other.supportIncident.id}:${other.supportIncident.cycle}`);
+  if (search.mode !== "OUTDOOR" || (search.remediationDispatchKey && !siblingDeadline) || course.id !== courseId ||
       (offeringId && !isCanonicalLegacyOutdoorOffering(courseId, offeringId, offering)) ||
       !course.isPublic || course.bookingMethod !== "PUBLIC_ONLINE" ||
       !status || !incident || incident.activeBatchId || incident.humanReviewReason || !source) return null;

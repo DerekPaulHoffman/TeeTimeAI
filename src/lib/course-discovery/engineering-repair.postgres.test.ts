@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -406,6 +406,46 @@ describe.skipIf(!url)("engineering handoff in isolated Postgres", () => {
       expect(await client.courseSupportBatch.findUniqueOrThrow({ where: { id: closed.id } })).toEqual(closed);
       expect(network).not.toHaveBeenCalled();
     } finally { network.mockRestore(); }
+  }, 20_000);
+
+  it("allows only original-owner retirement after a settled predecessor and a later link correction", async () => {
+    const f = await completedDemandRepair();
+    const fence = await import("@/lib/automation/course-support-search-execution-fence");
+    const summary = f.beforeBatch.summary as Prisma.JsonObject;
+    const [original] = summary.dispatchSourceSearchRefs as Array<{ scheduleVersion: number }>;
+    const searchRef = createHash("sha256").update(f.search.id).digest("hex");
+    const saved = { searchRef, scheduleVersion: original.scheduleVersion };
+    const batchId = f.beforeBatch.id;
+    const now = new Date();
+    const started = new Date(now.getTime() - 60_000);
+    await client.courseSupportBatchSearch.create({ data: { ...saved, batchId, teeSearchId: f.search.id } });
+    const snapshot = await fence.readCourseSupportSearchExecutionFence(client, {
+      batchId, courseIds: [f.course.id], expectedSearches: [saved], now, recheckDispatchKey: "previous",
+      recheckDispatchStartedAt: started, recheckDispatchedAt: started,
+    });
+    expect(snapshot.settled).toBe(true);
+    const previous = { releaseSha: "c".repeat(40), supersededBy: f.releaseSha, supersededAt: now.toISOString(),
+      recheckDispatchKey: "previous", recheckDispatchStartedAt: started.toISOString(), recheckDispatchedAt: started.toISOString(),
+      recheckDispatch: { affectedSearchRefs: [saved] }, searchExecutionFence: fence.persistCourseSupportSearchExecutionFence(snapshot, now) };
+    const corrected = await client.course.update({ where: { id: f.course.id }, data: {
+      providerFamilyKey: "TEEITUP", detectedBookingUrl: "https://fixture.book.teeitup.com/?course=2",
+      bookingMethod: "UNKNOWN", bookingAccessMode: "UNKNOWN", automationEligibility: "NEEDS_REVIEW",
+    } });
+    await client.courseSupportIncident.update({ where: { id: f.beforeIncident.id }, data: {
+      providerFamilyKey: corrected.providerFamilyKey, failureFingerprint: "e".repeat(64), lastSeenAt: started,
+    } });
+    const archive = (entry: typeof previous) => client.courseSupportBatch.update({ where: { id: batchId }, data: {
+      summary: { ...summary, searchExecutionFence: null, recheckDispatch: null, releaseHistory: [entry] } as Prisma.InputJsonValue,
+    } });
+    await archive({ ...previous, supersededBy: "d".repeat(40) });
+    await expect(f.close()).rejects.toThrow("EXPIRED_COURSE_DEMAND_PROOF_REQUIRED");
+    await archive(previous);
+    expect(await f.dispatchAgain()).toMatchObject({ acquired: true, value: { launchItems: [],
+      fullRepairContinuationItems: [{ threadId: f.owner, expiredDemandRecoveryOnly: true, releaseSha: f.releaseSha }] } });
+    expect(await f.close()).toMatchObject({ acquired: true, value: { outcome: "expired_demand_released",
+      monitoringVerified: false, deliveryVerified: false } });
+    expect(await client.course.findUniqueOrThrow({ where: { id: f.course.id } })).toEqual(corrected);
+    expect(await client.searchEmailDelivery.count({ where: { teeSearchId: f.search.id } })).toBe(0);
   }, 20_000);
 
   it.each(["fresh-demand", "active-learner"] as const)("preserves the deployed repair when completed demand still has %s", async scenario => {

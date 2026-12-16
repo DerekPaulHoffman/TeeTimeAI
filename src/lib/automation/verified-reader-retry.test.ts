@@ -134,4 +134,20 @@ describe("signed calendar verification for a new alert check", () => {
     expect(mock.prior).toHaveBeenCalledWith(course.id, cps.detectedBookingUrl, observedAt);
     expect(mock.verification).not.toHaveBeenCalled();
   });
+  it("keeps a healthy sibling running when another course wakes the alert for deadline recovery", async () => {
+    const target = { courseId: course.id, course: { ...course, ...cps,
+      supportIncident: { ...incident, id: "resolved", status: "RESOLVED", resolution: "MONITORING_RESTORED" },
+      monitoringStatus: { ...status, state: "HEALTHY", lastSuccessfulAt: observedAt, revalidationRequestedAt: null } } };
+    const peer = { courseId: "other", course: { ...course, id: "other", supportIncident: { ...incident, id: "open" } } };
+    const check = (remediationDispatchKey: string, preference: unknown = target) => verifiedReaderRetry(
+      { ...search, preferences: [target, peer], remediationDispatchKey } as unknown as ActiveAutomationSearch,
+      preference as ActiveAutomationSearch["preferences"][number], now);
+    mock.prior.mockResolvedValue(true);
+    expect(await check("endpoint-deadline:open:1")).toBe(cps.detectedBookingUrl);
+    for (const key of ["endpoint-deadline:open:2", "endpoint-deadline:resolved:1", "worker-dispatch"]) {
+      expect(await check(key)).toBeNull();
+    }
+    expect(await check("endpoint-deadline:open:1", peer)).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+  });
 });

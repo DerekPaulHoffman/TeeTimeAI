@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  archivedEndedDemandDispatch,
   buildCourseSupportSearchExecutionFenceSnapshot,
   canAdvanceCourseSupportSearchExecutionFence,
   COURSE_SUPPORT_SEARCH_EXECUTION_PROBE_READ_LIMIT,
@@ -112,6 +114,33 @@ function snapshot(
 }
 
 describe("course-support search execution fence", () => {
+  it("binds only the last settled dispatch in a continuous release history to its original course and alert", () => {
+    const searchRef = createHash("sha256").update("search-1").digest("hex");
+    const expectedSearches = [{ searchRef, scheduleVersion: 7 }];
+    const snapshot = buildCourseSupportSearchExecutionFenceSnapshot({
+      courseIds: ["course-1"], dispatches: [dispatch({ searchRef })], expectedSearches,
+      recheckDispatchKey: "dispatch-1", recheckDispatchStartedAt: dispatchedAt, recheckDispatchedAt: dispatchedAt, now,
+    });
+    const proof = persistCourseSupportSearchExecutionFence(snapshot, completedAt);
+    const empty = { recheckDispatchKey: null, recheckDispatchStartedAt: null, recheckDispatchedAt: null,
+      recheckDispatch: null, searchExecutionFence: null };
+    const prior = { releaseSha: "1".repeat(40), supersededBy: "2".repeat(40), supersededAt: completedAt.toISOString(),
+      recheckDispatchKey: "dispatch-1", recheckDispatchStartedAt: dispatchedAt.toISOString(), recheckDispatchedAt: dispatchedAt.toISOString(),
+      recheckDispatch: { affectedSearchRefs: expectedSearches }, searchExecutionFence: proof };
+    const second = { ...empty, releaseSha: prior.supersededBy, supersededBy: "3".repeat(40), supersededAt: now.toISOString() };
+    const input = { ...empty, batchId: "batch-1", courseId: "course-1", releaseSha: second.supersededBy, now,
+      original: [{ id: "search-1", scheduleVersion: 7, alertGeneration: 3 }], summary: { ...empty, releaseHistory: [prior, second] } };
+    expect(archivedEndedDemandDispatch(input)).toMatchObject({ expectedSearches, recheckDispatchKey: "dispatch-1" });
+    for (const changed of [
+      { releaseSha: "4".repeat(40) }, { courseId: "other" }, { recheckDispatchKey: "new" },
+      { original: [{ ...input.original[0], id: "other" }] }, { original: [{ ...input.original[0], alertGeneration: 4 }] },
+      { original: [{ ...input.original[0], scheduleVersion: 8 }] },
+      ...[[prior], [{ ...prior, searchExecutionFence: { ...proof, settled: false } }, second],
+        [prior, { ...second, recheckDispatchKey: "unfinished" }], [{ ...prior, recheckDispatch: null }, second],
+        [{ ...prior, supersededAt: dispatchedAt.toISOString() }, second], [{ ...prior, releaseSha: input.releaseSha }, second]]
+        .map(releaseHistory => ({ summary: { ...empty, releaseHistory } })),
+    ]) expect(archivedEndedDemandDispatch({ ...input, ...changed })).toBeNull();
+  });
   it("checks expired demand without fetching provider history and keeps every execution guard", async () => {
     const input = {
       batchId: "batch-1", courseIds: ["course-1"],

@@ -29,7 +29,7 @@ import {
   isNaturallyCompletedCourseDispatchSource,
   type CourseDispatchSourceRef,
 } from "./course-support-dispatch-intent";
-import { createCourseSupportSearchExecutionFenceInput, isEndedDemandExecutionSettled } from "./course-support-search-execution-fence";
+import { archivedEndedDemandDispatch, createCourseSupportSearchExecutionFenceInput, isEndedDemandExecutionSettled } from "./course-support-search-execution-fence";
 import { acquireCourseMonitoringWriteLockInTransaction, parkCourseSupportIncidentAfterEndedDemand } from "./course-monitoring";
 import { normalizeProviderFamilyKey } from "./provider-capabilities";
 import {
@@ -731,6 +731,7 @@ export function isOwnedFullRepairContinuationReady(batch: RecoveryContinuationBa
 
 async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, input: {
   batchId: string; courseId: string; courseTimeZone: string; providerFamilyKey: string; summary: unknown;
+  originalFamily: string; archived: ReturnType<typeof archivedEndedDemandDispatch>;
   recheckDispatchKey: string | null; recheckDispatchStartedAt: Date | null; recheckDispatchedAt: Date | null; now: Date;
 }) {
   const { courseId, courseTimeZone, now } = input;
@@ -750,9 +751,9 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
     tx.localReaderJob.findFirst({ where: { courseId, OR: [
       { status: "PENDING", jobExpiresAt: { gt: now } }, { status: "LEASED", leaseExpiresAt: { gt: now } },
     ] }, select: { id: true } }),
-    tx.providerRequestLease.findFirst({ where: { providerFamilyKey: normalizeProviderFamilyKey(input.providerFamilyKey),
+    tx.providerRequestLease.findFirst({ where: { providerFamilyKey: { in: [input.originalFamily, input.providerFamilyKey].map(normalizeProviderFamilyKey) },
       leaseExpiresAt: { gt: now } }, select: { slot: true } }),
-    isEndedDemandExecutionSettled(tx, createCourseSupportSearchExecutionFenceInput({ ...input, courseIds: [courseId] })),
+    isEndedDemandExecutionSettled(tx, input.archived ?? createCourseSupportSearchExecutionFenceInput({ ...input, courseIds: [courseId] })),
     tx.courseMonitoringStatus.findUnique({ where: { courseId }, select: { state: true } }),
   ]);
   return Boolean(activeCheck || activeLearner || activeVerification || activeReader || activeProvider || !settled ||
@@ -772,10 +773,11 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
   const batches = await tx.courseSupportBatch.findMany({
     where: { id: { in: ids }, status: { in: ["VERIFYING", "IMPLEMENTING"] }, completedAt: null },
     select: { id: true, status: true, reference: true, ownerThreadId: true, baseSha: true, releaseSha: true, deployedAt: true, createdAt: true, summary: true,
+      providerFamilyKey: true, failureFingerprint: true,
       leaseExpiresAt: true, verificationRuntimeHold: true, recheckDispatchKey: true, recheckDispatchStartedAt: true, recheckDispatchedAt: true,
       incidents: { select: { courseId: true, incidentId: true, cycle: true, result: true, course: true,
         incident: { select: { cycle: true, status: true, activeBatchId: true, providerFamilyKey: true, failureFingerprint: true,
-          resolution: true, resolvedAt: true, decisionAt: true } } } } },
+          resolution: true, resolvedAt: true, decisionAt: true, lastSeenAt: true, updatedAt: true } } } } },
   });
   const refs = batches.flatMap(batch => {
     const summary = batch.summary && typeof batch.summary === "object" && !Array.isArray(batch.summary) ? batch.summary : {};
@@ -814,9 +816,9 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
     if (!audit || batch.incidents.length !== 1 || !entry || !continuationMode ||
         entry.courseId !== audit.target.courseId || entry.incidentId !== audit.target.incidentId ||
         entry.cycle !== audit.target.cycle || entry.incident.cycle !== entry.cycle ||
-        entry.incident.status !== "AUTO_INVESTIGATING" || entry.incident.activeBatchId !== batch.id ||
-        entry.incident.providerFamilyKey !== audit.target.providerFamilyKey ||
-        entry.incident.failureFingerprint !== audit.target.failureFingerprint) continue;
+        entry.incident.status !== "AUTO_INVESTIGATING" || entry.incident.activeBatchId !== batch.id) continue;
+    const sameFailure = entry.incident.providerFamilyKey === audit.target.providerFamilyKey &&
+      entry.incident.failureFingerprint === audit.target.failureFingerprint;
     const directive = readCourseSupportRemediationDirective(batch.summary);
     const claim = readCourseSupportRemediationClaimAttempt({ summary: batch.summary, courseId: entry.courseId, expectedAttemptCount: 1 });
     if (!directive || !claim) continue;
@@ -825,7 +827,20 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
     const sourcePurpose = fullRepairSourceContinuation({ mode: continuationMode, result: entry.result,
       claimedFingerprint: claim.providerSnapshotFingerprint,
       currentFingerprint: buildCourseSupportProviderSnapshotFingerprint(entry.course) });
-    if (!sourcePurpose) continue;
+    // A booking-link correction after expiry changes both fingerprints.
+    // Only an archived, settled alert may be parked in this case. Never issue
+    // a research, verification or implementation continuation on stale facts.
+    const archived = publishedImplementation && !runtimeHold && batch.leaseExpiresAt <= now
+      ? archivedEndedDemandDispatch({ ...batch, batchId: batch.id, courseId: entry.courseId,
+          original: audit.target.searchRefs, now }) : null;
+    const correctedAfterExpiry = archived && !sourcePurpose && !sameFailure &&
+      batch.providerFamilyKey === audit.target.providerFamilyKey && batch.failureFingerprint === audit.target.failureFingerprint &&
+      entry.incident.providerFamilyKey === entry.course.providerFamilyKey &&
+      entry.incident.lastSeenAt <= batch.leaseExpiresAt && entry.course.updatedAt > batch.leaseExpiresAt &&
+      entry.incident.updatedAt >= entry.course.updatedAt && entry.course.bookingMethod === "UNKNOWN" &&
+      entry.course.bookingAccessMode === "UNKNOWN" && entry.course.automationEligibility === "NEEDS_REVIEW" &&
+      entry.course.detectedBookingUrl?.startsWith("https://");
+    if ((!sourcePurpose || !sameFailure) && !correctedAfterExpiry) continue;
     const searches = await tx.coursePreference.findMany({
       where: { courseId: entry.courseId, teeSearchId: { in: audit.target.searchRefs.map(ref => ref.id) }, teeSearch: { mode: "OUTDOOR" } },
       select: { teeSearch: { select: COURSE_DISPATCH_SOURCE_SELECT } },
@@ -838,7 +853,7 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
     if (boundSources.length !== searches.length) continue;
     const currentDemand = boundSources.every(source => isCurrentCourseDispatchSource({ ...source, trafficClass: audit.target.trafficClass }));
     const originalDemandEnded = !currentDemand &&
-      sourcePurpose === "CONTINUE_REPAIR" && audit.target.trafficClass === "REAL" &&
+      (sourcePurpose === "CONTINUE_REPAIR" || Boolean(correctedAfterExpiry)) && audit.target.trafficClass === "REAL" &&
       boundSources.every(isNaturallyCompletedCourseDispatchSource);
     let publishedDemandEnded = originalDemandEnded && publishedImplementation && batch.status === "VERIFYING" &&
       entry.result === "PENDING" && entry.incident.resolution === null && entry.incident.resolvedAt === null && entry.incident.decisionAt === null &&
@@ -858,9 +873,10 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
     }
     if (publishedDemandEnded) publishedDemandEnded = !await hasUnsettledEndedDemandExecution(tx, {
       ...batch, batchId: batch.id, courseId: entry.courseId, courseTimeZone: entry.course.timeZone,
-      providerFamilyKey: entry.incident.providerFamilyKey, now,
+      providerFamilyKey: entry.incident.providerFamilyKey, originalFamily: batch.providerFamilyKey, archived, now,
     });
     const expiredDemandRecoveryOnly = originalDemandEnded && (Boolean(registeredPaths) || publishedDemandEnded);
+    if (correctedAfterExpiry && !publishedDemandEnded) continue;
     if (runtimeHold && !expiredDemandRecoveryOnly) continue;
     if (!currentDemand && !expiredDemandRecoveryOnly) continue;
     if (continuationMode === "DATA_ONLY" && sourcePurpose === "CONTINUE_REPAIR") {

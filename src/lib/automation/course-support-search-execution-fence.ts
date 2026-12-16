@@ -224,6 +224,57 @@ export async function isEndedDemandExecutionSettled(
   return (await loadExecutionState(client, input, false)).snapshot.settled;
 }
 
+/** Advancing a release archives its completed dispatch but keeps the batch's
+ * search rows. For ended demand only, bind those rows to the original settled
+ * dispatch. Never use this as verification for the successor release. */
+export function archivedEndedDemandDispatch(input: {
+  batchId: string; courseId: string; releaseSha: string | null; summary: unknown; now: Date;
+  recheckDispatchKey: string | null; recheckDispatchStartedAt: Date | null; recheckDispatchedAt: Date | null;
+  original: readonly { id: string; scheduleVersion: number; alertGeneration: number }[];
+}) {
+  const summary = asRecord(input.summary);
+  const history = summary.releaseHistory;
+  if (!input.releaseSha || !/^[a-f0-9]{40}$/u.test(input.releaseSha) ||
+      input.recheckDispatchKey !== null || input.recheckDispatchStartedAt !== null ||
+      input.recheckDispatchedAt !== null || summary.recheckDispatch !== null || summary.searchExecutionFence !== null ||
+      !Array.isArray(history) || !history.length || history.length > 20 || input.original.length !== 1) return null;
+  const chain = history.map(asRecord);
+  let next = input.releaseSha;
+  let latest = input.now.getTime();
+  const visited = new Set([next]);
+  for (const item of chain.reverse()) {
+    const time = Date.parse(String(item.supersededAt));
+    if (item.supersededBy !== next || typeof item.releaseSha !== "string" || !/^[a-f0-9]{40}$/u.test(item.releaseSha) ||
+        visited.has(item.releaseSha) || !(time <= latest)) return null;
+    visited.add(item.releaseSha);
+    next = item.releaseSha;
+    latest = time;
+    if ([item.recheckDispatchKey, item.recheckDispatchStartedAt, item.recheckDispatchedAt,
+      item.recheckDispatch, item.searchExecutionFence].every(value => value === null)) continue;
+
+    const proof = readPersistedCourseSupportSearchExecutionFence(item.searchExecutionFence);
+    const member = proof?.memberships[0];
+    const [ref] = input.original;
+    const start = new Date(String(item.recheckDispatchStartedAt));
+    const end = new Date(String(item.recheckDispatchedAt));
+    if (typeof item.recheckDispatchKey !== "string" || !item.recheckDispatchKey ||
+        !proof?.settled || proof.reasons.length || !(start <= end && end.getTime() <= Date.parse(proof.capturedAt) &&
+          Date.parse(proof.capturedAt) <= time) ||
+        proof.batchSearchCount !== 1 || proof.teeSearchCount !== 1 || proof.deletedSearchRefs.length ||
+        proof.memberships.length !== 1 || !member || !member.courseRefs.includes(createCourseRef(input.courseId)) ||
+        member.searchRef !== createHash("sha256").update(ref.id).digest("hex") ||
+        member.alertGeneration !== ref.alertGeneration || member.scheduleVersion !== ref.scheduleVersion) return null;
+    const previous = createCourseSupportSearchExecutionFenceInput({
+      batchId: input.batchId, courseIds: [input.courseId], summary: item, now: input.now,
+      recheckDispatchKey: item.recheckDispatchKey, recheckDispatchStartedAt: start, recheckDispatchedAt: end,
+    });
+    if (previous.expectedSearches.length !== 1 || previous.expectedSearches[0].searchRef !== member.searchRef ||
+        previous.expectedSearches[0].scheduleVersion !== member.scheduleVersion) return null;
+    return previous;
+  }
+  return null;
+}
+
 async function loadExecutionState(
   client: CourseSupportSearchExecutionFenceClient,
   input: CourseSupportSearchExecutionFenceInput,
