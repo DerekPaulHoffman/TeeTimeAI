@@ -816,7 +816,7 @@ test.describe("Tee Time Spot UI smoke", () => {
 
     await page.getByRole("button", { name: "Search 30 miles" }).click();
     await expect(distance).toHaveValue("30");
-    await expect(page.getByRole("status")).toHaveText(
+    await expect(page.getByRole("status").filter({ hasText: "Searching public courses" })).toHaveText(
       "Searching public courses within 30 miles…"
     );
     await expect(
