@@ -178,6 +178,10 @@ describe("course-support search execution fence", () => {
     expect(snapshot().settled).toBe(true);
   });
 
+  it("allows a full day of five-minute checks for a five-course alert", () => {
+    expect(COURSE_SUPPORT_SEARCH_EXECUTION_PROBE_READ_LIMIT).toBeGreaterThanOrEqual(5 * 24 * 12);
+  });
+
   it("bounds post-dispatch probe reads and fails closed on overflow", async () => {
     const row = dispatch();
     row.teeSearch!.probes = Array.from(

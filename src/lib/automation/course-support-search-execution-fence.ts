@@ -9,7 +9,9 @@ import { getProviderExecutionEvidenceObservedAt } from "./provider-execution-mar
 const SEARCH_EXECUTION_FENCE_SCHEMA_VERSION = 1;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const COURSE_REF_PATTERN = /^[a-f0-9]{24}$/u;
-const COURSE_SUPPORT_PROBE_READ_LIMIT_PER_COURSE = 256;
+// Budget a full day at the normal five-minute cadence for each preference.
+// Always fetch one sentinel row and reject overflow rather than certify a partial history.
+const COURSE_SUPPORT_PROBE_READ_LIMIT_PER_COURSE = (24 * 60) / 5;
 export const COURSE_SUPPORT_SEARCH_EXECUTION_PROBE_READ_LIMIT =
   MAX_COURSE_PREFERENCES * COURSE_SUPPORT_PROBE_READ_LIMIT_PER_COURSE;
 
