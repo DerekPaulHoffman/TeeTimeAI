@@ -10,6 +10,19 @@ describe("multi-venue simulator setup", () => {
   const at = (seconds: number) => new Date(+setup + seconds * 1000);
   const next = { ...pending, courseRank: 2 };
   const last = { ...pending, courseRank: 3 };
+  it("groups partial recovery updates even when the setup summary has already gone out", () => {
+    const waiting = new Set([2, 3]);
+    const recovered = [venue, next, last];
+    const other = [venue, { ...next, availability: "NO_MATCH" }, last];
+    expect(simulatorSummaryDeadline(recovered, waiting, setup, at(180), [+at(176)])).toEqual(at(236));
+    expect(simulatorSummaryDeadline(other, waiting, setup, at(184), [+at(182), +at(176)])).toEqual(at(236));
+    expect(simulatorSummaryDeadline(other, waiting, setup, at(236), [+at(182), +at(176)])).toBeNull();
+    expect(simulatorSummaryDeadline([venue, next, { ...last, availability: "UNAVAILABLE" }],
+      waiting, setup, at(184), [+at(176)])).toBeNull();
+    for (const clocks of [[], [NaN], [+at(187)]]) {
+      expect(simulatorSummaryDeadline(recovered, waiting, setup, at(184), clocks)).toBeNull();
+    }
+  });
   it("keeps a fixed deadline as each calendar completes, then reports the whole search", () => {
     expect(simulatorSummaryDeadline([pending, next, last], new Set([1, 2, 3]), setup, at(1))).toEqual(at(60));
     expect(simulatorSummaryDeadline([venue, next, last], new Set([2, 3]), setup, at(20))).toEqual(at(60));

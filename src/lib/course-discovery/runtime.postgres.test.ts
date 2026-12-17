@@ -8,7 +8,7 @@ import { parseAccessRecipe, type AccessExecutionInput } from "./recipe";
 
 let client: PrismaClient;
 vi.mock("@/lib/prisma", () => ({ get prisma() { return client; } }));
-vi.mock("./config", async original => ({ ...await original<object>(), isDiscoveryPilotSearch: () => true, isCourseDiscoveryEnabled: () => false,
+vi.mock("./config", async original => ({ ...await original<object>(), isDiscoveryPilotSearch: async () => true, isCourseDiscoveryEnabled: () => false,
   activeDiscoveryPilotSearchIds: async (_env: unknown, reader = client) => (await reader.teeSearch.findMany({ where: { userId: { in: ids.users } }, select: { id: true } })).map(search => search.id) }));
 const mail = vi.hoisted(() => ({ match: vi.fn().mockResolvedValue({ deliveryStatus: "sent", id: "isolated-mail-sink" }), status: vi.fn().mockResolvedValue({ deliveryStatus: "sent", id: "isolated-mail-sink" }) }));
 vi.mock("@/lib/email/alerts", async original => ({ ...await original<object>(), sendTeeTimeAlert: mail.match, sendSearchStatusEmail: mail.status, sendSimulatorStatusEmail: mail.status }));
@@ -94,6 +94,18 @@ describe.skipIf(!url)("learned recipe through durable execution and normal match
     const result = { ...await f.run(claim.input), observedAt: new Date(stored.claimedAt!.getTime() + offset).toISOString() };
     await runtime.completeRecipeExecution(claim.id, claim.leaseToken, result);
     expect((await client.localReaderJob.findUniqueOrThrow({ where: { id: claim.id } })).result).toMatchObject({ observedAt: result.observedAt });
+  });
+
+  it("frees a canceled search's browser when its result returns without publishing evidence", async () => {
+    const f = await fixture();
+    await runtime.getOrQueueRecipeExecution({ searchId: f.search.id, target: f.target, input: f.input });
+    const claim = (await runtime.claimNextRecipeExecution("finished-reader"))!;
+    const result = await f.run(claim.input);
+    await client.teeSearch.update({ where: { id: f.search.id }, data: { status: "CANCELLED", scheduleVersion: { increment: 1 } } });
+    await expect(runtime.completeRecipeExecution(claim.id, claim.leaseToken, result)).rejects.toThrow("no longer current");
+    expect(await client.localReaderJob.findUniqueOrThrow({ where: { id: claim.id } })).toMatchObject({
+      status: "EXPIRED", result: null, leaseToken: null, leaseExpiresAt: null, completedAt: null,
+    });
   });
 
   it("rejects stale, future, superseded and expired warm proofs without accepting an old result", async () => {

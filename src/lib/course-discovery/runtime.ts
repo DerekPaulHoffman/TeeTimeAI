@@ -228,7 +228,7 @@ export async function claimNextRecipeExecution(workerId: string) {
 
 export async function completeRecipeExecution(id: string, leaseToken: string, value: unknown) {
   const result = accessExecutionResultSchema.parse(value);
-  return prisma.$transaction(async tx => {
+  const completion = await prisma.$transaction(async tx => {
     const initial = await tx.localReaderJob.findUnique({ where: { id } });
     if (!initial) throw new Error("Recipe execution is missing");
     const initialSearchId = (initial.sourceContext as unknown as { searchId: string }).searchId;
@@ -247,9 +247,17 @@ export async function completeRecipeExecution(id: string, leaseToken: string, va
     const searchId = (job.sourceContext as unknown as { searchId: string }).searchId;
     await tx.$queryRaw`SELECT "id" FROM "TeeSearch" WHERE "id" = ${searchId} FOR UPDATE`;
     const search = await tx.teeSearch.findUnique({ where: { id: searchId }, include: { preferences: true } });
+    // This reader has finished. Keep admission bounded while it is working,
+    // then release only its locked, token-checked job if the search moved on.
+    if (!search || search.status !== "ACTIVE") {
+      await tx.localReaderJob.updateMany({
+        where: { id, purpose: "RECIPE_CHECK", status: "LEASED", leaseToken, scheduleVersion: job.scheduleVersion },
+        data: { status: "EXPIRED", leaseExpiresAt: null, leaseToken: null },
+      });
+      return null;
+    }
     const target = context.target.offeringId ? await tx.courseOffering.findUnique({ where: { id: context.target.offeringId } }) : await tx.course.findUnique({ where: { id: context.target.courseId } });
-    if (!search || search.status !== "ACTIVE" || search.alertGeneration !== context.alertGeneration ||
-        !await canExecuteRecipe(search.id, context.target, tx) ||
+    if (search.alertGeneration !== context.alertGeneration || !await canExecuteRecipe(search.id, context.target, tx) ||
         search.scheduleVersion !== job.scheduleVersion || target?.activeAccessRecipeId !== context.recipeId ||
         !search.preferences.some(pref => pref.courseId === context.target.courseId && (!context.target.offeringId || pref.offeringId === context.target.offeringId)) ||
         result.evidence.recipeHash !== context.recipeHash || !job.claimedAt ||
@@ -287,6 +295,9 @@ export async function completeRecipeExecution(id: string, leaseToken: string, va
       ...(coldStart ? { sourceContext: json({ ...context, searchId, coldStart }) } : {}) } });
     return { searchId, target: context.target, recipeId: context.recipeId, complete: result.complete, ...(coldStart ? { coldStart } : {}) };
   });
+  // Reject outside the transaction so a stale result cannot roll back the release.
+  if (!completion) throw new Error("Recipe execution is no longer current");
+  return completion;
 }
 
 export async function attachRecipeResumeVersion(jobId: string, scheduleVersion: number, expectedSearchId?: string) {

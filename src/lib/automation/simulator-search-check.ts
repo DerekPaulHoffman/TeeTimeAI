@@ -496,9 +496,9 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   const satisfiesStatusReport = statusResults.length === search.preferences.length &&
     statusResults.every(result => result.outcome === "MATCH_FOUND") &&
     search.preferences.every(preference => pendingOfferingIds.has(preference.offeringId));
-  const summaryDeadline = !satisfiesStatusReport && !search.statusEmailSentAt && pendingReaders.size
+  const summaryDeadline = !satisfiesStatusReport && pendingReaders.size
     ? simulatorSummaryDeadline(buildSimulatorStatusReport(search, statusResults).venues, pendingReaders,
-        search.setupStartedAt ?? search.createdAt, new Date())
+        search.setupStartedAt ?? search.createdAt, new Date(), search.statusEmailSentAt ? readerObservations : undefined)
     : null;
   if (!satisfiesStatusReport && !summaryDeadline) {
     // Save the per-venue status before an independent recipient's match retry can fail.
