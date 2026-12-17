@@ -4501,6 +4501,33 @@ export async function lastSuccessUsedReader(courseId: string, bookingUrl: string
     orderBy: { id: "desc" },
     select: { audit: true },
   });
+  // Detached responder checks record RECOVERED instead of CHECK_SUCCEEDED.
+  // Recover only the reader selection. A new signed alert job still owns
+  // every availability result for the new date and party.
+  if (!event && (courseKey.startsWith("chronogolf:") || courseKey.startsWith("cps:"))) {
+    const adapter = courseKey.startsWith("cps:") ? "LOCAL_READER:CPS" : "LOCAL_READER:CHRONOGOLF";
+    const jobs = await prisma.$queryRaw<{bookingUrl:string;targetDate:string;players:number}[]>`
+      select j."bookingUrl",j."targetDate",j.players from "LocalReaderJob" j
+      join "CourseSupportVerificationRequest" v on v."courseId"=j."courseId"
+        and v."targetDateLocal"=j."targetDate" and v.players=j.players
+      join "CourseSupportBatchIncident" e on e.id=v."batchIncidentId" and e."courseId"=j."courseId"
+      join "CourseSupportBatch" b on b.id=e."batchId"
+      where j."courseId"=${courseId} and j."courseKey"=${courseKey} and j."teeSearchId" is null
+        and j.purpose='COURSE_VERIFICATION' and j.status='COMPLETED'
+        and j."claimedAt"=${observedAt} and j.result->>'observedAt'=${observedAt.toISOString()}
+        and j.result->>'status' in ('AVAILABLE','NO_AVAILABILITY')
+        and v.status='SUCCEEDED' and v.evidence->>'adapterKey'=${adapter}
+        and v."runtimeVersion"=v."releaseSha" and v."releaseSha"=b."releaseSha"
+        and v."startedAt"<=j."claimedAt" and j."completedAt"<=v."completedAt"
+        and v.evidence->>'observedAt'=j.result->>'observedAt'
+        and v.evidence->>'providerExecution'='true' and e.result='RESTORED'
+        and e."proofSnapshot"->>'observedAt'=j.result->>'observedAt'
+        and e."proofSnapshot"->>'runtimeVersion'=v."releaseSha"
+        and e."proofSnapshot"->>'providerSnapshotFingerprint'=v."providerSnapshotFingerprint"
+      limit 2`;
+    return jobs.length === 1 && jobs[0].bookingUrl ===
+      getLocalReaderJobUrl(courseKey, jobs[0].targetDate, jobs[0].players, bookingUrl);
+  }
   const audit = event?.audit;
   if (!audit || typeof audit !== "object" || Array.isArray(audit)) return false;
   const source = audit.localReaderCanonicalSource;

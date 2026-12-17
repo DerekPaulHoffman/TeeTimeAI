@@ -1313,6 +1313,13 @@ function getCpsSearchContent(payload: unknown, targetDate: string, courseIds: nu
 
     const counts = row.availableParticipantNo;
     if (counts != null) {
+      // Some public calendars advertise a fifth party size alongside every
+      // supported size. Never infer smaller parties from a five-only option.
+      if (Array.isArray(counts) && counts.length === 5 && row.maxPlayer === 4 &&
+          row.participants === 5 && counts.every((n, i) => n === i + 1)) {
+        row.availableParticipantNo = counts.slice(0, 4);
+        continue;
+      }
       if (!Array.isArray(counts) || counts.length > 4 || new Set(counts).size !== counts.length ||
           counts.some(value => !validCount(value) || value === 0)) throw invalidCpsSearchResponseError(payload);
     } else if (!validCount(row.maxPlayer ?? row.participants)) {

@@ -353,6 +353,18 @@ describe("automation query payloads", () => {
     }
   });
 
+  it("uses a single verified detached reader route only for its original course URL", async () => {
+    const url = "https://www.chronogolf.com/club/verified-course";
+    const at = new Date("2026-12-14T21:30:24.576Z");
+    const row = {bookingUrl:url+"?date=2026-12-16&step=teetimes",targetDate:"2026-12-16",players:2};
+    mockedPrisma.courseMonitoringEvent.findFirst.mockResolvedValue(null);
+    mockedPrisma.$queryRaw.mockResolvedValueOnce([row]).mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([row,row]).mockResolvedValueOnce([]);
+    expect(await lastSuccessUsedReader("course",url,at)).toBe(true);
+    expect(await lastSuccessUsedReader("course",url+"-other",at)).toBe(false);
+    expect(await lastSuccessUsedReader("course",url,at)).toBe(false);
+    expect(await lastSuccessUsedReader("course",url,at)).toBe(false);
+  });
   it("matches a dated browser job only to the same canonical source", async () => {
     const observedAt = new Date("2026-12-14T21:30:24.576Z");
     const url = "https://www.chronogolf.com/club/verified-course";

@@ -982,6 +982,15 @@ describe("fetchCpsSlots", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps the four supported party sizes on a public five-player sheet", async () => {
+    mockPersistedCpsFetch(() => jsonResponse({ isSuccess:true, content: [{
+      teeSheetId: 502, startTime: "2026-07-18T09:10:00", participants:5,
+      maxPlayer:4, availableParticipantNo:[1,2,3,4,5],
+    }] }));
+    await expect(fetchCpsTeeSheet(persistedCpsInput({ holes: [18] })))
+      .resolves.toMatchObject({ slots: [{availableSpots:4}], targetDateStatus:"OPEN" });
+  });
+
   it("uses a validated empty participant list without borrowing a configured capacity", async () => {
     mockPersistedCpsFetch(() => jsonResponse({ transactionId: "tx", content: [{
       teeSheetId: 500, startTime: "2026-07-18T09:10:00", availableParticipantNo: [], maxPlayer: 4,
@@ -1002,6 +1011,7 @@ describe("fetchCpsSlots", () => {
     { content: [], data: [{ teeSheetId: 501 }] },
     [null],
     [{ teeSheetId: 501, availableParticipantNo: [1, 2] }],
+    [{ teeSheetId: 502, startTime: "2026-07-18T09:10:00", participants:5, maxPlayer:4, availableParticipantNo:[5] }],
     [{ teeSheetId: 501, startTime: "2026-07-19T09:10:00", availableParticipantNo: [1, 2] }],
     [{ teeSheetId: 501, startTime: "2026-07-18T09:10:00", availableParticipantNo: "invalid" }],
     [{ teeSheetId: 501, startTime: "2026-07-18T09:10:00", courseId: 9999, availableParticipantNo: [] }],
