@@ -1,7 +1,28 @@
 import type { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { activeDiscoveryPilotSearchIds, automaticDiscoveryPilot, discoveryPilotSearchIds, isCourseDiscoveryEnabled, isDiscoveryPilotSearch, isExistingSimulatorTest, matchingDiscoveryPilotTargetKey } from "./config";
+import { activeDiscoveryPilotSearchIds, automaticDiscoveryPilot, discoveryPilotSearchIds, isCourseDiscoveryEnabled, isDiscoveryPilotSearch, isExistingOutdoorTest, isExistingSimulatorTest, matchingDiscoveryPilotTargetKey } from "./config";
+
+it("limits outdoor dry runs to active test owners and existing public readers", async () => {
+  const env = { NODE_ENV: "test", COURSE_DISCOVERY_ENABLED: "true", COURSE_DISCOVERY_ROLLOUT_MODE: "GENERAL" } as const;
+  const findFirst = vi.fn();
+  const reader = { teeSearch: { findFirst } } as unknown as Prisma.TransactionClient;
+  expect(await isExistingOutdoorTest("a", { ...env, COURSE_DISCOVERY_ROLLOUT_MODE: "PILOT" }, reader)).toBe(false);
+  expect(findFirst).not.toHaveBeenCalled();
+  for (const email of ["a@venue.test", "a@example.org", "a@example.org.other"]) {
+    findFirst.mockResolvedValue({ alertEmail: email, user: { email } });
+    expect(await isExistingOutdoorTest("a", env, reader)).toBe(email === "a@example.org");
+  }
+  findFirst.mockResolvedValue({ alertEmail: "a@example.org", user: { email: "other@example.org" } });
+  expect(await isExistingOutdoorTest("a", env, reader)).toBe(false);
+  expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+    id: "a", status: "ACTIVE", mode: "OUTDOOR", trafficClass: "TEST", syntheticMultiCycle: true,
+    additionalEmails: { isEmpty: true }, preferences: { some: {}, every: { offeringId: null, course: { is: {
+      isPublic: true, monitoringMode: "AUTOMATIC", bookingMethod: "PUBLIC_ONLINE",
+      bookingAccessMode: "PUBLIC_SIGNED_OUT", automationEligibility: "ALLOWED", activeAccessRecipeId: { not: null },
+    } } } },
+  } }));
+});
 
 it("permits only a reserved no-send simulator check with existing public readers in general rollout", async () => {
   const env = { COURSE_DISCOVERY_ENABLED: "true", COURSE_DISCOVERY_ROLLOUT_MODE: "GENERAL", SIMULATOR_MODE_ENABLED: "true" };

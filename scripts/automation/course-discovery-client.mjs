@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseWorkerTerminalDiagnostic } from "./course-discovery-terminal-diagnostic.mjs";
 
 const PREFIX = "/api/course-discovery/jobs";
@@ -67,7 +68,19 @@ export function createCourseDiscoveryClient({ baseUrl, deviceToken, browserTrans
         COURSE_DISCOVERY_BROWSER_TRANSPORT: browserTransport };
     },
     nextExecution: (workerId, signal) => post("/api/course-discovery/executions/next", { workerId: identifier(workerId) }, signal),
-    executionResult: (id, leaseToken, result, signal) => post(`/api/course-discovery/executions/${identifier(id)}/result`, { leaseToken, result }, signal),
+    async executionResult(id, leaseToken, result, signal) {
+      // Only this callback accepts an identical completed lease and result.
+      // Never replay a claim or rerun the provider when delivery fails.
+      const path = `/api/course-discovery/executions/${identifier(id)}/result`;
+      const payload = { leaseToken, result: structuredClone(result) };
+      try { return await post(path, payload, signal); }
+      catch (error) {
+        if (signal?.aborted || (error?.code !== "DISCOVERY_API_UNAVAILABLE" &&
+            ![500, 502, 503, 504].includes(error?.status))) throw error;
+        await delay(750, undefined, { signal });
+        return post(path, payload, signal);
+      }
+    },
     next: (workerId, signal) => post(`${PREFIX}/next`, { workerId: identifier(workerId),
       ...(runtimeVersion ? { runtimeVersion } : {}) }, signal),
     heartbeat: (id, leaseToken, signal) => jobPost(id, "heartbeat", { leaseToken }, signal),

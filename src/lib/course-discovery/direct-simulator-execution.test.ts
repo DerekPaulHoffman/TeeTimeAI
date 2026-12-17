@@ -43,6 +43,30 @@ beforeEach(() => {
 });
 
 describe("public simulator HTTP checks", () => {
+  it.each(["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED", "BROWSER_UNAVAILABLE", "PROVIDER_THROTTLED", "ACCESS_REQUIRED", "EMPTY"])(
+    "coalesces callbacks but expires a first %s failure before the next poll only when safe", async reason => {
+      const value = result();
+      const previous = { id: "job", status: "COMPLETED", scheduleVersion: 2,
+        resultExpiresAt: new Date(Date.now() + 90_000), result: reason === "EMPTY" ? value : {
+          ...value, status: reason === "ACCESS_REQUIRED" ? reason : "INCOMPLETE", complete: false,
+          evidence: { ...value.evidence, reason, completeVerified: false },
+        } };
+      jobs.findUnique.mockResolvedValue(previous);
+      expect(await getOrQueueRecipeExecution(request)).toMatchObject({ state: "ready", result: previous.result });
+      expect(jobs.upsert).not.toHaveBeenCalled();
+      if (!["PROVIDER_THROTTLED", "ACCESS_REQUIRED", "EMPTY"].includes(reason)) {
+        const expiration = jobs.updateMany.mock.calls[0][0].data.resultExpiresAt;
+        expect(expiration.getTime() - Date.now()).toBeGreaterThan(40_000);
+        expect(expiration.getTime() - Date.now()).toBeLessThan(60_000);
+        previous.resultExpiresAt = new Date(Date.now() + 10_000);
+        await getOrQueueRecipeExecution(request);
+        expect(jobs.updateMany).toHaveBeenCalledOnce();
+        previous.resultExpiresAt = new Date(Date.now() - 1);
+        jobs.findUnique.mockResolvedValue({ ...previous, sourceContext: { target, input, recipeId: "recipe", recipeHash: hash, alertGeneration: 1 } });
+        expect(await getOrQueueRecipeExecution({ ...request, allowDirectSimulatorRead: false })).toEqual({ state: "pending" });
+        expect(jobs.upsert).toHaveBeenCalledOnce();
+      } else expect(jobs.updateMany).not.toHaveBeenCalled();
+    });
   it.each(["YOUCANBOOKME", "SIMPLY_SCHEDULE_APPOINTMENTS", "ACUITY"])("accepts %s with the same completion checks", async family => {
     mocks.active.mockResolvedValue({ recipe: { ...recipe, adapter: { family } }, record: { id: "recipe", hash } });
     expect(await getOrQueueRecipeExecution(request)).toMatchObject({ state: "ready", jobId: "job", result: { status: "EMPTY" } });

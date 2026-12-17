@@ -120,6 +120,29 @@ function savedRecipeSourceMatches(storedFingerprint: string, source: Source) {
     getDiscoverySourceFingerprint({ ...source.course, website: priorWebsite }, source.offering) === storedFingerprint;
 }
 
+// A Chelsea club's homepage can move from its bare HTTPS root to the
+// dedicated www home document. Only compare a previously verified root,
+// with the same address and exact public calendar. This comparison does
+// not authorize a new URL, a new recipe or any change to discovery jobs.
+function savedBindingSource(stored: { sourceFingerprint: string; payload: Prisma.JsonValue }, source: Source): Source | null {
+  if (savedRecipeSourceMatches(stored.sourceFingerprint, source)) return source;
+  const { course, offering } = source;
+  if (offering || !course.isPublic || course.bookingMethod !== "PUBLIC_ONLINE" ||
+      course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" || course.automationEligibility !== "ALLOWED" ||
+      course.monitoringMode !== "AUTOMATIC" || !course.address || !course.detectedBookingUrl) return null;
+  const saved = stored.payload as { engine?: string; adapter?: { family?: string }; source?: {
+    officialUrl?: string; venueAddress?: string; bookingUrl?: string;
+  } } | null;
+  const root = saved?.source?.officialUrl;
+  if (saved?.engine !== "EXISTING_ADAPTER" || saved.adapter?.family !== "CHELSEA" ||
+      saved.source?.venueAddress !== course.address || saved.source?.bookingUrl !== course.detectedBookingUrl ||
+      typeof root !== "string" || !/^https:\/\/(?!www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)+\/$/u.test(root) ||
+      course.website !== `https://www.${root.slice(8)}-home`) return null;
+  const original = { ...source, course: { ...course, website: root }, identity: { ...source.identity, officialUrl: root },
+    sourceFingerprint: getDiscoverySourceFingerprint({ ...course, website: root }) };
+  return savedRecipeSourceMatches(stored.sourceFingerprint, original) ? original : null;
+}
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
@@ -232,10 +255,11 @@ export async function ensureDiscoveryJobInTransaction(tx: Tx, input: DiscoveryAd
   if (source.activeRecipeId) {
     let valid = false;
     const previous = await tx.courseAccessRecipe.findUnique({ where: { id: source.activeRecipeId } });
-    if (previous && previous.targetKey === targetKey(input) && savedRecipeSourceMatches(previous.sourceFingerprint, source)) {
+    const binding = previous && previous.targetKey === targetKey(input) && savedBindingSource(previous, source);
+    if (previous && binding) {
       try {
         const recipe = parseAccessRecipe(previous.payload);
-        bindRecipe(recipe, source);
+        bindRecipe(recipe, binding);
         valid = hashAccessRecipe(recipe) === previous.hash;
       } catch (error) {
         if (!(error instanceof z.ZodError) && !(error instanceof DiscoveryConflictError)) throw error;
@@ -987,10 +1011,12 @@ export async function getActiveAccessRecipeInTransaction(tx: Pick<Tx, "course" |
   const source = await loadSource(tx, target);
   if (!source.activeRecipeId) return null;
   const stored = await tx.courseAccessRecipe.findUnique({ where: { id: source.activeRecipeId } });
-  if (!stored || stored.targetKey !== targetKey(target) || !savedRecipeSourceMatches(stored.sourceFingerprint, source)) return null;
+  if (!stored || stored.targetKey !== targetKey(target)) return null;
+  const binding = savedBindingSource(stored, source);
+  if (!binding) return null;
   try {
     const recipe = parseAccessRecipe(stored.payload);
-    bindRecipe(recipe, source);
+    bindRecipe(recipe, binding);
     return hashAccessRecipe(recipe) === stored.hash ? { record: stored, recipe, trustedContext: source.trustedContext } : null;
   } catch (error) {
     // An obsolete or invalid recipe is missing coverage. Let admission clear
@@ -1007,9 +1033,11 @@ export async function assertActiveAccessRecipeInTransaction(tx: Tx, target: { co
   const source = await loadSource(tx, target);
   if (source.activeRecipeId !== recipeId) conflict();
   const record = await tx.courseAccessRecipe.findUnique({ where: { id: recipeId } });
-  if (!record || record.targetKey !== targetKey(target) || !savedRecipeSourceMatches(record.sourceFingerprint, source)) conflict();
+  if (!record || record.targetKey !== targetKey(target)) conflict();
+  const binding = savedBindingSource(record, source);
+  if (!binding) conflict();
   const recipe = parseAccessRecipe(record.payload);
-  bindRecipe(recipe, source);
+  bindRecipe(recipe, binding);
   if (hashAccessRecipe(recipe) !== record.hash) conflict();
   return record;
 }

@@ -25,7 +25,7 @@ import {
   activateDiscoveryRecipe, checkpointDiscoveryJob, claimNextDiscoveryJob, degradeRecipe,
   DiscoveryConflictError, ensureDiscoveryJob, ensureDiscoveryJobInTransaction, failDiscoveryJob, getActiveAccessRecipe, getActiveAccessRecipeInTransaction,
   heartbeatDiscoveryJob, proposeDiscoveryRecipe, recordDiscoveryVerification, assertActiveAccessRecipeInTransaction,
-  currentDiscoveryEngineeringFailure,
+  currentDiscoveryEngineeringFailure, getDiscoverySourceFingerprint,
 } from "./service";
 
 const now = new Date("2030-01-01T12:00:00.000Z");
@@ -239,6 +239,30 @@ describe("bounded course discovery persistence", () => {
     course.phone = "+13035554321";expect(await getActiveAccessRecipe({ courseId: "course1" })).toBeNull();
     await expect(proposeDiscoveryRecipe(owner.id, owner.leaseToken!, candidate)).rejects.toBeInstanceOf(DiscoveryConflictError);
     await expect(activateDiscoveryRecipe(owner.id, owner.leaseToken!)).rejects.toBeInstanceOf(DiscoveryConflictError);
+  });
+  it("retains a verified public Chelsea root after a www home redirect only for the unchanged calendar", async () => {
+    const bookingUrl = "https://public-course.chelseareservations.com/golf/bookingadmin.aspx";
+    const address = "10 Public Road, Example, CT 06001, USA";
+    const candidate = parseAccessRecipe({ schemaVersion: 1, engine: "EXISTING_ADAPTER", target: recipe.target,
+      source: { officialUrl: "https://example.org/", bookingUrl, venueName: "Example Municipal Golf Course",
+        venueAddress: address, timeZone: "America/New_York", providerFamily: "CHELSEA" },
+      adapter: { family: "CHELSEA", protocol: "PUBLIC_BOOKING_ADMIN_V1", courseCode: 7, courseLabel: "Example Municipal", roundHoleCounts: [9, 18] } });
+    Object.assign(course, { activeAccessRecipeId: "recipe1", website: "http://example.org/", name: candidate.source.venueName,
+      detectedBookingUrl: bookingUrl, address, timeZone: candidate.source.timeZone, monitoringMode: "AUTOMATIC",
+      bookingMethod: "PUBLIC_ONLINE", bookingAccessMode: "PUBLIC_SIGNED_OUT", automationEligibility: "ALLOWED" });
+    const sourceFingerprint = getDiscoverySourceFingerprint(course as unknown as Parameters<typeof getDiscoverySourceFingerprint>[0]);
+    mocks.db.courseAccessRecipe.findUnique.mockResolvedValue({ id: "recipe1", targetKey: "course:course1", sourceFingerprint,
+      payload: candidate, hash: hashAccessRecipe(candidate) });
+    course.website = "https://www.example.org/-home";
+    expect((await getActiveAccessRecipe(candidate.target))?.recipe).toEqual(candidate);
+    await assertActiveAccessRecipeInTransaction(mocks.db as unknown as Parameters<typeof assertActiveAccessRecipeInTransaction>[0], candidate.target, "recipe1");
+    const saved = { ...course };
+    for (const change of [{ website: "https://www.example.org/other" }, { website: "https://www.other.org/-home" },
+      { website: "https://www.example.org/-home?tenant=2" }, { address: "Other course" }, { automationEligibility: "BLOCKED" },
+      { detectedBookingUrl: bookingUrl.replace("public-course", "other") }, { bookingMetadata: { course: 2 } }]) {
+      Object.assign(course, saved, change);
+      expect(await getActiveAccessRecipe(candidate.target)).toBeNull();
+    }
   });
   it("requires claimed private phone for ForeUP ownership while keeping legacy ForeUP compatible", async () => {
     const candidate = foreupOwnershipRecipe(), owner = (await claimed())!;delete (job!.request as { trustedContext?: unknown }).trustedContext;

@@ -10,7 +10,7 @@ import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitori
 import { RUNNABLE_SIMULATOR_PROVIDER_FAMILIES } from "@/lib/simulators/providers";
 import { SimulatorAvailabilityError } from "@/lib/simulators/providers/types";
 import type { SearchCheckCourseResult } from "@/lib/automation/search-check";
-import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
+import { isDiscoveryPilotSearch, isExistingOutdoorTest, isExistingSimulatorTest } from "./config";
 import { ensureDiscoveryJob, getActiveAccessRecipe, type DiscoveryTarget } from "./service";
 import { assertRecipeObservationCurrent, getOrQueueRecipeExecution, recipeExecutionNeedsRepair, recipeFailureIsRetryable, recipeResultIsSuccessful } from "./runtime";
 import { refreshMissingDiscoverySource } from "./sources";
@@ -43,9 +43,7 @@ export async function verifiedCalendarProfile(search: ActiveAutomationSearch, pr
   const standard = course.bookingMetadata === null
     ? /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d*)\/([1-9]\d*)#teetimes$/u.exec(source) : null;
   if (!direct && !standard && !normalizeChronogolfProfileUrl(source)) return null;
-  if (direct || standard) {
-    if (!(await hasVerifiedPublicAccess(course))) return null;
-  } else if (!course.isPublic) return null;
+  if (!(await hasVerifiedPublicAccess(course))) return null;
   // Validates the saved source fingerprint, target, binding and recipe hash.
   const active = await getActiveAccessRecipe({ courseId });
   if (!active || active.record.id !== course.activeAccessRecipeId ||
@@ -98,8 +96,13 @@ export function recipeRequestInput(search: ActiveAutomationSearch, preference: P
 }
 export async function getLearnedAvailability(search: ActiveAutomationSearch, preference: Preference) {
   const enrolled = await isDiscoveryPilotSearch(search.id);
-  if (!enrolled && !(search.mode === "SIMULATOR" && search.trafficClass === "TEST" &&
-    search.syntheticMultiCycle && preference.offering?.activeAccessRecipeId && await isExistingSimulatorTest(search.id))) return null;
+  if (!enrolled) {
+    if (search.trafficClass !== "TEST" || !search.syntheticMultiCycle) return null;
+    const allowed = search.mode === "SIMULATOR"
+      ? preference.offering?.activeAccessRecipeId && await isExistingSimulatorTest(search.id)
+      : preference.course.activeAccessRecipeId && await isExistingOutdoorTest(search.id);
+    if (!allowed) return null;
+  }
   if (search.mode === "OUTDOOR" && preference.course.isPublic === false) return null;
   if (search.mode === "OUTDOOR" && preference.course.monitoringMode === "LOCAL_READER_ONLY") return null;
   const legacyOutdoorOffering = search.mode === "OUTDOOR" &&

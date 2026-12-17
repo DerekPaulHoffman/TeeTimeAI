@@ -98,6 +98,26 @@ export async function isExistingSimulatorTest(searchId: string, env: NodeJS.Proc
   return Boolean(row?.alertEmail && row.alertEmail === row.user.email && /^[^@\s]+@example\.(org|net|com)$/i.test(row.alertEmail));
 }
 
+/** Replay only already verified public methods. This is never admission to
+ * discovery, and cannot authorize a customer search, a repair or a send. */
+export async function isExistingOutdoorTest(searchId: string, env: NodeJS.ProcessEnv = process.env, reader?: PilotReader) {
+  if (!isGeneralDiscoveryEnabled(env) || !/^[A-Za-z0-9_-]{1,128}$/u.test(searchId)) return false;
+  const client = await readerOrDefault(reader);
+  const row = await client.teeSearch.findFirst({
+    where: {
+      id: searchId, status: "ACTIVE", mode: "OUTDOOR", trafficClass: "TEST", syntheticMultiCycle: true,
+      additionalEmails: { isEmpty: true },
+      preferences: { some: {}, every: { offeringId: null, course: { is: {
+        isPublic: true, monitoringMode: "AUTOMATIC", bookingMethod: "PUBLIC_ONLINE",
+        bookingAccessMode: "PUBLIC_SIGNED_OUT", automationEligibility: "ALLOWED",
+        activeAccessRecipeId: { not: null },
+      } } } },
+    },
+    select: { alertEmail: true, user: { select: { email: true } } },
+  });
+  return Boolean(row?.alertEmail && row.alertEmail === row.user.email && /^[^@\s]+@example\.(org|net|com)$/i.test(row.alertEmail));
+}
+
 /** Current existing searches only; quota receipts themselves are never deleted. */
 export async function activeDiscoveryPilotSearchIds(env: NodeJS.ProcessEnv = process.env, reader?: PilotReader): Promise<string[]> {
   if (env.COURSE_DISCOVERY_ENABLED !== "true") return [];

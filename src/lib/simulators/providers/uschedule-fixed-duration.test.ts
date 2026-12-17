@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createUSchedulePublicSession } from "@/lib/automation/uschedule-public-session";
-import { matchesUScheduleOfficialShop } from "@/lib/course-discovery/uschedule-official-shop";
+import { matchesUScheduleOfficialShop, verifyUScheduleOfficialShop } from "@/lib/course-discovery/uschedule-official-shop";
 import { fetchUScheduleAvailability, fetchUScheduleRecipeAvailability, inspectUScheduleRecipeConfiguration } from "./uschedule";
 
 const bookingUrl = "https://clients.uschedule.com/exampleacademy/booking";
@@ -58,7 +58,7 @@ it("reads a named one-hour bay without posting a nonexistent duration control", 
   } finally { session.dispose(); }
 });
 
-it("rejects ambiguous fixed rentals and verifies the merchant's exact booking link and phone", () => {
+it("rejects ambiguous fixed rentals and verifies the merchant's exact booking link and phone", async () => {
   expect(inspectUScheduleRecipeConfiguration(controls.replace('value="82"', 'value="81"'), bookingUrl)).toBeUndefined();
   expect(inspectUScheduleRecipeConfiguration(controls + '<select id="select_group_size"></select>', bookingUrl)).toBeUndefined();
   const location = { business_name: "Example Golf Shop", phone: "+1 860-222-3333" };
@@ -71,4 +71,17 @@ it("rejects ambiguous fixed rentals and verifies the merchant's exact booking li
   expect(matchesUScheduleOfficialShop(official, source, "+18602223333")).toBe(true);
   expect(matchesUScheduleOfficialShop(official, source, "+18602223334")).toBe(false);
   expect(matchesUScheduleOfficialShop(official, { ...source, bookingUrl: bookingUrl.replace("exampleacademy", "different") }, "+18602223333")).toBe(false);
+  const shop = { ...source, officialUrl: "https://example.org/", timeZone: "America/New_York" };
+  const read = vi.fn<typeof fetch>(async (url, init) => {
+    const headers = new Headers(init?.headers);
+    expect(init?.credentials).toBe("omit");
+    if (headers.get("accept") !== "text/html" || !headers.get("user-agent")?.startsWith("TeeTimeSpot/")) {
+      return new Response(null, { status: 406 });
+    }
+    return url === shop.officialUrl ? new Response(null, { status: 301, headers: { location: "https://www.example.org/" } }) :
+      new Response(official, { headers: { "content-type": "text/html" } });
+  });
+  await verifyUScheduleOfficialShop(shop, { fetch: read, trustedContext: { canonicalCoursePhone: "+18602223333" },
+    requestLease: async (_family, work) => ({ acquired: true, value: await work() }) });
+  expect(read.mock.calls.map(([url]) => url)).toEqual([shop.officialUrl, "https://www.example.org/"]);
 });

@@ -91,7 +91,8 @@ export async function verifyUScheduleOfficialShop(source: OfficialIdentitySource
   try {
     for (let count = 0; count <= 1; count++) {
       const response = await queue.run(requestFamilyForUrl(target), () => read(target, {
-        method: "GET", credentials: "omit", redirect: "manual", signal, headers: { accept: "*/*" },
+        method: "GET", credentials: "omit", redirect: "manual", signal,
+        headers: { accept: "text/html", "user-agent": "TeeTimeSpot/1.0 (+https://teetimespot.com)" },
       }));
       try {
         if (response.redirected || response.url && response.url !== target) return fail();

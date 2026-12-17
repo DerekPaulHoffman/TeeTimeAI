@@ -278,8 +278,12 @@ export function calculateNextSimulatorCheckAt(input: {
   // Measure from the oldest accepted observation, even in a mixed venue alert.
   const observed = input.oldestReaderObservation;
   if (ready && input.cadenceMinutes === 5 && !input.supportRetryNeeded && observed && observed <= input.now) {
+    // Staggered browser starts and a second wave can use most of a minute.
+    // Allow 80s for a multi-venue read without waking for unopened venues.
+    const multiple = openings.filter(opening => !opening || opening <= input.now).length > 1;
+    const refresh = multiple ? 160_000 : readerRefreshAfterMs(input.cadenceMinutes);
     cadence = Math.min(cadence, Math.max(input.now.getTime() + 30_000,
-      observed.getTime() + readerRefreshAfterMs(input.cadenceMinutes)));
+      observed.getTime() + refresh));
   }
   const next = new Date(Math.min(input.searchExpiresAt.getTime(), ...future.map(opening => opening.getTime()), ...(ready ? [cadence] : [])));
   return applySupportDiscoveryRetry(next, Boolean(input.supportRetryNeeded), input.now, input.searchExpiresAt, input.checkStartedAt, input.supportRetryAt);

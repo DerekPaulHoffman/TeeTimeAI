@@ -8,7 +8,7 @@ import { getProviderExecutionEvidenceObservedAt } from "@/lib/automation/provide
 const mocked = vi.hoisted(() => ({ review: vi.fn(), pilot: vi.fn(), activeRecipe: vi.fn(), activeJob: vi.fn(), ensure: vi.fn(), refresh: vi.fn(),
   runnable: vi.fn(), readerKey: vi.fn(), execution: vi.fn(), success: vi.fn(), needsRepair: vi.fn(), degrade: vi.fn(),
   commitMatches: vi.fn(), recordProbe: vi.fn(), recordMonitoringSuccess: vi.fn() }));
-vi.mock("./config", () => ({ isDiscoveryPilotSearch: mocked.pilot }));
+vi.mock("./config", () => ({ isDiscoveryPilotSearch: mocked.pilot, isExistingOutdoorTest: vi.fn(async () => true) }));
 vi.mock("./service", () => ({ getActiveAccessRecipe: mocked.activeRecipe, ensureDiscoveryJob: mocked.ensure, degradeRecipe: mocked.degrade }));
 vi.mock("./sources", () => ({ refreshMissingDiscoverySource: mocked.refresh }));
 vi.mock("@/lib/prisma", () => ({ prisma: { courseDiscoveryJob: { findUnique: mocked.activeJob },
@@ -54,6 +54,25 @@ describe("rendered public calendars", () => {
     expect(await verifiedCalendarProfile(search, preference({ detectedBookingUrl }), now)).toBe(profileUrl);
     expect(mocked.activeRecipe).toHaveBeenCalledWith({ courseId: "course-1" });
     expect(mocked.ensure).not.toHaveBeenCalled();
+  });
+  it("accepts an unknown public flag only with an exact reviewed calendar venue", async () => {
+    const venue = { name: "Example", latitude: 41, longitude: -71 };
+    const candidate = preference({ ...venue, isPublic: null, googlePlaceId: "known" });
+    const proof = { ...venue, active: true, accessOverride: "VERIFIED_PUBLIC", canonicalPlaceId: null };
+    mocked.review.mockResolvedValueOnce(proof).mockResolvedValueOnce({ ...proof, longitude: -73 });
+    expect(await verifiedCalendarProfile(search, candidate, now)).toBe(profileUrl);
+    expect(await verifiedCalendarProfile(search, candidate, now)).toBeNull();
+  });
+  it("never starts discovery or repair for a synthetic outdoor replay", async () => {
+    const dry = { ...search, trafficClass: "TEST" as const, syntheticMultiCycle: true };
+    mocked.pilot.mockResolvedValue(false);
+    mocked.execution.mockResolvedValueOnce({ state: "ready", result: { complete: false, evidence: { reason: "ADAPTER_READ_FAILED" } } });
+    mocked.success.mockReturnValueOnce(false);
+    expect(await getLearnedAvailability(dry, preference())).toMatchObject({ state: "failed", outcome: "ADAPTER_READ_FAILED" });
+    mocked.activeRecipe.mockResolvedValueOnce(null);
+    expect(await getLearnedAvailability(dry, preference())).toMatchObject({ state: "failed", outcome: "LOCAL_CAPABILITY_UNAVAILABLE" });
+    expect(mocked.ensure).not.toHaveBeenCalled();
+    expect(mocked.refresh).not.toHaveBeenCalled();
   });
   it.each([
     { detectedBookingUrl: numericUrl + "5" }, { detectedBookingUrl: profileUrl + "-other" },

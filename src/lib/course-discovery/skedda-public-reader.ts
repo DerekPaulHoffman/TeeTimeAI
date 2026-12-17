@@ -56,7 +56,17 @@ export async function readSkeddaPublicCalendar(source:SkeddaSource,input:AccessE
           if(++requests>250||!skeddaPublicReadGate({url:u.href,sourceUrl:source.bookingUrl,documentUrl:dated.href,method:request.method(),resourceType:request.resourceType(),
             headers,mainFrame:request.frame()===page.mainFrame(),navigation:request.isNavigationRequest(),body:request.postData()}))throw Error("SKEDDA_READ_REJECTED");
           await resolvePinnedPublicAddress(u.hostname);proxy.allowHostConnections(u.hostname);
-          await queue.run(requestFamilyForUrl(u.href),async()=>{signal.throwIfAborted();continued=true;await route.continue();const response=await request.response();if(response)await response.finished();});
+          // Only approved CDN assets can share a short, serial lease. The
+          // venue document and both calendar reads keep independent leases.
+          const assetOrigin = u.origin === "https://cdn.skedda.com" &&
+            ["script", "stylesheet"].includes(request.resourceType()) ? u.origin : undefined;
+          await queue.run(requestFamilyForUrl(u.href), async () => {
+            signal.throwIfAborted();
+            continued = true;
+            await route.continue();
+            const response = await request.response();
+            if (response) await response.finished();
+          }, signal, assetOrigin);
         }catch{const u=new URL(request.url());if(denied.length<20)denied.push({role:u.origin===root.origin?"SOURCE":u.hostname==="cdn.skedda.com"?"CDN":"OTHER",
           path:u.hostname==="cdn.skedda.com"?u.pathname:"OTHER",type:request.resourceType(),reason});if(!continued)await route.abort().catch(()=>{});}
       });

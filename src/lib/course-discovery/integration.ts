@@ -3,13 +3,14 @@ import { queueSearchCheck, requestSearchRecheck } from "@/lib/automation/db-serv
 import { consumeSearchScheduleQueueMessage } from "@/lib/automation/search-schedule-consumer";
 import { recoverSearchScheduleStartFailure } from "@/lib/automation/search-recheck-queue";
 import { courseMonitoringPreferenceTarget } from "@/lib/searches/course-monitoring-target";
-import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
+import { isDiscoveryPilotSearch, isExistingOutdoorTest, isExistingSimulatorTest } from "./config";
 import { attachRecipeResumeVersion } from "./runtime";
 import type { DiscoveryTarget } from "./service";
 
 /** Called only in the deployed API runtime. Local Codex never starts a Workflow. */
 export async function queueDiscoverySearchRecheck(searchId: string, executionJobId?: string) {
-  if (!await isDiscoveryPilotSearch(searchId) && !(executionJobId && await isExistingSimulatorTest(searchId))) return false;
+  if (!await isDiscoveryPilotSearch(searchId) &&
+      !(executionJobId && (await isExistingSimulatorTest(searchId) || await isExistingOutdoorTest(searchId)))) return false;
   const current = await prisma.teeSearch.findUnique({ where: { id: searchId } });
   if (!current || current.status !== "ACTIVE") return false;
   if (current.checkStatus === "CHECKING" || current.checkStatus === "QUEUED") {

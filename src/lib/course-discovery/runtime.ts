@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isSearchWindowActive } from "@/lib/automation/date-boundary";
-import { isDiscoveryPilotSearch, isExistingSimulatorTest } from "./config";
+import { isDiscoveryPilotSearch, isExistingOutdoorTest, isExistingSimulatorTest } from "./config";
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { assertActiveAccessRecipeInTransaction, getActiveAccessRecipe, type DiscoveryTarget } from "./service";
@@ -66,10 +66,16 @@ export function canReadSimulatorDirectly(recipe: CourseAccessRecipeData) {
     (adapter.family === "ACUITY" && !adapter.officialContactProof);
 }
 
+async function canExecuteRecipe(searchId: string, target: DiscoveryTarget, tx?: Prisma.TransactionClient) {
+  if (await isDiscoveryPilotSearch(searchId, process.env, tx)) return true;
+  return target.kind === "SIMULATOR" && target.offeringId
+    ? isExistingSimulatorTest(searchId, process.env, tx)
+    : target.kind === "OUTDOOR" && !target.offeringId && isExistingOutdoorTest(searchId, process.env, tx);
+}
+
 export async function getOrQueueRecipeExecution(input: { searchId: string; target: DiscoveryTarget; input: AccessExecutionInput;
   allowDirectSimulatorRead?: boolean }) {
-  if (!await isDiscoveryPilotSearch(input.searchId) &&
-    !(input.target.kind === "SIMULATOR" && input.target.offeringId && await isExistingSimulatorTest(input.searchId))) return null;
+  if (!await canExecuteRecipe(input.searchId, input.target)) return null;
   const active = await getActiveAccessRecipe(input.target);
   if (!active) return null;
   const parameters = accessExecutionInputSchema.parse(input.input);
@@ -89,6 +95,18 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
     if (previous?.status === "COMPLETED" && previous.resultExpiresAt && previous.resultExpiresAt > now &&
         (previous.scheduleVersion === search.scheduleVersion || readContext(previous.sourceContext).resumeScheduleVersion === search.scheduleVersion)) {
       const result = accessExecutionResultSchema.parse(previous.result);
+      // Keep the full delivery window until the workflow sees the failure.
+      // Coalesce sibling callbacks, but let the one-minute retry read again.
+      // Never shorten an access restriction or a provider cooldown.
+      if (input.target.kind === "SIMULATOR" && ["INCOMPLETE", "FAILED"].includes(result.status) &&
+          (["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED"].includes(result.evidence.reason ?? "") ||
+            recipeFailureIsRetryable(result.evidence.reason) && result.evidence.reason !== "PROVIDER_THROTTLED")) {
+        const retryAfter = new Date(now.getTime() + 45_000);
+        if (previous.resultExpiresAt > retryAfter) {
+          await tx.localReaderJob.updateMany({ where: { id: previous.id, status: "COMPLETED",
+            resultExpiresAt: previous.resultExpiresAt }, data: { resultExpiresAt: retryAfter } });
+        }
+      }
       return { state: "ready" as const, jobId: previous.id, recipeId: active.record.id, recipeHash: active.record.hash, result };
     }
     if (previous && ["PENDING", "LEASED"].includes(previous.status) && previous.jobExpiresAt > now) return { state: "pending" as const };
@@ -160,8 +178,7 @@ export async function claimNextRecipeExecution(workerId: string) {
   for (const row of candidates) {
     const context = readContext(row.sourceContext);
     const searchId = (row.sourceContext as unknown as { searchId: string }).searchId;
-    if (!await isDiscoveryPilotSearch(searchId) &&
-      !(context.target.kind === "SIMULATOR" && context.target.offeringId && await isExistingSimulatorTest(searchId))) continue;
+    if (!await canExecuteRecipe(searchId, context.target)) continue;
     const active = await getActiveAccessRecipe(context.target);
     const search = await prisma.teeSearch.findUnique({ where: { id: searchId }, include: { preferences: true } });
     if (!active || active.record.id !== context.recipeId || active.record.hash !== context.recipeHash || !search ||
@@ -231,8 +248,7 @@ export async function completeRecipeExecution(id: string, leaseToken: string, va
     const search = await tx.teeSearch.findUnique({ where: { id: searchId }, include: { preferences: true } });
     const target = context.target.offeringId ? await tx.courseOffering.findUnique({ where: { id: context.target.offeringId } }) : await tx.course.findUnique({ where: { id: context.target.courseId } });
     if (!search || search.status !== "ACTIVE" || search.alertGeneration !== context.alertGeneration ||
-        (!await isDiscoveryPilotSearch(search.id) &&
-          !(context.target.kind === "SIMULATOR" && context.target.offeringId && await isExistingSimulatorTest(search.id, process.env, tx))) ||
+        !await canExecuteRecipe(search.id, context.target, tx) ||
         search.scheduleVersion !== job.scheduleVersion || target?.activeAccessRecipeId !== context.recipeId ||
         !search.preferences.some(pref => pref.courseId === context.target.courseId && (!context.target.offeringId || pref.offeringId === context.target.offeringId)) ||
         result.evidence.recipeHash !== context.recipeHash || !job.claimedAt ||
