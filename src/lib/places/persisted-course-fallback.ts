@@ -55,7 +55,8 @@ export async function findPersistedNearbyCourseCandidates(
     longitude: number;
     radiusMeters: number;
   },
-  reviewIndex: GooglePlaceReviewIndex
+  reviewIndex: GooglePlaceReviewIndex,
+  options?: { publicOutdoorOnly: boolean }
 ) {
   const latitudeDelta = input.radiusMeters / 111_320;
   const longitudeScale = Math.max(Math.cos((input.latitude * Math.PI) / 180), 0.2);
@@ -63,7 +64,16 @@ export async function findPersistedNearbyCourseCandidates(
   const courses = await prisma.course.findMany({
     where: {
       googlePlaceId: { not: null },
-      OR: [{ isPublic: true }, { isPublic: null }],
+      OR: options?.publicOutdoorOnly ? [
+        { isPublic: true, offerings: { some: { active: true, kind: "OUTDOOR", publicAccessStatus: "PUBLIC" } } },
+        // Older public tee sheets can predate the outdoor offering record.
+        // A simulator at the same address cannot establish outdoor health.
+        { isPublic: true, bookingMethod: "PUBLIC_ONLINE",
+          monitoringStatus: { is: { state: "HEALTHY", lastSuccessfulAt: { not: null }, revalidationRequestedAt: null } },
+          offerings: { none: { active: true, kind: "OUTDOOR", publicAccessStatus: "NOT_PUBLIC" } } },
+        { googlePlaceId: { in: reviewIndex.verifiedPublicCourses.map(r => r.googlePlaceId) },
+          OR: [{ isPublic: true }, { isPublic: null }] },
+      ] : [{ isPublic: true }, { isPublic: null }],
       latitude: {
         gte: input.latitude - latitudeDelta,
         lte: input.latitude + latitudeDelta

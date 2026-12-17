@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasGooglePlacesConfig, isVercelProduction } from "@/lib/env";
 import { demoCourses } from "@/lib/places/demo-courses";
 import { enrichCoursesWithAlertSupport } from "@/lib/places/alert-support";
+import { areEquivalentNamedCourses } from "@/lib/places/course-identity";
 import { clearCourseMonitoringEvidence } from "@/lib/places/course-monitoring-evidence";
 import { courseDataSuccessCacheHeaders } from "@/lib/places/course-data-cache";
 import { cacheCourseCandidatePhotos } from "@/lib/places/course-photo-metadata";
@@ -23,6 +24,7 @@ import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 
 const COURSE_DISCOVERY_UNAVAILABLE_MESSAGE =
   "We couldn't load nearby courses right now. Please wait a moment and try again.";
+const INCOMPLETE_CACHE = { ttlSeconds: 900 };
 
 export async function GET(request: NextRequest) {
   const mode = request.nextUrl.searchParams.get("mode") ?? "OUTDOOR";
@@ -73,6 +75,30 @@ export async function GET(request: NextRequest) {
     reviewVersion: reviewIndex.reviewVersion
   });
 
+  let observedIds: ReadonlySet<string> | undefined;
+  async function recoverOutdoorCourses(live: CourseCandidate[]) {
+    const stored = await findPersistedNearbyCourseCandidates({ latitude, longitude, radiusMeters }, reviewIndex,
+      { publicOutdoorOnly: true });
+    const eligible = excludeSimulatorOnlyOutdoorCandidates(stored, simulatorOnlyPlaceIds, reviewIndex);
+    const storedIds = new Set(eligible.map(course => course.googlePlaceId));
+    const combined = [...live];
+    for (const source of eligible) {
+      const review = reviewIndex.byPlaceId.get(source.googlePlaceId);
+      const id = review?.canonicalPlaceId ?? source.googlePlaceId;
+      if (observedIds?.has(source.googlePlaceId) || observedIds?.has(id)) continue;
+      const alias = id !== source.googlePlaceId;
+      if (alias && (!review?.retainWhenCanonicalAbsent || storedIds.has(id))) continue;
+      const course = review ? {
+        ...source, googlePlaceId: id, courseId: alias ? undefined : source.courseId,
+        name: review.canonicalName ?? source.name, address: review.canonicalAddress ?? source.address,
+        website: review.canonicalWebsiteUrl ?? source.website, phone: review.canonicalPhone ?? source.phone,
+      } : source;
+      if (combined.some(other => other.googlePlaceId === id || areEquivalentNamedCourses(other, course))) continue;
+      combined.push(course);
+    }
+    return combined.sort((a, b) => (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity));
+  }
+
   try {
     const cachedCourses = await readCourseRuntimeCache<unknown[]>(cacheKey);
     if (Array.isArray(cachedCourses)) {
@@ -94,9 +120,11 @@ export async function GET(request: NextRequest) {
         radiusMeters,
         signal: request.signal
       },
-      reviewIndex
+      reviewIndex,
+      ids => { observedIds = ids; }
     );
-    const outdoorCourses = excludeSimulatorOnlyOutdoorCandidates(courses, simulatorOnlyPlaceIds, reviewIndex);
+    const candidates = observedIds ? await recoverOutdoorCourses(courses).catch(() => courses) : courses;
+    const outdoorCourses = excludeSimulatorOnlyOutdoorCandidates(candidates, simulatorOnlyPlaceIds, reviewIndex);
     const coursesWithSupport = await enrichCoursesWithAlertSupport(outdoorCourses).catch((error) => {
       console.warn(
         "Course alert-support enrichment unavailable",
@@ -123,7 +151,7 @@ export async function GET(request: NextRequest) {
       }
     );
     await Promise.all([
-      writeCourseRuntimeCache(cacheKey, coursesWithPrices, "course-discovery"),
+      writeCourseRuntimeCache(cacheKey, coursesWithPrices, "course-discovery", observedIds ? INCOMPLETE_CACHE : undefined),
       cacheCourseCandidatePhotos(coursesWithPrices)
     ]);
     return NextResponse.json(
@@ -132,18 +160,14 @@ export async function GET(request: NextRequest) {
     );
   } catch {
     try {
-      const persistedCourses = await findPersistedNearbyCourseCandidates({
-        latitude,
-        longitude,
-        radiusMeters
-      }, reviewIndex);
+      const persistedCourses = await recoverOutdoorCourses([]);
       const outdoorCourses = excludeSimulatorOnlyOutdoorCandidates(persistedCourses, simulatorOnlyPlaceIds, reviewIndex);
       if (outdoorCourses.length > 0) {
         const coursesWithSupport = await enrichCoursesWithAlertSupport(outdoorCourses);
         const coursesWithLayouts = await enrichCoursesWithHoleLayouts(coursesWithSupport);
         const coursesWithPrices = await enrichCoursesWithBookingEvidence(coursesWithLayouts);
         await Promise.all([
-          writeCourseRuntimeCache(cacheKey, coursesWithPrices, "course-discovery"),
+          writeCourseRuntimeCache(cacheKey, coursesWithPrices, "course-discovery", INCOMPLETE_CACHE),
           cacheCourseCandidatePhotos(coursesWithPrices)
         ]);
         return NextResponse.json(

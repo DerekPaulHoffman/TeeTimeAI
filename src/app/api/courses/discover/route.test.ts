@@ -211,8 +211,10 @@ describe("GET /api/courses/discover provider configuration", () => {
         radiusMeters: 24140,
         signal: expect.any(AbortSignal)
       },
-      testReviewIndex
+      testReviewIndex,
+      expect.any(Function)
     );
+    expect(mocks.findPersistedNearbyCourseCandidates).not.toHaveBeenCalled();
   });
 
   it("loads reviews before serving runtime-cached discovery", async () => {
@@ -325,6 +327,57 @@ describe("GET /api/courses/discover provider configuration", () => {
     expect(mocks.cacheCourseCandidatePhotos).not.toHaveBeenCalled();
   });
 
+  it("recovers missing outdoor courses in distance order when only a partial text search succeeds", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const course = (googlePlaceId: string, distanceMeters: number) => ({
+      googlePlaceId, name: googlePlaceId + " Golf Club", distanceMeters,
+      latitude: 41.2, longitude: -73.2
+    });
+    const live = course("far", 19000);
+    mocks.loadActiveGooglePlaceReviewIndex.mockResolvedValue({
+      ...testReviewIndex, byPlaceId: new Map([["alias", { canonicalPlaceId: "far" }]]),
+    });
+    mocks.loadSimulatorOnlyPlaceIds.mockResolvedValue(new Set(["simulator"]));
+    mocks.searchNearbyGolfCourses.mockImplementationOnce(async (_input, _reviews, recordMissing) => {
+      recordMissing(new Set(["closed", "far"]));
+      return [live];
+    });
+    mocks.findPersistedNearbyCourseCandidates.mockResolvedValue([
+      course("near", 1200), course("closed", 100), course("simulator", 800),
+      course("far", 5000), course("alias", 5001), { ...live, googlePlaceId: "duplicate" }
+    ]);
+    const response = await GET(request());
+    expect((await response.json()).courses).toEqual([course("near", 1200), live]);
+    expect(mocks.writeCourseRuntimeCache).toHaveBeenCalledWith("discover-key", expect.any(Array),
+      "course-discovery", { ttlSeconds: 900 });
+  });
+
+  it("recovers a retained alias with the reviewed identity and without its stale course id", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    mocks.loadActiveGooglePlaceReviewIndex.mockResolvedValue({
+      ...testReviewIndex, byPlaceId: new Map([["former", { canonicalPlaceId: "current",
+        canonicalName: "Current Golf Club", retainWhenCanonicalAbsent: true }]]),
+    });
+    mocks.searchNearbyGolfCourses.mockRejectedValue(new Error("unavailable"));
+    mocks.findPersistedNearbyCourseCandidates.mockResolvedValue([
+      { googlePlaceId: "former", courseId: "old", name: "Former Name" }
+    ]);
+    expect((await (await GET(request())).json()).courses).toEqual([
+      { googlePlaceId: "current", name: "Current Golf Club" }
+    ]);
+  });
+
+  it("retains the partial public result when the supplemental read fails", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const courses = [{ googlePlaceId: "public", name: "Public Golf Course" }];
+    mocks.searchNearbyGolfCourses.mockImplementationOnce(async (_input, _reviews, recordMissing) => {
+      recordMissing(new Set(["public"]));
+      return courses;
+    });
+    mocks.findPersistedNearbyCourseCandidates.mockRejectedValue(new Error("unavailable"));
+    expect((await (await GET(request())).json()).courses).toEqual(courses);
+  });
+
   it("returns known persisted courses when the Google quota is exhausted", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     mocks.searchNearbyGolfCourses.mockRejectedValue(
@@ -347,12 +400,14 @@ describe("GET /api/courses/discover provider configuration", () => {
         longitude: -73.209,
         radiusMeters: 24140
       },
-      testReviewIndex
+      testReviewIndex,
+      { publicOutdoorOnly: true }
     );
     expect(mocks.writeCourseRuntimeCache).toHaveBeenCalledWith(
       "discover-key",
       [expect.objectContaining({ googlePlaceId: "course-1" })],
-      "course-discovery"
+      "course-discovery",
+      { ttlSeconds: 900 }
     );
   });
 });

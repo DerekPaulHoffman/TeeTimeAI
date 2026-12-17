@@ -60,6 +60,24 @@ describe("persisted course fallback", () => {
     );
   });
 
+  it("requires public outdoor evidence for nearby recovery and still applies access reviews", async () => {
+    const reviews = buildGooglePlaceReviewIndex([
+      placeReview({ googlePlaceId: "verified", accessOverride: "VERIFIED_PUBLIC" }),
+      placeReview({ googlePlaceId: "private", accessOverride: "VERIFIED_PRIVATE" })
+    ]);
+    mocks.findMany.mockResolvedValue([persistedCourse({ googlePlaceId: "verified" }),
+      persistedCourse({ googlePlaceId: "private" })]);
+    const courses = await findPersistedNearbyCourseCandidates(
+      { latitude: 41.242, longitude: -73.209, radiusMeters: 24140 }, reviews, { publicOutdoorOnly: true });
+    expect(courses.map(v => v.googlePlaceId)).toEqual(["verified"]);
+    expect(mocks.findMany.mock.calls[0][0].where.OR).toEqual([
+      { isPublic: true, offerings: { some: { active: true, kind: "OUTDOOR", publicAccessStatus: "PUBLIC" } } },
+      expect.objectContaining({ isPublic: true, bookingMethod: "PUBLIC_ONLINE",
+        monitoringStatus: { is: { state: "HEALTHY", lastSuccessfulAt: { not: null }, revalidationRequestedAt: null } } }),
+      expect.objectContaining({ googlePlaceId: { in: ["verified"] } })
+    ]);
+  });
+
   it("matches persisted courses by normalized name and location terms", async () => {
     mocks.findMany.mockResolvedValue([
       persistedCourse({ name: "Bethpage Black Golf Course", city: "Farmingdale" }),

@@ -65,7 +65,7 @@ describe("course runtime cache", () => {
         radiusMeters: 24140,
         reviewVersion: "reviews-1"
       })
-    ).toBe("discover-v3:reviews-1:41.242:-73.209:24140");
+    ).toBe("discover-v4:reviews-1:41.242:-73.209:24140");
     expect(
       getCourseLookupCacheKey({
         query: "  Bethpage   BLACK ",

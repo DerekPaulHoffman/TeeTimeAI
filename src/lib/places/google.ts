@@ -444,7 +444,8 @@ export async function lookupOutdoorCourseById(placeId: string, reviews: GooglePl
 
 export async function searchNearbyGolfCourses(
   input: NearbyCourseSearchInput,
-  reviewIndex?: GooglePlaceReviewIndex
+  reviewIndex?: GooglePlaceReviewIndex,
+  onIncompleteRankings?: (observedIds: ReadonlySet<string>) => void
 ) {
   const activeReviewIndex = reviewIndex ?? await loadActiveGooglePlaceReviewIndex();
   const placesById = new Map<string, GooglePlace>();
@@ -519,8 +520,16 @@ export async function searchNearbyGolfCourses(
     .filter((course) => (course.distanceMeters ?? Number.MAX_SAFE_INTEGER) <= getSearchRadius(input))
     .sort((a, b) => (a.distanceMeters ?? Number.MAX_SAFE_INTEGER) - (b.distanceMeters ?? Number.MAX_SAFE_INTEGER));
 
-  if (rankedSearchFailure && courses.length === 0) {
-    throw rankedSearchFailure.reason;
+  if (rankedSearchFailure) {
+    // A text-only result can miss the closest courses. Exclude every place
+    // actually seen, even a closed or otherwise rejected listing, from recovery.
+    const observed = new Set(placesById.keys());
+    for (const id of placesById.keys()) {
+      const canonical = activeReviewIndex.byPlaceId.get(id)?.canonicalPlaceId;
+      if (canonical) observed.add(canonical);
+    }
+    onIncompleteRankings?.(observed);
+    if (!courses.length) throw rankedSearchFailure.reason;
   }
 
   return courses;

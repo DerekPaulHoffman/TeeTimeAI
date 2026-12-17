@@ -56,7 +56,7 @@ export function getCourseDiscoveryCacheKey(input: {
   mode?: "OUTDOOR" | "SIMULATOR";
 }) {
   return [
-    input.mode === "SIMULATOR" ? "discover-simulator-v1" : "discover-v3",
+    input.mode === "SIMULATOR" ? "discover-simulator-v1" : "discover-v4",
     input.reviewVersion,
     input.latitude.toFixed(3),
     input.longitude.toFixed(3),

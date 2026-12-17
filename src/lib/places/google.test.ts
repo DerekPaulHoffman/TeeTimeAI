@@ -2223,6 +2223,24 @@ describe("Google Places mapping", () => {
     ]);
   });
 
+  it("reports filtered and canonical IDs when text results survive a nearby outage", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const reviewIndex = buildGooglePlaceReviewIndex([testReview({
+      googlePlaceId: "alias", name: "Original Golf Course", canonicalPlaceId: "canonical"
+    })]);
+    const place = { displayName: { text: "Public Hills Golf Course" }, primaryType: "golf_course",
+      types: ["golf_course"], businessStatus: "OPERATIONAL", location: { latitude: 41.88, longitude: -71.96 } };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => JSON.parse(String(init?.body)).textQuery
+      ? Response.json({ places: [{ ...place, id: "places/public" },
+        { ...place, id: "places/alias", businessStatus: "CLOSED_PERMANENTLY" }] })
+      : new Response("quota", { status: 429, headers: { "Retry-After": "60" } }));
+    const report = vi.fn();
+    const courses = await searchNearbyGolfCoursesWithReviews({ latitude: 41.88, longitude: -71.96,
+      radiusMeters: 48280 }, reviewIndex, report);
+    expect(courses.map(course => course.googlePlaceId)).toEqual(["public"]);
+    expect(report).toHaveBeenCalledWith(new Set(["public", "alias", "canonical"]));
+  });
+
   it("keeps successful nearby results after the other ranking pass exhausts its retry", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     const fetchMock = vi
