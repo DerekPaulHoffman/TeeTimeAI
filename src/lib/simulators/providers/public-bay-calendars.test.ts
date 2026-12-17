@@ -86,7 +86,7 @@ describe("public simulator calendars", () => {
       { startTime: at("11:00"), endTime: at("12:00"), fee, remainingCapacity: 1 }] };
     const responses = [venue, { status, activityTypes: [type] }, { status, resources: [resource] }, { status, resourceAvailability: [day] }];
     const mock = vi.fn<typeof fetch>(async () => Response.json(responses.shift()));
-    return { status, venue, type, resource, day, fee, mock };
+    return { status, venue, type, resource, day, fee, mock, responses };
   }
   it("checks a named course, public activity, resource and exact party before accepting a full rental", async () => {
     const { mock } = feed();
@@ -97,6 +97,34 @@ describe("public simulator calendars", () => {
       .map(path => "https://swan.tenfore.golf/api/" + path));
     for (const [,init] of mock.mock.calls) expect(init).toMatchObject({ method: "GET", credentials: "omit", redirect: "manual" });
   });
+  it.each(["confirmed", "future", "missing", "wrong bay", "wrong schedule", "wrong day", "warning", "no control"])(
+    "checks a same-day empty rental response against an independent schedule (%s)", async kind => {
+      vi.useFakeTimers();
+      try {
+        // UTC has advanced to Jan 4 while the venue is still on Jan 3.
+        vi.setSystemTime(new Date(kind === "future" ? "2030-01-02T22:00Z" : "2030-01-04T00:15Z"));
+        const { mock, responses, day, status } = feed();
+        for (const slot of day.availableSlots) {
+          if (kind === "wrong day") continue;
+          slot.startTime = slot.startTime.replace(date, "2030-01-04");
+          slot.endTime = slot.endTime.replace(date, "2030-01-04");
+        }
+        if (kind === "wrong bay") day.activityResourceId++;
+        if (kind === "wrong schedule") day.scheduleId++;
+        if (kind === "no control") responses.pop();
+        responses.splice(3, 0, { status, resourceAvailability: [] });
+        if (kind === "missing") Reflect.deleteProperty(responses[3], "resourceAvailability");
+        if (kind === "warning") responses[3].status = Object.assign({}, status, { messageForUser: "Unavailable" });
+        if (kind === "no control") responses.push({ status, resourceAvailability: [] });
+        if (kind === "confirmed") {
+          expect(await fetchSimulatorAvailability(ten, mock)).toMatchObject({ complete: true, slots: [] });
+          expect(mock.mock.calls[4][0]).toBe(String(mock.mock.calls[3][0]).replace(date, "2030-01-04"));
+        } else {
+          await expect(fetchSimulatorAvailability(ten, mock)).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+          if (kind === "future") expect(mock).toHaveBeenCalledTimes(4);
+        }
+      } finally { vi.useRealTimers(); }
+    });
   it.each(["venue","private","disabled","capacity","schedule","fee","status","slot"])("refuses a changed %s", async kind => {
     const { mock, venue, type, resource, day, fee, status } = feed();
     if (kind === "venue") venue.golfCourseID++;

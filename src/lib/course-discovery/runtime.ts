@@ -152,7 +152,10 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
 export async function claimNextRecipeExecution(workerId: string) {
   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(workerId)) throw new Error("Invalid worker id");
   const candidates = await prisma.localReaderJob.findMany({ where: { purpose: "RECIPE_CHECK", jobExpiresAt: { gt: new Date() },
-    OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { lt: new Date() } }] }, orderBy: { createdAt: "asc" }, take: 10 });
+    // Give an untouched job its first chance before an expired lease can
+    // take the same browser a second time. Preserve FIFO within each group.
+    OR: [{ status: "PENDING" }, { status: "LEASED", leaseExpiresAt: { lt: new Date() } }] },
+    orderBy: [{ status: "asc" }, { createdAt: "asc" }, { id: "asc" }], take: 10 });
   let browserFull = false;
   for (const row of candidates) {
     const context = readContext(row.sourceContext);
@@ -189,9 +192,13 @@ export async function claimNextRecipeExecution(workerId: string) {
         hashtext('simulator-browser'), hashtext(${workerId})) AS acquired`;
       if (!lock?.acquired) return null;
       const now = new Date();
-      const running = await tx.localReaderJob.count({ where: { deviceId: workerId, purpose: "RECIPE_CHECK",
-        status: "LEASED", jobExpiresAt: { gt: now }, leaseExpiresAt: { gt: now } } });
-      return running >= 2 ? null : claim(tx, now);
+      const running = await tx.localReaderJob.findMany({ where: { deviceId: workerId, purpose: "RECIPE_CHECK",
+        status: "LEASED", jobExpiresAt: { gt: now }, leaseExpiresAt: { gt: now } },
+        select: { claimedAt: true }, take: 2 });
+      // Avoid starting two full Chrome processes in the same poll. Once
+      // startup has settled the worker can still run two reads concurrently.
+      if (running.length >= 2 || running.some(job => job.claimedAt && now.getTime() - job.claimedAt.getTime() < 5_000)) return null;
+      return claim(tx, now);
     }) : await claim(prisma, new Date());
     if (!claimed) { browserFull = true; continue; }
     if (claimed.count === 1) return { id: row.id, leaseToken: token, deadlineAt: row.jobExpiresAt.toISOString(), recipe: active.recipe, input: context.input,

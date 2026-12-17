@@ -127,6 +127,13 @@ export async function claimProviderRequestLease(providerFamilyKey: string, backg
 // bounded browser lease. An abandoned claim expires with that lease.
 export async function claimProviderSlot(transaction: Prisma.TransactionClient, providerFamilyKey: string,
   background: boolean, leaseToken: string, now: Date, leaseExpiresAt: Date) {
+    // A browser releases capacity between individual page resources. Don't
+    // fill that gap with another history request while alerts are waiting.
+    // Existing reads finish normally and the next history tick can resume.
+    if (background && await transaction.localReaderJob.findFirst({
+      where: { purpose: "RECIPE_CHECK", status: { in: ["PENDING", "LEASED"] }, jobExpiresAt: { gt: now } },
+      select: { id: true },
+    })) return null;
     const familyRows = await transaction.$queryRaw<Array<{ leaseToken: string }>>(
       Prisma.sql`
         INSERT INTO "ProviderRequestLease" (

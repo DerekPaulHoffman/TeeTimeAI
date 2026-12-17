@@ -116,16 +116,28 @@ export async function fetchTenForeSimulator(input: SimulatorAvailabilityInput, f
   if (resources[0].activityResourceId !== meta.resourceId || resources[0].maxCapacity !== capacity) return changed();
   const params = new URLSearchParams({ golfCourseID: String(meta.golfCourseId), activityResourceIDs: String(meta.resourceId),
     date, playerCount: String(partySize) });
-  const { resourceAvailability: [day] } = await read(fetchImpl, base + "Activities/GetAvailabilityBatch?" + params,
-    z.object({ status: success, resourceAvailability: z.array(z.object({ activityResourceId: id, scheduleId: id,
+  const availability = z.object({ status: success.extend({ exMessage: z.null().optional(), messageForUser: z.null().optional(),
+    messageForDev: z.null().optional() }), resourceAvailability: z.array(z.object({ activityResourceId: id, scheduleId: id,
       scheduleTitle: simulator, availableSlots: z.array(z.object({ startTime: z.string(), endTime: z.string(),
         remainingCapacity: z.number().int().nonnegative(), fee: z.object({ activityFeeId: id, title: simulator, minutes: z.literal(60) }) })).max(144)
-    })).length(1) }));
-  if (day.activityResourceId !== meta.resourceId || day.scheduleId !== meta.scheduleId) return changed();
-  const slots = day.availableSlots.flatMap(s => {
-    const times = interval(input, s.startTime, s.endTime, 60);
+    })).max(1) });
+  const load = () => read(fetchImpl, base + "Activities/GetAvailabilityBatch?" + params, availability);
+  const { resourceAvailability: [day] } = await load();
+  // The public page reports no resources for today's filters after the last start.
+  // An empty array omits the schedule ID. Verify the same bay and schedule on
+  // the next calendar day before accepting it, never borrowing tomorrow's slots.
+  let checked = input;
+  if (!day) {
+    if (new Intl.DateTimeFormat("sv-SE", { timeZone: input.timeZone }).format(new Date()) !== date) return changed();
+    checked = { ...input, date: new Date(Date.parse(date) + 86_400_000).toISOString().slice(0, 10) };
+    params.set("date", checked.date);
+  }
+  const schedule = day ?? (await load()).resourceAvailability[0];
+  if (!schedule || schedule.activityResourceId !== meta.resourceId || schedule.scheduleId !== meta.scheduleId) return changed();
+  const slots = schedule.availableSlots.flatMap(s => {
+    const times = interval(checked, s.startTime, s.endTime, 60);
     if (s.fee.activityFeeId !== meta.feeId || s.remainingCapacity > capacity) return changed();
-    if (s.remainingCapacity < partySize) return [];
+    if (!day || s.remainingCapacity < partySize) return [];
     return [{ ...times, sourceId: ["tenfore", meta.golfCourseId, meta.resourceId, times.startsAt.toISOString()].join(":"),
       offeringId: offering.id, resourceId: String(meta.resourceId), productId: String(meta.feeId),
       maxPartySize: s.remainingCapacity, bookingUrl: offering.bookingUrl }];

@@ -25,18 +25,21 @@ beforeEach(() => {
   mocks.db.teeSearch.findUnique.mockResolvedValue({ id: "search1", status: "ACTIVE", alertGeneration: 1, scheduleVersion: 2, date: new Date("2030-01-02"), endTime: "17:00", userTimeZone: "UTC", preferences: [{ courseId: "course1" }] });
 });
 describe("current durable phone context on warm claim", () => {
-  it.each(["busy", "locked", "ready", "retry"])("bounds native simulator launches and retains the job deadline when %s", async state => {
+  it.each(["busy", "starting", "locked", "ready", "retry"])("bounds native simulator launches and retains the job deadline when %s", async state => {
     context.target = { courseId: "course1", offeringId: "bay", kind: "SIMULATOR" };
     active.recipe = { engine: "EXISTING_ADAPTER", adapter: { family: "SKEDDA" } };
     const deadline = new Date(Date.now() + (state === "retry" ? 60_000 : 180_000));
     mocks.db.teeSearch.findUnique.mockResolvedValue({ status: "ACTIVE", alertGeneration: 1, scheduleVersion: 2,
       date: new Date("2030-01-02"), endTime: "17:00", userTimeZone: "UTC", preferences: [{ courseId: "course1", offeringId: "bay" }] });
-    mocks.db.localReaderJob.findMany.mockResolvedValue([{ id: "job1", status: state === "retry" ? "LEASED" : "PENDING",
+    mocks.db.localReaderJob.findMany.mockResolvedValueOnce([{ id: "job1", status: state === "retry" ? "LEASED" : "PENDING",
       leaseToken: state === "retry" ? "old" : null, scheduleVersion: 2, sourceContext: context, jobExpiresAt: deadline }]);
-    mocks.db.localReaderJob.count.mockResolvedValue(state === "busy" ? 2 : 1);
+    const running = { claimedAt: new Date(Date.now() - 15_000) };
+    mocks.db.localReaderJob.findMany.mockResolvedValueOnce(state === "busy" ? [running, running] :
+      state === "starting" ? [{ claimedAt: new Date() }] : [running]);
     mocks.db.$queryRaw.mockResolvedValue([{ acquired: state !== "locked" }]);
     const result = await claimNextRecipeExecution("worker1");
-    if (state === "busy" || state === "locked") {
+    expect(mocks.db.localReaderJob.findMany.mock.calls[0][0].orderBy).toEqual([{ status: "asc" }, { createdAt: "asc" }, { id: "asc" }]);
+    if (state === "busy" || state === "locked" || state === "starting") {
       expect(result).toBeNull();
       expect(mocks.db.localReaderJob.updateMany).not.toHaveBeenCalled();
       return;

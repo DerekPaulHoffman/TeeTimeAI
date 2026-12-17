@@ -193,6 +193,17 @@ starts 210 seconds after the oldest accepted observation. That leaves up to
 is 30 seconds. Pending, failed and explicitly slower schedules keep their timing.
 These intervals measure availability checks. Receipt at the inbox is separate.
 
+The browser worker starts heavy simulator reads at least five seconds apart,
+with at most two in flight. An unclaimed check goes ahead of an expired lease
+retry. While a saved recipe is waiting or running, new background history reads
+yield the shared provider capacity. Already running reads finish normally.
+
+For a single TenFore simulator, the public page can report no resources for
+today after the last start. Only a successful empty array for the venue's
+current date can use a second read of tomorrow's schedule to confirm the
+same resource, schedule and rental terms. That read never supplies today's
+openings. Missing fields, failed requests and unverified schedules stay errors.
+
 Exact simulator name searches can recover a matching active offering from
 nearby search when the provider omits it. Extra town or state words must agree
 with the venue address. This never upgrades rental eligibility or monitoring.

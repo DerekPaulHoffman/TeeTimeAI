@@ -50,6 +50,26 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     await db.$disconnect();
   });
 
+  it("yields history capacity across browser requests until the alert job completes or expires", async () => {
+    const job = await db.localReaderJob.create({ data: { courseId: id, purpose: "RECIPE_CHECK",
+      courseKey: "recipe:" + id, targetDate: "2030-01-02", players: 1, bookingUrl: bookingBaseUrl,
+      jobExpiresAt: new Date(Date.now() + 60_000) } });
+    try {
+      expect(await claimProviderRequestLease("FOREUP", true)).toBeNull();
+      await db.localReaderJob.update({ where: { id: job.id }, data: { status: "LEASED" } });
+      expect(await claimProviderRequestLease("FOREUP", true)).toBeNull();
+      const foreground = await claimProviderRequestLease("FOREUP");
+      expect(foreground).toBeTruthy();
+      await releaseProviderRequestLease(foreground!);
+      await db.localReaderJob.update({ where: { id: job.id }, data: { jobExpiresAt: new Date(Date.now() - 1) } });
+      const background = await claimProviderRequestLease("FOREUP", true);
+      expect(background?.globalSlot).toBe(1);
+      await releaseProviderRequestLease(background!);
+    } finally {
+      await db.localReaderJob.delete({ where: { id: job.id } });
+    }
+  });
+
   it("honors the secret, flag, leases, daily limits and eligibility without creating searches", async () => {
     expect((await GET(new Request("https://localhost"))).status).toBe(401);
     expect(await tick()).toEqual({ enabled: false });
