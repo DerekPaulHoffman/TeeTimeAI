@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 const databaseUrl = process.env.SIMULATOR_TEST_DATABASE_URL;
 const mocks = vi.hoisted(() => ({
+  capacity: vi.fn(() => true),
   fetch: vi.fn(),
   sendMatch: vi.fn(),
   sendStatus: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock("@/lib/simulators/providers", () => ({ fetchSimulatorAvailability: mocks
 vi.mock("./simulator-source-check", () => ({ checkSimulatorOfficialSource: mocks.sourceCheck }));
 vi.mock("@/lib/automation/provider-request-lease", () => ({
   runWithProviderRequestLease: async (_family: string, worker: () => Promise<unknown>) =>
-    ({ acquired: true, value: await worker() }),
+    mocks.capacity() ? { acquired: true, value: await worker() } : { acquired: false },
 }));
 vi.mock("@/lib/email/alerts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/email/alerts")>()),
@@ -64,6 +65,7 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
 
   beforeEach(() => {
     mocks.fetch.mockReset();
+    mocks.capacity.mockReset().mockReturnValue(true);
     mocks.sendMatch.mockReset().mockResolvedValue({ deliveryStatus: "sent", id: "intercepted-test-send" });
     mocks.sendStatus.mockReset().mockResolvedValue({ deliveryStatus: "sent", id: "intercepted-test-send" });
     mocks.sourceCheck.mockReset().mockResolvedValue({ outcome: "READ_OK", httpStatus: 200 });
@@ -125,6 +127,23 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
     await client.$transaction(async transaction => registerCourseSetupReceipts(transaction,
       await transaction.teeSearch.findUniqueOrThrow({ where: { id: searchId }, select: courseSetupSearchSelect })));
   }
+
+  it.each(["busy", "released", "failed"] as const)("distinguishes provider reads from local capacity when %s", async state => {
+    const { search, active, run, lease, venues } = await fixture(1);
+    if (state === "released") mocks.capacity.mockReturnValueOnce(false);
+    if (state === "busy") mocks.capacity.mockReturnValue(false);
+    if (state === "failed") mocks.fetch.mockRejectedValue(new Error("untrusted response text"));
+    else mocks.fetch.mockResolvedValue({ slots: [], complete: true, observedAt: new Date(), evidenceUrl: venues[0].offering.evidenceUrl });
+    const result = await runCheck(active, run.id, lease);
+    expect(mocks.capacity).toHaveBeenCalledTimes(state === "failed" ? 1 : 2);
+    expect(mocks.fetch).toHaveBeenCalledTimes(state === "busy" ? 0 : 1);
+    expect(result.courseResults[0].outcome).toBe(state === "released" ? "NO_MATCH" : "FETCH_FAILED");
+    const probe = await client.courseProbe.findFirstOrThrow({ where: { teeSearchId: search.id } });
+    if (state === "released") expect(probe.rawSummary).not.toHaveProperty("failureStage");
+    else expect(probe.rawSummary).toMatchObject({ failureStage: state === "busy" ? "CAPACITY" : "PROVIDER" });
+    expect(JSON.stringify(probe.rawSummary)).not.toContain("untrusted response text");
+    expect(mocks.sendMatch).not.toHaveBeenCalled();
+  });
 
   it.each(["date", "duration", "offering"] as const)("fails closed when the slot has the wrong %s", async mismatch => {
     const { search, active, venues, run, lease } = await fixture(1);

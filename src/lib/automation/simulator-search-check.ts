@@ -118,6 +118,7 @@ async function commitObservation(input: {
   search: ActiveAutomationSearch; lease: SearchCheckLease; offering: CourseOffering; token: string;
   runId: string; outcome: "MATCH_FOUND" | "NO_MATCH" | "FETCH_FAILED" | "NEEDS_ADAPTER";
   slots: SimulatorAvailabilitySlot[]; observedAt: Date; evidenceUrl: string;
+  failureStage?: "CAPACITY" | "PROVIDER" | "OBSERVATION";
   accessRecipeObservations?: Array<{ jobId: string; recipeId: string; courseId: string; offeringId: string; searchId: string }>;
 }) {
   return prisma.$transaction(async transaction => {
@@ -161,6 +162,7 @@ async function commitObservation(input: {
     const probe = await transaction.courseProbe.create({ data: { teeSearchId: input.search.id, courseId: offering.courseId, offeringId: offering.id,
       automationRunId: input.runId, outcome: input.outcome, observedAt: input.observedAt,
       runtimeVersion: getAutomationRuntimeVersion(), rawSummary: { mode: "SIMULATOR", sourceFingerprint: getSimulatorOfferingSourceFingerprint(offering), durationMinutes: input.search.durationMinutes, matchingSessions: retained.length,
+        ...(input.failureStage ? { failureStage: input.failureStage } : {}),
         targetDate: input.search.date.toISOString().slice(0, 10), providerObservedAt: input.observedAt.toISOString(), evidenceUrl: input.evidenceUrl } } });
     await transaction.courseOffering.update({ where: { id: offering.id }, data: {
       monitoringState: success ? "HEALTHY" : "DEGRADED_RETRYING", observationToken: null, observationExpiresAt: null,
@@ -364,6 +366,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       return;
     }
     let providerFailure: unknown = null;
+    let waitingForCapacity = false;
     try {
       if (!claimed.offering.bookingUrl || !claimed.offering.verifiedAt || !claimed.offering.evidenceUrl ||
         !simulatorDurationsForSearch(search.durationMinutes, claimed.offering.supportedDurationsMinutes).length) throw new Error("Simulator rental details changed");
@@ -376,7 +379,9 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       });
       // The shared lease normalizer accepts known families or real hostnames;
       // synthetic mode prefixes would collapse every simulator into UNKNOWN.
-      const read = await runWithProviderRequestLease(new URL(claimed.offering.bookingUrl).hostname, async () => {
+      const host = new URL(claimed.offering.bookingUrl).hostname;
+      const readOnce = () => runWithProviderRequestLease(host, async () => {
+        waitingForCapacity = false;
         try {
           signal.throwIfAborted();
           const durations = simulatorDurationsForSearch(search.durationMinutes, claimed.offering.supportedDurationsMinutes, search.startTime, search.endTime);
@@ -401,6 +406,11 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
           throw error;
         }
       });
+      // Wait through short bursts of browser work. Only an unclaimed lease
+      // gets another turn. Never replay a provider read or extend its deadline.
+      waitingForCapacity = true;
+      let read = await readOnce();
+      if (!read.acquired && !signal.aborted) read = await readOnce();
       if (!read.acquired) throw new Error("Simulator provider is busy");
       const result = read.value;
       if (!result.complete) throw new Error("Simulator calendar is incomplete");
@@ -424,6 +434,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       try {
         await commitObservation({ search, lease, offering: claimed.offering, token: claimed.token, runId,
           outcome: error instanceof SimulatorAvailabilityError && error.code === "UNSUPPORTED_PROVIDER" ? "NEEDS_ADAPTER" : "FETCH_FAILED",
+          failureStage: waitingForCapacity ? "CAPACITY" : providerFailure ? "PROVIDER" : "OBSERVATION",
           slots: [], observedAt: new Date(), evidenceUrl: claimed.offering.evidenceUrl ?? offering.evidenceUrl });
       } catch (failure) {
         if (!(failure instanceof SimulatorObservationSupersededError) || !(await isSearchCheckLeaseCurrent(lease))) throw failure;
