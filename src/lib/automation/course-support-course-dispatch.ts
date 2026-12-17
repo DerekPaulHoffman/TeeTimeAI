@@ -258,6 +258,7 @@ export function selectCourseDispatchTargets<T extends {
   formerDemand?: boolean;
   interrupted?: boolean;
   recentlyAssigned?: boolean;
+  lastOutdoorAttemptMs?: number;
   connecticut?: boolean;
   updatedAt?: string;
   courseId: string;
@@ -307,6 +308,7 @@ export function selectCourseDispatchTargets<T extends {
   // capacity for active demand and avoid five competing cold installs.
   let backgroundStarts = 0;
   for (const candidate of ordered.sort((a,b) =>
+    (a.lastOutdoorAttemptMs ?? 0) - (b.lastOutdoorAttemptMs ?? 0) ||
     Number(Boolean(a.recentlyAssigned)) - Number(Boolean(b.recentlyAssigned)) ||
     Number(Boolean(b.connecticut)) - Number(Boolean(a.connecticut)) ||
     Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
@@ -574,8 +576,12 @@ export async function planCourseSupportCourseDispatch(input: {
       const outdoorIds = outdoorCandidates.filter(c => c.activeRealSearchCount === 0).map(c => c.courseId);
       const [recent, pending, priority] = outdoorIds.length ? await Promise.all([
         tx.automationRun.findMany({
-          where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION, startedAt: { gte: new Date(now.getTime() - 7200000) } },
-          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 64, select: { audit: true, outcome: true, startedAt: true },
+          // At two starts per ten minutes, twelve hours covers 144 courses.
+          // Keep CT first among fresh courses, then rotate oldest attempts first.
+          where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION,
+            startedAt: { gte: new Date(now.getTime() - (outdoorOnly ? 12 : 2) * 3600000) } },
+          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: outdoorOnly ? 360 : 64,
+          select: { audit: true, outcome: true, startedAt: true },
         }),
         tx.coursePreference.findMany({ where: { courseId: { in: outdoorIds },
           teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] },
@@ -586,8 +592,13 @@ export async function planCourseSupportCourseDispatch(input: {
       const busy = new Set(pending.map(p => p.courseId));
       const latest = new Map<string, string | undefined>();
       const recentAttempts = new Set<string>();
+      const lastOutdoorAttempts = new Map<string, number>();
       for (const run of recent) {
         const target = parseCourseDispatchAudit(run.audit)?.target;
+        if (outdoorOnly && target?.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
+            !lastOutdoorAttempts.has(target.courseId)) {
+          lastOutdoorAttempts.set(target.courseId, run.startedAt.getTime());
+        }
         if (target && !target.mode && !latest.has(target.incidentId)) {
           if (target.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
               run.startedAt > new Date(now.getTime() - 30 * 60000)) recentAttempts.add(target.incidentId);
@@ -597,6 +608,7 @@ export async function planCourseSupportCourseDispatch(input: {
       }
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
         connecticut: ct.has(c.courseId),
+        lastOutdoorAttemptMs: lastOutdoorAttempts.get(c.courseId),
         recentlyAssigned: recentAttempts.has(c.incidentId),
         formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
         interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),

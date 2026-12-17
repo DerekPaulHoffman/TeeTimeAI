@@ -19,6 +19,26 @@ it("requires an explicit fingerprinted outdoor synthetic assignment for an empty
   }
 });
 
+it("visits all 82 eligible outdoor courses before repeating either Connecticut course even if every retry is due", () => {
+  const candidates = Array.from({ length: 82 }, (_, i) => ({
+    courseId: String(i), activeRealSearchCount: 0, engineeringOnly: true, incidentFingerprint: "a".repeat(64),
+    connecticut: i >= 80, lastOutdoorAttemptMs: undefined as number | undefined,
+  }));
+  const visited: string[] = [];
+  for (let tick = 1; tick <= 42; tick++) {
+    const { selected } = selectCourseDispatchTargets({ candidates, maxStarts: 5, occupiedCourses: new Set(),
+      priorSearchIds: new Set(), sourceSearchesByCourse: new Map() });
+    expect(selected).toHaveLength(2);
+    for (const { candidate } of selected) {
+      visited.push(candidate.courseId);
+      candidate.lastOutdoorAttemptMs = tick * 600000;
+    }
+  }
+  expect(visited.slice(0, 2)).toEqual(["80", "81"]);
+  expect(new Set(visited.slice(0, 82)).size).toBe(82);
+  expect(visited.slice(82)).toEqual(["80", "81"]);
+});
+
 it("admits fingerprinted outdoor engineering work after the test expires without reviving it or displacing live demand", () => {
   const incident = { courseId: "ended", activeRealSearchCount: 0, engineeringOnly: true, incidentFingerprint: "a".repeat(64) };
   const input = { candidates: [incident, { ...incident, courseId: "missing", incidentFingerprint: undefined },
