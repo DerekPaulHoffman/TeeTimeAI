@@ -54,6 +54,26 @@ describe("public simulator calendars", () => {
     await expect(fetchSimulatorAvailability(alba, async () => Response.json({ data, ...(kind === "errors" ? { errors: [{}] } : {}) })))
       .rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
   });
+  it("accepts all empty bays only after confirmed local closing on the requested day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { data, bays } = calendar();
+      const run = () => fetchSimulatorAvailability(alba, async () => Response.json({ data }));
+      vi.setSystemTime(new Date(at("20:15")));
+      bays[0].slots.length = 0;
+      await expect(run()).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+      bays[1].slots.length = 0;
+      expect((await run()).slots).toEqual([]);
+      bays[1].isDateAllowed = false;
+      await expect(run()).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+      bays[1].isDateAllowed = true;
+      for (const instant of [at("16:29"), "2030-01-04T05:00:00Z", "2030-01-02T23:00:00Z"]) {
+        vi.setSystemTime(new Date(instant));
+        await expect(run()).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("accepts elapsed slots dropping off but still requires every remaining half hour", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

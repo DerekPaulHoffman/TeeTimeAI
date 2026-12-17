@@ -194,6 +194,14 @@ export async function fetchAlbaSimulator(input: SimulatorAvailabilityInput, fetc
   if (day.closed && !bays.length) return complete(input, []);
   if (day.closed || day.opening >= day.closing || bays.length !== meta.resourceIds.length ||
       new Set(bays.map(b => b.id)).size !== bays.length || bays.some(b => !meta.resourceIds.includes(b.id))) return changed();
+  // This calendar removes elapsed slots, including the last one at closing.
+  // Only today's verified roster can be empty, and only after local close.
+  if (bays.every(b => b.isDateAllowed && b.bookable && !b.slots.length)) {
+    const now = new Date();
+    if (new Intl.DateTimeFormat("sv-SE", { timeZone: input.timeZone }).format(now) !== date ||
+        !(zonedDateTimeToDate(date + "T" + day.closing, input.timeZone) <= now)) return changed();
+    return complete(input, []);
+  }
   const slots: SimulatorAvailabilitySlot[] = [];
   for (const bay of bays) {
     if (!bay.isDateAllowed || !bay.bookable || !bay.slots.length) return changed();
