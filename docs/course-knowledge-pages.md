@@ -1,5 +1,19 @@
 # Course knowledge page operations
 
+## Boise Ranch, Shadowmoss and Toddy Brook guide refresh, December 17, 2026
+
+Refreshed three guides with two official sources each. [Boise Ranch](https://www.boiseranchgc.com/-home)
+now covers the rolling greens and [twilight options](https://www.boiseranchgc.com/-rates).
+[Shadowmoss](https://www.shadowmossgolf.com/golf/course-information) explains how to choose
+among five tees and compare [visitor fees](https://www.shadowmossgolf.com/course-conditions-update).
+[Toddy Brook](https://toddybrookgolf.com/golf) contrasts the carries on the back nine
+and covers [visitor amenities](https://toddybrookgolf.com/faq).
+
+Published profiles rose from 254 to 257, stale profiles fell from 24 to 21,
+and actionable entries fell from 26 to 23. All 278 guides remained visible.
+All three pages passed desktop and mobile checks for copy, metadata,
+canonical URLs, structured data, directory links and sitemap inclusion.
+
 ## Springfield and Farmington guide refresh, December 17, 2026
 
 Refreshed Franconia using the [municipal course tour](https://vets-franconia-golf.com/)
