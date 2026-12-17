@@ -180,7 +180,8 @@ export async function queueFailedSimulatorDiscovery(search: ActiveAutomationSear
   return Boolean(job && ["QUEUED", "RUNNING"].includes(job.status));
 }
 
-export async function checkLearnedOutdoor(search: ActiveAutomationSearch, preference: Preference, runId: string, lease: SearchCheckLease): Promise<SearchCheckCourseResult | null> {
+export async function checkLearnedOutdoor(search: ActiveAutomationSearch, preference: Preference, runId: string,
+  lease: SearchCheckLease, onAcceptedObservation?: (observedAt: Date) => void): Promise<SearchCheckCourseResult | null> {
   if (search.mode !== "OUTDOOR") return null;
   if (search.requestedLayoutHoles && preference.course.layoutHoleCounts.length && !preference.course.layoutHoleCounts.includes(search.requestedLayoutHoles)) return null;
   const learned = await getLearnedAvailability(search, preference);
@@ -217,6 +218,9 @@ export async function checkLearnedOutdoor(search: ActiveAutomationSearch, prefer
     runtimeVersion: getAutomationRuntimeVersion(), outcome, observedAtOrAfter: observedAt,
     rawSummary: { recipeId, recipeHash: result.evidence.recipeHash, recipeExecutionId: jobId, observedAt: result.observedAt, complete: true,
       providerExecution: "RUNNABLE_PROVIDER_CHECK", providerObservedAt: observedAt.toISOString() } });
+  // The worker may have completed before this workflow resumed. Only the
+  // original accepted observation should start the next refresh interval.
+  onAcceptedObservation?.(observedAt);
   return { ...common, outcome, monitoringDisposition: "ACTIONABLE", bookingUrl: result.sourceUrl, availableMatches: result.slots.length,
     matchingTimes: result.slots.map((slot, index) => ({ matchId: committed.persistedMatchStates[index]?.matchId,
       startsAt: slot.startsAt, availableSpots: slot.availableSpots, holes: slot.holes, isNew: committed.persistedMatchStates[index]?.isPending ?? false })) };

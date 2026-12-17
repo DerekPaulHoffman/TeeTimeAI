@@ -802,7 +802,8 @@ async function checkSearch(
           directRecipeId = preference.course.activeAccessRecipeId ?? null;
           course = { ...course, bookingMetadata: profile };
         }
-        learned = profile ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease);
+        learned = profile ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease,
+          observedAt => readerObservations.push(observedAt.getTime()));
       }
       catch {
         courseResults.push({ courseId: course.id, courseName: course.name, timeZone: course.timeZone, rank: preference.rank,

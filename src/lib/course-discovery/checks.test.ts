@@ -286,7 +286,12 @@ describe("failed established public-method learning", () => {
     mocked.commitMatches.mockResolvedValue({ sourceEvidenceAccepted: true, persistedMatchStates: [] });
     const lease = { token: "lease-1", searchId: search.id, scheduleVersion: 0, expiresAt: new Date(Date.now() + 60_000) };
 
-    expect(await checkLearnedOutdoor(search, search.preferences[0], "run-1", lease)).toMatchObject({ outcome: "NO_MATCH" });
+    const accepted = vi.fn();
+    expect(await checkLearnedOutdoor(search, search.preferences[0], "run-1", lease, accepted)).toMatchObject({ outcome: "NO_MATCH" });
+    expect(accepted).toHaveBeenCalledWith(observedAt);
+    mocked.commitMatches.mockResolvedValueOnce({ sourceEvidenceAccepted: false });
+    expect(await checkLearnedOutdoor(search, search.preferences[0], "run-2", lease, accepted)).toMatchObject({ outcome: "CHECK_PENDING" });
+    expect(accepted).toHaveBeenCalledOnce();
     const [probe] = mocked.recordProbe.mock.calls.at(-1)!;
     expect(probe.rawSummary).toMatchObject({ recipeExecutionId: "execution-1", complete: true });
     expect(getProviderExecutionEvidenceObservedAt({ rawSummary: probe.rawSummary, probeObservedAt: observedAt })).toEqual(observedAt);
