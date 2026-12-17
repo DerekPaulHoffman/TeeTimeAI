@@ -21,6 +21,8 @@ test("shows session availability and honest result states on every simulator car
     if (url.pathname === "/api/location/geocode") return route.fulfill({ json: { latitude: 41.3, longitude: -73.2 } });
     if (url.pathname === "/api/courses/discover") return route.fulfill({ json: { courses: [
       venue("oasis", "Golf Oasis CT"), venue("empty", "Full Simulator"), venue("failed", "Unavailable Simulator"),
+      { ...venue("manual", "Fairway Club"), monitoringSupport: "MANUAL_ONLY", alertSupport: "OFFICIAL_SITE_ONLY", phone: "+12035550100" },
+      { ...venue("unlisted", "Venue Desk"), monitoringSupport: "MANUAL_ONLY", phone: "911,1234" },
       { ...venue("unknown", "New Simulator"), offeringId: undefined, courseId: undefined, publicAccessStatus: "UNVERIFIED" },
     ] } });
     if (url.pathname === "/api/courses/lookup") return route.fulfill({ json: { courses: [venue("lookup", "Lookup Simulator")] } });
@@ -48,6 +50,14 @@ test("shows session availability and honest result states on every simulator car
   const oasis = page.locator(".course-row").filter({ has: page.getByRole("heading", { name: "Golf Oasis CT", exact: true }) });
   await expect(oasis.getByText("Checking latest sessions…", { exact: true })).toBeVisible();
   await expect(oasis.locator(".course-check-spinner")).toBeVisible();
+  const manual = page.locator(".course-row").filter({ hasText: "Fairway Club" });
+  await expect(manual).toContainText("Automatic alerts unavailable.");
+  await expect(manual.getByRole("link", { name: /Call Fairway Club at/ })).toHaveAttribute("href", "tel:+12035550100");
+  await expect(manual.getByRole("link", { name: /Open official site/ })).toBeVisible();
+  await expect(manual.getByRole("button", { name: /Notify me/ })).toHaveCount(0);
+  const missing = page.locator(".course-row").filter({ hasText: "Venue Desk" });
+  await expect(missing.getByText("Automatic alerts unavailable")).toBeVisible();
+  await expect(missing.locator('a[href^="tel:"]')).toHaveCount(0);
   await expect.poll(() => Boolean(finish)).toBe(true);
   finish!();
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(2);
@@ -68,6 +78,7 @@ test("shows session availability and honest result states on every simulator car
   await expect(lookup.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(1);
   expect(requests.some(url => url.searchParams.get("offeringId") === "lookup" && url.searchParams.get("durationMinutes") === "120")).toBe(true);
   expect(requests.every(url => !url.searchParams.has("courseId") && !url.searchParams.has("players"))).toBe(true);
+  expect(requests.some(url => ["manual", "unlisted"].includes(url.searchParams.get("offeringId")!))).toBe(false);
   expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

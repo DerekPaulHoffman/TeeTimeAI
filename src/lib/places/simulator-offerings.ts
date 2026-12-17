@@ -17,6 +17,7 @@ export type SimulatorOfferingRecord = {
   supportedDurationsMinutes: number[];
   automationEligibility: string;
   monitoringState: string;
+  providerMetadata?: unknown;
   monitoringVerifiedAt?: Date | null;
   observationToken?: string | null;
   lastFailureAt?: Date | null;
@@ -38,12 +39,21 @@ export type SimulatorOfferingIndex = {
   reviewVersion: string;
 };
 
+function reviewedContactPhone(row: SimulatorOfferingRecord) {
+  const data = row.providerMetadata;
+  if (!data || typeof data !== "object" || !("directContact" in data) ||
+      (data.directContact !== "CALL_VENUE" && data.directContact !== "CONTACT_VENUE") ||
+      !("contactPhone" in data) || typeof data.contactPhone !== "string" ||
+      !/^\+1[2-9]\d{2}[2-9]\d{6}$/u.test(data.contactPhone)) return undefined;
+  return data.contactPhone;
+}
+
 export function buildSimulatorOfferingIndex(rows: readonly SimulatorOfferingRecord[]): SimulatorOfferingIndex {
   // Monitoring heartbeats refresh independently on every cache read. Only rental
   // identity/capability facts should invalidate the expensive Places discovery.
   const versions = rows.map((row) => JSON.stringify([
     row.id, row.active, row.publicAccessStatus, row.bookingUrl, row.evidenceUrl, row.verifiedAt?.toISOString(),
-    row.maxPartySize, [...row.supportedDurationsMinutes].sort((a, b) => a - b),
+    row.maxPartySize, reviewedContactPhone(row), [...row.supportedDurationsMinutes].sort((a, b) => a - b),
     row.course.googlePlaceId, row.course.name, row.course.address, row.course.latitude, row.course.longitude
   ])).sort();
   return {
@@ -61,7 +71,7 @@ export async function loadSimulatorOfferingIndex(): Promise<SimulatorOfferingInd
     select: {
       id: true, courseId: true, active: true, publicAccessStatus: true, bookingUrl: true, evidenceUrl: true,
       verifiedAt: true, updatedAt: true, maxPartySize: true, supportedDurationsMinutes: true,
-      automationEligibility: true, monitoringState: true, monitoringVerifiedAt: true,
+      automationEligibility: true, monitoringState: true, monitoringVerifiedAt: true, providerMetadata: true,
       observationToken: true, lastFailureAt: true,
       course: { select: {
       id: true, googlePlaceId: true, name: true, address: true,
@@ -112,7 +122,8 @@ export function mapSimulatorCandidate(candidate: CourseCandidate, index: Simulat
     publicAccessStatus: verified ? "PUBLIC" : "UNVERIFIED",
     monitoringSupport: ready ? "AUTOMATIC" : unavailable ? "MANUAL_ONLY" : "UNCONFIRMED",
     monitoringReadiness: ready ? "READY" : unavailable ? "UNAVAILABLE" : "VERIFYING",
-    ...(unavailable ? { alertSupport: "OFFICIAL_SITE_ONLY" as const } : {}),
+    ...(unavailable ? { alertSupport: "OFFICIAL_SITE_ONLY" as const,
+      phone: verified && offering ? reviewedContactPhone(offering) : undefined } : {}),
     ...(offering?.active ? {
       courseId: offering.courseId,
       offeringId: offering.id,

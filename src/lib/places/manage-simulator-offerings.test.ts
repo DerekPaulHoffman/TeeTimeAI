@@ -97,6 +97,12 @@ describe("protected simulator offering review command", () => {
       update: expect.objectContaining({ publicAccessStatus: "PUBLIC", providerMetadata: { directContact: "CALL_VENUE" } })
     }));
     expect(mocks.resolveIncident).not.toHaveBeenCalled();
+    const withPhone = parseSimulatorOfferingManifest({ ...contact, phone: "(203) 555-0100" });
+    await executeSimulatorOfferingManifest(withPhone, apply);
+    expect(mocks.upsertOffering).toHaveBeenLastCalledWith(expect.objectContaining({
+      update: expect.objectContaining({ providerMetadata: { directContact: "CALL_VENUE", contactPhone: "+12035550100" } })
+    }));
+    expect(() => parseSimulatorOfferingManifest({ ...contact, phone: "203-555-0100,1234" })).toThrow();
     mocks.findOffering.mockResolvedValue({ id: "offering-1", providerFamilyKey: "ACUITY" });
     await expect(executeSimulatorOfferingManifest(rows, apply)).rejects.toThrow("Preserve existing");
     for (const change of [{ verifiedAt: manifest.verifiedAt }, { bookingUrl: manifest.bookingUrl },

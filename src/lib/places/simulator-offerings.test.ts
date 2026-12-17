@@ -14,6 +14,19 @@ export function rental(overrides: Partial<SimulatorOfferingRecord> = {}): Simula
 }
 
 describe("simulator offering discovery evidence", () => {
+  it("shows only the verified contact number for manual rentals, without exposing provider metadata", () => {
+    const desk = { directContact: "CALL_VENUE", contactPhone: "+12035550100", privateField: "ignored" };
+    const base = rental({ monitoringState: "FINAL_TECHNICAL", automationEligibility: "BLOCKED" });
+    const index = (providerMetadata: unknown) => buildSimulatorOfferingIndex([{ ...base, providerMetadata,
+      course: { ...base.course, phone: "+12035550101" } }]);
+    const [card] = getPersistedSimulatorCandidates(index(desk));
+    expect(card).toMatchObject({ phone: desk.contactPhone, monitoringSupport: "MANUAL_ONLY" });
+    expect(card).not.toHaveProperty("providerMetadata");
+    for (const other of [null, { contactPhone: desk.contactPhone }, { ...desk, contactPhone: "tel:911" }]) {
+      expect(index(desk).reviewVersion).not.toEqual(index(other).reviewVersion);
+      expect(getPersistedSimulatorCandidates(index(other))[0].phone).toBeUndefined();
+    }
+  });
   it("uses reviewed rental identity while stripping every outdoor capability", () => {
     const index = buildSimulatorOfferingIndex([rental()]);
     const candidate = mapSimulatorCandidate({

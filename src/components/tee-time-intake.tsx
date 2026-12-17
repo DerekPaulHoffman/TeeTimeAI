@@ -382,7 +382,8 @@ function TeeTimeIntakeContent({
     setCourseLookupResults(update);
   }, []);
   const sessionChecks = useCourseTimeChecks(
-    mode === "SIMULATOR" ? [...courses, ...courseLookupResults].flatMap(course => course.offeringId ? [course.offeringId] : []) : [],
+    mode === "SIMULATOR" ? [...courses, ...courseLookupResults].flatMap(course =>
+      course.offeringId && course.monitoringSupport !== "MANUAL_ONLY" ? [course.offeringId] : []) : [],
     date, 1, checkRevision, undefined, { startTime, endTime, durationMinutes },
   );
   const knownTimes = useKnownTeeTimes(
@@ -1955,7 +1956,9 @@ function CourseResultCard({
     course.layoutHoleCounts,
     course.bookableHoleCounts
   );
-  const manualOnly = !isSimulator && isManualOnlyAlertSupport(course.alertSupport);
+  const manualOnly = isSimulator ? course.monitoringSupport === "MANUAL_ONLY" : isManualOnlyAlertSupport(course.alertSupport);
+  const contactPhone = isSimulator && manualOnly && course.publicAccessStatus === "PUBLIC" &&
+    course.phone?.match(/^\+1([2-9]\d{2})([2-9]\d{2})(\d{4})$/u);
   const ready = hasReadyAutomaticMonitoring(course) && course.publicAccessStatus !== "UNVERIFIED";
   const visibleTimes = !isSimulator && liveCheck?.status === "CHECKED"
     ? filterVisibleTeeTimes(liveCheck.times, course.timeZone, timeFilters.startTime, timeFilters.endTime, timeFilters.players)
@@ -2060,7 +2063,10 @@ function CourseResultCard({
         </CourseNameWithFavorite>
         <CourseAddressLink course={course} />
         {hasFacilityCourses ? <FacilityCourseRows courses={course.facilityCourses!} checks={facilityChecks} timeFilters={timeFilters} onNotify={onToggle} signInKey={signInKey} requestedLayoutHoles={requestedLayoutHoles} /> : <>
-          {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator alertsReady={ready && !requiresPublicAccessReview} />
+          {isSimulator && manualOnly ? <p className="course-time-check-detail">
+            {contactPhone && "Automatic alerts unavailable. "}Contact the venue directly for simulator availability.
+          </p>
+            : isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator alertsReady={ready && !requiresPublicAccessReview} />
             : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport}
               alertsReady={ready && !manualOnly && !isIncompatible && !requiresPublicAccessReview} />
             : <CourseMonitoringStatus course={course} />}
@@ -2075,7 +2081,7 @@ function CourseResultCard({
                   : "Save to verify this course. Check your dashboard within 15 minutes for the result."}
             </p>
           ) : null}
-          {isSimulator ? liveCheck?.status === "CHECKED" && <SimulatorSessions sessions={liveCheck.sessions ?? []} timeZone={course.timeZone} {...timeFilters} /> : course.courseId ? liveCheck?.status === "CHECKED" && <KnownTeeTimes times={liveCheck.times} timeZone={course.timeZone} {...timeFilters} showEmpty /> : <KnownTeeTimes times={knownTimes} timeZone={course.timeZone} {...timeFilters} />}
+          {isSimulator ? !manualOnly && liveCheck?.status === "CHECKED" && <SimulatorSessions sessions={liveCheck.sessions ?? []} timeZone={course.timeZone} {...timeFilters} /> : course.courseId ? liveCheck?.status === "CHECKED" && <KnownTeeTimes times={liveCheck.times} timeZone={course.timeZone} {...timeFilters} showEmpty /> : <KnownTeeTimes times={knownTimes} timeZone={course.timeZone} {...timeFilters} />}
         </>}
         {!hasFacilityCourses && isIncompatible && requestedLayoutHoles ? (
           <p className="course-alert-support-note">
@@ -2116,6 +2122,10 @@ function CourseResultCard({
             <Flag aria-hidden="true" size={12} />
             Report inaccuracy
           </button>
+        ) : contactPhone ? (
+          <a className="button button-ghost" href={`tel:${contactPhone[0]}`} aria-label={`Call ${course.name} at ${contactPhone[0]}`}>
+            Call {contactPhone[1]}-{contactPhone[2]}-{contactPhone[3]}
+          </a>
         ) : manualOnly ? (
           <span className="course-time-check-detail">Automatic alerts unavailable</span>
         ) : (
@@ -2144,7 +2154,7 @@ function CourseResultCard({
         )}
         {!hasFacilityCourses && !isIncompatible && !manualOnly && !(requiresPublicAccessReview && !isSelected) ? (
           <span className="course-notify-caption">
-            {!isSimulator && !ready ? "if we can verify automatic checks" : <>when new {isSimulator ? "openings" : "tee times"} <br />become available</>}
+            {!ready ? "if we can verify automatic checks" : <>when new {isSimulator ? "openings" : "tee times"} <br />become available</>}
           </span>
         ) : null}
       </div>

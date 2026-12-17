@@ -12,6 +12,7 @@ import { teeItUpHalfHourSource } from "../../src/lib/simulators/providers/venue-
 import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
 import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry } from "../../src/lib/automation/course-support-batches";
 import { hasSimulatorSupportOwnership } from "../../src/lib/automation/simulator-support-incidents";
+import { normalizePublicCoursePhone } from "../../src/lib/course-discovery/teeitup-postal-conflict-proof";
 
 const CLASSIFICATION_EVIDENCE_MAX_AGE_MS = 30 * 60_000;
 
@@ -76,6 +77,9 @@ const offeringManifestSchema = z.object({
     }
   }
   if (row.directContact) {
+    if (row.phone !== undefined && !normalizePublicCoursePhone(row.phone)) {
+      context.addIssue({ code: "custom", path: ["phone"], message: "Use one published venue phone number" });
+    }
     if (row.publicAccessStatus !== "PUBLIC" || row.notPublicReason || row.providerFamilyKey ||
         row.providerMetadata || row.bookingWindowDaysAhead || row.bookingUrl !== row.evidenceUrl ||
         new URL(row.evidenceUrl).hostname !== new URL(row.website).hostname ||
@@ -195,7 +199,9 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
         providerFamilyKey: row.providerFamilyKey ?? null,
         bookingWindowDaysAhead: row.bookingWindowDaysAhead ?? null,
         // Metadata is operator-reviewed JSON; Prisma serializes it without executing it.
-        providerMetadata: row.directContact ? { directContact: row.directContact } : row.providerMetadata ?? Prisma.DbNull,
+        // Keep the reviewed simulator desk separate from the outdoor pro shop.
+        providerMetadata: row.directContact ? { directContact: row.directContact,
+          ...(row.phone ? { contactPhone: normalizePublicCoursePhone(row.phone)! } : {}) } : row.providerMetadata ?? Prisma.DbNull,
         ...intendedState(row), monitoringVerifiedAt: null,
         observationToken: null, observationExpiresAt: null
       };
