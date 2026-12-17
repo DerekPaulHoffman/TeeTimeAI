@@ -56,6 +56,28 @@ describe("signed calendar verification for a new alert check", () => {
   it.each([plain, cps])("accepts exact public calendars with a signed result %#", async fields => {
     expect(await run(fields)).toBe(fields.detectedBookingUrl);
   });
+  it("only retries an outdoor TenFore tenant with newer independent proof for the requested day and party", async () => {
+    const detectedBookingUrl = "https://fox.tenfore.golf/raceway";
+    const tenant = { ...cps, detectedBookingUrl, monitoringMode: "LOCAL_READER_ONLY",
+      providerFamilyKey: "TENFORE", automationReason: "OTHER" };
+    expect(await run(tenant)).toBeNull();
+    mock.family.mockReturnValue({ conclusion: "INCOMPLETE", nextStage: "INDEPENDENT_CONFIRMATION" });
+    for (const change of [
+      { providerFamilyKey: "OTHER" }, { monitoringMode: "AUTOMATIC" }, { activeAccessRecipeId: "changed" },
+      { automationEligibility: "BLOCKED" }, { automationReason: "ACCOUNT_REQUIRED" }, { isPublic: false },
+      { detectedBookingUrl: detectedBookingUrl + "?date=2026-12-19" },
+      { detectedBookingUrl: detectedBookingUrl + "/activities" },
+      { supportIncident: { ...incident, activeBatchId: "owned" } },
+      { supportIncident: { ...incident, engineeringOnly: false } },
+    ]) expect(await run({ ...tenant, ...change })).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+    mock.verification.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: "TERMINAL" })
+      .mockResolvedValueOnce({ status: "COMPLETED", observedAt: due });
+    for (let i = 0; i < 3; i++) expect(await run(tenant)).toBeNull();
+    expect(await run(tenant)).toBe(detectedBookingUrl);
+    expect(mock.verification).toHaveBeenLastCalledWith({ courseId: "course", bookingUrl: detectedBookingUrl,
+      targetDate: "2026-12-17", players: 2, notBefore: new Date(due.getTime() + 1) });
+  });
   it("confirms a single public browser facility only at the independent check and only with new evidence", async () => {
     const url = "https://coldwater-golf-park.book.teeitup.com/?course=26";
     const bookingMetadata = { bookingBaseUrl: url, facilityIds: [26] };
