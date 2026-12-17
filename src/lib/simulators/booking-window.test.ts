@@ -18,7 +18,7 @@ describe("simulator booking-window scheduling", () => {
     expect(calculateNextSimulatorCheckAt({ ...input, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
     expect(calculateNextSimulatorCheckAt({ ...input, priorityStartTime: undefined })?.getTime()).toBe(input.now.getTime() + 300_000);
     const browser = { ...input, priorityStartTime: undefined, oldestReaderObservation: started };
-    expect(calculateNextSimulatorCheckAt(browser)?.getTime()).toBe(started.getTime() + 210_000);
+    expect(calculateNextSimulatorCheckAt(browser)?.getTime()).toBe(started.getTime() + 195_000);
     expect(calculateNextSimulatorCheckAt({ ...browser, cadenceMinutes: 15 })?.getTime()).toBe(input.now.getTime() + 900_000);
     expect(calculateNextSimulatorCheckAt({ ...browser, oldestReaderObservation: new Date(started.getTime() - 250_000) })?.getTime())
       .toBe(input.now.getTime() + 30_000);

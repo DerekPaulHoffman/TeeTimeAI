@@ -28,6 +28,7 @@ export { SYNTHETIC_MULTI_CYCLE_LIFETIME_MS } from "@/lib/automation/synthetic-te
 
 const FAILED_CHECK_RETRY_MINUTES = 5;
 const SUPPORT_DISCOVERY_RETRY_MINUTES = 15;
+const EXTENDED_DIRECT_FAMILIES = new Set(["CPS", "WHOOSH", "TEESNAP"]);
 
 export async function executeScheduledSearchCheck(searchId: string, scheduleVersion: number) {
   const claimed = await claimScheduledSearchCheck(searchId, scheduleVersion);
@@ -100,7 +101,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
     // result. A browser fallback or an older success cannot authorize a faster
     // cadence for the other courses in the same alert.
     const extendedDirect = !simulator && !result.oldestReaderObservation && refreshedTiming &&
-      schedulingCourses.some(c => ["CPS", "WHOOSH"].includes(c.providerFamilyKey)) &&
+      schedulingCourses.some(c => EXTENDED_DIRECT_FAMILIES.has(c.providerFamilyKey)) &&
       schedulingCourses.every(c => result.courseResults.some(r => r.courseId === c.id) &&
         !c.monitoringStatus?.nextAutomaticAttemptAt &&
         (!c.supportIncident || c.supportIncident.status === "RESOLVED"));
@@ -157,7 +158,7 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                   result.courseResults.every(r => r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH") &&
                   schedulingCourses.every(c =>
                     (["FOREUP", "TEEITUP"].includes(c.providerFamilyKey) ||
-                      (extendedDirect && !c.activeAccessRecipeId && ["CPS", "WHOOSH"].includes(c.providerFamilyKey)) ||
+                      (extendedDirect && !c.activeAccessRecipeId && EXTENDED_DIRECT_FAMILIES.has(c.providerFamilyKey)) ||
                       // A verified feed can be newer than the stored family.
                       // Require the same course and still-active binding after the read.
                       (c.providerFamilyKey === "SOURCE_MISSING" && c.activeAccessRecipeId &&
