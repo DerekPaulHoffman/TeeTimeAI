@@ -1,5 +1,19 @@
 # Course knowledge page operations
 
+## Fargo guide publication, December 16, 2026
+
+Published three new guides from the [Fargo Park District golf directory](https://www.fargogolf.net/).
+Each course page also supplied its physical layout and par.
+
+- [El Zagal](https://www.fargogolf.net/el-zagal/) has nine par 3s for a total par of 27.
+- [Prairiewood](https://www.fargogolf.net/prairiewood/) has nine holes and plays to par 32.
+- [Rose Creek](https://www.fargogolf.net/rose-creek/) has 18 holes and plays to par 71.
+
+All three profiles retained both sources. Published guides rose from 248 to 251,
+visible guides from 272 to 275, and the actionable queue fell from 27 to 24.
+Mobile and desktop checks confirmed the copy, titles, descriptions, canonical
+URLs, GolfCourse data, directory links and sitemap entries.
+
 ## Baltimore guide refresh, December 16, 2026
 
 Refreshed [Clifton Park](https://classic5golf.com/clifton-park/),
