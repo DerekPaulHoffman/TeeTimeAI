@@ -117,7 +117,8 @@ export async function executeYouCanBook(source:YouCanBookSource,saved:YouCanBook
     try {
       value = JSON.parse(text);
     } catch {
-      if (!canRetry || !text.trimStart().startsWith('{"' + field + '"')) fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+      const firstField = /^\s*\{\s*"(key|slots)"\s*:/u.exec(text)?.[1];
+      if (!canRetry || firstField !== field) fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
       canRetry = false;
       return readCalendar(url, field, verify);
     }

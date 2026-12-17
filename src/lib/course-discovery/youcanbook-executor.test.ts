@@ -71,7 +71,10 @@ describe("saved anonymous public rental reader",()=>{
     const saved=await inspectYouCanBook(source,fixture().deps);
     let partial=true;
     const f=fixture((url,text)=>{
-      if(partial&&url.pathname.includes(endpoint)){partial=false;return text.slice(0,-1)}
+      if(partial&&url.pathname.includes(endpoint)){
+        partial=false;
+        return JSON.stringify(JSON.parse(text),null,2).replace('":','" :').slice(0,-1);
+      }
       return text;
     });
     expect(await executeYouCanBook(source,saved,input,f.deps)).toHaveLength(2);
