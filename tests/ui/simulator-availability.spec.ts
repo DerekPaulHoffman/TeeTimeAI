@@ -70,16 +70,18 @@ test("shows session availability and honest result states on every simulator car
   }
   await expect.poll(() => Boolean(finish)).toBe(true);
   finish!();
-  await expect(oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(2);
-  await expect(oasis.getByRole("link", { name: "10:00 AM – 11:00 AM", exact: true })).toHaveAttribute("href", "https://example.com/official-simulator");
-  await expect(oasis.getByRole("link", { name: "10:00 AM – 12:00 PM", exact: true })).toBeVisible();
+  const start = oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link");
+  await expect(start).toHaveCount(1);
+  await expect(start).toHaveText("10:00 AM");
+  await expect(start).toHaveAccessibleName("10:00 AM, 60, 120 minutes");
+  await expect(start).toHaveAttribute("href", "https://example.com/official-simulator");
   await expect(oasis).not.toContainText(/Session alerts supported|holes|spots|green fees/);
   await expect(page.getByText("No matching sessions found for this date, time window, and session length.", { exact: true })).toBeVisible();
   await expect(page.getByText("We couldn't check current sessions. Use the official site.", { exact: true })).toBeVisible();
   await expect(page.getByText("Live sessions aren't available here yet. Check the official site.", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Number of hours", exact: true }).selectOption("120");
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(1);
-  await expect(oasis.getByRole("link", { name: "10:00 AM – 12:00 PM", exact: true })).toBeVisible();
+  await expect(start).toHaveAccessibleName("10:00 AM, 120 minutes");
   await page.getByLabel("Date", { exact: true }).fill("2080-06-03");
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" })).toContainText("2080-06-03");
   await page.getByLabel("Simulator name and town", { exact: true }).fill("Lookup Simulator Monroe");
