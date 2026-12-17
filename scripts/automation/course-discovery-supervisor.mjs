@@ -85,7 +85,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   // that window, or when a slot frees up. Keep idle polling unchanged and
   // never start new discovery work on these extra checks.
   function checkWaitingExecutions(delay) {
-    if (stopped || !pollTimer || executionTimer || active.size >= DISCOVERY_CONCURRENCY) return;
+    if (stopped || pollTimer === undefined || executionTimer !== undefined || active.size >= DISCOVERY_CONCURRENCY) return;
     executionTimer = timers.setTimeout(() => {
       executionTimer = undefined;
       if (!stopped && !polling) pollPromise = tick(true);
@@ -332,7 +332,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     async stop() {
       stopped = true;
       timers.clearInterval(pollTimer);
-      timers.clearTimeout(executionTimer);
+      if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
       for (const entry of active.values()) entry.controller.abort(discoveryError("DISCOVERY_CANCELLED"));
       await pollPromise;
       await Promise.allSettled([...active.values()].map(entry => entry.promise));
