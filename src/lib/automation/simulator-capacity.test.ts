@@ -19,6 +19,15 @@ describe("simulator checks waiting on local capacity", () => {
     },
   );
 
+  it("only expedites a pending venue with confirmed local contention", () => {
+    const pending = { rank: 1, outcome: "CHECK_PENDING" };
+    expect(simulatorCapacityRetryAt(5, [pending], new Set(), now)).toBeNull();
+    expect(simulatorCapacityRetryAt(5, [pending, failed], new Set([1, 2]), now))
+      .toEqual(new Date("2026-12-17T18:10:30Z"));
+    expect(simulatorCapacityRetryAt(5, [pending, failed], new Set([1]), now)).toBeNull();
+    expect(simulatorCapacityRetryAt(15, [pending], new Set([1]), now)).toBeNull();
+  });
+
   it("does not speed up provider failures or longer cadences", () => {
     expect(simulatorCapacityRetryAt(5, [failed], new Set(), now)).toBeNull();
     expect(simulatorCapacityRetryAt(5, [failed], new Set([1]), now)).toBeNull();

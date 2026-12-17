@@ -109,7 +109,16 @@ async function beginObservation(offeringId: string, search: ActiveAutomationSear
         OR: [{ observationToken: null }, { observationExpiresAt: { lt: new Date() } }] },
       data: { observationToken: token, observationExpiresAt: new Date(Date.now() + OBSERVATION_LEASE_MS), monitoringState: "VERIFYING", monitoringRevision: { increment: 1 } }
     });
-    if (claimed.count !== 1) return null;
+    if (claimed.count !== 1) {
+      // A concurrent check owns the venue. Never release its token or speed
+      // up retries for an offering that was removed or is no longer public.
+      const busy = await transaction.courseOffering.findFirst({
+        where: { id: offeringId, kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC",
+          observationToken: { not: null }, observationExpiresAt: { gt: new Date() } },
+        select: { id: true },
+      });
+      return busy ? "busy" as const : null;
+    }
     const offering = await transaction.courseOffering.findUniqueOrThrow({ where: { id: offeringId } });
     return { offering, token };
   });
@@ -272,7 +281,8 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       let claimedRecipe: Awaited<ReturnType<typeof beginObservation>> = null;
       try {
         claimedRecipe = await beginObservation(offering!.id, search, lease, true);
-        if (!claimedRecipe) {
+        if (!claimedRecipe || claimedRecipe === "busy") {
+          if (claimedRecipe === "busy") waitingForSlot.add(preference.rank);
           retryNeeded = true;
           courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
             outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: learned.result.sourceUrl });
@@ -292,7 +302,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
           outcome: count ? "MATCH_FOUND" : "NO_MATCH", availableMatches: count, bookingUrl: learned.result.sourceUrl });
       } catch {
         if (!await isSearchCheckLeaseCurrent(lease)) throw new SimulatorSearchLeaseLostError();
-        if (claimedRecipe) await prisma.courseOffering.updateMany({ where: { id: offering!.id, observationToken: claimedRecipe.token },
+        if (claimedRecipe && claimedRecipe !== "busy") await prisma.courseOffering.updateMany({ where: { id: offering!.id, observationToken: claimedRecipe.token },
           data: { observationToken: null, observationExpiresAt: null } });
         retryNeeded = true;
         courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
@@ -361,7 +371,8 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       return;
     }
     const claimed = await beginObservation(offering.id, search, lease);
-    if (!claimed) {
+    if (!claimed || claimed === "busy") {
+      if (claimed === "busy") waitingForSlot.add(preference.rank);
       retryNeeded = true;
       courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
         outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: offering.bookingUrl });

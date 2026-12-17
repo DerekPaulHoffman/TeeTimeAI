@@ -128,6 +128,28 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
       await transaction.teeSearch.findUniqueOrThrow({ where: { id: searchId }, select: courseSetupSearchSelect })));
   }
 
+  it("retries a competing search in 30 seconds without disturbing its observation", async () => {
+    const { search, active, run, lease, venues } = await fixture(1);
+    const id = venues[0].offering.id;
+    const until = new Date(Date.now() + 90_000);
+    await client.courseOffering.update({ where: { id },
+      data: { observationToken: "other-search", observationExpiresAt: until } });
+    const before = Date.now();
+    const result = await runCheck(active, run.id, lease);
+    expect(result.courseResults[0].outcome).toBe("CHECK_PENDING");
+    expect(result.supportRetryAt?.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+    expect(result.supportRetryAt?.getTime()).toBeLessThanOrEqual(Date.now() + 30_000);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(await client.courseProbe.count({ where: { teeSearchId: search.id } })).toBe(0);
+    expect(await client.courseOffering.findUnique({ where: { id } })).toMatchObject({
+      observationToken: "other-search", observationExpiresAt: until,
+    });
+    await client.courseOffering.update({ where: { id }, data: { observationExpiresAt: new Date(before - 1) } });
+    mocks.fetch.mockResolvedValue({ slots: [], complete: true, observedAt: new Date(), evidenceUrl: venues[0].offering.evidenceUrl });
+    expect((await runCheck(active, run.id, lease)).courseResults[0].outcome).toBe("NO_MATCH");
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
   it.each(["busy", "released", "failed"] as const)("distinguishes provider reads from local capacity when %s", async state => {
     const { search, active, run, lease, venues } = await fixture(1);
     if (state === "released") mocks.capacity.mockReturnValueOnce(false);
