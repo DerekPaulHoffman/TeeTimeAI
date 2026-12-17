@@ -58,6 +58,16 @@ test("shows session availability and honest result states on every simulator car
   const missing = page.locator(".course-row").filter({ hasText: "Venue Desk" });
   await expect(missing.getByText("Automatic alerts unavailable")).toBeVisible();
   await expect(missing.locator('a[href^="tel:"]')).toHaveCount(0);
+  for (const card of [manual, missing]) {
+    expect(await card.evaluate(row => {
+      const box = row.getBoundingClientRect();
+      return [...row.querySelectorAll(".course-actions > *")].every(action => {
+        const bounds = action.getBoundingClientRect();
+        return bounds.left >= box.left && bounds.right <= box.right &&
+          bounds.bottom <= box.bottom && action.scrollWidth <= action.clientWidth + 1;
+      });
+    })).toBe(true);
+  }
   await expect.poll(() => Boolean(finish)).toBe(true);
   finish!();
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(2);

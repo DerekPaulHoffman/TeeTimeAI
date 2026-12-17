@@ -2063,7 +2063,7 @@ function CourseResultCard({
         </CourseNameWithFavorite>
         <CourseAddressLink course={course} />
         {hasFacilityCourses ? <FacilityCourseRows courses={course.facilityCourses!} checks={facilityChecks} timeFilters={timeFilters} onNotify={onToggle} signInKey={signInKey} requestedLayoutHoles={requestedLayoutHoles} /> : <>
-          {isSimulator && manualOnly ? <p className="course-time-check-detail">
+          {isSimulator && manualOnly ? <p className="course-time-check course-time-check-detail">
             {contactPhone && "Automatic alerts unavailable. "}Contact the venue directly for simulator availability.
           </p>
             : isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator alertsReady={ready && !requiresPublicAccessReview} />
