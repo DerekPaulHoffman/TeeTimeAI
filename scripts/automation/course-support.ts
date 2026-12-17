@@ -750,6 +750,11 @@ async function runCommand(
   }
 }
 
+// The batch transaction independently requires the bound native child and exact launch SHA.
+export function acceptsCourseClaimBase(head: string, main: string, assigned: boolean, ancestor = isGitAncestor) {
+  return head === main || (assigned && ancestor(head, main));
+}
+
 async function claim(args: string[]) {
   const git = readGitState();
   if (git.dirtyPaths.length > 0) {
@@ -757,7 +762,8 @@ async function claim(args: string[]) {
       `Course-support claim requires a clean checkout; dirty paths: ${git.dirtyPaths.join(", ")}`
     );
   }
-  if (git.headSha !== git.originMainSha) {
+  const dispatchAssignmentRef = readSingleOption(args, "--dispatch-assignment");
+  if (!acceptsCourseClaimBase(git.headSha, git.originMainSha, Boolean(dispatchAssignmentRef))) {
     throw new Error(
       "Course-support claim requires HEAD to match current origin/main."
     );
@@ -766,7 +772,6 @@ async function claim(args: string[]) {
   const retryBatchRef = readSingleOption(args, "--retry-batch-ref");
   const retryOrdinal = readSingleIntegerOption(args, "--retry-ordinal");
   const maxCourses = readSingleIntegerOption(args, "--max-courses");
-  const dispatchAssignmentRef = readSingleOption(args, "--dispatch-assignment");
   if (dispatchAssignmentRef && (retryBatchRef || retryOrdinal !== undefined || maxCourses !== 1)) {
     throw new Error("An assigned course worker must claim exactly one course without a retry selector.");
   }

@@ -236,7 +236,7 @@ A fresh result on that ordinary-reader path still uses the existing generation, 
 Claiming requires all of the following:
 
 - a clean `automation/course-support-*` task branch;
-- checked-out `HEAD` exactly equal to current `origin/main`;
+- checked-out `HEAD` equal to current `origin/main` or, only for a bound outdoor assignment within its startup window, the exact assigned launch SHA still in the history of `origin/main`;
 - the real Codex task id from `CODEX_THREAD_ID` or `--owner-thread`;
 - fewer than two healthy active responder batches, with no active batch for the selected provider-family/failure-fingerprint group. The shared approved checkout still permits only one code-changing `IMPLEMENTING` owner at a time; the additional owner must remain classification/verification-only until that writer releases the checkout.
 
