@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9-]{36}$')][string]$OwnerThreadId,
   [ValidateRange(1,16)][int]$DrainMinutes = 15,
   [string]$ProductionSchemaEnvFile,
+  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$InstalledReaderVersion,
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,24 @@ $nonce = [Guid]::NewGuid().ToString()
 $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $ps5 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $manager = Join-Path $PSScriptRoot 'manage-course-discovery-task.ps1'
+function AssertInstalledReader([string]$source,[string]$installed,[string]$version,[string[]]$changes) {
+  # This operator-only path verifies an already released Chrome reader. It
+  # never installs files or changes extension identity, permissions or setup.
+  if(-not $version){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+  $manifest = Get-Content -LiteralPath (Join-Path $source 'manifest.json') -Raw | ConvertFrom-Json
+  if($manifest.name -cne 'Tee Time Spot Local Reader' -or $manifest.version -cne $version){throw 'READER_RELEASE_MISMATCH'}
+  $files = @('manifest.json', $manifest.background.service_worker) + @($manifest.content_scripts | ForEach-Object { $_.js })
+  foreach($path in $changes){
+    if($path -cne 'tools/local-chrome-reader/README.md' -and
+       ($path -cnotmatch '^tools/local-chrome-reader/([^/]+)$' -or $Matches[1] -cnotin $files)){throw 'READER_RELEASE_MISMATCH'}
+  }
+  foreach($file in ($files | Sort-Object -Unique)){
+    if($file -cnotmatch '^(?:manifest\.json|[a-z0-9-]+\.js)$'){throw 'READER_RELEASE_MISMATCH'}
+    $expected = [IO.File]::ReadAllText((Join-Path $source $file)).Replace("`r`n","`n")
+    $active = [IO.File]::ReadAllText((Join-Path $installed $file)).Replace("`r`n","`n")
+    if(-not $expected -or $expected -cne $active){throw 'READER_RELEASE_MISMATCH'}
+  }
+}
 function NativeText([string]$Program,[string[]]$Arguments,[switch]$ReleaseProof) {
   $priorPreference=$ErrorActionPreference
   try { $ErrorActionPreference='Continue'; $value=& $Program @Arguments 2>$null; $code=$LASTEXITCODE }
@@ -151,7 +170,12 @@ try {
   [void](GitText $runtimeRoot @('merge-base','--is-ancestor',$oldHead,$RuntimeVersion))
   $differences=GitText $runtimeRoot @('diff','--name-only',$oldHead,$RuntimeVersion)
   $prepareClient=$false
-  if(@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/|tools/local-chrome-reader/)'}).Count){
+  $readerChanges=@($differences -split '\r?\n'|Where-Object{$_ -match '^tools/local-chrome-reader/'})
+  if($readerChanges.Count){
+    $phase='VERIFY_INSTALLED_READER'
+    AssertInstalledReader (Join-Path $sourceRoot 'tools\local-chrome-reader') 'C:\dev\TeeTimeAI\tools\local-chrome-reader' $InstalledReaderVersion $readerChanges
+  }
+  if(@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/)'}).Count){
     if(-not $ProductionSchemaEnvFile){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
     $phase='VERIFY_APPLIED_SCHEMA'
     $prismaCli=Join-Path $runtimeRoot 'node_modules\prisma\build\index.js'

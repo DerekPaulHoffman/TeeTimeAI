@@ -11,6 +11,8 @@ import { completeUSAddress, fullCourseName } from "./teeitup-official-identity";
 export const YOUCANBOOK_PUBLIC_CLIENT_SHA256 = "f6cee1d801ec86d2d1b8fadea0b40dbe57bbd31dd4ad80e3b365a6551f33d90e";
 // The December client retains the public v1 availability-key and slot reads.
 export const YOUCANBOOK_DECEMBER_CLIENT_SHA256 = "072f331ad521dc0a98e1ab3c94f492ac1f8c0f7e81f1f43c5c20dd55321e5ff2";
+// Dec 17, index-B2ell0F1.js still uses the two public v1 GETs for non-v2 calendars.
+export const YOUCANBOOK_DEC17_CLIENT_SHA256 = "2720861598cdb0a58d128b1263484c5299bec5979582a5c5cf414721b24551e9";
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function fail(code: string): never { throw Error(code); }
 const safeUrl = (value: string) => {

@@ -6,6 +6,38 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { courseSupportWorkerRuntimeEnvironment } from '../course-support-worker-runtime.mjs';
 
+test('operator rollout requires a matching previously installed reader and only declared runtime changes', { skip: process.platform !== 'win32' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'reader-proof-'));
+  try {
+    const script = resolve('scripts/automation/update-course-discovery-runtime.ps1');
+    const folder = resolve('tools/local-chrome-reader');
+    const quote = value => "'" + value.replaceAll("'", "''") + "'";
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference='Stop'
+      $tokens=$null;$errors=$null
+      $ast=[System.Management.Automation.Language.Parser]::ParseFile(${quote(script)},[ref]$tokens,[ref]$errors)
+      if($errors.Count){throw 'FIXTURE_PARSE_FAILED'}
+      $def=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'AssertInstalledReader'},$true)
+      Invoke-Expression $def.Extent.Text
+      $source=${quote(folder)}
+      $installed=${quote(root)}
+      Get-ChildItem -LiteralPath $source -File | Copy-Item -Destination $installed
+      $version=(Get-Content -LiteralPath (Join-Path $source 'manifest.json') -Raw|ConvertFrom-Json).version
+      $paths=@('tools/local-chrome-reader/manifest.json','tools/local-chrome-reader/tenfore-reader.js','tools/local-chrome-reader/README.md')
+      AssertInstalledReader $source $installed $version $paths
+      $reject=0
+      foreach($incorrect in @('', '0.0.0')){
+        try{AssertInstalledReader $source $installed $incorrect $paths}catch{$reject++}
+      }
+      try{AssertInstalledReader $source $installed $version @('tools/local-chrome-reader/unlisted.js')}catch{$reject++}
+      Add-Content -LiteralPath (Join-Path $installed 'content.js') -Value 'changed'
+      try{AssertInstalledReader $source $installed $version $paths}catch{$reject++}
+      Write-Output $reject
+    `], { encoding: 'utf8', windowsHide: true });
+    assert.equal(output.trim(), '4');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('actual Windows startup reconciliation retries only one conclusively stopped owned start, without repeating the update', { skip: process.platform !== 'win32' }, () => {
   const quote = value => "'" + value.replaceAll("'", "''") + "'";
   for (const scenario of ['recover', 'first-success', 'active', 'running', 'stale', 'config', 'task', 'source', 'foreign-drain', 'second-failure', 'unknown-failure']) {

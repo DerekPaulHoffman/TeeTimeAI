@@ -6,7 +6,8 @@ import { accessExecutionInputSchema, isSafeRecipeUrl, type AccessExecutionInput,
 import { requestFamilyForUrl } from "./request-family";
 import { completeUSAddress } from "./teeitup-official-identity";
 import { parseYouCanBookBootstrap, parseYouCanBookSlots, parseYouCanBookSource, readYouCanBookOfficialPage, verifyYouCanBookOfficialIdentity,
-  youCanBookDuration, youCanBookMetadataSchema, YOUCANBOOK_PUBLIC_CLIENT_SHA256, YOUCANBOOK_DECEMBER_CLIENT_SHA256, type YouCanBookMetadata, type YouCanBookSource } from "./youcanbook-public";
+  youCanBookDuration, youCanBookMetadataSchema, YOUCANBOOK_PUBLIC_CLIENT_SHA256, YOUCANBOOK_DECEMBER_CLIENT_SHA256, YOUCANBOOK_DEC17_CLIENT_SHA256,
+  type YouCanBookMetadata, type YouCanBookSource } from "./youcanbook-public";
 
 type Dependencies = { fetch?: typeof fetch; deadlineAt?: Date; signal?: AbortSignal; now?: () => Date;
   requestLease?: <T>(family: string, work: () => Promise<T>) => Promise<{acquired:true;value:T}|{acquired:false}> };
@@ -84,7 +85,7 @@ async function inspect(source:YouCanBookSource,deps:Dependencies){
     const document=await reader.read(selected[0].bookingUrl,"HTML"),context=parseYouCanBookBootstrap(document.text,document.url,source.timeZone);
     const client=await reader.read(context.clientUrl,"CLIENT");
     const clientDigest=createHash("sha256").update(client.text).digest("hex");
-    if(![YOUCANBOOK_PUBLIC_CLIENT_SHA256,YOUCANBOOK_DECEMBER_CLIENT_SHA256].includes(clientDigest))fail("YOUCANBOOK_PUBLIC_CLIENT_UNSUPPORTED");
+    if(![YOUCANBOOK_PUBLIC_CLIENT_SHA256,YOUCANBOOK_DECEMBER_CLIENT_SHA256,YOUCANBOOK_DEC17_CLIENT_SHA256].includes(clientDigest))fail("YOUCANBOOK_PUBLIC_CLIENT_UNSUPPORTED");
     const addressWords=(v:string)=>v.toLowerCase().replace(/\bdrive\b/gu,"dr").replace(/\broad\b/gu,"rd").replace(/\bstreet\b/gu,"st").replace(/[^a-z0-9]+/gu," ").trim();
     // The provider's published location must be a whole prefix of the canonical
     // street/locality/state/postal address. A different house or locality fails.
