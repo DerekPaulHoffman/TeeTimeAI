@@ -10,7 +10,7 @@ import { buildPageMetadata, buildPageStructuredData } from "@/lib/seo";
 
 const title = "Privacy Notice";
 const description =
-  "Read the Tee Time Spot privacy notice, including the account, tee-time alert, feedback, and aggregate usage data the service handles.";
+  "Read how Tee Time Spot handles account, alert, feedback and anonymous visit data.";
 const path = "/privacy";
 
 export const metadata = buildPageMetadata({ title, description, path });
@@ -19,7 +19,7 @@ const structuredData = buildPageStructuredData({
   name: title,
   description,
   path,
-  dateModified: "2026-07-13"
+  dateModified: "2026-12-17"
 });
 
 export default function PrivacyPage() {
@@ -28,8 +28,8 @@ export default function PrivacyPage() {
       eyebrow="Privacy"
       title="A plain-language privacy notice for Tee Time Spot."
       intro="This notice explains what information Tee Time Spot handles, why it is used, which service providers help operate the product, and the choices available to you."
-      summary="Tee Time Spot uses account and alert details to operate saved searches and send emails. Usage measurement is aggregate and intentionally avoids persistent visitor or session identifiers."
-      updated="July 13, 2026"
+      summary="We use account and alert details to run saved searches and send emails. We group anonymous actions within a visit to understand where people get stuck."
+      updated="December 17, 2026"
       toc={[
         { id: "scope", label: "Scope" },
         { id: "collect", label: "Information handled" },
@@ -41,7 +41,7 @@ export default function PrivacyPage() {
       ]}
       structuredData={structuredData}
     >
-      <EditorialSection id="scope" eyebrow="Effective July 13, 2026" title="This notice covers the Tee Time Spot website and alert service.">
+      <EditorialSection id="scope" eyebrow="Effective December 17, 2026" title="This notice covers the Tee Time Spot website and alert service.">
         <p>
           Tee Time Spot provides public golf course discovery, saved tee-time alerts, alert emails,
           search management, and product feedback. This notice does not govern a golf course,
@@ -71,7 +71,7 @@ export default function PrivacyPage() {
           courses. Browser location requires your permission. Saved alerts retain selected course
           records rather than a history of every location query.
         </p>
-        <h3>Feedback and aggregate usage</h3>
+        <h3>Feedback and anonymous visits</h3>
         <p>
           Tee Time Spot stores feedback type, message, page path, optional contact email, and a
           traffic classification that separates public, test, and automated activity. Product events
@@ -83,8 +83,14 @@ export default function PrivacyPage() {
             values. A public friend or Facebook link can set a source label in your browser tab.
             We count link opens, share actions, link copies and saved alerts by source without
             storing who invited whom. Other labels include AI referral, search engine, direct,
-            internal, or other referral. Tee Time Spot does not create a persistent visitor or
-            session identifier for this measurement.
+            internal, or other referral.
+          </p>
+          <p>
+            Your tab stores a random visit code in session storage. We stop using it after
+            30 minutes of inactivity or four hours total. We keep a one-way hash with the
+            events in that visit so we can see steps such as starting a search, signing in
+            and saving an alert. We do not link the code to your account, email, typed
+            location or later visits.
           </p>
         </EditorialNote>
       </EditorialSection>
@@ -97,7 +103,7 @@ export default function PrivacyPage() {
           <li>Send tee-time match alerts to you and the recipients you choose.</li>
           <li>Protect account access and keep each dashboard scoped to its owner.</li>
           <li>Investigate broken experiences, missing courses, provider changes, and abuse.</li>
-          <li>Understand aggregate product usage and improve the service.</li>
+          <li>Understand where visits end and improve the service.</li>
           <li>Comply with legal obligations and enforce the <Link href="/terms">Terms of Use</Link>.</li>
         </ul>
         <p>Tee Time Spot does not sell personal information.</p>

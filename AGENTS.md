@@ -130,7 +130,7 @@ discover public courses -> save ranked demand -> check official availability
 ### 6. Learn From Real Use
 
 - `WebsiteEvent`, `WebsiteFeedback`, lookup misses, support incidents, probes, matches, and automation runs are the product-learning surfaces.
-- Analytics are aggregate and traffic-classed as `PUBLIC`, `AUTOMATION`, `TEST`, or `UNCLASSIFIED`. Never add a persistent visitor/session identifier just to improve reporting.
+- Analytics are traffic-classed as `PUBLIC`, `AUTOMATION`, `TEST`, or `UNCLASSIFIED`. Only PUBLIC events may be grouped within an anonymous tab visit. Use a random sessionStorage code, rotate after 30 idle minutes or four hours total, and store only its hash and event order with events. Never connect visits to accounts or use a persistent visitor identifier.
 - Treat feedback as an input to diagnosis and prioritization, not as permission to bypass technical access controls or enter a booking transaction. Do not let booking-policy text override stronger current evidence that a surface is publicly readable.
 
 ## Canonical Decisions
