@@ -3,16 +3,19 @@ import { isDeepStrictEqual } from "node:util";
 type Venue = { courseId: string; offeringId?: string | null; sourceFingerprint?: string; availability: string };
 const statuses = new Set(["CHECK_PENDING", "MATCH_FOUND", "NO_MATCH", "OFFICIAL_SITE_ONLY", "UNAVAILABLE", "SUPPORT_PENDING", "BOOKING_NOT_OPEN"]);
 
-// Browser results arrive one venue at a time. Give the initial summary one
-// minute from setup (never from the latest callback) to collect those results.
+// Browser results arrive one venue at a time. Anchor setup to the search and
+// later updates to the oldest confirmed read in this batch, never the last callback.
 export function simulatorSummaryDeadline(
   venues: readonly { courseRank: number; availability: string }[],
   pendingReaders: ReadonlySet<number>,
   startedAt: Date,
   now: Date,
+  followUpReads?: readonly number[],
 ): Date | null {
-  if (venues.length < 2 || !pendingReaders.size || startedAt > now) return null;
-  const deadline = new Date(startedAt.getTime() + 60_000);
+  if (venues.length < 2 || !pendingReaders.size || followUpReads?.length === 0) return null;
+  const anchor = followUpReads ? Math.min(...followUpReads) : startedAt.getTime();
+  if (!Number.isFinite(anchor) || anchor > now.getTime()) return null;
+  const deadline = new Date(anchor + 60_000);
   if (!(deadline > now)) return null;
   let reading = false;
   for (const venue of venues) {

@@ -25,6 +25,35 @@ beforeEach(() => {
   mocks.db.teeSearch.findUnique.mockResolvedValue({ id: "search1", status: "ACTIVE", alertGeneration: 1, scheduleVersion: 2, date: new Date("2030-01-02"), endTime: "17:00", userTimeZone: "UTC", preferences: [{ courseId: "course1" }] });
 });
 describe("current durable phone context on warm claim", () => {
+  it.each(["CANCELLED", "PAUSED", "COMPLETED", "deleted", "wrong lease"])(
+    "releases only the returning reader's obsolete browser job after %s", async change => {
+      const now = new Date();
+      context.target = { courseId: "course1", offeringId: "bay", kind: "SIMULATOR" };
+      mocks.db.localReaderJob.findUnique.mockResolvedValue({ id: "job1", purpose: "RECIPE_CHECK",
+        status: "LEASED", leaseToken: "owned", sourceContext: context, scheduleVersion: 2,
+        claimedAt: new Date(+now - 1000), leaseExpiresAt: new Date(+now + 60000), jobExpiresAt: new Date(+now + 90000) });
+      mocks.db.teeSearch.findUnique.mockResolvedValue(change === "deleted" ? null : {
+        id: "search1", status: change === "wrong lease" ? "CANCELLED" : change, alertGeneration: 1, scheduleVersion: 3,
+      });
+      let committed = false;
+      mocks.db.$transaction.mockImplementation(async callback => {
+        const value = await callback(mocks.db);
+        committed = true;
+        return value;
+      });
+      const result = { status: "EMPTY", complete: true, observedAt: now.toISOString(), sourceUrl: "https://example.com/golf", slots: [],
+        evidence: { recipeHash: "a".repeat(64), venueVerified: true, dateVerified: true, capacityVerified: true, durationVerified: true, completeVerified: true } };
+      const stale = change === "wrong lease";
+      await expect(completeRecipeExecution("job1", stale ? "wrong" : "owned", result))
+        .rejects.toThrow(stale ? "lease expired" : "no longer current");
+      expect(committed).toBe(!stale);
+      expect(mocks.db.localReaderJob.update).not.toHaveBeenCalled();
+      if (stale) expect(mocks.db.localReaderJob.updateMany).not.toHaveBeenCalled();
+      else expect(mocks.db.localReaderJob.updateMany).toHaveBeenCalledWith({
+        where: { id: "job1", purpose: "RECIPE_CHECK", status: "LEASED", leaseToken: "owned", scheduleVersion: 2 },
+        data: { status: "EXPIRED", leaseExpiresAt: null, leaseToken: null },
+      });
+    });
   it.each(["busy", "starting", "locked", "ready", "retry"])("bounds native simulator launches and retains the job deadline when %s", async state => {
     context.target = { courseId: "course1", offeringId: "bay", kind: "SIMULATOR" };
     active.recipe = { engine: "EXISTING_ADAPTER", adapter: { family: "SKEDDA" } };
