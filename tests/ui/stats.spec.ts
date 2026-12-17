@@ -7,6 +7,9 @@ test("public statistics link, weekly report and alert path", async ({ page, base
   await expect(page.getByRole("heading", { level: 1, name: "Public tee time statistics" })).toBeVisible();
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /\/stats$/);
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "Tee time statistics" })).toHaveAttribute("href", "/stats");
+  const nav = await page.locator("header.topbar").boundingBox();
+  const report = await page.locator("main header").boundingBox();
+  expect(report!.y).toBeGreaterThanOrEqual(nav!.y + nav!.height);
   const table = page.getByRole("table", { name: "Openings by day of play" });
   if (new URL(baseURL!).hostname === "teetimespot.com" || await table.isVisible()) {
     await expect(table.locator("tbody tr")).toHaveCount(7);
