@@ -122,6 +122,10 @@ export default function MethodologyPage() {
           in the selected course&apos;s local time zone.
         </p>
         <p>
+          Our <Link href="/stats">weekly tee time statistics</Link> come from separate, scheduled
+          checks of public booking pages. They show how many openings we spotted by day of play.
+        </p>
+        <p>
           A match must fall on the requested date, within the requested time window, and provide
           enough spots for the selected group. Stable source information helps avoid duplicate
           alerts. Courses are processed independently so one failure does not suppress another

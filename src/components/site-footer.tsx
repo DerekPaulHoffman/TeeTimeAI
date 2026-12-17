@@ -12,6 +12,7 @@ const footerGroups = [
       { href: "/how-it-works", label: "How it works" },
       { href: "/search", label: "Find a tee time" },
       { href: "/golf-simulators", label: "Golf simulators" },
+      { href: "/stats", label: "Tee time statistics" },
       { href: "/methodology", label: "Methodology" },
       { href: "/courses", label: "Browse all courses" },
       { href: "/locations/florida", label: "Florida courses" },
