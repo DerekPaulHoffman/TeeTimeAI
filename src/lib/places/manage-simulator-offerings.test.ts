@@ -59,6 +59,18 @@ it("preserves the reviewed four-player GroupEx simulator duration", () => {
     expect(() => parseSimulatorOfferingManifest({ ...reviewed, ...change })).toThrow();
 });
 
+it("accepts half-hour sessions only for a matching reviewed list of numbered simulator bays", () => {
+  const providerMetadata = { alias: "rental", facilityId: 21, courseId: "b".repeat(24), name: "Indoor", halfHourBayIdsByNumber: [40, 51] };
+  const reviewed = { ...manifest, bookingUrl: "https://rental.book.teeitup.com/", providerFamilyKey: "TEEITUP_SIMULATOR",
+    supportedDurationsMinutes: [30], providerMetadata };
+  expect(parseSimulatorOfferingManifest(reviewed)[0].supportedDurationsMinutes).toEqual([30]);
+  for (const change of [{ providerFamilyKey: "GOLFBOOK" }, { providerMetadata: undefined }, { maxPartySize: null },
+    { supportedDurationsMinutes: [30, 60] }, { supportedDurationsMinutes: [60] }, { bookingUrl: manifest.website },
+    { providerMetadata: { ...providerMetadata, halfHourBayIdsByNumber: [40, 40] } }]) {
+    expect(() => parseSimulatorOfferingManifest({ ...reviewed, ...change })).toThrow();
+  }
+});
+
 const classification = (reason: "MEMBERS_ONLY" | "NOT_SIMULATOR_RENTAL" = "MEMBERS_ONLY") => ({
   ...manifest, publicAccessStatus: "NOT_PUBLIC", notPublicReason: reason,
   verifiedAt: now.toISOString(), supportedDurationsMinutes: [],

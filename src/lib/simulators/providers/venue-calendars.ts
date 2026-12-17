@@ -25,19 +25,25 @@ function slot(input: SimulatorAvailabilityInput, startsAt: Date, resourceId: str
 
 // A published simulator business can have a different set of bays and rates
 // from the outdoor course at the same address. Never use the outdoor alias.
-const teeItUpSource = z.object({ alias: slug, facilityId: id, courseId: z.string().regex(/^[0-9a-f]{24}$/u),
-  name: z.string().min(3), bayIds: z.array(id).min(1).max(20).refine(unique) }).strict();
+const venueIdentity = { alias: slug, facilityId: id, courseId: z.string().regex(/^[0-9a-f]{24}$/u), name: z.string().min(3) };
+const bayList = z.array(id).min(1).max(20).refine(unique);
+// The first ID must match "Simulator 1", the second "Simulator 2", etc.
+export const teeItUpHalfHourSource = z.object({ ...venueIdentity, halfHourBayIdsByNumber: bayList }).strict();
+const teeItUpSource = z.union([z.object({ ...venueIdentity, bayIds: bayList }).strict(), teeItUpHalfHourSource]);
 export async function fetchTeeItUpBays(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
-  const capacity = validate(input, "TEEITUP_SIMULATOR");
   const parsed = teeItUpSource.safeParse(input.offering.providerMetadata);
   if (!parsed.success || input.offering.bookingUrl !== "https://" + parsed.data.alias + ".book.teeitup.com/") return source();
   const meta = parsed.data;
+  const halfHour = "halfHourBayIdsByNumber" in meta;
+  const bayIds = halfHour ? meta.halfHourBayIdsByNumber : meta.bayIds;
+  const duration = halfHour ? 30 : 60;
+  const capacity = validate(input, "TEEITUP_SIMULATOR", duration);
   const api = "https://phx-api-be-east-1b.kenna.io/";
   const [venue] = await read(fetchImpl, api + "alias/" + meta.alias + "/facilities", z.array(z.object({
     id, courseId: z.string(), name: z.string(), isSimulator: z.literal(true), timeZone: z.string()
   })).length(1), undefined, { alias: meta.alias });
   if (venue.id !== meta.facilityId || venue.name !== meta.name || venue.courseId !== meta.courseId || venue.timeZone !== input.timeZone) return changed();
-  const rate = z.object({ name: z.literal("Simulator - 1 hr"), duration: z.literal(60), isSimulator: z.literal(true),
+  const rate = z.object({ name: z.string().min(1).max(60), duration: z.literal(duration), isSimulator: z.literal(true),
     trade: z.literal(false), allowedPlayers: z.array(id).min(1).max(8).refine(unique),
     golfnow: z.object({ GolfCourseId: id, GolfFacilityId: id }) });
   const params = new URLSearchParams({ date: input.date, facilityIds: String(meta.facilityId), returnPromotedRates: "true" });
@@ -53,9 +59,12 @@ export async function fetchTeeItUpBays(input: SimulatorAvailabilityInput, fetchI
     if (t.courseId !== meta.courseId || t.maxPlayers !== capacity || t.minPlayers > capacity) return changed();
     return t.rates.flatMap(r => {
       const bay = r.golfnow.GolfCourseId;
-      if (r.golfnow.GolfFacilityId !== meta.facilityId || !meta.bayIds.includes(bay) || Math.max(...r.allowedPlayers) > capacity) return changed();
+      const index = bayIds.indexOf(bay);
+      const expectedName = halfHour ? `Simulator ${index + 1} - 30 mins` : "Simulator - 1 hr";
+      if (r.golfnow.GolfFacilityId !== meta.facilityId || index < 0 || r.name !== expectedName ||
+          Math.max(...r.allowedPlayers) > capacity) return changed();
       if (input.partySize < t.minPlayers || !r.allowedPlayers.includes(input.partySize)) return [];
-      return [slot(input, new Date(t.teetime), String(bay), "S1H", Math.max(...r.allowedPlayers))];
+      return [slot(input, new Date(t.teetime), String(bay), halfHour ? "S30M" : "S1H", Math.max(...r.allowedPlayers))];
     });
   });
   return complete(input, slots);

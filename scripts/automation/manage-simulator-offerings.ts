@@ -8,6 +8,7 @@ import { prisma } from "../../src/lib/prisma";
 import { getTimeZoneForCoordinates } from "../../src/lib/timezones";
 import { squareSource } from "../../src/lib/simulators/providers/square-bays";
 import { sesamiSource } from "../../src/lib/simulators/providers/sesami-bays";
+import { teeItUpHalfHourSource } from "../../src/lib/simulators/providers/venue-calendars";
 import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
 import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry } from "../../src/lib/automation/course-support-batches";
 import { hasSimulatorSupportOwnership } from "../../src/lib/automation/simulator-support-incidents";
@@ -35,11 +36,19 @@ const offeringManifestSchema = z.object({
   directContact: z.enum(["CALL_VENUE", "CONTACT_VENUE"]).optional(),
   notPublicReason: z.enum(["MEMBERS_ONLY", "NOT_SIMULATOR_RENTAL"]).optional(),
   maxPartySize: z.number().int().min(1).max(8).nullable().default(null),
-  supportedDurationsMinutes: z.array(z.union([z.literal(55), z.number().int().min(60).max(240).multipleOf(30)])).max(7),
+  supportedDurationsMinutes: z.array(z.union([z.literal(55), z.number().int().min(30).max(240).multipleOf(30)])).max(7),
   providerFamilyKey: z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/).optional(),
   bookingWindowDaysAhead: z.number().int().min(1).max(365).optional(),
   providerMetadata: z.record(z.string(), z.json()).optional()
 }).strict().superRefine((row, context) => {
+  if (row.supportedDurationsMinutes.includes(30) || row.providerMetadata?.halfHourBayIdsByNumber !== undefined) {
+    const source = teeItUpHalfHourSource.safeParse(row.providerMetadata);
+    if (row.providerFamilyKey !== "TEEITUP_SIMULATOR" || !source.success || !row.maxPartySize ||
+        row.supportedDurationsMinutes.length !== 1 || row.supportedDurationsMinutes[0] !== 30 ||
+        row.bookingUrl !== "https://" + source.data.alias + ".book.teeitup.com/") {
+      context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "Half-hour rentals require a verified simulator calendar and numbered bays" });
+    }
+  }
   const square = row.providerFamilyKey === "SQUARE_BAYS" && squareSource.safeParse(row.providerMetadata);
   const reviewed55 = square && square.success && row.maxPartySize === null && row.supportedDurationsMinutes.length === 1 &&
     square.data.units.every(unit => unit.services.length === 1 && unit.services[0] === "Trackman Golf Simulator Room");

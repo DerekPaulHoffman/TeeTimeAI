@@ -72,6 +72,32 @@ describe("public simulator calendars", () => {
     await expect(fetchSimulatorAvailability(request, fixture(directory,[day]))).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
   });
 
+  it("keeps concurrent half-hour rentals separate and refuses a changed bay, duration or product", async () => {
+    const courseId = "b".repeat(24);
+    const request = input("TEEITUP_SIMULATOR", "https://rental.book.teeitup.com/",
+      { alias: "rental", facilityId: 21, courseId, name: "Indoor", halfHourBayIdsByNumber: [40, 51] });
+    request.offering.supportedDurationsMinutes = [30];
+    const never = fixture();
+    await expect(fetchSimulatorAvailability(request, never)).rejects.toMatchObject({ code: "UNSUPPORTED_DURATION" });
+    expect(never).not.toHaveBeenCalled();
+    request.durationMinutes = 30;
+    const directory = [{ courseId, id: 21, name: "Indoor", isSimulator: true, timeZone: tz }];
+    const rates = [40, 51].map((bay, index) => ({ name: `Simulator ${index + 1} - 30 mins`, duration: 30,
+      isSimulator: true, allowedPlayers: [1, 2, 3, 4, 5, 6], trade: false, golfnow: { GolfFacilityId: 21, GolfCourseId: bay } }));
+    const check = (change = {}) => fetchSimulatorAvailability(request, fixture(directory, [{
+      courseId, dayInfo: { sunrise: date+"T12:00:00Z" }, totalAvailableTeetimes: 1,
+      teetimes: [{ courseId, teetime: date+"T15:00:00Z", bookedPlayers: 0, minPlayers: 1, maxPlayers: 6,
+        rates: [{ ...rates[1], ...change }, rates[0]] }]
+    }]));
+    const { slots } = await check();
+    expect(slots.map(s => s.resourceId).sort()).toEqual(["40", "51"]);
+    expect(slots.every(s => s.productId === "S30M" && +s.endsAt - +s.startsAt === 30 * 60_000)).toBe(true);
+    for (const change of [{ duration: 60 }, { name: rates[0].name }, { name: "Lesson - 30 mins" },
+      { isSimulator: false }, { trade: true }, { golfnow: { GolfCourseId: 51, GolfFacilityId: 22 } }]) {
+      await expect(check(change)).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+    }
+  });
+
   it("checks all TenFore bays and the matching weekend fee, including the provider's reserve-disabled public grid", async () => {
     const resources = [{ id: 3, title: "Bay 1 - Red" }, { id: 4, title: "Bay 2 - Blue" }];
     const request = input("TENFORE_BAYS", "https://fox.tenfore.golf/club/activities/simulator-bays",
