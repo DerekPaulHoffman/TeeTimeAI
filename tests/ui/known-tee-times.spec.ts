@@ -125,15 +125,14 @@ test("shows live prices and guides mobile golfers through a date-resetting booki
   await expect(page.getByText("$105–$115 · Matching times")).toBeVisible();
   await expect(page.getByText(/choose the public rate/)).toBeVisible();
   const list = page.getByRole("region", { name: "Previously checked tee times" });
-  const mobile = page.viewportSize()!.width <= 767;
-  await expect(list.getByRole("link")).toHaveCount(mobile ? 3 : 10);
+  await expect(list.getByText("10 available start times")).toBeVisible();
+  await expect(list.getByRole("link")).toHaveCount(0);
   await page.locator(".course-row").screenshot({ path: `test-results/booking-guide-${test.info().project.name}.png` });
-  if (mobile) {
-    await list.getByRole("button", { name: "Show all 10 times" }).click();
-    await expect(list.getByRole("link")).toHaveCount(10);
-    await list.getByRole("button", { name: "Show fewer times" }).click();
-    await expect(list.getByRole("link")).toHaveCount(3);
-  }
+  await list.getByRole("button", { name: "View times" }).click();
+  await expect(list.getByRole("link")).toHaveCount(10);
+  await expect(list.getByText("Morning")).toBeVisible();
+  await list.getByRole("button", { name: "Show fewer times" }).click();
+  await expect(list.getByRole("link")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

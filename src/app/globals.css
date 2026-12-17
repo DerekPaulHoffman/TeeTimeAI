@@ -10855,19 +10855,23 @@ button {
 .known-tee-times { margin-top: 12px; min-width: 0; }
 .known-tee-times p { font-size: 12px; line-height: 1.5; margin: 6px 0; color: var(--muted); }
 .known-tee-time-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.more-tee-times { display: none; }
+.start-time-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px;
+  color: var(--muted); font-size: 13px; line-height: 1.55;
+}
+.start-time-summary strong { color: #16452e; }
+.more-tee-times {
+  display: inline-flex; align-items: center; min-height: 36px; border: 0; padding: 0;
+  font: inherit; font-weight: 650; font-size: 13px; color: #155d38; background: transparent;
+  cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
 .known-tee-times p.booking-handoff { color: #173f2b; }
 .course-copy .course-coverage { margin: 6px 0; font-size: 12px; line-height: 1.45; color: #774405; }
 .course-copy .course-coverage strong { display: block; font-size: 13px; font-weight: 650; }
 .course-copy .course-coverage strong::before { content: ""; display: inline-block; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
 .course-copy .course-coverage.is-ready { color: #155d38; }
 @media (max-width: 767px) {
-  .known-tee-time-list[data-expanded="false"] > a:nth-child(n+4) { display: none; }
-  .more-tee-times {
-    display: inline-flex; align-items: center; min-height: 44px; border: 0; padding: 0;
-    font: inherit; font-weight: 650; font-size: 13px; color: #155d38; background: transparent;
-    cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
-  }
+  .more-tee-times { min-height: 44px; }
 }
 @media (max-width: 620px) {
   .search-page .figma-course-list .course-row:has(.course-time-check, .course-monitoring-status) {
@@ -10899,7 +10903,8 @@ button {
 .known-tee-time { display: inline-flex; align-items: center; justify-content: center; padding: 5px 9px; border: 1px solid #cbdcd0; border-radius: 999px; background: #f2f8f3; color: #16452e; text-decoration: none; min-height: 28px; max-width: 100%; font-size: 12px; line-height: 16px; white-space: nowrap; }
 .known-tee-time:hover { background: #e4f0e7; }
 .known-tee-time:focus-visible { outline: 2px solid #16452e; outline-offset: 3px; }
-.simulator-session-time { white-space: normal; text-align: center; }
+.simulator-session-time { flex-direction: column; white-space: normal; text-align: center; }
+.simulator-session-time:has(span) { border-radius: 10px; }
 @media (max-width: 767px) {
   .simulator-session-time { min-height: 44px; }
 }

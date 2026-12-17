@@ -195,6 +195,35 @@ async function captureSimulatorScreenshot(page: Page, testInfo: TestInfo, name: 
 test.describe("simulator mode", () => {
   test.skip(process.env.SIMULATOR_MODE_ENABLED !== "true", "Simulator pilot is explicitly gated");
 
+  test("summarizes simulator starts and reveals exact session lengths", async ({ page }) => {
+    const requests = await mockPublicReads(page);
+    const stamp = (step: number) => new Date(Date.UTC(2080, 5, 2, 13, step * 30)).toISOString();
+    const sessions = Array.from({ length: 16 }, (_, start) =>
+      [3, 4, 5, 6, 7, 8].filter(length => start + length <= 18).map(length => ({
+        startsAt: stamp(start), endsAt: stamp(start + length), confirmedAt: stamp(0), bookingUrl: simulatorVenue.website,
+      }))).flat();
+    await page.route("**/api/courses/check-sessions?*", route =>
+      route.fulfill({ json: { status: "CHECKED", sessions, times: [] } }));
+    await page.goto("/search?mode=SIMULATOR");
+    await page.getByLabel("Location", { exact: true }).fill("Fairfield, CT");
+    await page.getByLabel("Date", { exact: true }).fill(futureDate);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const list = page.getByRole("region", { name: "Available simulator sessions" });
+    await expect(list.getByText("16 available start times")).toBeVisible();
+    await expect(list.getByText("First 9:00 AM · Last 4:30 PM")).toBeVisible();
+    await expect(list.getByRole("link")).toHaveCount(0);
+    await list.getByRole("button", { name: "View times" }).click();
+    await expect(list.getByRole("link")).toHaveCount(16);
+    await expect(list.getByRole("link").first()).toHaveAttribute("href", simulatorVenue.website);
+    await list.getByRole("button", { name: "Show session lengths" }).click();
+    await expect(list.getByRole("link").first()).toContainText("90, 120, 150, 180, 210, 240 minutes");
+    await expect(list.getByRole("link").last()).toContainText("90 minutes");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await list.getByRole("button", { name: "Show fewer times" }).click();
+    await expect(list.getByRole("link")).toHaveCount(0);
+    expect(requests.unexpectedRequests).toEqual([]);
+  });
+
   test("keeps the rail stable when switching between golf layout and simulator hours", async ({ page }, testInfo) => {
     await mockPublicReads(page);
     await page.goto("/search");

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KnownTeeTimes, SimulatorSessions, useCourseTimeChecks, CourseTimeCheckStatus } from "./known-tee-times";
 
@@ -34,7 +34,29 @@ describe("known tee-time links", () => {
     expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual(["10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM"]);
     expect(screen.getByRole("link", { name: "10:00 AM, 60, 90, 120 minutes" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "11:30 AM, 60 minutes" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Show all 4 times" })).toBeTruthy();
+    expect(screen.queryByText("View times")).toBeNull();
+    fireEvent.click(screen.getByText("Show session lengths"));
+    expect(screen.getAllByText("60, 90, 120 minutes")).toHaveLength(2);
+  });
+  it("summarizes unique local starts, flags gaps and groups sorted options after expansion", () => {
+    const times = ["21:00", "13:00", "13:30", "16:00", "16:30", "20:30"].map(hour => ({
+      ...time, startsAt: `2026-10-02T${hour}:00Z`,
+    }));
+    const { rerender } = render(<KnownTeeTimes {...props} endTime="18:00" times={[...times, { ...times[0], holes: 9 }]} />);
+    expect(screen.getByText("6 available start times")).toBeTruthy();
+    expect(screen.getByText("First 9:00 AM · Last 5:00 PM")).toBeTruthy();
+    expect(screen.getByText("Largest gap 12:30 PM – 4:30 PM")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    fireEvent.click(screen.getByText("View times"));
+    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual([
+      "9:00 AM", "9:30 AM", "12:00 PM", "12:30 PM", "4:30 PM", "5:00 PM · 18 holes", "5:00 PM · 9 holes",
+    ]);
+    for (const period of ["Morning", "Afternoon", "Evening"]) expect(screen.getByText(period)).toBeTruthy();
+    fireEvent.click(screen.getByText("Show fewer times"));
+    expect(screen.queryByRole("link")).toBeNull();
+    rerender(<KnownTeeTimes {...props} endTime="16:30" times={times} />);
+    expect(screen.getAllByRole("link")).toHaveLength(5);
+    expect(screen.queryByRole("button")).toBeNull();
   });
   it("requires the entire session to fit and supports end-of-day midnight", () => {
     const sessions = [{ startsAt: "2026-10-03T03:00:00Z", endsAt: "2026-10-03T04:00:00Z", bookingUrl: time.bookingUrl, confirmedAt: time.confirmedAt }];
