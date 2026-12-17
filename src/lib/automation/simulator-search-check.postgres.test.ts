@@ -134,7 +134,15 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
     if (state === "busy") mocks.capacity.mockReturnValue(false);
     if (state === "failed") mocks.fetch.mockRejectedValue(new Error("untrusted response text"));
     else mocks.fetch.mockResolvedValue({ slots: [], complete: true, observedAt: new Date(), evidenceUrl: venues[0].offering.evidenceUrl });
+    const before = Date.now();
     const result = await runCheck(active, run.id, lease);
+    if (state === "busy") {
+      expect(result.supportRetryNeeded).toBe(true);
+      expect(result.supportRetryAt?.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+      expect(result.supportRetryAt?.getTime()).toBeLessThanOrEqual(Date.now() + 30_000);
+    } else if (state === "failed") {
+      expect(result.supportRetryAt?.getTime()).toBeGreaterThanOrEqual(before + 60_000);
+    } else expect(result.supportRetryAt).toBeNull();
     expect(mocks.capacity).toHaveBeenCalledTimes(state === "failed" ? 1 : 2);
     expect(mocks.fetch).toHaveBeenCalledTimes(state === "busy" ? 0 : 1);
     expect(result.courseResults[0].outcome).toBe(state === "released" ? "NO_MATCH" : "FETCH_FAILED");

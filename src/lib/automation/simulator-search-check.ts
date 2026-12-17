@@ -33,6 +33,7 @@ import { continueGenericRecipeMatchSources } from "@/lib/course-discovery/match-
 import { reconcileSimulatorSupportIncidentFailure, resolveUnownedSimulatorSupportIncident } from "./simulator-support-incidents";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
 import { recordCourseSetupProbe } from "@/lib/searches/course-setup-receipts";
+import { simulatorCapacityRetryAt } from "./simulator-capacity";
 
 const OBSERVATION_LEASE_MS = 2 * 60_000;
 const OBSERVATION_COMMIT_RESERVE_MS = 15_000;
@@ -224,6 +225,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   const date = search.date.toISOString().slice(0, 10);
   const courseResults: SearchCheckResult["courseResults"] = [];
   const readerObservations: number[] = [];
+  const waitingForSlot = new Set<number>();
   let availableMatches = 0;
   let retryNeeded = false;
   async function checkPreference(preference: ActiveAutomationSearch["preferences"][number]) {
@@ -411,7 +413,10 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       waitingForCapacity = true;
       let read = await readOnce();
       if (!read.acquired && !signal.aborted) read = await readOnce();
-      if (!read.acquired) throw new Error("Simulator provider is busy");
+      if (!read.acquired) {
+        if (!signal.aborted) waitingForSlot.add(preference.rank);
+        throw new Error("Simulator provider is busy");
+      }
       const result = read.value;
       if (!result.complete) throw new Error("Simulator calendar is incomplete");
       const sessions = result.slots.map(slot => ({ ...slot, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString(), capacity: slot.maxPartySize }));
@@ -492,9 +497,12 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
     deliveryFailures.push(error);
   }
   if (deliveryFailures.length) throw deliveryFailures[0];
+  const capacityRetryAt = simulatorCapacityRetryAt(search.cadenceMinutes, courseResults, waitingForSlot, new Date());
   return { searchId: search.id, outcome: retryNeeded ? "failed" : "success", courseResults, availableMatches, newlyAlertedMatches: alerted,
     ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
-    supportRetryNeeded: retryNeeded, supportRetryAt: retryNeeded ? new Date(Date.now() + (await isDiscoveryPilotSearch(search.id) ? 60_000 : 15 * 60_000)) : null };
+    supportRetryNeeded: retryNeeded, supportRetryAt: retryNeeded
+      ? capacityRetryAt ?? new Date(Date.now() + (await isDiscoveryPilotSearch(search.id) ? 60_000 : 15 * 60_000))
+      : null };
 }
 
 async function getCurrentSimulatorMatches(search: ActiveAutomationSearch) {
