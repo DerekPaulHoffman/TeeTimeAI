@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  acceptsCourseClaimBase,
   buildCourseSupportAcceptanceHistoryMachineRecord,
   buildCourseSupportCoverageMachineRecord,
   buildCourseSupportCommandFailure,
@@ -30,6 +31,15 @@ import {
 import { CourseSupportClaimReplanRequired } from "./course-support-batches";
 
 describe("course-support claim replanning", () => {
+  it("allows only assigned workers to stay on an ancestor after another worker publishes", () => {
+    const ancestor = (from: string, to: string) => from === "launch" && to === "new";
+    expect(acceptsCourseClaimBase("launch", "new", true, ancestor)).toBe(true);
+    expect(acceptsCourseClaimBase("launch", "new", false, ancestor)).toBe(false);
+    expect(acceptsCourseClaimBase("new", "launch", true, ancestor)).toBe(false);
+    expect(acceptsCourseClaimBase("other", "new", true, ancestor)).toBe(false);
+    expect(acceptsCourseClaimBase("new", "new", false, ancestor)).toBe(true);
+  });
+
   it("replans one snapshot-drift failure immediately", async () => {
     const operation = vi
       .fn<() => Promise<{ outcome: string }>>()

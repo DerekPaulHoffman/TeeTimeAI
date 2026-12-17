@@ -367,7 +367,9 @@ async function expireUnlaunched(
 ) {
   for (const run of runs) {
     if (run.status !== "RUNNING" || !run.parsed || !["RESERVED", "STARTING", "BOUND"].includes(run.parsed.state)) continue;
-    const baseChanged = run.parsed.baseSha !== currentBaseSha;
+    // Bound outdoor workers check ancestry at claim. Never extend their startup deadline.
+    const pinned = run.parsed.state === "BOUND" && run.parsed.target.mode !== "SIMULATOR";
+    const baseChanged = !pinned && run.parsed.baseSha !== currentBaseSha;
     if (!baseChanged && isCourseSupportLaunchAuthorityCurrent(run.parsed, now)) continue;
     const previousState = run.parsed.state;
     const audit: CourseDispatchAudit = { ...run.parsed, state: "EXPIRED" };
@@ -422,13 +424,13 @@ async function revokeStaleBound(
       }
       continue;
     }
-    const incident = baseChanged ? null : await tx.courseSupportIncident.findUnique({
+    const incident = await tx.courseSupportIncident.findUnique({
       where: { id: audit.target.incidentId },
       select: {
         ...COURSE_DISPATCH_INCIDENT_SNAPSHOT_SELECT, updatedAt: true, course: true,
       },
     });
-    let stale = baseChanged || !incident || incident.courseId !== audit.target.courseId ||
+    let stale = !incident || incident.courseId !== audit.target.courseId ||
       incident.cycle !== audit.target.cycle ||
       incident.providerFamilyKey !== audit.target.providerFamilyKey ||
       incident.failureFingerprint !== audit.target.failureFingerprint ||
@@ -456,7 +458,7 @@ async function revokeStaleBound(
       where: { id: run.id },
       data: { audit: updated as unknown as Prisma.InputJsonValue,
         status: "COMPLETED", completedAt: now,
-        outcome: baseChanged ? "base_changed_before_claim" : "stale_bound_assignment" },
+        outcome: "stale_bound_assignment" },
     });
     run.status = "COMPLETED";
     run.parsed = updated;

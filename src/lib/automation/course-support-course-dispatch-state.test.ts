@@ -472,7 +472,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     await expect(loadBoundCourseSupportDispatchAssignment({ assignmentRef, childThreadId: "prospective-child" })).rejects.toThrow();
   });
 
-  it("replaces a known bound assignment after the base advances without changing its alert", async () => {
+  it("keeps a bound outdoor worker across a publish until its original deadline", async () => {
     populate(1);
     const first = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = first.launchItems[0].assignmentRef;
@@ -481,7 +481,13 @@ describe("durable course dispatch state and transaction boundaries", () => {
     const later = new Date(now.getTime() + 10 * 60_000);
     vi.setSystemTime(later);
     const newBaseSha = "b".repeat(40);
-    const next = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha: newBaseSha, now: later });
+    const during = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha: newBaseSha, now: later });
+    expect(during.launchItems).toHaveLength(0);
+    expect(store.runs[0].audit.state).toBe("BOUND");
+    expect((await loadBoundCourseSupportDispatchAssignment({ assignmentRef, childThreadId: "child-a" })).baseSha).toBe(baseSha);
+    const deadline = new Date(now.getTime() + 15 * 60_000);
+    vi.setSystemTime(deadline);
+    const next = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-c", baseSha: newBaseSha, now: deadline });
     expect(store.runs[0].audit.state).toBe("EXPIRED");
     expect(next.launchItems).toHaveLength(1);
     expect(next.launchItems[0].assignmentRef).not.toBe(assignmentRef);
