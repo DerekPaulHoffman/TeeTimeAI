@@ -319,6 +319,19 @@ describe("course alert support enrichment", () => {
     return (await enrichCoursesWithAlertSupport([candidate]))[0];
   }
 
+  it("filters out simulator checks before selecting the latest outdoor result at a shared venue", async () => {
+    await enrichFixture(healthyCourse());
+    expect(mockedPrisma.course.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({
+        probes: expect.objectContaining({
+          where: { teeSearch: { mode: "OUTDOOR" } },
+          orderBy: [{ observedAt: "desc" }, { id: "desc" }],
+          take: 1,
+        }),
+      }),
+    }));
+  });
+
   it("confirms a marked provider source accepted by canonical health without exposing evidence", async () => {
     const course = await enrichFixture(healthyCourse());
     expect(course.monitoringReadiness).toBe("READY");

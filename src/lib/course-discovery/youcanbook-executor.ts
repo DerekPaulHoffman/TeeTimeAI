@@ -108,15 +108,38 @@ export async function executeYouCanBook(source:YouCanBookSource,saved:YouCanBook
   try{
   if(JSON.stringify(result.metadata)!==JSON.stringify(youCanBookMetadataSchema.parse(saved)))fail("ADAPTER_CONFIGURATION_CHANGED");
   const slots:AccessExecutionResult["slots"]=[];
+  // One extra GET across all rooms, within the same lease, byte and request limits.
+  // Never retry transport errors, changed envelopes or an unverified date.
+  let canRetry = true;
+  async function readCalendar<T>(url: string, field: "key" | "slots", verify: (value: unknown) => T): Promise<T> {
+    const { text } = await result.reader.read(url, "JSON");
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      if (!canRetry || !text.trimStart().startsWith('{"' + field + '"')) fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+      canRetry = false;
+      return readCalendar(url, field, verify);
+    }
+    if (!value || typeof value !== "object" || Object.keys(value).join() !== field) fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+    try {
+      return verify((value as Record<string, unknown>)[field]);
+    } catch (error) {
+      if (!canRetry || !(error instanceof Error) || error.message !== "YOUCANBOOK_AVAILABILITY_UNVERIFIED") throw error;
+      canRetry = false;
+      return readCalendar(url, field, verify);
+    }
+  }
   for(const [index,context]of result.contexts.entries()){
     if(context.durationMinutes!==input.durationMinutes)fail("ADAPTER_TARGET_MISMATCH");
-    const keyResponse=await result.reader.read(`https://api.youcanbook.me/v1/intents/${context.intentId}/availabilitykey?startSearchAt=${input.date}`,"JSON");
-    let key;try{key=JSON.parse(keyResponse.text)}catch{fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED")}
-    if(!key||Object.keys(key).join()!=="key"||!/^avl_[a-f0-9]{64}T_[1-9]\d{0,6}$/u.test(key.key??""))fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
-    const availability=await result.reader.read(`https://api.youcanbook.me/v1/availabilities/${key.key}`,"JSON");
-    let data;try{data=JSON.parse(availability.text)}catch{fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED")}
+    const key = await readCalendar(`https://api.youcanbook.me/v1/intents/${context.intentId}/availabilitykey?startSearchAt=${input.date}`, "key", value => {
+      if (typeof value !== "string" || !/^avl_[a-f0-9]{64}T_[1-9]\d{0,6}$/u.test(value)) fail("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+      return value;
+    });
+    const confirmed = await readCalendar("https://api.youcanbook.me/v1/availabilities/" + key, "slots",
+      value => parseYouCanBookSlots({ slots: value }, context, input, deps.now?.() ?? new Date()));
     const room=result.metadata.rooms[index];
-    for(const slot of parseYouCanBookSlots(data,context,input,deps.now?.()??new Date()))slots.push({sourceId:`ycbm:${room.profileId}:${Date.parse(slot.startsAt)}:${input.durationMinutes}`,
+    for(const slot of confirmed)slots.push({sourceId:`ycbm:${room.profileId}:${Date.parse(slot.startsAt)}:${input.durationMinutes}`,
       startsAt:slot.startsAt,endsAt:slot.endsAt,availableSpots:1,capacity:null,resourceId:room.profileId,productId:`ycbm:${room.profileId}:${input.durationMinutes}`,bookingUrl:room.bookingUrl});
   }
   if(slots.length>500)fail("YOUCANBOOK_AVAILABILITY_LIMIT");return slots;

@@ -67,6 +67,33 @@ describe("saved anonymous public rental reader",()=>{
     const fresh=fixture((url,text)=>url.pathname.startsWith("/assets/")?client:text);
     expect(await executeYouCanBook(source,saved,input,fresh.deps)).toHaveLength(2);
   });
+  it.each(["availabilitykey", "availabilities"])("rechecks a partial %s once, keeping both rooms verified",async endpoint=>{
+    const saved=await inspectYouCanBook(source,fixture().deps);
+    let partial=true;
+    const f=fixture((url,text)=>{
+      if(partial&&url.pathname.includes(endpoint)){partial=false;return text.slice(0,-1)}
+      return text;
+    });
+    expect(await executeYouCanBook(source,saved,input,f.deps)).toHaveLength(2);
+    const reads=f.reads.filter(r=>r.url.includes(endpoint));
+    expect(reads).toHaveLength(3);
+    expect(reads[1]).toEqual(reads[0]);
+    expect(f.maxActive()).toBe(1);
+  });
+  it("shares one retry across rooms and never returns a partially verified calendar",async()=>{
+    const saved=await inspectYouCanBook(source,fixture().deps);
+    let reads=0;
+    const f=fixture((url,text)=>url.pathname.includes("/availabilities/")&&++reads!==2
+      ?text.replace('"freeUnits":3','"freeUnits":-1'):text);
+    await expect(executeYouCanBook(source,saved,input,f.deps)).rejects.toThrow("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+    expect(reads).toBe(3);
+  });
+  it.each(['{"error":"access required"}','{"slots":[],"nextPage":"later"}'])("does not retry a changed response envelope %s",async data=>{
+    const saved=await inspectYouCanBook(source,fixture().deps);
+    const f=fixture((url,text)=>url.pathname.includes("/availabilities/")?data:text);
+    await expect(executeYouCanBook(source,saved,input,f.deps)).rejects.toThrow("YOUCANBOOK_AVAILABILITY_UNVERIFIED");
+    expect(f.reads.filter(r=>r.url.includes("/availabilities/"))).toHaveLength(1);
+  });
   it("never accepts a source absent from the complete official catalog",async()=>{
     await expect(inspectYouCanBook({...source,bookingUrl:"https://foreign-room.youcanbook.me/"},fixture().deps)).rejects.toThrow("YOUCANBOOK_OFFICIAL_SOURCE_UNVERIFIED");
   });

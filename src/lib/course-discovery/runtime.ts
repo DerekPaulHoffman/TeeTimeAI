@@ -99,7 +99,8 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
       // Coalesce sibling callbacks, but let the one-minute retry read again.
       // Never shorten an access restriction or a provider cooldown.
       if (input.target.kind === "SIMULATOR" && ["INCOMPLETE", "FAILED"].includes(result.status) &&
-          (["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED"].includes(result.evidence.reason ?? "") ||
+          (["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED",
+            "YOUCANBOOK_AVAILABILITY_UNVERIFIED"].includes(result.evidence.reason ?? "") ||
             recipeFailureIsRetryable(result.evidence.reason) && result.evidence.reason !== "PROVIDER_THROTTLED")) {
         const retryAfter = new Date(now.getTime() + 45_000);
         if (previous.resultExpiresAt > retryAfter) {

@@ -43,7 +43,8 @@ beforeEach(() => {
 });
 
 describe("public simulator HTTP checks", () => {
-  it.each(["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED", "BROWSER_UNAVAILABLE", "PROVIDER_THROTTLED", "ACCESS_REQUIRED", "EMPTY"])(
+  it.each(["ADAPTER_IDENTITY_MISMATCH", "ADAPTER_READ_FAILED", "SKEDDA_PUBLIC_READ_FAILED", "YOUCANBOOK_AVAILABILITY_UNVERIFIED",
+    "BROWSER_UNAVAILABLE", "PROVIDER_THROTTLED", "ACCESS_REQUIRED", "EMPTY"])(
     "coalesces callbacks but expires a first %s failure before the next poll only when safe", async reason => {
       const value = result();
       const previous = { id: "job", status: "COMPLETED", scheduleVersion: 2,

@@ -142,6 +142,9 @@ export async function enrichCoursesWithAlertSupport(candidates: CourseCandidate[
         },
       },
       probes: {
+        // Shared venues have separate simulator calendars. A later bay check
+        // must neither hide a valid tee sheet nor clear an outdoor failure.
+        where: { teeSearch: { mode: "OUTDOOR" } },
         orderBy: [{ observedAt: "desc" }, { id: "desc" }],
         take: 1,
         select: { outcome: true, observedAt: true, rawSummary: true }
