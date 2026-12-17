@@ -1,14 +1,15 @@
 (function initializeTenForeReader(root) {
   "use strict";
 
-  const READER_VERSION = "tenfore-rendered-v3";
+  const READER_VERSION = "tenfore-rendered-v4";
   const SKIP_PLAYER_SELECTION = true;
   const SKIP_DATE_SELECTION = true;
   const TENANT_PATH = /^\/([a-z0-9][a-z0-9-]{0,127})\/?$/;
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
   const TIME_PATTERN = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i;
   const CAPACITY_PATTERN = /^([1-4])(?:\s*-\s*([1-4]))?$/;
-  const CARD_SELECTOR = ".bg-white.text-xl.font-medium.leading-none";
+  const GRID_CARD = ".results-grid .tee-time-card";
+  const CARD_SELECTOR = ".bg-white.text-xl.font-medium.leading-none, " + GRID_CARD;
   const CHALLENGE_TEXT =
     /\b(?:just a moment|verify you are human|checking your browser|captcha|turnstile|waiting room)\b/i;
   const MONTH_SHORT = [
@@ -48,12 +49,12 @@
         expected.hostname === "fox.tenfore.golf" &&
         TENANT_PATH.exec(expected.pathname)?.[1] === expectedTenant &&
         expected.searchParams.get("date") === job.targetDate &&
-        Array.from(expected.searchParams.keys()).every((key) => key === "date") &&
+        expected.searchParams.size === 1 && !expected.port && !expected.username && !expected.password && !expected.hash &&
         url.protocol === "https:" &&
         url.hostname === expected.hostname &&
         TENANT_PATH.exec(url.pathname)?.[1] === expectedTenant &&
         url.searchParams.get("date") === job.targetDate &&
-        Array.from(url.searchParams.keys()).every((key) => key === "date") &&
+        url.searchParams.size === 1 && !url.port &&
         url.username === "" &&
         url.password === "" &&
         url.hash === ""
@@ -120,7 +121,23 @@
     return true;
   }
 
+  function parseGridCard(card, job) {
+    const times = card.querySelectorAll(".tt-time");
+    const capacities = card.querySelectorAll(".slots-icons");
+    const layouts = card.querySelectorAll(".holes-indicator");
+    if ([times, capacities, layouts].some(nodes => nodes.length !== 1 || !isRendered(nodes[0]))) return null;
+    const timeLabel = normalizeText(times[0].textContent).replace(/\s*Back 9$/i, "");
+    const startsAtLocal = toLocalDateTime(job.targetDate, timeLabel);
+    const spots = /^([1-4]) of 4 spots available$/.exec(capacities[0].title);
+    const layout = /^Supports (9|18|9 \/ 18|18 \/ 9) holes$/.exec(layouts[0].title);
+    if (!startsAtLocal || !spots || !layout) return null;
+    // The provider can show two prices on the same card, or a $0 placeholder.
+    return { startsAtLocal, timeLabel: timeLabel.toUpperCase(), holes: layout[1].split(" / ").map(Number),
+      minimumPlayers: 1, availableSpots: Number(spots[1]), priceCents: null, cartIncluded: false };
+  }
+
   function parseCard(card, job) {
+    if (card.matches(GRID_CARD)) return parseGridCard(card, job);
     const lines = Array.from(card.querySelectorAll("*"))
       .filter((element) => element.children.length === 0 && isRendered(element))
       .map((element) => normalizeText(element.textContent))
@@ -176,7 +193,7 @@
 
   function getTimeElements(documentRoot) {
     const preferred = Array.from(
-      documentRoot.querySelectorAll(".text-2xl.font-bold"),
+      documentRoot.querySelectorAll(".text-2xl.font-bold, .results-grid .tt-time"),
     ).filter((element) => isRendered(element) && TIME_PATTERN.test(normalizeText(element.textContent)));
     const fallback = Array.from(documentRoot.querySelectorAll("body *")).filter(
       (element) =>
@@ -188,7 +205,8 @@
   }
 
   function countRenderedSlots(documentRoot) {
-    return getTimeElements(documentRoot).length;
+    const cards = Array.from(documentRoot.querySelectorAll(GRID_CARD)).filter(isRendered);
+    return cards.length || getTimeElements(documentRoot).length;
   }
 
   function result(courseKey, status, pageUrl, pageTitle, slots) {
@@ -207,7 +225,64 @@
     const dates = documentRoot.querySelectorAll(
       ".filter-section[data-filter-key='selectedDate'] .filter-value",
     );
-    return dates.length === 1 && normalizeText(dates[0].textContent) === targetDateLabel(targetDate);
+    return dates.length === 1 && isRendered(dates[0]) && normalizeText(dates[0].textContent) === targetDateLabel(targetDate);
+  }
+
+  // Some tenants ignore the date link on initial load. Use only the public
+  // calendar controls, and require the previous results to disappear.
+  async function selectCalendarDate(doc, job, currentUrl, deadline, delay) {
+    const [year, month, day] = job.targetDate.split("-").map(Number);
+    const label = new Date(Date.UTC(year, month - 1, day));
+    if (label.toISOString().slice(0, 10) !== job.targetDate) throw new Error("Invalid calendar day");
+    const heading = label.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+    const visible = selector => Array.from(doc.querySelectorAll(selector)).filter(isRendered);
+    const safe = () => {
+      const text = normalizeText(doc.body?.innerText || doc.body?.textContent);
+      if (!isAllowedPageUrl(job, currentUrl()) || CHALLENGE_TEXT.test(text) ||
+          /verification check|please try again/i.test(text) || visible(".search-error").length) {
+        throw new Error("Could not verify the public calendar");
+      }
+    };
+    while (Date.now() < deadline && !isTargetDateVisible(doc, job.targetDate)) {
+      safe();
+      const filters = visible(".filter-section[data-filter-key='selectedDate']");
+      const previous = visible(".results-grid, .empty-state");
+      if (filters.length !== 1 || previous.length !== 1 ||
+          !previous[0].querySelector(".tee-time-card") && !/no tee times found/i.test(previous[0].textContent)) {
+        await delay(250);
+        continue;
+      }
+      if (visible(".dropdown-panel").length) throw new Error("Unexpected open filter");
+      filters[0].click();
+      await delay(250);
+      safe();
+      const panels = visible(".dropdown-panel");
+      const panel = panels[0];
+      const monthLabel = () => normalizeText(panel.querySelector(".calendar-header .month-year")?.textContent);
+      if (panels.length !== 1 || panel.querySelectorAll(".calendar-header .month-year").length !== 1) {
+        throw new Error("No unique calendar");
+      }
+      const priorMonth = new Date(Date.UTC(year, month - 2, 1)).toLocaleDateString("en-US",
+        { month: "long", year: "numeric", timeZone: "UTC" });
+      if (monthLabel() === priorMonth) {
+        const next = panel.querySelectorAll(".calendar-header button.nav-button:not(:disabled) .fa-chevron-right");
+        if (next.length !== 1 || !isRendered(next[0])) throw new Error("No next month");
+        next[0].closest("button").click();
+        await delay(250);
+        safe();
+      }
+      const cells = Array.from(panel.querySelectorAll(".calendar-grid button.date-cell:not(.other-month)"))
+        .filter(cell => isRendered(cell) && normalizeText(cell.textContent) === String(day));
+      if (!panel.isConnected || monthLabel() !== heading || cells.length !== 1 || cells[0].disabled ||
+          cells[0].matches(".disabled, [aria-disabled=true]") || cells[0].form) throw new Error("Day unavailable");
+      cells[0].click();
+      while (Date.now() < deadline) {
+        await delay(250);
+        safe();
+        if (!previous[0].isConnected && !panel.isConnected && isTargetDateVisible(doc, job.targetDate)) return;
+      }
+      throw new Error("Unconfirmed calendar refresh");
+    }
   }
 
   function readSnapshot(documentRoot, pageUrl, job) {
@@ -237,7 +312,8 @@
     // An unloaded calendar can show today's date and zero cards for the
     // entire wait. Never treat a loading error or a blank grid as a sellout.
     const visible = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
-    if (/\b(?:couldn['’]t load tee times|unable to load tee times|please try again)\b/i.test(visible) ||
+    if (/\b(?:couldn['’]t load tee times|unable to load tee times|please try again|verification check|loading tee times)\b/i.test(visible) ||
+        documentRoot.querySelector(".empty-outside-window, .search-error") ||
         (!timeElements.length && !/\b(?:no tee times|no availability|no results)\b/i.test(visible))) {
       return result(courseKey, "READER_ERROR", pageUrl, pageTitle, []);
     }
@@ -280,6 +356,7 @@
     SKIP_PLAYER_SELECTION,
     SKIP_DATE_SELECTION,
     countRenderedSlots,
+    selectCalendarDate,
     isAllowedPageUrl,
     readSnapshot,
   };

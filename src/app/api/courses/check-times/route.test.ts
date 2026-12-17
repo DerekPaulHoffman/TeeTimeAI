@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET } from "./route";
+import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 const mocks = vi.hoisted(() => ({ findUnique: vi.fn(), configured: vi.fn(), fetch: vi.fn(), lease: vi.fn(), runnable: vi.fn(), gate: vi.fn() }));
 vi.mock("@/lib/prisma", () => ({ prisma: { course: { findUnique: mocks.findUnique } } }));
 vi.mock("@/lib/env", () => ({ hasDatabaseConfig: mocks.configured }));
@@ -44,6 +45,10 @@ it("does not fetch unknown, private, unsupported, or inaccessible courses", asyn
   mocks.findUnique.mockResolvedValue({ isPublic: true }); mocks.gate.mockReturnValue({ adapterAllowed: false }); await GET(request());
   mocks.gate.mockReturnValue({ adapterAllowed: true }); mocks.runnable.mockReturnValue({ isRunnable: false }); await GET(request());
   expect(mocks.fetch).not.toHaveBeenCalled();
+});
+it("returns a separate booking pause without leaking the provider response", async () => {
+  mocks.fetch.mockRejectedValueOnce(new ReservationsPausedError("provider detail"));
+  expect(await (await GET(request())).json()).toEqual({ status: "BOOKING_PAUSED", times: [] });
 });
 it("distinguishes checked empty sheets, closed dates, busy checks and failures", async () => {
   expect((await (await GET(request())).json()).status).toBe("CHECKED");

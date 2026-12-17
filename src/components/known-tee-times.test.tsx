@@ -7,6 +7,10 @@ const time = { startsAt: "2026-10-02T14:00:00Z", availableSpots: 3, holes: 18,
   priceCents: 4500, bookingUrl: "https://example.com/tee-times", confirmedAt: "2026-10-02T13:55:00Z" };
 const props = { times: [time], timeZone: "America/New_York", date: "2026-10-02", startTime: "09:00", endTime: "11:00", players: 2 };
 describe("known tee-time links", () => {
+  it("tells golfers where to check when online booking is paused", () => {
+    render(<CourseTimeCheckStatus check={{ status: "BOOKING_PAUSED", times: [] }} />);
+    expect(screen.getByRole("status").textContent).toContain("Online booking is paused for this date. Check the official site or call the course.");
+  });
   it("renders full simulator intervals in venue time without outdoor capacity, holes or price", () => {
     render(<SimulatorSessions sessions={[{ startsAt: time.startsAt, endsAt: "2026-10-02T15:00:00Z", bookingUrl: time.bookingUrl, confirmedAt: time.confirmedAt }]}
       timeZone={props.timeZone} date={props.date} startTime="09:00" endTime="11:00" durationMinutes={null} />);

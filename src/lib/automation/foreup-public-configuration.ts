@@ -417,6 +417,31 @@ async function readForeupPublicDocument(input: {
   return html ? { html, facilityId: Number(path[1] ?? path[2]) } : null;
 }
 
+// Neither a missing class nor a different default sheet is proof of a closure.
+// Require the provider's own disabled state for the exact named facility.
+function hasDisabledPublicCalendar(html: string, facilityId: number, courseName: string): boolean {
+  if (!html.includes("<title>" + courseName + " - Online Booking</title>")) return false;
+  const assignments = [...html.matchAll(/^[ \t]*COURSE\s*=\s*(\{[^\r\n]+\});[ \t]*\r?$/gm)];
+  const ids = [...html.matchAll(/^[ \t]*COURSE_ID\s*=\s*(\d+);[ \t]*\r?$/gm)];
+  if (assignments.length !== 1 || ids.length !== 1 || positiveProviderId(ids[0][1]) !== facilityId ||
+      [...html.matchAll(/\bSCHEDULES\s*=/g)].length !== 1) return false;
+  const course = JSON.parse(assignments[0][1]);
+  if (positiveProviderId(course.course_id) !== facilityId || course.name !== courseName ||
+      course.online_booking !== "0" || course.online_booking_protected !== "0") return false;
+  if (/^[ \t]*SCHEDULES\s*=\s*false;[ \t]*\r?$/m.test(html) &&
+      /^[ \t]*DEFAULT_FILTER\s*=\s*false;[ \t]*\r?$/m.test(html)) return true;
+
+  // A replacement sheet can remain published during a seasonal shutdown.
+  // Never adopt its ID or treat it as an ordinary public booking class.
+  const schedules = extractSchedulesJson(html);
+  if (!Array.isArray(schedules) || schedules.length !== 1 ||
+      positiveProviderId(schedules[0]?.course_id) !== facilityId || schedules[0].course_name !== courseName ||
+      !Array.isArray(schedules[0].booking_classes) || schedules[0].booking_classes.length !== 0 ||
+      typeof course.online_booking_welcome_message !== "string") return false;
+  const notice = course.online_booking_welcome_message.replace(/<[^>]*>|&#(?:65279|160);/gu, " ").replace(/\s+/gu, " ").trim();
+  return notice.startsWith(courseName + " is closed for the season and online booking is disabled.");
+}
+
 /** One fresh bounded public catalog read for an ordinary Course check. The
  * selected class is ephemeral; this function never updates stored metadata. */
 export async function readForeupStandardPublicSchedule(input: {
@@ -439,6 +464,9 @@ export async function readForeupStandardPublicSchedule(input: {
     if (!document) return null;
     if (document.html.length < 512 && MAINTENANCE_PAGE.test(document.html.trim())) {
       throw new ForeupMaintenanceError();
+    }
+    if (linkedSheet && hasDisabledPublicCalendar(document.html, document.facilityId, input.courseName)) {
+      throw new ReservationsPausedError("The course has paused online booking");
     }
     if (linkedSheet && document.html.includes("<title>" + input.courseName + " - Online Booking</title>") &&
         /\bSCHEDULES\s*=\s*false;/u.test(document.html) && !/\bSCHEDULES\s*=\s*\[/u.test(document.html) &&

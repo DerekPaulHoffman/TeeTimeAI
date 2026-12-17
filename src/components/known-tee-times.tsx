@@ -9,7 +9,7 @@ import type { CourseCandidate } from "@/lib/places/google";
 import { CourseCheckSpinner } from "@/components/course-check-spinner";
 import { filterVisibleSimulatorSessions, type PublicSimulatorSession } from "@/lib/simulators/public-sessions";
 
-export type CourseTimeCheck = { status: "LOADING" | "CHECKED" | "FAILED" | "UNAVAILABLE" | "UNSUPPORTED_DURATION" | "BUSY" | "NOT_OPEN"; times: KnownTeeTime[]; sessions?: PublicSimulatorSession[]; facilityCourses?: CourseCandidate[] };
+export type CourseTimeCheck = { status: "LOADING" | "CHECKED" | "FAILED" | "UNAVAILABLE" | "UNSUPPORTED_DURATION" | "BUSY" | "NOT_OPEN" | "BOOKING_PAUSED"; times: KnownTeeTime[]; sessions?: PublicSimulatorSession[]; facilityCourses?: CourseCandidate[] };
 export function useCourseTimeChecks(courseIds: string[], date: string, players: number, revision: number, onFacility?: (id: string, courses: CourseCandidate[]) => void,
   simulator?: { startTime: string; endTime: string; durationMinutes: number | null }) {
   const isSimulator = Boolean(simulator);
@@ -69,6 +69,9 @@ export function CourseTimeCheckStatus({ check, alertSupport, simulator = false }
     <span>{check ? "Checking latest tee times…" : "Waiting to check tee times…"}</span>
   </p>;
   if (check.status === "CHECKED") return <p className="course-time-check">Tee times checked just now</p>;
+  if (check.status === "BOOKING_PAUSED") return <p className="course-time-check" role="status">
+    <CourseStatusEmoji emoji="🕒" /><span>Online booking is paused for this date. Check the official site or call the course.</span>
+  </p>;
   if (check.status === "UNAVAILABLE" && alertSupport) {
     const action = getDashboardCourseAction(alertSupport);
     return <div>

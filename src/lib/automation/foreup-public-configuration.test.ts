@@ -15,6 +15,28 @@ import {
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
 
 describe("ordinary public calendars with paused reservations", () => {
+  it("recognizes disabled calendars only for the exact facility and never borrows a replacement sheet", async () => {
+    const courseName = "Sample Golf Course";
+    const bookingUrl = "https://foreupsoftware.com/index.php/booking/21006/6582#teetimes";
+    const course = { name: courseName, course_id: "21006", online_booking: "0", online_booking_protected: "0" };
+    const render = (overrides = {}, schedules: unknown = false) => [
+      "<title>Sample Golf Course - Online Booking</title>", "COURSE_ID = 21006;",
+      "COURSE = " + JSON.stringify({ ...course, ...overrides }) + ";",
+      "DEFAULT_FILTER = false;", "SCHEDULES = " + JSON.stringify(schedules) + ";"
+    ].join("\n");
+    const check = (html: string) => readForeupStandardPublicSchedule({ bookingUrl, courseName, scheduleId: 6582,
+      fetchImpl: async () => new Response(html, { headers: { "content-type": "text/html" } }) });
+    await expect(check(render())).rejects.toThrow("paused online booking");
+    for (const changes of [{ online_booking: "1" }, { online_booking_protected: "1" }, { course_id: "21008" },
+      { name: "Another Course" }]) expect(await check(render(changes))).toBeNull();
+    expect(await check(render() + "\nSCHEDULES = [];")).toBeNull();
+    const next = { course_id: "21006", course_name: courseName, teesheet_id: "12093", booking_classes: [] };
+    const notice = { online_booking_welcome_message:
+      "<span>&#65279;Sample Golf Course is closed for the season and online booking is disabled.</span>" };
+    await expect(check(render(notice, [next]))).rejects.toThrow("paused online booking");
+    expect(await check(render({}, [next]))).toBeNull();
+    expect(await check(render(notice, [{ ...next, course_id: "21008" }]))).toBeNull();
+  });
   it("requires a single exact public sheet for short course names and explicit evidence for seasonal closure", async () => {
     const bookingUrl = "https://foreupsoftware.com/index.php/booking/21006/6582#teetimes";
     const courseName = "OGA Golf Course";

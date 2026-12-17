@@ -66,6 +66,24 @@ test("shows existing times on course results", async ({ page }) => {
   await page.screenshot({ path: `test-results/known-times-${test.info().project.name}.png`, fullPage: true });
 });
 
+test("distinguishes paused online booking from an empty or failed tee sheet", async ({ page }) => {
+  await page.route("**/api/searches", route => route.abort());
+  await page.route("**/api/analytics/events", route => route.fulfill({ json: {} }));
+  await page.route("**/api/location/geocode?**", route => route.fulfill({ json: { latitude: 41.55, longitude: -73.04 } }));
+  await page.route("**/api/courses/discover?**", route => route.fulfill({ json: { courses: [{
+    courseId: "paused-course", googlePlaceId: "paused-place", name: "Seasonal Golf Course",
+    address: "Waterbury, CT", latitude: 41.55, longitude: -73.04, timeZone: "America/New_York",
+  }] } }));
+  await page.route("**/api/courses/known-times?**", route => route.fulfill({ json: { courses: {} } }));
+  await page.route("**/api/courses/check-times?**", route => route.fulfill({ json: { status: "BOOKING_PAUSED", times: [] } }));
+  await page.goto("/search");
+  await page.getByRole("textbox", { name: "Location", exact: true }).fill("Waterbury, CT");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText("Online booking is paused for this date. Check the official site or call the course.")).toBeVisible();
+  await expect(page.getByText(/Tee times checked just now|couldn't check current tee times/i)).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("offers notifications when a check has no current times", async ({ page }) => {
   await page.route("**/api/searches", route => route.abort());
   await page.route("**/api/analytics/events", route => route.fulfill({ json: { event: { id: "test" } } }));

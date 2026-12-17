@@ -51,6 +51,8 @@ function details(capacity = "1-4") {
 
 async function runContent(options: {
   cards: string;
+  calendar?: (doc: Document) => void;
+  expectedClicks?: string[];
   cps?: boolean;
   emptyText?: string;
   changeAtMs?: number;
@@ -117,6 +119,7 @@ async function runContent(options: {
     throw new Error("Offline reader tests must not perform network requests");
   });
   const click = vi.fn();
+  options.calendar?.(document);
   document.addEventListener("click", click);
   const context: Record<string, unknown> = {
     CSS: { escape: (value: string) => value },
@@ -170,7 +173,7 @@ async function runContent(options: {
     await Promise.resolve();
     expect(submissions).toHaveLength(1);
     expect(fetch).not.toHaveBeenCalled();
-    expect(click).not.toHaveBeenCalled();
+    expect(click.mock.calls.map(([event]) => event.target.className)).toEqual(options.expectedClicks ?? []);
     return { snapshot, submittedAtMs: submissions[0].atMs, events };
   } finally {
     document.removeEventListener("click", click);
@@ -178,6 +181,47 @@ async function runContent(options: {
 }
 
 describe("rendered reader snapshot settlement", () => {
+  const grid = (time: string, spots = 4) => `<div class="results-grid">
+    <div class="tee-time-card" role="button"><div class="tt-time">${time}</div>
+      <span class="slots-icons" title="${spots} of 4 spots available"></span>
+      <span class="holes-indicator" title="Supports 9 / 18 holes"></span>
+      <span class="tt-price">$0.00</span></div></div>`;
+
+  function calendar(doc: Document, mode: string) {
+    const date = doc.querySelector(".filter-value")!;
+    date.textContent = "Jul 28, 2026";
+    doc.querySelector(".filter-section")!.addEventListener("click", () => {
+      doc.body.insertAdjacentHTML("beforeend", `<div class="dropdown-panel">
+        <div class="calendar-header"><span class="month-year">${mode === "wrong" ? "August" : "July"} 2026</span></div>
+        <div class="calendar-grid"><button class="date-cell other-month">29</button>
+          <button class="date-cell" ${mode === "disabled" ? "disabled" : ""}>29</button></div></div>`);
+      doc.querySelector(".date-cell:not(.other-month)")!.addEventListener("click", () => {
+        doc.querySelector(".dropdown-panel")!.remove();
+        date.textContent = "Jul 29, 2026";
+        if (mode !== "stale") doc.querySelector(".results-grid")!.outerHTML = grid("9:15 AM");
+      });
+    });
+  }
+
+  it("uses only the exact date filter and replaces yesterday's inventory before reading the new grid", async () => {
+    const result = await runContent({ cards: grid("1:15 PM"), calendar: doc => calendar(doc, "fresh"),
+      expectedClicks: ["filter-section", "date-cell"] });
+    expect(result.snapshot).toMatchObject({ status: "AVAILABLE", slots: [{ startsAtLocal: "2026-07-29T09:15:00",
+      availableSpots: 4, holes: [9, 18], priceCents: null }] });
+  });
+  it.each(["wrong", "disabled", "stale"])("rejects a %s calendar without touching any booking controls", async mode => {
+    const result = await runContent({ cards: grid("1:15 PM"), calendar: doc => calendar(doc, mode),
+      expectedClicks: mode === "stale" ? ["filter-section", "date-cell"] : ["filter-section"] });
+    expect(result.snapshot.status).toBe("READER_ERROR");
+  });
+  it("ignores insufficient capacity and rejects missing grid details", async () => {
+    expect((await runContent({ cards: grid("2:05 PM", 3) })).snapshot.status).toBe("NO_AVAILABILITY");
+    const jobReader: Record<string, unknown> = { URL };
+    document.body.innerHTML = '<div class="filter-section" data-filter-key="selectedDate"><div class="filter-value">Jul 29, 2026</div></div>' +
+      grid("2:05 PM").replace("4 of 4 spots available", "");
+    runInNewContext(readerSource, jobReader);
+    expect((jobReader.TeeTimeSpotTenForeReader as Reader).readSnapshot(document, job.bookingUrl, job).status).toBe("READER_ERROR");
+  });
   it("reports the CPS visitor challenge before touching player or date controls", async () => {
     const result = await runContent({ cps: true, cards: "<h1>Security check · Verifying</h1> <p>We sometimes confirm a visitor is human.</p> <button class='mat-button-toggle-button' name='fontStyle'>4</button>" });
     expect(result.snapshot.status).toBe("ACCESS_CHALLENGE");

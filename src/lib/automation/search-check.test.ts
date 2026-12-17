@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 
 const verifiedAccess = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/course-discovery/public-access", () => ({ hasVerifiedPublicAccess: verifiedAccess }));
@@ -2111,6 +2112,26 @@ describe("runSearchCheck email cadence", () => {
     expect(
       deliveryOutboxMocks.prepareSearchEmailDeliveryGroup,
     ).not.toHaveBeenCalled();
+    expect(emailMocks.sendTeeTimeAlert).not.toHaveBeenCalled();
+  });
+
+  it("keeps a saved search pending without claiming availability or opening a repair when reservations are paused", async () => {
+    const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/19021/792#teetimes";
+    dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+      ...search, statusEmailSentAt: new Date("2026-07-11T12:00:00.000Z"),
+      preferences: [{ rank: 1, course: {
+        ...search.preferences[0].course, detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
+        detectedBookingUrl: bookingBaseUrl, bookingMetadata: { scheduleId: 792, bookingBaseUrl },
+        automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
+      } }],
+    });
+    foreupPublicMocks.readForeupStandardPublicSchedule.mockRejectedValueOnce(new ReservationsPausedError());
+    const result = await runSearchCheck("search-1", "test");
+    expect(result.courseResults[0]).toMatchObject({ outcome: "CHECK_PENDING", availableMatches: 0,
+      message: expect.stringContaining("Online booking is paused") });
+    expect(result.supportRetryNeeded).toBeFalsy();
+    expect(adapterMocks.fetchForeupTeeSheet).not.toHaveBeenCalled();
+    expect(dbMocks.recordCourseProbe).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "FETCH_FAILED" }));
     expect(emailMocks.sendTeeTimeAlert).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,9 @@
 # Local Chrome tee-time reader
 
-Version 1.13.9 checks the selected date and requires an explicit empty notice
+Version 1.13.10 reads the updated TenFore time cards and their capacity labels.
+When the public calendar opens on the wrong day, it selects only the requested
+calendar date and requires refreshed results before reading any times.
+It checks the selected date and requires an explicit empty notice
 on TenFore calendars. A blank page or load error stays unconfirmed.
 
 Version 1.13.8 requires the selected day on a split CPS calendar even when
