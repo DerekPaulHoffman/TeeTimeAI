@@ -2,13 +2,17 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET } from "./route";
 
-const mocks = vi.hoisted(() => ({ find: vi.fn(), configured: vi.fn(), enabled: vi.fn(), fetch: vi.fn(), lease: vi.fn() }));
+const mocks = vi.hoisted(() => ({ find: vi.fn(), configured: vi.fn(), enabled: vi.fn(), fetch: vi.fn(), lease: vi.fn(),
+  active: vi.fn(), rooms: vi.fn() }));
+vi.mock("@/lib/course-discovery/service", () => ({ getActiveAccessRecipe: mocks.active }));
+vi.mock("@/lib/course-discovery/youcanbook-executor", () => ({ executeYouCanBook: mocks.rooms }));
 vi.mock("@/lib/prisma", () => ({ prisma: { courseOffering: { findUnique: mocks.find } } }));
 vi.mock("@/lib/env", () => ({ hasDatabaseConfig: mocks.configured }));
 vi.mock("@/lib/simulators/config", () => ({ isSimulatorModeEnabled: mocks.enabled }));
 vi.mock("@/lib/simulators/providers", () => ({ fetchSimulatorAvailability: mocks.fetch, RUNNABLE_SIMULATOR_PROVIDER_FAMILIES: ["USCHEDULE"] }));
 vi.mock("@/lib/automation/provider-request-lease", () => ({ runWithProviderRequestLease: mocks.lease }));
-vi.mock("@/lib/email/search-delivery-outbox", () => ({ getSafeOfficialBookingUrl: (url: string) => /^https:\/\/example.com\//.test(url) ? url : null }));
+vi.mock("@/lib/email/search-delivery-outbox", () => ({ getSafeOfficialBookingUrl: (url: string) =>
+  /^https:\/\/(example\.com|[a-z-]+\.youcanbook\.me)\//.test(url) ? url : null }));
 const request = (extra = "") => new NextRequest(`https://example.com/api/courses/check-sessions?offeringId=sim-1&date=2026-10-03&startTime=09:00&endTime=12:00${extra}`);
 const offering = () => ({ id: "sim-1", courseId: "hybrid", kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC",
   bookingUrl: "https://example.com/book", evidenceUrl: "https://example.com/rentals", verifiedAt: new Date("2026-10-01"),
@@ -24,6 +28,64 @@ beforeEach(() => {
   mocks.fetch.mockImplementation(async ({ durationMinutes }) => ({ complete: true, observedAt: new Date(), slots: [slot(durationMinutes)] }));
 });
 afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
+
+function roomCatalog() {
+  const rooms = ["wide", "curve"].map((label, i) => ({ label, durationMinutes: 50,
+    profileId: `12345678-1234-4234-8234-123456789ab${i}`, contextSha256: "a".repeat(64),
+    officialPageUrl: "https://example.com/" + label, bookingUrl: `https://example-${label}.youcanbook.me/` }));
+  const venue = { ...offering(), bookingUrl: rooms[0].bookingUrl, monitoringMode: "AUTOMATIC",
+    providerFamilyKey: null, activeAccessRecipeId: "saved", supportedDurationsMinutes: [50] };
+  const active = { record: { id: "saved", hash: "bound" }, recipe: { engine: "EXISTING_ADAPTER",
+    target: { kind: "SIMULATOR", courseId: venue.courseId, offeringId: venue.id },
+    source: { bookingUrl: venue.bookingUrl, timeZone: venue.course.timeZone },
+    adapter: { family: "YOUCANBOOKME", rooms, catalogSha256: "b".repeat(64), officialEntryUrl: "https://example.com/rooms" } } };
+  const sessions = rooms.map(room => ({ startsAt: "2026-10-03T14:00:00.000Z", endsAt: "2026-10-03T14:50:00.000Z",
+    sourceId: `ycbm:${room.profileId}:${Date.parse("2026-10-03T14:00:00Z")}:50`, resourceId: room.profileId,
+    bookingUrl: room.bookingUrl, productId: `ycbm:${room.profileId}:50`, availableSpots: 1 }));
+  mocks.find.mockResolvedValue(venue);
+  mocks.active.mockResolvedValue(active);
+  mocks.rooms.mockResolvedValue(sessions);
+  return { venue, active, sessions };
+}
+
+it("reads a verified 50-minute catalog for Any and keeps simultaneous rooms with different destinations", async () => {
+  const { sessions } = roomCatalog();
+  const data = await (await GET(request())).json();
+  expect(data.status).toBe("CHECKED");
+  expect(data.sessions).toEqual(sessions.map(({ startsAt, endsAt, bookingUrl }, index) =>
+    ({ startsAt, endsAt, bookingUrl, roomName: ["wide", "curve"][index], confirmedAt: new Date().toISOString() })));
+  expect(mocks.rooms).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+    date: "2026-10-03", durationMinutes: 50, timeZone: "America/New_York", startTime: "09:00", endTime: "12:00",
+  }), expect.objectContaining({ deadlineAt: new Date(Date.now() + 45000) }));
+  expect(mocks.lease).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect((await (await GET(request("&durationMinutes=60"))).json()).status).toBe("UNSUPPORTED_DURATION");
+  expect(mocks.rooms).toHaveBeenCalledOnce();
+});
+
+it("rejects an inactive or replaced method, wrong venue, alternate engine and changed catalog", async () => {
+  const { active, venue } = roomCatalog();
+  for (const recipe of [null, { ...active, record: { id: "other" } },
+    { ...active, recipe: { ...active.recipe, engine: "BROWSER" } },
+    { ...active, recipe: { ...active.recipe, target: { ...active.recipe.target, offeringId: "other" } } }]) {
+    mocks.active.mockResolvedValueOnce(recipe);
+    expect((await (await GET(request())).json()).status).toBe("UNAVAILABLE");
+  }
+  expect(mocks.rooms).not.toHaveBeenCalled();
+  mocks.active.mockResolvedValueOnce(active).mockResolvedValueOnce(null);
+  expect((await (await GET(request())).json()).status).toBe("UNAVAILABLE");
+  mocks.find.mockResolvedValueOnce(venue).mockResolvedValueOnce({ ...venue, activeAccessRecipeId: "new" });
+  expect((await (await GET(request())).json()).status).toBe("UNAVAILABLE");
+});
+
+it("never publishes a partial room read or an unrelated tenant and distinguishes a verified empty sheet", async () => {
+  const { sessions } = roomCatalog();
+  mocks.rooms.mockResolvedValueOnce([sessions[0], { ...sessions[1], bookingUrl: "https://other.youcanbook.me/" }])
+    .mockRejectedValueOnce(new Error("unavailable room")).mockResolvedValueOnce([]);
+  for (const status of ["FAILED", "FAILED", "CHECKED"]) {
+    expect(await (await GET(request())).json()).toEqual({ status, times: [], sessions: [] });
+  }
+});
 
 it.each([
   ["2026-10-04T00:30:00Z", "America/New_York", "CHECKED"],

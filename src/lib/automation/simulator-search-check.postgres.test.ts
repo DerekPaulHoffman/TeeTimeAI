@@ -11,9 +11,11 @@ const mocks = vi.hoisted(() => ({
   sendMatch: vi.fn(),
   sendStatus: vi.fn(),
   sourceCheck: vi.fn(),
+  rooms: vi.fn(),
 }));
 
 vi.mock("@/lib/simulators/providers", () => ({ fetchSimulatorAvailability: mocks.fetch }));
+vi.mock("@/lib/course-discovery/youcanbook-executor", () => ({ executeYouCanBook: mocks.rooms }));
 vi.mock("./simulator-source-check", () => ({ checkSimulatorOfficialSource: mocks.sourceCheck }));
 vi.mock("@/lib/automation/provider-request-lease", () => ({
   runWithProviderRequestLease: async (_family: string, worker: () => Promise<unknown>) =>
@@ -213,6 +215,61 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
     expect(mocks.sendMatch.mock.calls[0][0].matches).toHaveLength(2);
     await runCheck((await getSearch(search.id))!, run.id, lease);
     expect(mocks.sendMatch).toHaveBeenCalledOnce();
+  });
+
+  it("alerts once for the second room alone through the saved reader, match proof and delivery checks", async () => {
+    const { search, venues: [venue], run, lease } = await fixture(1, { setupPending: true });
+    const { getDiscoverySourceFingerprint } = await import("@/lib/course-discovery/service");
+    const { parseAccessRecipe, hashAccessRecipe } = await import("@/lib/course-discovery/recipe");
+    const { isCurrentSimulatorMatch } = await import("@/lib/simulators/current-availability");
+    const website = "https://official.example/";
+    const rooms = ["wide", "curve"].map(label => ({
+      label, officialPageUrl: website + label + "/", bookingUrl: `https://example-${label}.youcanbook.me/`,
+      durationMinutes: 50, profileId: randomUUID(), contextSha256: "b".repeat(64),
+    }));
+    const course = await client.course.update({ where: { id: venue.course.id }, data: {
+      website, address: "123 Main St, Example, CT 06001, USA", timeZone: "America/New_York",
+    } });
+    const offering = await client.courseOffering.update({ where: { id: venue.offering.id }, data: {
+      providerFamilyKey: null, supportedDurationsMinutes: [50], automationEligibility: "ALLOWED",
+      bookingUrl: rooms[0].bookingUrl, evidenceUrl: website,
+    } });
+    const recipe = parseAccessRecipe({ schemaVersion: 1, engine: "EXISTING_ADAPTER",
+      target: { kind: "SIMULATOR", courseId: course.id, offeringId: offering.id },
+      source: { venueName: course.name, venueAddress: course.address, officialUrl: website,
+        bookingUrl: offering.bookingUrl, timeZone: course.timeZone, providerFamily: "YOUCANBOOKME" },
+      adapter: { family: "YOUCANBOOKME", officialEntryUrl: website + "rooms/", catalogSha256: "a".repeat(64), rooms },
+    });
+    const saved = await client.courseAccessRecipe.create({ data: { targetKey: "offering:" + offering.id,
+      courseId: course.id, offeringId: offering.id, version: 1, hash: hashAccessRecipe(recipe),
+      payload: JSON.parse(JSON.stringify(recipe)), verification: {}, sourceFingerprint: getDiscoverySourceFingerprint(course, offering),
+    } });
+    await client.courseOffering.update({ where: { id: offering.id }, data: { activeAccessRecipeId: saved.id } });
+    await client.teeSearch.update({ where: { id: search.id }, data: { durationMinutes: null, trafficClass: "PUBLIC" } });
+    const start = Date.parse(search.date.toISOString().slice(0, 10) + "T20:00:00Z");
+    const room = rooms[1];
+    mocks.rooms.mockResolvedValue([{ sourceId: `ycbm:${room.profileId}:${start}:50`, resourceId: room.profileId,
+      productId: `ycbm:${room.profileId}:50`, bookingUrl: room.bookingUrl, availableSpots: 1, capacity: null,
+      startsAt: new Date(start).toISOString(), endsAt: new Date(start + 50 * 60_000).toISOString() }]);
+    vi.stubEnv("COURSE_DISCOVERY_ENABLED", "true");
+    vi.stubEnv("COURSE_DISCOVERY_ROLLOUT_MODE", "GENERAL");
+    try {
+      const result = await runCheck((await getSearch(search.id))!, run.id, lease);
+      expect(result.courseResults[0].outcome).toBe("MATCH_FOUND");
+      expect(mocks.sendMatch).toHaveBeenCalledOnce();
+      expect(mocks.sendMatch.mock.calls[0][0].matches).toMatchObject([{ bookingUrl: room.bookingUrl }]);
+      const match = await client.teeTimeMatch.findFirstOrThrow({ where: { teeSearchId: search.id }, include: { offering: true } });
+      expect(isCurrentSimulatorMatch(match)).toBe(true);
+      expect(isCurrentSimulatorMatch({ ...match, bookingUrl: rooms[0].bookingUrl })).toBe(false);
+      expect(isCurrentSimulatorMatch({ ...match, resourceId: rooms[0].profileId })).toBe(false);
+      expect(isCurrentSimulatorMatch({ ...match, offering: { ...match.offering!, activeAccessRecipeId: "replacement" } })).toBe(false);
+      await runCheck((await getSearch(search.id))!, run.id, lease);
+      expect(mocks.sendMatch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.stubEnv("DATABASE_URL", databaseUrl!);
+      vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    }
   });
 
   it("does not accept partial availability for an Any-length search", async () => {

@@ -23,6 +23,7 @@ test("shows session availability and honest result states on every simulator car
       venue("oasis", "Golf Oasis CT"), venue("empty", "Full Simulator"), venue("failed", "Unavailable Simulator"),
       { ...venue("manual", "Fairway Club"), monitoringSupport: "MANUAL_ONLY", alertSupport: "OFFICIAL_SITE_ONLY", phone: "+12035550100" },
       { ...venue("unlisted", "Venue Desk"), monitoringSupport: "MANUAL_ONLY", phone: "911,1234" },
+      { ...venue("rooms", "CT Virtual Golf"), supportedDurationsMinutes: [50] },
       { ...venue("unknown", "New Simulator"), offeringId: undefined, courseId: undefined, publicAccessStatus: "UNVERIFIED" },
     ] } });
     if (url.pathname === "/api/courses/lookup") return route.fulfill({ json: { courses: [venue("lookup", "Lookup Simulator")] } });
@@ -34,6 +35,12 @@ test("shows session availability and honest result states on every simulator car
       }
       const id = url.searchParams.get("offeringId");
       const date = url.searchParams.get("date");
+      if (id === "rooms") {
+        if (url.searchParams.has("durationMinutes")) return route.fulfill({ json: { status: "UNSUPPORTED_DURATION", sessions: [] } });
+        return route.fulfill({ json: { status: "CHECKED", sessions: ["Premium Widescreen", "Signature Curve"].map((roomName, index) =>
+          ({ startsAt: `${date}T14:00:00Z`, endsAt: `${date}T14:50:00Z`, confirmedAt: `${date}T13:59:00Z`,
+            roomName, bookingUrl: `https://example.com/room-${index}` })) } });
+      }
       const durations = url.searchParams.has("durationMinutes") ? [Number(url.searchParams.get("durationMinutes"))] : [60, 120];
       return route.fulfill({ json: { status: id === "failed" ? "FAILED" : "CHECKED", times: [],
         sessions: id === "empty" || id === "failed" ? [] : durations.map(duration => ({ startsAt: `${date}T14:00:00Z`,
@@ -75,13 +82,22 @@ test("shows session availability and honest result states on every simulator car
   await expect(start).toHaveText("10:00 AM");
   await expect(start).toHaveAccessibleName("10:00 AM, 60, 120 minutes");
   await expect(start).toHaveAttribute("href", "https://example.com/official-simulator");
+  const rooms = page.locator(".course-row").filter({ has: page.getByRole("heading", { name: "CT Virtual Golf" }) });
+  for (const [index, room] of ["Premium Widescreen", "Signature Curve"].entries()) {
+    const link = rooms.getByRole("link", { name: `10:00 AM, ${room}, 50 minutes` });
+    await expect(link).toHaveAttribute("href", `https://example.com/room-${index}`);
+    await expect(link).toContainText(room);
+    expect(await link.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
   await expect(oasis).not.toContainText(/Session alerts supported|holes|spots|green fees/);
   await expect(page.getByText("No matching sessions found for this date, time window, and session length.", { exact: true })).toBeVisible();
   await expect(page.getByText("We couldn't check current sessions. Use the official site.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "See more locations", exact: true }).click();
   await expect(page.getByText("Live sessions aren't available here yet. Check the official site.", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Number of hours", exact: true }).selectOption("120");
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link")).toHaveCount(1);
   await expect(start).toHaveAccessibleName("10:00 AM, 120 minutes");
+  await expect(rooms).toContainText("No supported session length fits these filters");
   await page.getByLabel("Date", { exact: true }).fill("2080-06-03");
   await expect(oasis.getByRole("region", { name: "Available simulator sessions" })).toContainText("2080-06-03");
   await page.getByLabel("Simulator name and town", { exact: true }).fill("Lookup Simulator Monroe");

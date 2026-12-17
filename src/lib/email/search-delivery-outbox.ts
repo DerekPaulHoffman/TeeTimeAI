@@ -47,6 +47,7 @@ import { zonedDateTimeToDate } from "@/lib/timezones";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
 import { simulatorDurationsForSearch } from "@/lib/searches/simulator-duration";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
+import { hasCurrentSimulatorSource } from "@/lib/simulators/current-availability";
 import { parseCourseLocalWindowEnd } from "@/lib/searches/window-end";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
 import {
@@ -1513,7 +1514,7 @@ async function getSimulatorDeliverySourceStates(
     where: { id: { in: offeringIds }, kind: "SIMULATOR" },
     select: { id: true, courseId: true, active: true, publicAccessStatus: true,
       bookingUrl: true, verifiedAt: true, automationEligibility: true,
-      kind: true, evidenceUrl: true, providerFamilyKey: true, providerMetadata: true,
+      kind: true, evidenceUrl: true, providerFamilyKey: true, providerMetadata: true, activeAccessRecipeId: true,
       bookingWindowDaysAhead: true, bookingReleaseTimeLocal: true, monitoringMode: true,
       monitoringState: true, monitoringVerifiedAt: true, lastFailureAt: true,
       observationToken: true, observationExpiresAt: true,
@@ -1535,7 +1536,7 @@ async function getSimulatorDeliverySourceStates(
         match.resourceId !== row.resourceId || match.productId !== (row.productId ?? null) ||
         match.startsAt.toISOString() !== (row.startsAtISO ?? row.startsAt) ||
         match.endsAt.toISOString() !== (row.endsAtISO ?? row.endsAt) ||
-        match.bookingUrl !== row.bookingUrl || match.bookingUrl !== offering.bookingUrl ||
+        match.bookingUrl !== row.bookingUrl ||
         !getSafeOfficialBookingUrl(match.bookingUrl) ||
         row.availableSpots !== 1 ||
         match.startsAt <= now ||
@@ -1544,8 +1545,7 @@ async function getSimulatorDeliverySourceStates(
         (refById.get(match.id)?.availabilityCycle !== match.availabilityCycle && ids.includes(match.id)) ||
         !offering.active || offering.publicAccessStatus !== "PUBLIC" || !offering.verifiedAt ||
         !offering.bookingUrl ||
-        !match.offeringSourceFingerprint ||
-        match.offeringSourceFingerprint !== getSimulatorOfferingSourceFingerprint(offering) ||
+        !hasCurrentSimulatorSource(offering, match) ||
         !offering.supportedDurationsMinutes.includes((match.endsAt.getTime() - match.startsAt.getTime()) / 60_000) ||
         (search.durationMinutes != null && ((match.endsAt.getTime() - match.startsAt.getTime()) / 60_000) !== search.durationMinutes) ||
         preference.rank !== row.courseRank) {
@@ -4695,11 +4695,18 @@ async function validateCurrentStatusDeliveryPayload(
             offering.monitoringVerifiedAt < latestProbe.observedAt ||
             (offering.lastFailureAt && offering.lastFailureAt >= latestProbe.observedAt) ||
             Boolean(offering.observationToken)) return "transient";
-        if (venue.availability === "MATCH_FOUND" && await transaction.teeTimeMatch.count({
-          where: { teeSearchId: searchId, offeringId: offering.id, availabilityStatus: "AVAILABLE", startsAt: { gt: now },
-            offeringSourceFingerprint: getSimulatorOfferingSourceFingerprint(offering),
-            lastConfirmedAt: { gte: new Date(now.getTime() - 30 * 60_000), lte: now } },
-        }) === 0) return "stale";
+        if (venue.availability === "MATCH_FOUND") {
+          const where = { teeSearchId: searchId, offeringId: offering.id, availabilityStatus: "AVAILABLE" as const,
+            startsAt: { gt: now }, lastConfirmedAt: { gte: new Date(now.getTime() - 30 * 60_000), lte: now } };
+          if (offering.activeAccessRecipeId) {
+            const sessions = await transaction.teeTimeMatch.findMany({ where, select: {
+              offeringSourceFingerprint: true, bookingUrl: true, startsAt: true, endsAt: true, resourceId: true, productId: true,
+            } });
+            if (!sessions.some(session => hasCurrentSimulatorSource(offering, session))) return "stale";
+          } else if (await transaction.teeTimeMatch.count({
+            where: { ...where, offeringSourceFingerprint: getSimulatorOfferingSourceFingerprint(offering) },
+          }) === 0) return "stale";
+        }
       }
       if (venue.availability === "BOOKING_NOT_OPEN") {
         const opensAt = getSimulatorBookingOpening(String(report.targetDate), offering, preference.course.timeZone);

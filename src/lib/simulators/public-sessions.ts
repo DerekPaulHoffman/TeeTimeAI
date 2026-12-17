@@ -7,6 +7,7 @@ export type PublicSimulatorSession = {
   startsAt: string;
   endsAt: string;
   bookingUrl: string;
+  roomName?: string;
   confirmedAt: string;
 };
 

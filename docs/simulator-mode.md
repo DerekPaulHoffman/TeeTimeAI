@@ -165,6 +165,15 @@ query parameters remain rejected, as do mismatched tenant/configuration facts.
 
 ## Session proof and scheduling
 
+For verified YouCanBook.me room directories, public search can replay an
+active, source-bound simulator recipe using the same signed-out calendar
+reader as saved alerts. Browsing creates no searches or learning jobs.
+All rooms at the verified duration must check successfully before showing
+results. The Any filter includes actual 50-minute rentals. An exact one-hour
+filter cannot match a shorter session. Simultaneous openings with different
+official room links stay separate. The delivery check binds each such link
+to the saved recipe, venue, room, product and full time interval.
+
 YourGolfBooking / Trackman reads the signed-out venue's published bay configuration and its public occupancy GET. The reviewed venue, range and public rental option must match the live source. Opening hours, the current booking horizon, eligible named bays, rental duration limits and restrictions are verified before an empty occupied list can produce openings. A complete session stays on one bay and excludes every overlapping booking, including member bookings. Neither the basket nor booking creation is invoked.
 
 Holiday hours can override a single local date or an inclusive range of dates.

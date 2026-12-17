@@ -15,6 +15,20 @@ describe("known tee-time links", () => {
     render(<CourseTimeCheckStatus check={{ status: "BOOKING_PAUSED", times: [] }} />);
     expect(screen.getByRole("status").textContent).toContain("Online booking is paused for this date. Check the official site or call the course.");
   });
+  it("shows the verified room, full minutes and direct link for simultaneous simulator openings", () => {
+    const sessions = ["Widescreen", "Curve"].map(roomName => ({ roomName, startsAt: time.startsAt,
+      endsAt: "2026-10-02T14:50:00Z", bookingUrl: `https://example.com/${roomName}`, confirmedAt: time.confirmedAt }));
+    render(<SimulatorSessions {...props} sessions={sessions} endTime="11:00" durationMinutes={null} />);
+    for (const session of sessions) {
+      const link = screen.getByRole("link", { name: `10:00 AM, ${session.roomName}, 50 minutes` });
+      expect(link.getAttribute("href")).toBe(session.bookingUrl);
+      expect(link.textContent).toContain(session.roomName);
+      expect(link.textContent).not.toContain("50 minutes");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Show session lengths" }));
+    expect(screen.getAllByText("50 minutes")).toHaveLength(2);
+  });
+
   it("shows simulator starts in venue time without outdoor capacity, holes or price", () => {
     render(<SimulatorSessions sessions={[{ startsAt: time.startsAt, endsAt: "2026-10-02T15:00:00Z", bookingUrl: time.bookingUrl, confirmedAt: time.confirmedAt }]}
       timeZone={props.timeZone} date={props.date} startTime="09:00" endTime="11:00" durationMinutes={null} />);

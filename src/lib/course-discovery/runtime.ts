@@ -308,7 +308,12 @@ export async function attachRecipeResumeVersion(jobId: string, scheduleVersion: 
   });
 }
 
-export async function assertRecipeObservationCurrent(tx: Prisma.TransactionClient, input: { jobId: string; recipeId: string; courseId: string; offeringId?: string; searchId: string }) {
+type RecipeObservation = { jobId: string; recipeId: string; courseId: string; offeringId?: string; searchId: string };
+export async function assertRecipeObservationCurrent(tx: Prisma.TransactionClient, input: RecipeObservation) {
+  await getCurrentObservationRecipe(tx, input);
+}
+
+export async function getCurrentObservationRecipe(tx: Prisma.TransactionClient, input: RecipeObservation) {
   const row = await tx.localReaderJob.findUnique({ where: { id: input.jobId } });
   if (!row || row.status !== "COMPLETED" || row.purpose !== "RECIPE_CHECK" || !row.resultExpiresAt || row.resultExpiresAt <= new Date() ||
       row.courseId !== input.courseId || (row.sourceContext as unknown as { searchId: string }).searchId !== input.searchId) throw new Error("Recipe observation was superseded");
@@ -326,6 +331,7 @@ export async function assertRecipeObservationCurrent(tx: Prisma.TransactionClien
   const record = await assertActiveAccessRecipeInTransaction(tx, input, input.recipeId);
   const result = accessExecutionResultSchema.parse(row.result);
   if (record.hash !== context.recipeHash || result.evidence.recipeHash !== context.recipeHash || !recipeResultIsSuccessful(result)) throw new Error("Recipe observation version changed");
+  return record;
 }
 
 /** Only the canonical match transaction may release an observation's delivery fence. */

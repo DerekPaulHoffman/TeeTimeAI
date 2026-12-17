@@ -3,7 +3,7 @@ import { Prisma, type CourseOffering } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
-import { isCurrentSimulatorMatch } from "@/lib/simulators/current-availability";
+import { isCurrentSimulatorMatch, simulatorMatchFingerprint } from "@/lib/simulators/current-availability";
 import { preserveSimulatorStatusDuringProgress, simulatorSummaryDeadline } from "@/lib/simulators/status-progress";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { fetchSimulatorAvailability } from "@/lib/simulators/providers";
@@ -28,7 +28,7 @@ import { unwrapAlertGenerationStatusSnapshot } from "@/lib/searches/generation-c
 import { canonicalSearchEmailJson } from "@/lib/email/search-delivery-payload";
 import { getLearnedAvailability, queueFailedSimulatorDiscovery } from "@/lib/course-discovery/checks";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
-import { assertRecipeObservationCurrent, markRecipeObservationConsumed, recipeFailureIsRetryable, recipeResultIsSuccessful } from "@/lib/course-discovery/runtime";
+import { getCurrentObservationRecipe, markRecipeObservationConsumed, recipeFailureIsRetryable, recipeResultIsSuccessful } from "@/lib/course-discovery/runtime";
 import { continueGenericRecipeMatchSources } from "@/lib/course-discovery/match-source-continuity";
 import { reconcileSimulatorSupportIncidentFailure, resolveUnownedSimulatorSupportIncident } from "./simulator-support-incidents";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
@@ -136,7 +136,10 @@ async function commitObservation(input: {
     await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "Course" WHERE "id" = ${input.offering.courseId} FOR UPDATE`);
     await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "CourseOffering" WHERE "id" = ${input.offering.id} FOR UPDATE`);
     const offering = await transaction.courseOffering.findUniqueOrThrow({ where: { id: input.offering.id } });
-    for (const observation of input.accessRecipeObservations ?? []) await assertRecipeObservationCurrent(transaction, observation);
+    let recipe;
+    for (const observation of input.accessRecipeObservations ?? []) {
+      recipe = await getCurrentObservationRecipe(transaction, observation);
+    }
     if (offering.observationToken !== input.token || !offering.observationExpiresAt || offering.observationExpiresAt <= new Date() ||
       offering.monitoringRevision !== input.offering.monitoringRevision || !offering.active || (!input.accessRecipeObservations?.length && offering.publicAccessStatus !== "PUBLIC") ||
       offering.bookingUrl !== input.offering.bookingUrl || offering.providerFamilyKey !== input.offering.providerFamilyKey ||
@@ -154,7 +157,7 @@ async function commitObservation(input: {
       for (const { slot, sourceId } of matches) {
         const where = { teeSearchId_courseId_sourceId_startsAt: { teeSearchId: input.search.id, courseId: offering.courseId, sourceId, startsAt: slot.startsAt } };
         const previous = await transaction.teeTimeMatch.findUnique({ where });
-        const data = { offeringId: offering.id, offeringSourceFingerprint: getSimulatorOfferingSourceFingerprint(offering), endsAt: slot.endsAt, resourceId: slot.resourceId, productId: slot.productId,
+        const data = { offeringId: offering.id, offeringSourceFingerprint: simulatorMatchFingerprint(offering, slot, recipe), endsAt: slot.endsAt, resourceId: slot.resourceId, productId: slot.productId,
           capacity: slot.maxPartySize, availableSpots: 1, bookingUrl: slot.bookingUrl, evidenceUrl: input.evidenceUrl,
           lastSeenAt: input.observedAt, lastConfirmedAt: input.observedAt, availabilityStatus: "AVAILABLE" as const, unavailableAt: null };
         const match = await transaction.teeTimeMatch.upsert({ where,

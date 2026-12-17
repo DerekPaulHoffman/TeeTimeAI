@@ -166,9 +166,10 @@ export function SimulatorSessions({ sessions, timeZone, date, startTime, endTime
         const durations = `${lengths.join(", ")} minutes`;
         const confirmed = Math.min(...options.map(option => Date.parse(option.confirmedAt)));
         return <a key={key} className="known-tee-time simulator-session-time" href={session.bookingUrl} target="_blank" rel="noreferrer"
-          aria-label={`${start}, ${durations}`}
+          aria-label={[start, session.roomName, durations].filter(Boolean).join(", ")}
           title={`${durations}. Last checked ${checked.format(confirmed)}. You book direct on the official site.`}>
           <strong>{start}</strong>
+          {session.roomName && <span>{session.roomName}</span>}
           {showLengths && <span>{durations}</span>}
         </a>;
       }} />
