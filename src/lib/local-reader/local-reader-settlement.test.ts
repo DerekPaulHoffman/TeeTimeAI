@@ -253,6 +253,14 @@ describe("rendered reader snapshot settlement", () => {
     expect(result.snapshot.slots).toEqual([]);
   });
 
+  it.each(["", "We couldn't load tee times. Please try again.", "No tee times. Please try again."])(
+    "never confirms an empty calendar from a blank or failed TenFore read %#", async emptyText => {
+      const result = await runContent({ cards: "", emptyText });
+      expect(result.submittedAtMs).toBe(25_000);
+      expect(result.snapshot.status).toBe("READER_ERROR");
+      expect(result.snapshot.slots).toEqual([]);
+    });
+
   it("preserves the existing explicit empty-state wait", async () => {
     const result = await runContent({ cards: "", emptyText: "<p>No tee times available</p>" });
 

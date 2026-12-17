@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.9 checks the selected date and requires an explicit empty notice
+on TenFore calendars. A blank page or load error stays unconfirmed.
+
 Version 1.13.8 requires the selected day on a split CPS calendar even when
 another date elsewhere on the page matches the request.
 

@@ -1,7 +1,7 @@
 (function initializeTenForeReader(root) {
   "use strict";
 
-  const READER_VERSION = "tenfore-rendered-v2";
+  const READER_VERSION = "tenfore-rendered-v3";
   const SKIP_PLAYER_SELECTION = true;
   const SKIP_DATE_SELECTION = true;
   const TENANT_PATH = /^\/([a-z0-9][a-z0-9-]{0,127})\/?$/;
@@ -203,6 +203,13 @@
     };
   }
 
+  function isTargetDateVisible(documentRoot, targetDate) {
+    const dates = documentRoot.querySelectorAll(
+      ".filter-section[data-filter-key='selectedDate'] .filter-value",
+    );
+    return dates.length === 1 && normalizeText(dates[0].textContent) === targetDateLabel(targetDate);
+  }
+
   function readSnapshot(documentRoot, pageUrl, job) {
     const pageTitle = normalizeText(documentRoot.title);
     const courseKey = normalizeText(job?.courseKey) || "unknown";
@@ -222,16 +229,18 @@
       );
     }
 
-    const displayedDate = normalizeText(
-      documentRoot.querySelector(
-        ".filter-section[data-filter-key='selectedDate'] .filter-value",
-      )?.textContent,
-    );
-    if (displayedDate !== targetDateLabel(job.targetDate)) {
+    if (!isTargetDateVisible(documentRoot, job.targetDate)) {
       return result(courseKey, "PAGE_MISMATCH", pageUrl, pageTitle, []);
     }
 
     const timeElements = getTimeElements(documentRoot);
+    // An unloaded calendar can show today's date and zero cards for the
+    // entire wait. Never treat a loading error or a blank grid as a sellout.
+    const visible = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
+    if (/\b(?:couldn['’]t load tee times|unable to load tee times|please try again)\b/i.test(visible) ||
+        (!timeElements.length && !/\b(?:no tee times|no availability|no results)\b/i.test(visible))) {
+      return result(courseKey, "READER_ERROR", pageUrl, pageTitle, []);
+    }
     // Collect known cards before parsing: an unfinished time or capacity field
     // must not disappear into an otherwise successful or empty tee sheet.
     const cards = [...new Set([
@@ -267,6 +276,7 @@
 
   root.TeeTimeSpotTenForeReader = {
     READER_VERSION,
+    WAIT_FOR_EXPLICIT_EMPTY_STATE: true,
     SKIP_PLAYER_SELECTION,
     SKIP_DATE_SELECTION,
     countRenderedSlots,
