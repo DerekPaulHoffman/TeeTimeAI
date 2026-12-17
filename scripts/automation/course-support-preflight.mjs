@@ -244,13 +244,15 @@ export function responderInvocation(
   platform = process.platform,
   commandInterpreter = process.env.ComSpec,
   scheduledCycle = false,
-  courseDispatch = false
+  courseDispatch = false,
+  outdoorBackground = false
 ) {
+  if (outdoorBackground && !(scheduledCycle && courseDispatch)) throw new Error("Outdoor background requires scheduled dispatch.");
   const commandArgs = courseDispatch
     ? ["vercel", "env", "run", "-e", "production", "--", "npm", "run", "automation:course-dispatch", "--", "plan"]
     : baseResponderArgs;
   const responderArgs = scheduledCycle
-    ? [...commandArgs, "--scheduled-cycle"]
+    ? [...commandArgs, "--scheduled-cycle", ...(outdoorBackground ? ["--outdoor-background"] : [])]
     : commandArgs;
   if (platform === "win32") {
     return {
@@ -466,7 +468,8 @@ function main() {
         process.platform,
         process.env.ComSpec,
         process.argv.includes("--scheduled-cycle"),
-        process.argv.includes("--course-dispatch")
+        process.argv.includes("--course-dispatch"),
+        process.argv.includes("--outdoor-background")
       );
       process.stdout.write(
         `${JSON.stringify(

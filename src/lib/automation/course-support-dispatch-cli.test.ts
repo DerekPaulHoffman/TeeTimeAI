@@ -41,6 +41,17 @@ function legacyInspection(overrides: Record<string, unknown>) {
 }
 
 describe("course dispatcher command authority", () => {
+  it("limits outdoor background to scheduled plans and skips customer recovery when empty", async () => {
+    expect(readDispatchArguments(["plan", "--scheduled-cycle", "--outdoor-background"])).toMatchObject({ outdoorBackground: true });
+    expect(() => readDispatchArguments(["plan", "--outdoor-background"])).toThrow();
+    const plan = vi.fn().mockResolvedValue({ acquired: true, value: { launchItems: [] } });
+    const refresh = vi.fn(), inspect = vi.fn();
+    await planCourseDispatchCycle({ ownerThreadId: "parent", baseSha: "a".repeat(40), scheduledCycle: true, outdoorBackground: true },
+      { plan, refresh, inspect });
+    expect(plan).toHaveBeenCalledWith(expect.objectContaining({ outdoorBackground: true }));
+    expect(refresh).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+  });
   it("reports a redacted hard failure while retaining the assignment stop instruction", () => {
     const secret = "postgres://customer:private-password@private-host/database";
     const result = formatCourseDispatchFailure(new Error(`Unhandled operation ${secret}`));

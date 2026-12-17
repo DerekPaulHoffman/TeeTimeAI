@@ -501,6 +501,7 @@ async function readSportsHausRetry(tx: Prisma.TransactionClient, assignmentRef: 
 }
 
 export async function planCourseSupportCourseDispatch(input: {
+  outdoorBackground?: boolean;
   ownerThreadId: string;
   baseSha: string;
   now?: Date;
@@ -515,15 +516,19 @@ export async function planCourseSupportCourseDispatch(input: {
   // Terminal learning failures enter the existing code-capable responder before
   // its ordinary bounded selection. This does not reopen a discovery attempt.
   const { reconcileDiscoveryEngineeringHandoffs } = await import("@/lib/course-discovery/engineering-repair");
-  if (!input.controlledRetryOf) await reconcileDiscoveryEngineeringHandoffs(input.now);
+  const outdoorOnly = input.outdoorBackground === true;
+  if (outdoorOnly && input.controlledRetryOf) throw new Error("Outdoor background cannot retry simulator work.");
+  if (!input.controlledRetryOf && !outdoorOnly) await reconcileDiscoveryEngineeringHandoffs(input.now);
   return runWithCourseSupportWriterTransitionLease(async () => transaction(async (tx) => {
     const now = input.now ?? await getCourseDispatchDatabaseNow(tx);
     const runs = await readRuns(tx, new Date(Math.floor(now.getTime() / TICK_MS) * TICK_MS));
-    await expireUnlaunched(tx, now, input.baseSha, runs);
-    await revokeStaleBound(tx, now, input.baseSha, runs);
+    // Count every occupied slot, but only maintain assignments within this schedule's scope.
+    const managed = outdoorOnly ? runs.filter(r => r.parsed?.target.mode !== "SIMULATOR") : runs;
+    await expireUnlaunched(tx, now, input.baseSha, managed);
+    await revokeStaleBound(tx, now, input.baseSha, managed);
     const { reconcileExpiredSimulatorMetadataVerification, reconcileExpiredSimulatorResearchExecutions } = await import("./simulator-support-ownership");
-    await reconcileExpiredSimulatorResearchExecutions(tx, now, runs);
-    const expiredSimulatorVerifications = await reconcileExpiredSimulatorMetadataVerification(tx, now, runs);
+    if (!outdoorOnly) await reconcileExpiredSimulatorResearchExecutions(tx, now, runs);
+    const expiredSimulatorVerifications = outdoorOnly ? 0 : await reconcileExpiredSimulatorMetadataVerification(tx, now, runs);
     const tick = tickRef(now);
     const retryOf = input.controlledRetryOf;
     const retryTarget = retryOf ? await readSportsHausRetry(tx, retryOf) : null;
@@ -562,8 +567,8 @@ export async function planCourseSupportCourseDispatch(input: {
         occupiedCourseIds: ownedCourses,
       }))
         .filter(candidate => !activeBatches.some(batch => courseSupportAssignedCandidateConflicts(candidate, batch)));
-      const dueSimulatorCandidates = retryOf && !retryTarget ? [] : await listSimulatorSupportDispatchCandidates(now, tx, retryTarget ?? undefined);
-      const awakened = !retryOf && await reconcileSimulatorCapabilityWakeups(now, tx);
+      const dueSimulatorCandidates = outdoorOnly || (retryOf && !retryTarget) ? [] : await listSimulatorSupportDispatchCandidates(now, tx, retryTarget ?? undefined);
+      const awakened = !outdoorOnly && !retryOf && await reconcileSimulatorCapabilityWakeups(now, tx);
       const simulatorCandidates = (awakened ? await listSimulatorSupportDispatchCandidates(now, tx) : dueSimulatorCandidates)
         .map(candidate => ({ ...candidate, selectionKey: `simulator:${candidate.offeringId}` }));
       const outdoorIds = outdoorCandidates.filter(c => c.activeRealSearchCount === 0).map(c => c.courseId);
@@ -672,7 +677,8 @@ export async function planCourseSupportCourseDispatch(input: {
         now,
       });
       const selection = selectCourseDispatchTargets({
-        candidates,
+        candidates: outdoorOnly ? candidates.filter(c => c.activeRealSearchCount === 0 &&
+          !sourceSearchesByCourse.get(c.courseId)?.length) : candidates,
         sourceSearchesByCourse,
         occupiedCourses: ownedCourses,
         ...priorUsage,
@@ -739,8 +745,8 @@ export async function planCourseSupportCourseDispatch(input: {
         occupiedCourses.add(candidate.courseId);
       }
     }
-    const continuation = retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
-    const fullRepairContinuationItems = retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
+    const continuation = outdoorOnly || retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
+    const fullRepairContinuationItems = outdoorOnly || retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
     return {
       tickRef: tick,
       activeCount: capacityBatches.length,
@@ -765,6 +771,8 @@ export async function planCourseSupportCourseDispatch(input: {
       // Count all owners against the tick budget and keep in-progress work
       // visible. Only the reserving parent can receive a new launch.
       launchItems: runs.filter((run) => run.parsed?.tickRef === tick &&
+        (!outdoorOnly || (run.parsed.target.mode !== "SIMULATOR" && !run.parsed.target.searchRefs.length &&
+          run.parsed.ownerThreadId === input.ownerThreadId)) &&
         (run.parsed.state !== "RESERVED" || run.parsed.ownerThreadId === input.ownerThreadId) &&
         (retryOf ? run.parsed.controlledRetryOf === retryOf && run.parsed.ownerThreadId === input.ownerThreadId &&
           Boolean(retryTarget) : !run.parsed.controlledRetryOf) &&

@@ -214,6 +214,11 @@ describe("course support checkout refresh planning", () => {
 });
 
 describe("course support preflight process launch", () => {
+  it("passes the outdoor-only restriction through Windows preflight", () => {
+    expect(responderInvocation("win32", "cmd.exe", true, true, true).args.at(-1))
+      .toContain("plan --scheduled-cycle --outdoor-background");
+    expect(() => responderInvocation("win32", "cmd.exe", true, false, true)).toThrow();
+  });
   it.each([
     [approvedCourseSupportResponderCheckout, false],
     [approvedCourseSupportResponderCheckouts[1], true]

@@ -95,6 +95,15 @@ describe("durable continuation reservation boundaries", () => {
         failure: { stage: "PUBLIC_READ", category: "NETWORK", code: "PUBLIC_FETCH_FAILED" }, allowedResearchRouteCount: 1 } });
   });
 
+  it("counts occupied simulator capacity without continuing or changing it for outdoor background", async () => {
+    const original = structuredClone(state.runs);
+    const result = await planCourseSupportCourseDispatch({ ownerThreadId: "outdoor-parent", baseSha, now: state.now, outdoorBackground: true });
+    expect(result).toMatchObject({ acquired: true, value: { reservedCount: 1, occupiedCourseCount: 1,
+      launchItems: [], continuationItems: [], fullRepairContinuationItems: [] } });
+    expect(state.runs).toEqual(original);
+    expect(state.tx.automationRun.update).not.toHaveBeenCalled();
+  });
+
   it("returns private same-worker candidates from the original plan without another launch or state transition", async () => {
     const original = structuredClone(state.runs[0]);
     const result = await planCourseSupportCourseDispatch({ ownerThreadId: "new-orchestrator-parent", baseSha, now: state.now });
