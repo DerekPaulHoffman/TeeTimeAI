@@ -1,5 +1,17 @@
 # Course knowledge page operations
 
+## Fargo, Stamford and Waterbury guide publication, December 17, 2026
+
+Published three new public course guides. Each retained two official sources.
+
+- [Osgood](https://www.fargogolf.net/osgood/) has a nine-hole, par 33 course and a separate three-hole loop.
+- [E. Gaynor Brennan](https://www.brennangolf.com/) has 18 holes. Its [hole diagrams](https://www.brennangolf.com/-hole-by-hole) informed the opening hole description.
+- [East Mountain](https://golfwaterbury.com/east-mountain/) has 18 holes. The fresh evidence check could not confirm par, so the guide omits it.
+
+Published profiles rose from 251 to 254 and visible guides from 275 to 278.
+The actionable queue fell from 24 to 21. Desktop and mobile checks covered
+the guide text, metadata, structured data, directory links and sitemap.
+
 ## Fargo guide publication, December 16, 2026
 
 Published three new guides from the [Fargo Park District golf directory](https://www.fargogolf.net/).
