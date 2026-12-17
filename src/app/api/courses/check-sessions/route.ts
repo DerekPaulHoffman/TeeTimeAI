@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hasDatabaseConfig } from "@/lib/env";
-import { differenceInIsoCalendarDays, getCourseLocalDate } from "@/lib/courses/inventory-horizon";
+import { checkDateInRange, plausibleCheckDate } from "../public-check-date";
 import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -29,10 +29,7 @@ export async function GET(request: NextRequest) {
   if (!isSimulatorModeEnabled()) return reply("UNAVAILABLE");
   const { offeringId, date, startTime, endTime } = input.data;
   const durationMinutes = input.data.durationMinutes ?? null;
-  // Avoid a database lookup for obviously unrelated dates. The venue may
-  // still be on yesterday's UTC date or already on tomorrow's.
-  const utcDaysAhead = differenceInIsoCalendarDays(date, new Date().toISOString().slice(0, 10));
-  if (utcDaysAhead < -1 || utcDaysAhead > 91) return reply("UNAVAILABLE");
+  if (!plausibleCheckDate(date)) return reply("UNAVAILABLE");
   if (!hasDatabaseConfig()) return reply("FAILED");
   try {
     const load = () => prisma.courseOffering.findUnique({ where: { id: offeringId }, include: { course: { select: { timeZone: true } } } });
@@ -44,8 +41,7 @@ export async function GET(request: NextRequest) {
       row.monitoringState !== "FINAL_TECHNICAL" && row.monitoringState !== "FINAL_IDENTITY";
     if (!offering || !eligible(offering) ||
       !RUNNABLE_SIMULATOR_PROVIDER_FAMILIES.some(family => family === offering.providerFamilyKey)) return reply("UNAVAILABLE");
-    const daysAhead = differenceInIsoCalendarDays(date, getCourseLocalDate(new Date(), offering.course.timeZone));
-    if (daysAhead < 0 || daysAhead > 90) return reply("UNAVAILABLE");
+    if (!checkDateInRange(date, offering.course.timeZone)) return reply("UNAVAILABLE");
     if (offering.observationToken) return reply("BUSY");
     const bookingUrl = getSafeOfficialBookingUrl(offering.bookingUrl!);
     if (!bookingUrl) return reply("UNAVAILABLE");

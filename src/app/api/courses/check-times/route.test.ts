@@ -18,6 +18,13 @@ beforeEach(() => {
   mocks.fetch.mockResolvedValue({ slots: [], targetDateStatus: "OPEN" });
 });
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+it("lets a Connecticut golfer check today until course-local midnight", async () => {
+  vi.setSystemTime(new Date("2026-10-04T03:59:59Z"));
+  expect((await (await GET(request())).json()).status).toBe("CHECKED");
+  vi.setSystemTime(new Date("2026-10-04T04:00:00Z"));
+  expect((await (await GET(request())).json()).status).toBe("UNAVAILABLE");
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
 it("refuses simulator intent before running an outdoor reader", async () => {
   expect((await GET(request("mode=SIMULATOR&courseId=hybrid-course&date=2026-10-03&players=4"))).status).toBe(400);
   expect(mocks.findUnique).not.toHaveBeenCalled();
