@@ -6,6 +6,53 @@ afterEach(() => vi.useRealTimers());
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
 
 describe("interactive browser request capacity", () => {
+  it("keeps up to four queued same-origin assets serial without passing a data read or another origin", async () => {
+    const controller = new AbortController();
+    let turns = 0, active = 0;
+    const queue = createSimulatorBrowserRequestQueue(async (_host, work) => {
+      turns++;
+      return { acquired: true, value: await work() };
+    }, controller.signal);
+    const read = (origin?: string) => queue.run("shared", async () => {
+      expect(++active).toBe(1);
+      await Promise.resolve();
+      active--;
+      return turns;
+    }, undefined, origin);
+    const a = "https://assets.example.org";
+    const b = "https://scripts.example.org";
+    expect(await Promise.all([read(a), read(a), read(a), read(a), read(a), read(), read(a), read(b), read(b)]))
+      .toEqual([1, 1, 1, 1, 2, 3, 4, 5, 5]);
+    await queue.waitForIdle();
+    queue.dispose();
+  });
+
+  it("rejects the entire asset batch if releasing its lease fails and never replays it", async () => {
+    const controller = new AbortController();
+    const queue = createSimulatorBrowserRequestQueue(async (_host, work) => {
+      await work();
+      throw new Error("lease lost");
+    }, controller.signal);
+    const load = vi.fn(async () => "body");
+    const tasks = [1, 2].map(() => queue.run("cdn", load, undefined, "https://cdn.test"));
+    await Promise.all(tasks.map(task => expect(task).rejects.toThrow("lease lost")));
+    expect(load).toHaveBeenCalledTimes(2);
+    queue.dispose();
+  });
+
+  it("does not run a canceled asset while another asset holds the lease", async () => {
+    const controller = new AbortController(), retired = new AbortController();
+    const queue = createSimulatorBrowserRequestQueue(async (_host, work) =>
+      ({ acquired: true, value: await work() }), controller.signal);
+    const first = queue.run("cdn", async () => 1, undefined, "https://cdn.test");
+    const load = vi.fn(async () => 2);
+    const canceled = queue.run("cdn", load, retired.signal, "https://cdn.test");
+    retired.abort(new Error("retired document"));
+    await Promise.all([expect(canceled).rejects.toThrow("retired document"), expect(first).resolves.toBe(1)]);
+    expect(load).not.toHaveBeenCalled();
+    queue.dispose();
+  });
+
   it("does not finish browser shutdown until an observed response's durable lease is released", async () => {
     const controller = new AbortController(), observed = deferred(), release = deferred();
     let occupied = 0;

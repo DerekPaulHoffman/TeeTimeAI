@@ -74,9 +74,9 @@ export function playbyPointRouteAllowed(request: {
       /^\/book\/[A-Za-z0-9_-]{1,100}$/u.test(url.pathname) && url.origin === root.origin && !url.search ||
       request.url === scope.widget;
     if (url.origin === "https://greenfield.playbypoint.com" && url.pathname === "/bootstrap-platform-auth.js" && !url.search) return true;
-    return ["script", "stylesheet", "font", "image"].includes(request.type) &&
-      [root.hostname, "greenfield.playbypoint.com", "assets.playbypoint.com", "fonts.googleapis.com", "fonts.gstatic.com"].includes(url.hostname) &&
-      (["font", "image"].includes(request.type) ? isSafeRecipeUrl(request.url) : isSafeBrowserAssetUrl(request.url, request.type, "GET"));
+    return ["script", "stylesheet"].includes(request.type) &&
+      [root.hostname, "greenfield.playbypoint.com", "assets.playbypoint.com"].includes(url.hostname) &&
+      isSafeBrowserAssetUrl(request.url, request.type, "GET");
   } catch { return false; }
 }
 export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessExecutionInput, deps: Dependencies,
@@ -138,7 +138,8 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
               verifiedClient = bytes.length <= 2_000_000 && createHash("sha256").update(bytes).digest("hex") === clientHash;
             }
             if (response) await response.finished();
-          });
+          }, undefined, request.method() === "GET" && ["script", "stylesheet"].includes(request.resourceType())
+            ? new URL(request.url()).origin : undefined);
         } catch {
           denied.push(request.method() + " " + request.resourceType() + " " + new URL(request.url()).pathname.slice(0,100));
           if (denied.length > 15) denied.shift();

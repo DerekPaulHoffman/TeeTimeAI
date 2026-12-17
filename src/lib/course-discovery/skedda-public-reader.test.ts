@@ -3,6 +3,11 @@ import{readSkeddaPublicCalendar,skeddaPublicReadGate}from"./skedda-public-reader
 const sourceUrl="https://harbor.skedda.com/booking",documentUrl=sourceUrl+"?viewdate=2030-01-03";
 const read={url:"https://harbor.skedda.com/webs",sourceUrl,documentUrl,method:"GET",resourceType:"fetch",headers:{},mainFrame:true,navigation:false,body:null};
 describe("fixed anonymous Skedda browser transport",()=>{
+  it("omits decorative fonts and images from shared calendar capacity",()=>{
+    expect(skeddaPublicReadGate({...read,url:"https://cdn.skedda.com/app.js",resourceType:"script"})).toBe(true);
+    expect(skeddaPublicReadGate({...read,url:"https://cdn.skedda.com/logo.png",resourceType:"image"})).toBe(false);
+    expect(skeddaPublicReadGate({...read,url:"https://fonts.gstatic.com/main.woff",resourceType:"font"})).toBe(false);
+  });
   it("lets the publisher's fresh anonymous verification header remain on its same-origin public reads",()=>{
     expect(skeddaPublicReadGate({...read,headers:{"X-Skedda-RequestVerificationToken":"synthetic-ephemeral"}})).toBe(true);
     expect(skeddaPublicReadGate({...read,url:"https://harbor.skedda.com/bookingslists?start=2030-01-03T00%3A00%3A00&end=2030-01-03T23%3A59%3A59.999"})).toBe(true);

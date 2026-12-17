@@ -22,7 +22,7 @@ export function skeddaPublicReadGate(input:{url:string;sourceUrl:string;document
     if(Object.keys(input.headers).some(k=>/token|secret|credential|csrf|session/iu.test(k)&&!(data&&k.toLowerCase()==="x-skedda-requestverificationtoken")))return false;
     const publicPaymentLibrary=input.resourceType==="script"&&["https://connect-js.stripe.com/v1.0/connect.js","https://js.stripe.com/v3"].includes(u.href);
     if(input.navigation)return u.href===input.documentUrl;
-    if(local&&!data||!local&&!publicPaymentLibrary&&!(["cdn.skedda.com","fonts.googleapis.com","fonts.gstatic.com"].includes(u.hostname)&&["script","stylesheet","font","image"].includes(input.resourceType)))return false;
+    if(local&&!data||!local&&!publicPaymentLibrary&&!(u.hostname==="cdn.skedda.com"&&["script","stylesheet"].includes(input.resourceType)))return false;
     if(data&&(u.pathname==="/webs"&&u.search||u.pathname==="/bookingslists"&&([...u.searchParams.keys()].sort().join(",")!=="end,start"||
       ![u.searchParams.get("start"),u.searchParams.get("end")].every(v=>v&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?$/u.test(v)))))return false;
     return true;

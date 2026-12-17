@@ -860,7 +860,8 @@ export async function createCourseDiscoveryBrowserSession(input: {
         const buffer = Buffer.from(await response.arrayBuffer());
         if (buffer.length > responseLimit) throw new Error("BODY_LIMIT");
         return { status: response.status, headers: Object.fromEntries(response.headers), buffer };
-      }, request.signal);
+      }, request.signal, deps.allowOfficialShopBookingLink && method === "GET" &&
+        ["script", "stylesheet"].includes(request.resourceType()) ? url.origin : undefined);
       if (request.signal?.aborted) {
         // A fully captured old response still spends the cumulative byte
         // budget, but a retired document cannot publish evidence/authority.

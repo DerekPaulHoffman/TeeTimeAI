@@ -12,6 +12,14 @@ it("pairs each public script with its own digest and rejects lookalikes", () => 
   expect(playbyPointClientHash(current.replace("greenfield", "other"))).toBeNull();
 });
 
+it("loads the verified booking client without queuing decorative assets", () => {
+  const scope = { root: "https://book.example.com/", widget: null, date: "2030-01-02" };
+  const request = { method: "GET", headers: {}, body: null, type: "script", url: PLAYBYPOINT_CLIENT_URL };
+  expect(playbyPointRouteAllowed(request, scope)).toBe(true);
+  expect(playbyPointRouteAllowed({ ...request, type: "image", url: scope.root + "hero.jpg" }, scope)).toBe(false);
+  expect(playbyPointRouteAllowed({ ...request, type: "font", url: "https://fonts.gstatic.com/a.woff" }, scope)).toBe(false);
+});
+
 it("retains the failed public-read phase without private browser error text", () => {
   const timeout = Object.assign(Error("PRIVATE_URL?token=PRIVATE"), { name: "TimeoutError" });
   expect(playbyPointFailureCode(timeout, "IDENTITY")).toBe("PLAYBYPOINT_IDENTITY_TIMEOUT");

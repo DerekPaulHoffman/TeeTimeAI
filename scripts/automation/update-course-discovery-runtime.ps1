@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{40}$')][string]$RuntimeVersion,
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9-]{36}$')][string]$OwnerThreadId,
   [ValidateRange(1,16)][int]$DrainMinutes = 15,
+  [string]$ProductionSchemaEnvFile,
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -149,7 +150,19 @@ try {
   [void](GitText $runtimeRoot @('fetch','origin','main'))
   [void](GitText $runtimeRoot @('merge-base','--is-ancestor',$oldHead,$RuntimeVersion))
   $differences=GitText $runtimeRoot @('diff','--name-only',$oldHead,$RuntimeVersion)
-  if(@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/|tools/local-chrome-reader/)'}).Count){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+  $prepareClient=$false
+  if(@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/|tools/local-chrome-reader/)'}).Count){
+    if(-not $ProductionSchemaEnvFile){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+    $phase='VERIFY_APPLIED_SCHEMA'
+    $prismaCli=Join-Path $runtimeRoot 'node_modules\prisma\build\index.js'
+    if(-not (Test-Path -LiteralPath $prismaCli -PathType Leaf)){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+    Push-Location -LiteralPath $sourceRoot
+    try {
+      $verified=NativeText $node @((Join-Path $PSScriptRoot 'verify-discovery-runtime-schema.mjs'),$oldHead,$RuntimeVersion,$ProductionSchemaEnvFile)
+      if($verified -cne 'MIGRATIONS_VERIFIED'){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+      $prepareClient=$true
+    } finally { Pop-Location }
+  }
   $phase='QUALIFY_RELEASE'
   $proof=(NativeText $node @((Join-Path $PSScriptRoot 'course-discovery-runtime-release.mjs'),'--runtime-sha',$RuntimeVersion) -ReleaseProof)|ConvertFrom-Json
   if($proof.runtimeVersion -cne $RuntimeVersion -or $proof.ciConclusion -cne 'success'){throw 'EXACT_RELEASE_PROOF_REQUIRED'}
@@ -184,6 +197,12 @@ try {
     $phase='UPDATE_RUNTIME';$runtimeUpdateAttempted=$true
     [void](GitText $runtimeRoot @('merge','--ff-only',$RuntimeVersion));$changed=$true
     if((GitText $runtimeRoot @('rev-parse','HEAD')) -cne $RuntimeVersion -or (GitText $runtimeRoot @('status','--porcelain'))){throw 'EXACT_RUNTIME_UPDATE_FAILED'}
+    if($prepareClient){
+      $phase='GENERATE_MIGRATED_CLIENT'
+      Push-Location -LiteralPath $runtimeRoot
+      try { [void](NativeText $node @($prismaCli,'generate')) } finally { Pop-Location }
+      if(GitText $runtimeRoot @('status','--porcelain')){throw 'EXACT_RUNTIME_UPDATE_FAILED'}
+    }
     $phase='VALIDATE_UPDATED_RUNTIME'
     [void](NativeText $ps5 @('-NoProfile','-NonInteractive','-File',$wrapper,'-WorkspacePath',$runtimeRoot,'-ConfigPath',$config,'-NodePath',$node,'-ValidateOnly'))
   } finally {

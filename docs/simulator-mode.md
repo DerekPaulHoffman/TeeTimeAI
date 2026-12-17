@@ -197,6 +197,10 @@ The browser worker starts heavy simulator reads at least five seconds apart,
 with at most two in flight. An unclaimed check goes ahead of an expired lease
 retry. While a saved recipe is waiting or running, new background history reads
 yield the shared provider capacity. Already running reads finish normally.
+For supported browser calendars, decorative images and fonts are skipped.
+The browser may read up to four already queued scripts or stylesheets
+serially from the same origin on one lease. Each request still passes the
+read policy and a queued calendar request cannot be skipped by the batch.
 
 For a single TenFore simulator, the public page can report no resources for
 today after the last start. Only a successful empty array for the venue's

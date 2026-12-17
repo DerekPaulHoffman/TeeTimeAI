@@ -165,6 +165,17 @@ process. `PRESENT` confirms file presence. The wrapper still validates the
 checkout, protected configuration and runtime, and a release still requires a
 fresh heartbeat from the restarted supervisor.
 
+If the installed checkout predates already deployed schema changes, an
+operator can supply `-ProductionSchemaEnvFile` to the runtime updater with
+the absolute path of an ignored production environment file. Use the dry
+run first. The preflight reads the migration ledger in a read-only transaction
+and matches each new migration to the published Git content. It never runs
+migrations. Changes to dependencies, the lock file, existing package scripts,
+old migrations or the installed extension still require a separate rollout.
+After draining and fast-forwarding, the updater regenerates the local Prisma
+client before the managed task restarts. The environment file is not passed
+to the task. Unattended updates continue to stop at schema changes.
+
 The default log directory is `logs` beside the protected configuration file;
 `-LogDirectory` can select another external directory. The wrapper writes only
 projected JSON events and model/runtime metrics to a UTC-dated `.jsonl` file,

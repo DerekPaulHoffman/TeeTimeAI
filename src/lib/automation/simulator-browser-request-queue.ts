@@ -3,6 +3,7 @@ type RequestLease = <T>(hostname: string, work: () => Promise<T>) => Promise<
 >;
 type PendingRequest = {
   hostname: string;
+  assetOrigin?: string;
   signal: AbortSignal;
   work: () => Promise<unknown>;
   resolve: (value: unknown) => void;
@@ -39,6 +40,7 @@ export function createSimulatorBrowserRequestQueue(lease: RequestLease, signal: 
   signal.addEventListener("abort", abortPending, { once: true });
 
   const execute = async (request: PendingRequest) => {
+    const batch: Array<{ request: PendingRequest; value: unknown }> = [];
     try {
       for (;;) {
         request.signal.throwIfAborted();
@@ -46,13 +48,38 @@ export function createSimulatorBrowserRequestQueue(lease: RequestLease, signal: 
           // Cancellation while the durable lease was being acquired must not
           // start another provider request; the lease helper still releases it.
           request.signal.throwIfAborted();
-          return request.work();
+          const started = Date.now();
+          const first = await request.work();
+          // Only already-authorized scripts and styles from the same origin
+          // can share a short turn. Finish one body before starting another.
+          // Never wait for new work or pass a queued document or data read.
+          while (request.assetOrigin && batch.length < 3 && Date.now() - started < 1_500 && !signal.aborted) {
+            const index = pending.findIndex(next => next.hostname === request.hostname);
+            if (index < 0 || pending[index].assetOrigin !== request.assetOrigin) break;
+            const [next] = pending.splice(index, 1);
+            try {
+              next.signal.throwIfAborted();
+              batch.push({ request: next, value: await next.work() });
+            } catch (error) {
+              next.reject(error);
+              break;
+            }
+          }
+          return first;
         });
+        // Don't publish a successful response until lease release succeeds.
+        if (result.acquired) for (const entry of batch) {
+          if (entry.request.signal.aborted) entry.request.reject(entry.request.signal.reason);
+          else entry.request.resolve(entry.value);
+        }
         request.signal.throwIfAborted();
         if (result.acquired) { request.resolve(result.value); return; }
         await waitForCapacity(request.signal);
       }
-    } catch (error) { request.reject(error); }
+    } catch (error) {
+      for (const entry of batch) entry.request.reject(error);
+      request.reject(error);
+    }
     finally { activeHosts.delete(request.hostname); drain(); notifyIdle(); }
   };
 
@@ -70,11 +97,11 @@ export function createSimulatorBrowserRequestQueue(lease: RequestLease, signal: 
   };
 
   return {
-    run<T>(hostname: string, work: () => Promise<T>, requestSignal?: AbortSignal): Promise<T> {
+    run<T>(hostname: string, work: () => Promise<T>, requestSignal?: AbortSignal, assetOrigin?: string): Promise<T> {
       const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
       combined.throwIfAborted();
       return new Promise<T>((resolve, reject) => {
-        pending.push({ hostname: hostname.toLowerCase(), signal: combined, work, resolve: value => resolve(value as T), reject });
+        pending.push({ hostname: hostname.toLowerCase(), assetOrigin, signal: combined, work, resolve: value => resolve(value as T), reject });
         drain();
       });
     },
