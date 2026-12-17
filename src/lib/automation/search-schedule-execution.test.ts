@@ -105,7 +105,7 @@ describe("priority outdoor monitoring", () => {
     expect(result.nextCheckAt).toBe(new Date(Date.now() + expected * 1000).toISOString());
   });
 
-  it.each(["CPS", "WHOOSH", "TEESNAP"])("includes the full handoff time when %s finishes a mixed direct alert", async family => {
+  it.each(["CPS", "WHOOSH", "TEESNAP", "SUPREME_GOLF"])("includes the full handoff time when %s finishes a mixed direct alert", async family => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T10:00:00Z"));
     const timing = { date, startTime: "08:00", endTime: "13:00", userTimeZone: course.timeZone, cadenceMinutes: 5,
@@ -125,15 +125,18 @@ describe("priority outdoor monitoring", () => {
   });
 
   it.each([
-    ["direct", null, null, 48],
-    ["recipe", "current", null, 300],
-    ["repair", null, { status: "AUTO_INVESTIGATING" }, 300],
-  ] as const)("schedules a next-day Teesnap check only on current public evidence (%s)", async (_label, activeAccessRecipeId, supportIncident, seconds) => {
+    ["TEESNAP", null, null, 48],
+    ["TEESNAP", "current", null, 300],
+    ["TEESNAP", null, { status: "AUTO_INVESTIGATING" }, 300],
+    ["SUPREME_GOLF", null, { status: "RESOLVED" }, 48],
+    ["SUPREME_GOLF", "current", null, 300],
+    ["SUPREME_GOLF", null, { status: "AUTO_INVESTIGATING" }, 300],
+  ] as const)("schedules next-day %s only on current public evidence (%#)", async (providerFamilyKey, activeAccessRecipeId, supportIncident, seconds) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
     dbMocks.getSearchScheduleTiming.mockResolvedValue({ date, startTime: "08:00", endTime: "13:00",
       userTimeZone: course.timeZone, cadenceMinutes: 5, trafficClass: "PUBLIC",
-      preferences: [{ course: { ...course, id: "hunter", providerFamilyKey: "TEESNAP", activeAccessRecipeId, supportIncident } }] });
+      preferences: [{ course: { ...course, id: "hunter", providerFamilyKey, activeAccessRecipeId, supportIncident } }] });
     runSearchCheck.mockResolvedValue({ outcome: "success", courseResults: [{ courseId: "hunter", outcome: "MATCH_FOUND" }],
       availableMatches: 1, newlyAlertedMatches: 0 });
     const result = await executeScheduledSearchCheck("search-1", 3);
