@@ -45,6 +45,7 @@ describe("sitemap", () => {
       { url: "https://teetimespot.com/how-it-works" },
       { url: "https://teetimespot.com/about" },
       { url: "https://teetimespot.com/methodology" },
+      { url: "https://teetimespot.com/stats" },
       { url: "https://teetimespot.com/courses" },
       { url: "https://teetimespot.com/guides" },
       { url: "https://teetimespot.com/guides/last-minute-tee-times" },
