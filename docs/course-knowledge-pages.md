@@ -1,5 +1,19 @@
 # Course knowledge page operations
 
+## Springfield and Farmington guide refresh, December 17, 2026
+
+Refreshed Franconia using the [municipal course tour](https://vets-franconia-golf.com/)
+and [Springfield parks directory](https://www.springfield-ma.gov/park/golf).
+Westwoods now covers the [practice facilities](https://westwoodsgc.com/course-information/)
+and [visitor access](https://westwoodsgc.com/daily-rates/). Each guide retained
+two official sources. Short Beach kept its previous guide and stale status
+because the publisher could not retrieve Stratford's tour and rates pages.
+
+Published profiles rose from 254 to 256, stale profiles fell from 24 to 22,
+and actionable entries fell from 21 to 19. All 278 guides remained visible.
+Desktop and mobile checks passed for all three pages, including metadata,
+structured data, directory links and sitemap entries.
+
 ## Fargo, Stamford and Waterbury guide publication, December 17, 2026
 
 Published three new public course guides. Each retained two official sources.
