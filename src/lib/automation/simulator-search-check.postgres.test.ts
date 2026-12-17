@@ -441,6 +441,37 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
     expect(mocks.sendStatus).not.toHaveBeenCalled();
   });
 
+  it("prepares matches immediately and consolidates staggered browser completions into one setup", async () => {
+    const { search, active, run, lease, venues } = await fixture(2, { setupPending: true });
+    const checks = await import("@/lib/course-discovery/checks");
+    const learned = vi.spyOn(checks, "getLearnedAvailability");
+    const second = active.preferences.find(p => p.offeringId === venues[1].offering.id)!;
+    second.offering!.activeAccessRecipeId = "pending-browser";
+    learned.mockImplementation(async (_search, preference) => preference.offeringId === second.offeringId
+      ? { state: "pending", target: { kind: "SIMULATOR", courseId: second.courseId, offeringId: second.offering!.id } }
+      : null);
+    mocks.fetch.mockImplementation(async ({ offering }) => ({
+      complete: true, observedAt: new Date(), evidenceUrl: offering.evidenceUrl,
+      slots: offering.id === venues[0].offering.id ? [providerSlot(offering.id, offering.bookingUrl, search.date)] : [],
+    }));
+    try {
+      const first = await runCheck(active, run.id, lease);
+      expect(first.supportRetryAt?.getTime()).toBe(search.createdAt.getTime() + 60_000);
+      expect(mocks.sendMatch).toHaveBeenCalledOnce();
+      expect(mocks.sendStatus).not.toHaveBeenCalled();
+    } finally {
+      learned.mockRestore();
+    }
+    await runCheck((await getSearch(search.id))!, run.id, lease);
+    await runCheck((await getSearch(search.id))!, run.id, lease);
+    expect(mocks.sendMatch).toHaveBeenCalledOnce();
+    expect(mocks.sendStatus).toHaveBeenCalledOnce();
+    const updated = await client.teeSearch.findUniqueOrThrow({ where: { id: search.id } });
+    expect(updated.statusEmailSnapshot).toMatchObject({ venues: [
+      { availability: "MATCH_FOUND" }, { availability: "NO_MATCH" },
+    ] });
+  });
+
   it("treats an all-venue instant match email as the first status without a duplicate setup", async () => {
     const { search, active, run, lease } = await fixture(2, { setupPending: true });
     mocks.fetch.mockImplementation(async ({ offering }: { offering: { id: string; bookingUrl: string; evidenceUrl: string } }) => ({

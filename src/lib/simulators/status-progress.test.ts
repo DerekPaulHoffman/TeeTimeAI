@@ -1,9 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { preserveSimulatorStatusDuringProgress } from "./status-progress";
+import { preserveSimulatorStatusDuringProgress, simulatorSummaryDeadline } from "./status-progress";
 
 const venue = { courseId: "course", offeringId: "bay", sourceFingerprint: "a".repeat(64), courseName: "Fixture Simulator",
   bookingUrl: "https://venue.example/public", courseRank: 1, availability: "MATCH_FOUND" };
 const pending = { ...venue, availability: "CHECK_PENDING" };
+
+describe("multi-venue simulator setup", () => {
+  const setup = new Date("2026-12-17T15:00:00Z");
+  const at = (seconds: number) => new Date(+setup + seconds * 1000);
+  const next = { ...pending, courseRank: 2 };
+  const last = { ...pending, courseRank: 3 };
+  it("keeps a fixed deadline as each calendar completes, then reports the whole search", () => {
+    expect(simulatorSummaryDeadline([pending, next, last], new Set([1, 2, 3]), setup, at(1))).toEqual(at(60));
+    expect(simulatorSummaryDeadline([venue, next, last], new Set([2, 3]), setup, at(20))).toEqual(at(60));
+    const empty = { ...next, availability: "NO_MATCH" };
+    expect(simulatorSummaryDeadline([venue, empty, last], new Set([3]), setup, at(59))).toEqual(at(60));
+    expect(simulatorSummaryDeadline([venue, empty, last], new Set([3]), setup, at(60))).toBeNull();
+    expect(simulatorSummaryDeadline([venue, empty, { ...last, availability: "MATCH_FOUND" }], new Set(), setup, at(48))).toBeNull();
+  });
+  it.each(["BOOKING_NOT_OPEN", "UNAVAILABLE", "SUPPORT_PENDING", "OFFICIAL_SITE_ONLY", "CHECK_PENDING"])(
+    "does not delay a separate %s result", availability => {
+      expect(simulatorSummaryDeadline([{ ...venue, availability }, next], new Set([2]), setup, at(1))).toBeNull();
+    });
+  it("keeps single venue and missing clock behavior immediate", () => {
+    expect(simulatorSummaryDeadline([pending], new Set([1]), setup, at(1))).toBeNull();
+    expect(simulatorSummaryDeadline([venue, next], new Set([2]), new Date(NaN), at(1))).toBeNull();
+  });
+});
 
 describe("simulator recurring-check notification progress", () => {
   it("keeps one known source stable across ready-pending-ready cycles without changing real evidence", () => {

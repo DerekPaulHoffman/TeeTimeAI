@@ -28,6 +28,9 @@ export async function verifiedReaderRetry(
       !status || !incident || incident.activeBatchId || incident.humanReviewReason || !source) return null;
 
   const cps = /^https:\/\/[a-z0-9-]+\.cps\.golf\/$/u.test(source);
+  // TenFore has separate simulator and outdoor calendars. Only the original
+  // outdoor tenant can qualify, even if both share an address and course ID.
+  const tenFore = /^https:\/\/fox\.tenfore\.golf\/([a-z0-9][a-z0-9-]{0,127})\/?$/u.exec(source);
   // A browser-only TeeItUp link must still identify the single facility
   // bound to the saved course. A tenant's landing page can list other clubs.
   const teeItUp = /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,9})$/u.exec(source);
@@ -38,6 +41,12 @@ export async function verifiedReaderRetry(
         !("bookingBaseUrl" in metadata) || metadata.bookingBaseUrl !== source ||
         !("facilityIds" in metadata) || !Array.isArray(metadata.facilityIds) ||
         metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
+  } else if (tenFore) {
+    if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== "TENFORE" ||
+        course.activeAccessRecipeId || course.bookingAccessMode !== "CAPTCHA_OR_QUEUE" ||
+        course.automationEligibility !== "NEEDS_REVIEW" || course.automationReason !== "OTHER" ||
+        (offering && (!offering.active || offering.publicAccessStatus !== "PUBLIC" ||
+          (offering.bookingUrl && offering.bookingUrl !== source)))) return null;
   } else if (course.monitoringMode !== "AUTOMATIC") return null;
   const publicRead = course.bookingAccessMode === "PUBLIC_SIGNED_OUT" &&
     course.automationEligibility === "ALLOWED" && course.automationReason === "NONE";
@@ -45,8 +54,8 @@ export async function verifiedReaderRetry(
   // server request hit a challenge. Never change the server access policy.
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&
     course.automationEligibility === "NEEDS_REVIEW" && course.automationReason === "CAPTCHA_OR_QUEUE";
-  if (!publicRead && !browserOnly) return null;
-  if (!teeItUp && !cps && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
+  if (!publicRead && !browserOnly && !tenFore) return null;
+  if (!teeItUp && !cps && !tenFore && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
   if (course.activeAccessRecipeId && !cps) {
@@ -60,7 +69,8 @@ export async function verifiedReaderRetry(
     url = metadata.profileUrl;
   }
   const key = getLocalReaderCourseKey(url);
-  if (!key?.startsWith(teeItUp ? "teeitup:" : cps ? "cps:" : "chronogolf:")) return null;
+  if (tenFore ? key !== "tenfore:" + tenFore[1] :
+      !key?.startsWith(teeItUp ? "teeitup:" : cps ? "cps:" : "chronogolf:")) return null;
   if (status.state === "HEALTHY" && incident.status === "RESOLVED") {
     const at = status.lastSuccessfulAt;
     if (incident.resolution !== "MONITORING_RESTORED" || status.revalidationRequestedAt ||
@@ -84,7 +94,7 @@ export async function verifiedReaderRetry(
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
   const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
   if (playbook.conclusion !== "INCOMPLETE" ||
-      (teeItUp && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
+      ((teeItUp || tenFore) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
     incident.lastSeenAt, incident.confirmedAt, course.intelligenceVerifiedAt]

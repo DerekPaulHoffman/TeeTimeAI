@@ -3,6 +3,26 @@ import { isDeepStrictEqual } from "node:util";
 type Venue = { courseId: string; offeringId?: string | null; sourceFingerprint?: string; availability: string };
 const statuses = new Set(["CHECK_PENDING", "MATCH_FOUND", "NO_MATCH", "OFFICIAL_SITE_ONLY", "UNAVAILABLE", "SUPPORT_PENDING", "BOOKING_NOT_OPEN"]);
 
+// Browser results arrive one venue at a time. Give the initial summary one
+// minute from setup (never from the latest callback) to collect those results.
+export function simulatorSummaryDeadline(
+  venues: readonly { courseRank: number; availability: string }[],
+  pendingReaders: ReadonlySet<number>,
+  startedAt: Date,
+  now: Date,
+): Date | null {
+  if (venues.length < 2 || !pendingReaders.size || startedAt > now) return null;
+  const deadline = new Date(startedAt.getTime() + 60_000);
+  if (!(deadline > now)) return null;
+  let reading = false;
+  for (const venue of venues) {
+    if (venue.availability === "MATCH_FOUND" || venue.availability === "NO_MATCH") continue;
+    if (venue.availability !== "CHECK_PENDING" || !pendingReaders.has(venue.courseRank)) return null;
+    reading = true;
+  }
+  return reading ? deadline : null;
+}
+
 /** An in-flight read does not announce that a previously checked source broke.
  * This stabilizes notification state only; it neither supplies availability
  * evidence nor changes the real check result, matches or retry scheduling. */

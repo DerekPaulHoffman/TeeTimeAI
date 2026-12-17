@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 import { getSimulatorBookingOpening } from "@/lib/simulators/booking-window";
 import { isCurrentSimulatorMatch } from "@/lib/simulators/current-availability";
-import { preserveSimulatorStatusDuringProgress } from "@/lib/simulators/status-progress";
+import { preserveSimulatorStatusDuringProgress, simulatorSummaryDeadline } from "@/lib/simulators/status-progress";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { fetchSimulatorAvailability } from "@/lib/simulators/providers";
 import { SimulatorAvailabilityError } from "@/lib/simulators/providers/types";
@@ -235,6 +235,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   const courseResults: SearchCheckResult["courseResults"] = [];
   const readerObservations: number[] = [];
   const waitingForSlot = new Set<number>();
+  const pendingReaders = new Set<number>();
   let availableMatches = 0;
   let retryNeeded = false;
   async function checkPreference(preference: ActiveAutomationSearch["preferences"][number]) {
@@ -273,6 +274,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
         return;
       }
       if (learned.state !== "ready" || !recipeResultIsSuccessful(learned.result)) {
+        if (learned.state === "pending" && offering?.activeAccessRecipeId) pendingReaders.add(preference.rank);
         retryNeeded = true;
         courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
           outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: offering!.bookingUrl ?? preference.course.website ?? undefined });
@@ -491,7 +493,11 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   const satisfiesStatusReport = statusResults.length === search.preferences.length &&
     statusResults.every(result => result.outcome === "MATCH_FOUND") &&
     search.preferences.every(preference => pendingOfferingIds.has(preference.offeringId));
-  if (!satisfiesStatusReport) {
+  const summaryDeadline = !satisfiesStatusReport && !search.statusEmailSentAt && pendingReaders.size
+    ? simulatorSummaryDeadline(buildSimulatorStatusReport(search, statusResults).venues, pendingReaders,
+        search.setupStartedAt ?? search.createdAt, new Date())
+    : null;
+  if (!satisfiesStatusReport && !summaryDeadline) {
     // Save the per-venue status before an independent recipient's match retry can fail.
     await prepareSimulatorStatus(search, lease, statusResults);
   }
@@ -509,10 +515,12 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
   }
   if (deliveryFailures.length) throw deliveryFailures[0];
   const capacityRetryAt = simulatorCapacityRetryAt(search.cadenceMinutes, courseResults, waitingForSlot, new Date());
+  const retryAt = summaryDeadline && (!capacityRetryAt || summaryDeadline < capacityRetryAt)
+    ? summaryDeadline : capacityRetryAt;
   return { searchId: search.id, outcome: retryNeeded ? "failed" : "success", courseResults, availableMatches, newlyAlertedMatches: alerted,
     ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
     supportRetryNeeded: retryNeeded, supportRetryAt: retryNeeded
-      ? capacityRetryAt ?? new Date(Date.now() + (await isDiscoveryPilotSearch(search.id) ? 60_000 : 15 * 60_000))
+      ? retryAt ?? new Date(Date.now() + (await isDiscoveryPilotSearch(search.id) ? 60_000 : 15 * 60_000))
       : null };
 }
 
