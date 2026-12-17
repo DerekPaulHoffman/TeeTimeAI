@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
+import { PlayerCountUnavailableError, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { BOOKING_SITE_MAINTENANCE } from "@/lib/customer-monitoring-status";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
@@ -2505,6 +2505,12 @@ async function checkSearch(
           throw error;
         }
         await maintainSearchCheckLease(lease);
+        if (providerRequestStarted && error instanceof PlayerCountUnavailableError) {
+          courseResults.push(buildPlaybookPendingCourseReport(
+            course, "This course doesn’t offer online tee times for that group size. Change the player count or call the course.",
+          ));
+          return;
+        }
         if (providerRequestStarted && error instanceof ReservationsPausedError) {
           // Leave the saved search on its regular cadence. A pause supplies no
           // inventory evidence and does not need a provider repair or fast retry.

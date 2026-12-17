@@ -331,6 +331,39 @@ describe("modern signed-out Teesnap public day", () => {
       "/api/bookingsite/property", "/api/bookingsite/teetimes-day"
     ]);
     await expect(fetchSavedTeesnapHistory(saved, mock({}, "false"))).rejects.toThrow(TEESNAP_PUBLIC_EVIDENCE_INCOMPLETE);
+    const legacy = { ...saved, savedCourse: { address: saved.address, timeZone: saved.timeZone } };
+    const shell = '<title>Teesnap Booking</title><script src="main-ABCDEFG.js" type="module"></script>';
+    const retired = (change = {}, html = shell) => {
+      const provider = mock(change);
+      return vi.fn<typeof fetch>((...args) => provider(...args))
+        .mockResolvedValueOnce(new Response(html, { headers: { "content-type": "text/html" } }));
+    };
+    const migrated = retired();
+    await expect(fetchTeesnapTeeSheet(legacy, migrated)).resolves.toMatchObject({ slots: [{ availableSpots: 2 }] });
+    expect(migrated.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/customer-api/teetimes-day", "/api/bookingsite/property", "/api/bookingsite/teetimes-day"
+    ]);
+    const wrongVenue = retired({ address_code: "01056" });
+    await expect(fetchTeesnapTeeSheet(legacy, wrongVenue)).rejects.toThrow();
+    expect(wrongVenue).toHaveBeenCalledTimes(2);
+    const doubles = retired({ courses: [{ ...sheet, players_array: [2, 3, 4] }] });
+    const { PlayerCountUnavailableError } = await import("@/lib/adapters/fetch-with-timeout");
+    await expect(fetchTeesnapTeeSheet({ ...legacy, players: 1 }, doubles)).rejects.toBeInstanceOf(PlayerCountUnavailableError);
+    expect(doubles).toHaveBeenCalledTimes(2);
+    for (const players_array of [[], [null], ["2"]]) {
+      const invalid = retired({ courses: [{ ...sheet, players_array }] });
+      await expect(fetchTeesnapTeeSheet(legacy, invalid)).rejects.toThrow("ADAPTER_CONFIGURATION_UNVERIFIED");
+      expect(invalid).toHaveBeenCalledTimes(2);
+    }
+    for (const [candidate, reply] of [
+      [legacy, retired({}, "<title>Sign in</title>")],
+      [saved, retired()],
+      [{ ...legacy, strictPublicEvidence: true }, retired()],
+      [{ ...input(), savedCourse: legacy.savedCourse }, retired()]
+    ] as const) {
+      await expect(fetchTeesnapTeeSheet(candidate, reply)).rejects.toThrow(TEESNAP_PUBLIC_EVIDENCE_INCOMPLETE);
+      expect(reply).toHaveBeenCalledOnce();
+    }
     for (const change of [{ address_code: "01056" }, { enabled: false }, { golf_enabled: false }, { requires_login: true }, { courses: [sheet, sheet] },
       { courses: [{ ...sheet, id: 82 }] }, { courses: [{ ...sheet, name: "Disc Golf" }] },
       { courses: [{ ...sheet, customer_enabled: false }] }, { courses: [{ ...sheet, players_array: [4] }] }]) {

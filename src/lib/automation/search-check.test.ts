@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
+import { PlayerCountUnavailableError, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 
 const verifiedAccess = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/course-discovery/public-access", () => ({ hasVerifiedPublicAccess: verifiedAccess }));
@@ -2115,7 +2115,10 @@ describe("runSearchCheck email cadence", () => {
     expect(emailMocks.sendTeeTimeAlert).not.toHaveBeenCalled();
   });
 
-  it("keeps a saved search pending without claiming availability or opening a repair when reservations are paused", async () => {
+  it.each([
+    [new ReservationsPausedError(), "Online booking is paused"],
+    [new PlayerCountUnavailableError(), "Change the player count"],
+  ] as const)("keeps a saved search pending without claiming availability or opening a repair for %s", async (error, message) => {
     const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/19021/792#teetimes";
     dbMocks.getActiveSearchForAutomation.mockResolvedValue({
       ...search, statusEmailSentAt: new Date("2026-07-11T12:00:00.000Z"),
@@ -2125,10 +2128,10 @@ describe("runSearchCheck email cadence", () => {
         automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
       } }],
     });
-    foreupPublicMocks.readForeupStandardPublicSchedule.mockRejectedValueOnce(new ReservationsPausedError());
+    foreupPublicMocks.readForeupStandardPublicSchedule.mockRejectedValueOnce(error);
     const result = await runSearchCheck("search-1", "test");
     expect(result.courseResults[0]).toMatchObject({ outcome: "CHECK_PENDING", availableMatches: 0,
-      message: expect.stringContaining("Online booking is paused") });
+      message: expect.stringContaining(message) });
     expect(result.supportRetryNeeded).toBeFalsy();
     expect(adapterMocks.fetchForeupTeeSheet).not.toHaveBeenCalled();
     expect(dbMocks.recordCourseProbe).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "FETCH_FAILED" }));

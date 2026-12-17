@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { parse as parseJavaScript, type Node as JavaScriptNode } from "acorn";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { z } from "zod";
+import { PlayerCountUnavailableError } from "@/lib/adapters/fetch-with-timeout";
 import { fullCourseName } from "./teeitup-official-identity";
 import { normalizePublicUSState, parsePublicUSBusinessAddress, parsePublicUSBusinessAddressParts } from "./public-us-business-address";
 
@@ -528,9 +529,12 @@ export async function verifySavedTeesnapSheet(input: {
   if (sheet.enabled !== true || sheet.customer_enabled !== true || typeof sheet.name !== "string" || !sheet.name.trim() ||
       /\b(?:range|tracer|disc|mini|members?|private|events?|lessons?|simulators?)\b/iu.test(sheet.name) ||
       sheet.course_type !== null || ![9, 18].includes(input.holes) || !["on", "off"].includes(input.addons) ||
-      !Array.isArray(sheet.players_array) || !sheet.players_array.includes(input.players) ||
+      !Array.isArray(sheet.players_array) || !sheet.players_array.length ||
+      !sheet.players_array.every((n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0) ||
+      ![1, 2, 3, 4].includes(input.players) ||
       !Array.isArray(sheet.holes_array) || !sheet.holes_array.includes(input.holes) ||
       !Array.isArray(sheet.addons_array) || !sheet.addons_array.includes(input.addons)) fail();
+  if (!sheet.players_array.includes(input.players)) throw new PlayerCountUnavailableError();
 }
 
 async function readPublicProperty(url: string, response: Response) {

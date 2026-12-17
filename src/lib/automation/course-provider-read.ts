@@ -47,6 +47,7 @@ import { readSharedFacilityScope } from "@/lib/courses/shared-facility-scope";
 export type AutomationCourseProviderRead = {
   id: string;
   name: string;
+  address?: string | null;
   timeZone: string;
   website: string | null;
   detectedBookingUrl: string | null;
@@ -260,6 +261,9 @@ async function readCourseTeeSheet(
       date,
       players,
       metadata: course.bookingMetadata,
+      ...(course.address && course.detectedBookingUrl === course.bookingMetadata.bookingBaseUrl
+        ? { savedCourse: { address: course.address, timeZone: course.timeZone } }
+        : {}),
       discoverBookingWindow
     });
   }

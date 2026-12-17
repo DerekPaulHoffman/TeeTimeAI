@@ -365,6 +365,16 @@ describe("fetchCourseTeeSheet", () => {
       metadata,
       discoverBookingWindow: true
     });
+    const saved = { ...metadata, bookingBaseUrl: "https://synthetic.teesnap.net/" };
+    const address = "123 Main St, Meriden, CT 06450, USA";
+    await fetchCourseTeeSheet(buildCourse("TEESNAP", {
+      bookingMetadata: saved, detectedBookingUrl: saved.bookingBaseUrl, address
+    }), date, 2, false);
+    expect(adapterMocks.fetchTeesnapTeeSheet).toHaveBeenLastCalledWith(expect.objectContaining({
+      savedCourse: { address, timeZone: "America/New_York" }
+    }));
+    await fetchCourseTeeSheet(buildCourse("TEESNAP", { bookingMetadata: saved, address }), date, 2, false);
+    expect(adapterMocks.fetchTeesnapTeeSheet.mock.lastCall?.[0]).not.toHaveProperty("savedCourse");
 
     await expect(
       fetchCourseTeeSheet(buildCourse("WHOOSH"), date, 3, true)

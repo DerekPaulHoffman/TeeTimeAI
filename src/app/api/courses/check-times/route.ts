@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { hasDatabaseConfig } from "@/lib/env";
-import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
+import { PlayerCountUnavailableError, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { prisma } from "@/lib/prisma";
 import { fetchCourseTeeSheet } from "@/lib/automation/course-provider-read";
 import { resolveProviderCapability } from "@/lib/automation/provider-capabilities";
@@ -51,6 +51,7 @@ export async function GET(request: NextRequest) {
     })), course.timeZone, input.data.date, confirmedAt);
     return reply("CHECKED", times, result.value.facilityCourses);
   } catch (error) {
+    if (error instanceof PlayerCountUnavailableError) return reply("UNSUPPORTED_PLAYERS");
     return reply(error instanceof ReservationsPausedError ? "BOOKING_PAUSED" : "FAILED");
   }
 }

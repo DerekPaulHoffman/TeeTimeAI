@@ -65,6 +65,7 @@ export type TeesnapTeeSheetInput = {
   players: number;
   metadata: TeesnapMetadata;
   discoverBookingWindow?: boolean;
+  savedCourse?: { address: string; timeZone: string };
   /** Learned recipes also require the response to declare a JSON media type. */
   strictPublicEvidence?: true;
 };
@@ -132,6 +133,19 @@ async function fetchTeesnapAvailability(input: TeesnapTeeSheetInput, fetchImpl: 
     ...(modern ? { redirect: "error" } : {}),
     headers: teesnapHeaders(input.metadata.bookingBaseUrl)
   }, fetchImpl);
+  // Some retired calendars serve the booking app itself at the old JSON URL.
+  // Confirm the original public sheet in the current catalog before switching.
+  // Strict recipes, redirects, errors and unrelated HTML never take this path.
+  if (!modern && !input.strictPublicEvidence && input.savedCourse &&
+      response.status === 200 && !response.redirected &&
+      /^text\/html(?:;|$)/iu.test(response.headers.get("content-type") ?? "")) {
+    const html = await response.text();
+    if (!/<title>\s*Teesnap Booking\s*<\/title>/iu.test(html) ||
+        !/<script\s+src=["']main-[\w-]+\.js["']\s+type=["']module["']/iu.test(html)) incomplete();
+    return fetchSavedTeesnapHistory({
+      ...input, ...input.savedCourse, discoverBookingWindow: false
+    }, fetchImpl);
+  }
   const body: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {

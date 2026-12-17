@@ -4,6 +4,8 @@ export const PROVIDER_REQUEST_TIMEOUT_MS = 15_000;
 // must continue to fail closed instead of reporting a successful search.
 export class ReservationsPausedError extends Error {}
 
+export class PlayerCountUnavailableError extends Error {}
+
 export class ProviderHttpError extends Error {
   readonly status: number;
   readonly retryAfter: string | null;
