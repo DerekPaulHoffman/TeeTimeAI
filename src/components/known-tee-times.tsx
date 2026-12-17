@@ -52,7 +52,16 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
   return result?.key === key ? result.courses : {};
 }
 
-export function CourseTimeCheckStatus({ check, alertSupport, simulator = false }: { check?: CourseTimeCheck; alertSupport?: CourseAlertSupport; simulator?: boolean }) {
+export function CourseTimeCheckStatus({ check, alertSupport, simulator = false, alertsReady = false }: {
+  check?: CourseTimeCheck; alertSupport?: CourseAlertSupport; simulator?: boolean; alertsReady?: boolean;
+}) {
+  if (check?.status === "UNAVAILABLE" && alertsReady && !alertSupport) {
+    return <p className="course-time-check" role="status">
+      {simulator
+        ? "Save an alert to check sessions, or see current times on the official site."
+        : "See the official site for current tee times."}
+    </p>;
+  }
   if (simulator) {
     const status = check?.status;
     return <p className={`course-time-check${status === "LOADING" ? " is-loading" : ""}`} role="status" aria-atomic="true">

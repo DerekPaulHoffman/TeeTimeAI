@@ -2060,7 +2060,10 @@ function CourseResultCard({
         </CourseNameWithFavorite>
         <CourseAddressLink course={course} />
         {hasFacilityCourses ? <FacilityCourseRows courses={course.facilityCourses!} checks={facilityChecks} timeFilters={timeFilters} onNotify={onToggle} signInKey={signInKey} requestedLayoutHoles={requestedLayoutHoles} /> : <>
-          {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator /> : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport} /> : <CourseMonitoringStatus course={course} />}
+          {isSimulator ? <CourseTimeCheckStatus check={liveCheck} simulator alertsReady={ready && !requiresPublicAccessReview} />
+            : course.courseId ? <CourseTimeCheckStatus check={liveCheck} alertSupport={course.alertSupport}
+              alertsReady={ready && !manualOnly && !isIncompatible && !requiresPublicAccessReview} />
+            : <CourseMonitoringStatus course={course} />}
           {!isSimulator && course.courseId && !manualOnly && !isIncompatible && !requiresPublicAccessReview ? (
             <p className={ready ? "course-coverage is-ready" : "course-coverage"}>
               <strong>{ready ? "Automatic alerts supported" :

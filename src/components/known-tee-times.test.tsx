@@ -63,6 +63,20 @@ describe("known tee-time links", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(new URL(fetchMock.mock.calls[1][0], "https://example.com").searchParams.get("durationMinutes")).toBe("120");
   });
+  it("distinguishes alert-only monitoring from a failed preview", () => {
+    const unavailable = { status: "UNAVAILABLE" as const, times: [] };
+    const { rerender } = render(<CourseTimeCheckStatus check={unavailable} alertsReady />);
+    expect(screen.getByRole("status").textContent).toBe("See the official site for current tee times.");
+    rerender(<CourseTimeCheckStatus check={unavailable} simulator alertsReady />);
+    expect(screen.getByRole("status").textContent).toMatch(/Save an alert to check sessions/);
+    rerender(<CourseTimeCheckStatus check={unavailable} simulator />);
+    expect(screen.getByRole("status").textContent).toMatch(/Live sessions aren't available here yet/);
+    rerender(<CourseTimeCheckStatus check={unavailable} alertsReady alertSupport="PHONE_ONLY" />);
+    expect(screen.getByText("Call the course for tee times.")).toBeTruthy();
+    rerender(<CourseTimeCheckStatus check={{ status: "FAILED", times: [] }} alertsReady />);
+    expect(screen.getByText(/couldn't check current tee times/)).toBeTruthy();
+  });
+
   it("uses the known phone-only action when a live check is unavailable", () => {
     const { rerender } = render(<CourseTimeCheckStatus check={{ status: "UNAVAILABLE", times: [] }} alertSupport="PHONE_ONLY" />);
     expect(screen.getByText("Call the course for tee times.")).toBeTruthy();
