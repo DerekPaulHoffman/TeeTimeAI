@@ -22,6 +22,19 @@ vi.mock("@/lib/prisma", () => ({
 const mockedPrisma = vi.mocked(prisma, { deep: true });
 
 describe("websiteEventInputSchema", () => {
+  it("only groups public visits and rejects private step details", async () => {
+    const visit = { id: crypto.randomUUID(), seq: 2 };
+    const metadata = { mode: "SIMULATOR", step: "location_entered" };
+    const event = { name: "search_step", visit, metadata };
+    await createWebsiteEvent({ ...event, trafficClass: "PUBLIC" });
+    expect(mockedPrisma.websiteEvent.create.mock.calls.at(-1)?.[0].data.metadata)
+      .toEqual({ ...metadata, visitOrder: 2, visitKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    await createWebsiteEvent({ ...event, trafficClass: "TEST" });
+    expect(mockedPrisma.websiteEvent.create.mock.calls.at(-1)?.[0].data.metadata).toEqual(metadata);
+    expect(websiteEventInputSchema.safeParse({ ...event, visit: { id: "email@example.com", seq: 1 } }).success).toBe(false);
+    expect(websiteEventInputSchema.safeParse({ ...event, metadata: { ...metadata, location: "90210" } }).success).toBe(false);
+  });
+
   it("accepts supported events while removing URL parameters", () => {
     const input = websiteEventInputSchema.parse({
       name: "start_search_clicked",

@@ -53,7 +53,7 @@ import {
   type CourseLayoutHoleCount
 } from "@/lib/courses/course-layout";
 import { InviteGolfBuddy } from "@/components/invite-golf-buddy";
-import { trackWebsiteEvent } from "@/lib/engagement/client";
+import { recordSignInReturn, trackWebsiteEvent } from "@/lib/engagement/client";
 import { detectDiscoverySource, isReferralSource, REFERRAL_HEADER } from "@/lib/engagement/discovery-source";
 import { fireAlertCreatedConfetti } from "@/lib/celebration/alert-confetti";
 import {
@@ -321,6 +321,10 @@ function TeeTimeIntakeContent({
     initialValues.radius ?? DEFAULT_COURSE_SEARCH_RADIUS_MILES
   );
   const accountEmail = accountState.status === "signed-in" ? accountState.email : "";
+  useEffect(() => {
+    if (accountState.status === "signed-in") recordSignInReturn();
+  }, [accountState.status]);
+  const locationRecorded = useRef(false);
   const alertEmail = accountEmail;
   const [date, setDate] = useState(
     () => initialValues.date ?? (simulatorEnabled && initialValues.mode === "SIMULATOR"
@@ -734,6 +738,7 @@ function TeeTimeIntakeContent({
         : null;
 
   function selectCurrentLocation() {
+    trackWebsiteEvent({ name: "search_step", metadata: { step: "location_requested", mode } });
     setLocationInputInvalid(false);
     if (!navigator.geolocation) {
       setNotice({ type: "error", message: "This browser does not support geolocation." });
@@ -782,12 +787,14 @@ function TeeTimeIntakeContent({
             : "Choose an end time after the start time."
           : null;
     if (validationError) {
+      trackWebsiteEvent({ name: "search_step", metadata: { step: "invalid_search", mode } });
       setSearchError(validationError);
       setLocationInputInvalid(!locationText.trim());
       return;
     }
     setSearchError(null);
     discoveryRequestRef.current?.abort();
+    trackWebsiteEvent({ name: "search_step", metadata: { step: "search_started", mode } });
     const controller = new AbortController();
     discoveryRequestRef.current = controller;
     const requestedMode = mode;
@@ -947,6 +954,7 @@ function TeeTimeIntakeContent({
     const sameLocation = nextDraft?.location === locationText;
     modeRef.current = nextMode;
     setMode(nextMode);
+    trackWebsiteEvent({ name: "search_step", metadata: { step: "mode_changed", mode: nextMode } });
     if (nextMode === "SIMULATOR") setDurationMinutes(nextDraft?.durationMinutes ?? null);
     if (nextMode === "OUTDOOR" && nextDraft?.holes !== undefined) setHoleFilter(nextDraft.holes);
     if (nextMode === "OUTDOOR" && endTime === "24:00") setEndTime("23:59");
@@ -1256,6 +1264,7 @@ function TeeTimeIntakeContent({
     setVenueVerificationUnavailable(false);
     setAlertLimitReached(false);
     setSaving(true);
+    trackWebsiteEvent({ name: "search_step", metadata: { step: "save_started", mode } });
     try {
       const userTimeZone =
         Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York";
@@ -1346,6 +1355,7 @@ function TeeTimeIntakeContent({
       setSelected([]);
       setAdditionalEmailFields([{ id: "additional-recipient-1", value: "" }]);
     } catch {
+      trackWebsiteEvent({ name: "search_step", metadata: { step: "save_failed", mode } });
       setNotificationOpen(false);
       setSaveFailureVisible(true);
     } finally {
@@ -1405,7 +1415,10 @@ function TeeTimeIntakeContent({
         onDurationChange={setDurationMinutes}
         date={date}
         dates={dates}
-        onDatesChange={applyAlertDates}
+        onDatesChange={(values) => {
+          trackWebsiteEvent({ name: "search_step", metadata: { step: "dates_changed", mode } });
+          applyAlertDates(values);
+        }}
         endTime={endTime}
         holeFilter={holeFilter}
         isDateFuture={isDateFuture}
@@ -1416,10 +1429,20 @@ function TeeTimeIntakeContent({
         locationText={locationText}
         minSearchDate={minSearchDate}
         mobileTimeEditorOpen={mobileTimeEditorOpen}
-        onDateChange={reconcileDateFromControl}
-        onEndTimeChange={setEndTime}
+        onDateChange={(value) => {
+          trackWebsiteEvent({ name: "search_step", metadata: { step: "dates_changed", mode } });
+          reconcileDateFromControl(value);
+        }}
+        onEndTimeChange={(value) => {
+          trackWebsiteEvent({ name: "search_step", metadata: { step: "time_changed", mode } });
+          setEndTime(value);
+        }}
         onHoleFilterChange={value => { selectMode("OUTDOOR"); setHoleFilter(value); }}
         onLocationChange={(value) => {
+          if (!locationRecorded.current && value.trim()) {
+            locationRecorded.current = true;
+            trackWebsiteEvent({ name: "search_step", metadata: { step: "location_entered", mode } });
+          }
           setLocationText(value);
           setSearchCoordinates(null);
           setLocationInputInvalid(false);
@@ -1432,7 +1455,10 @@ function TeeTimeIntakeContent({
           setSearchRadiusMiles(DEFAULT_COURSE_SEARCH_RADIUS_MILES);
         }}
         onSelectCurrentLocation={selectCurrentLocation}
-        onStartTimeChange={setStartTime}
+        onStartTimeChange={(value) => {
+          trackWebsiteEvent({ name: "search_step", metadata: { step: "time_changed", mode } });
+          setStartTime(value);
+        }}
         onSubmit={() => void discoverFromSearchControls()}
         onTimeEditorOpenChange={setMobileTimeEditorOpen}
         players={players}

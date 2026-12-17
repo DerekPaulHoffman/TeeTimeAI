@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 
@@ -19,6 +20,8 @@ export const websiteEventNames = [
   "course_discovery_failed",
   "course_selection_started",
   "alert_sign_in_clicked",
+  "alert_sign_in_completed",
+  "search_step",
   "search_submitted",
   "search_submission_failed",
   "feedback_opened",
@@ -60,6 +63,7 @@ const courseDiscoveryMetadataSchema = z
   .strict();
 
 const eventBase = {
+  visit: z.object({ id: z.uuidv4(), seq: z.number().int().min(1).max(100000) }).strict().optional(),
   page: pageSchema,
   discoverySource: discoverySourceSchema,
   trafficClass: trafficClassSchema
@@ -71,6 +75,16 @@ const knowledgeMetadataSchema = z
   .strict();
 
 export const websiteEventInputSchema = z.discriminatedUnion("name", [
+  z.object({ name: z.literal("alert_sign_in_completed"), ...eventBase }).strict(),
+  z.object({
+    name: z.literal("search_step"),
+    ...eventBase,
+    metadata: z.object({
+      mode: z.enum(SEARCH_MODES),
+      step: z.enum(["mode_changed", "location_entered", "location_requested", "dates_changed",
+        "time_changed", "search_started", "invalid_search", "save_started", "save_failed"])
+    }).strict()
+  }).strict(),
   z.object({ name: z.literal("page_viewed"), ...eventBase }).strict(),
   z.object({ name: z.literal("referral_opened"), ...eventBase }).strict(),
   z.object({ name: z.literal("referral_shared"), ...eventBase }).strict(),
@@ -175,13 +189,18 @@ export async function createWebsiteEvent(input: unknown) {
 function getEventMetadata(event: z.output<typeof websiteEventInputSchema>) {
   const metadata = "metadata" in event ? event.metadata : undefined;
 
-  if (!event.discoverySource) {
+  const visit = event.trafficClass === "PUBLIC" && event.visit;
+  if (!event.discoverySource && !visit) {
     return metadata;
   }
 
   return {
     ...metadata,
-    discoverySource: event.discoverySource
+    ...(event.discoverySource && { discoverySource: event.discoverySource }),
+    ...(visit && {
+      visitKey: createHash("sha256").update(visit.id).digest("hex"),
+      visitOrder: visit.seq
+    })
   };
 }
 
