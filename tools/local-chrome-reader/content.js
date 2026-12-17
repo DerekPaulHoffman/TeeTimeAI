@@ -571,6 +571,9 @@
         await chooseTargetDate(pending.job.targetDate);
       }
       const snapshotDeadline = Date.now() + 25_000;
+      if (reader.selectCalendarDate) {
+        await reader.selectCalendarDate(document, pending.job, () => location.href, snapshotDeadline, delay);
+      }
       await waitForTargetPage(pending.job.targetDate, reader, snapshotDeadline);
       if (typeof reader.prepareRenderedResults === "function") {
         await reader.prepareRenderedResults(document, window);

@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.9");
+    expect(manifest.version).toBe("1.13.10");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -1525,7 +1525,7 @@ describe("local Chrome reader contract", () => {
     expect(reader.countRenderedSlots(document)).toBe(2);
     expect(reader.readSnapshot(document, job.bookingUrl, job)).toMatchObject({
       status: "AVAILABLE",
-      readerVersion: "tenfore-rendered-v3",
+      readerVersion: "tenfore-rendered-v4",
       slots: [
         {
           startsAtLocal: "2026-07-29T13:20:00",
