@@ -10862,7 +10862,7 @@ button {
 .course-copy .course-coverage strong::before { content: ""; display: inline-block; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
 .course-copy .course-coverage.is-ready { color: #155d38; }
 @media (max-width: 767px) {
-  .known-tee-time-list.is-outdoor[data-expanded="false"] > a:nth-child(n+4) { display: none; }
+  .known-tee-time-list[data-expanded="false"] > a:nth-child(n+4) { display: none; }
   .more-tee-times {
     display: inline-flex; align-items: center; min-height: 44px; border: 0; padding: 0;
     font: inherit; font-weight: 650; font-size: 13px; color: #155d38; background: transparent;

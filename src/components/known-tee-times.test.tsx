@@ -15,19 +15,31 @@ describe("known tee-time links", () => {
     render(<CourseTimeCheckStatus check={{ status: "BOOKING_PAUSED", times: [] }} />);
     expect(screen.getByRole("status").textContent).toContain("Online booking is paused for this date. Check the official site or call the course.");
   });
-  it("renders full simulator intervals in venue time without outdoor capacity, holes or price", () => {
+  it("shows simulator starts in venue time without outdoor capacity, holes or price", () => {
     render(<SimulatorSessions sessions={[{ startsAt: time.startsAt, endsAt: "2026-10-02T15:00:00Z", bookingUrl: time.bookingUrl, confirmedAt: time.confirmedAt }]}
       timeZone={props.timeZone} date={props.date} startTime="09:00" endTime="11:00" durationMinutes={null} />);
     const region = screen.getByRole("region", { name: "Available simulator sessions" });
-    expect(region.textContent).toContain("10:00 AM – 11:00 AM");
+    expect(screen.getByRole("link").textContent).toBe("10:00 AM");
     expect(region.textContent).not.toMatch(/spots|holes|\$/);
     expect(screen.getByRole("link").getAttribute("href")).toBe(time.bookingUrl);
     expect(screen.getByRole("link").getAttribute("title")).toContain("60 minutes");
   });
+  it("counts unique simulator starts and lists only lengths inside the window", () => {
+    const sessions = [0, 30, 60, 90].flatMap(offset => [60, 90, 120].map(minutes => ({
+      ...time,
+      startsAt: new Date(Date.parse(time.startsAt) + offset * 60_000).toISOString(),
+      endsAt: new Date(Date.parse(time.startsAt) + (offset + minutes) * 60_000).toISOString(),
+    })));
+    render(<SimulatorSessions {...props} sessions={sessions} endTime="12:30" durationMinutes={null} />);
+    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual(["10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM"]);
+    expect(screen.getByRole("link", { name: "10:00 AM, 60, 90, 120 minutes" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "11:30 AM, 60 minutes" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show all 4 times" })).toBeTruthy();
+  });
   it("requires the entire session to fit and supports end-of-day midnight", () => {
     const sessions = [{ startsAt: "2026-10-03T03:00:00Z", endsAt: "2026-10-03T04:00:00Z", bookingUrl: time.bookingUrl, confirmedAt: time.confirmedAt }];
     const { rerender } = render(<SimulatorSessions sessions={sessions} timeZone={props.timeZone} date={props.date} startTime="23:00" endTime="24:00" durationMinutes={60} />);
-    expect(screen.getByRole("link").textContent).toBe("11:00 PM – 12:00 AM");
+    expect(screen.getByRole("link").textContent).toBe("11:00 PM");
     rerender(<SimulatorSessions sessions={sessions} timeZone={props.timeZone} date={props.date} startTime="23:00" endTime="23:59" durationMinutes={60} />);
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.getByText(/No matching sessions/)).toBeTruthy();

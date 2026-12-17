@@ -95,6 +95,18 @@ export function CourseTimeCheckStatus({ check, alertSupport, simulator = false, 
   return <p className="course-time-check" role="status"><CourseStatusEmoji emoji={check.status === "NOT_OPEN" ? "🕒" : check.status === "BUSY" ? "⏳" : "⚠️"} /><span>{check.status === "NOT_OPEN" ? "Booking is not open for this date yet." : check.status === "BUSY" ? "Checks are busy. Search again in a moment, or use the official site." : "We couldn't check current tee times. Use the official site."}</span></p>;
 }
 
+function StartTimeList({ children, group }: { children: React.ReactNode[]; group: string }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === group;
+  return <>
+    <div className="known-tee-time-list" data-expanded={expanded}>{children}</div>
+    {children.length > 3 ? <button className="more-tee-times" type="button" aria-expanded={expanded}
+      onClick={() => setExpandedFor(expanded ? null : group)}>
+      {expanded ? "Show fewer times" : `Show all ${children.length} times`}
+    </button> : null}
+  </>;
+}
+
 export function SimulatorSessions({ sessions, timeZone, date, startTime, endTime, durationMinutes }: {
   sessions: PublicSimulatorSession[]; timeZone: string; date: string; startTime: string; endTime: string; durationMinutes: number | null;
 }) {
@@ -102,15 +114,28 @@ export function SimulatorSessions({ sessions, timeZone, date, startTime, endTime
   if (!visible.length) return <p className="course-time-check"><CourseStatusEmoji emoji="🔎" /><span>No matching sessions found for this date, time window, and session length.</span></p>;
   const clock = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
   const zone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(new Date(visible[0].startsAt)).find(part => part.type === "timeZoneName")?.value;
+  const checked = new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "medium", timeStyle: "short" });
+  const starts = new Map<string, PublicSimulatorSession[]>();
+  for (const session of visible) {
+    const key = `${session.startsAt}|${session.bookingUrl}`;
+    const options = starts.get(key);
+    if (options) options.push(session);
+    else starts.set(key, [session]);
+  }
   return <section className="known-tee-times" aria-label="Available simulator sessions">
-    <p><strong>Public sessions</strong> · {date} · {zone}</p>
-    <div className="known-tee-time-list">{visible.map(session => {
-      const duration = (Date.parse(session.endsAt) - Date.parse(session.startsAt)) / 60_000;
-      return <a key={`${session.startsAt}|${session.endsAt}`} className="known-tee-time simulator-session-time" href={session.bookingUrl} target="_blank" rel="noreferrer"
-        title={`${duration} minutes. Last checked ${new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(session.confirmedAt))}. You book direct on the official site.`}>
-        <strong>{clock.format(new Date(session.startsAt))} – {clock.format(new Date(session.endsAt))}</strong>
+    <p><strong>Session start times</strong> · {date} · {zone}</p>
+    <StartTimeList group={[date, startTime, endTime, durationMinutes, visible[0].bookingUrl].join("|")}>{Array.from(starts, ([key, options]) => {
+      const session = options[0];
+      const start = clock.format(new Date(session.startsAt));
+      const lengths = options.map(option => (Date.parse(option.endsAt) - Date.parse(option.startsAt)) / 60_000);
+      const durations = `${lengths.join(", ")} minutes`;
+      const confirmed = Math.min(...options.map(option => Date.parse(option.confirmedAt)));
+      return <a key={key} className="known-tee-time simulator-session-time" href={session.bookingUrl} target="_blank" rel="noreferrer"
+        aria-label={`${start}, ${durations}`}
+        title={`${durations}. Last checked ${checked.format(confirmed)}. You book direct on the official site.`}>
+        <strong>{start}</strong>
       </a>;
-    })}</div>
+    })}</StartTimeList>
     <p>Availability can change. You book direct on the official site.</p>
   </section>;
 }
@@ -148,26 +173,20 @@ export function KnownTeeTimes({ times, timeZone, date, startTime, endTime, playe
   showEmpty?: boolean;
   showDetails?: boolean;
 }) {
-  const [expandedFor, setExpandedFor] = useState<string | null>(null);
   const group = [date, startTime, endTime, players, times[0]?.bookingUrl].join("|");
-  const expanded = expandedFor === group;
   const formatter = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
   const zone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(new Date(times[0]?.startsAt ?? `${date}T12:00:00Z`)).find(part => part.type === "timeZoneName")?.value;
   const visible = filterVisibleTeeTimes(times, timeZone, startTime, endTime, players);
   if (!visible.length) return showEmpty ? <p className="course-time-check"><CourseStatusEmoji emoji="🔎" /><span>No matching public tee times found for this date and time window.</span></p> : null;
   return <section className="known-tee-times" aria-label="Previously checked tee times">
     <p><strong><CourseStatusEmoji emoji="⛳" /> {showEmpty ? "Public tee times" : "Previously checked times"}</strong> · {date} · {zone}</p>
-    <div className="known-tee-time-list is-outdoor" data-expanded={expanded}>{visible.map((time) => <a
+    <StartTimeList group={group}>{visible.map((time) => <a
       key={`${time.startsAt}|${time.holes}`} className="known-tee-time" href={time.bookingUrl} target="_blank" rel="noreferrer"
       title={`${time.availableSpots} spots${time.holes ? ` · ${time.holes} holes` : ""}${time.priceCents !== null ? ` · $${(time.priceCents / 100).toFixed(2)}` : ""}. Last checked ${new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(time.confirmedAt))}. You book direct on the official site.`}
     >
       <strong>{formatter.format(new Date(time.startsAt))}</strong>
       {showDetails ? <span className="facility-time-detail">{time.availableSpots} spots{time.holes ? ` · ${time.holes}-hole round` : ""}{time.priceCents !== null ? ` · $${(time.priceCents / 100).toFixed(2)}` : " · Price unavailable"}</span> : null}
-    </a>)}</div>
-    {visible.length > 3 ? <button className="more-tee-times" type="button" aria-expanded={expanded}
-      onClick={() => setExpandedFor(expanded ? null : group)}>
-      {expanded ? "Show fewer times" : `Show all ${visible.length} times`}
-    </button> : null}
+    </a>)}</StartTimeList>
     {visible.some(time => /^https:\/\/(?:www\.)?foreupsoftware\.com\//i.test(time.bookingUrl)) ?
       <p className="booking-handoff">On the official site, choose the public rate if asked. Check the date is <strong>{new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`))}</strong> and select {players} {players === 1 ? "player" : "players"}.</p> : null}
     <p>Availability can change. You book direct on the official site.</p>
