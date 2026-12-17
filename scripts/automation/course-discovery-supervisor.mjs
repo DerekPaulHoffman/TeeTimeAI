@@ -63,6 +63,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   let stopped = false;
   let polling = false;
   let pollTimer;
+  let executionTimer;
   let pollPromise;
   let workerPrepared = false;
   let preparation;
@@ -79,6 +80,17 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   };
   const emit = (event, detail = {}) => onEvent({ event, active: active.size, ...detail });
   const drainRequest = () => { try { return readDrain(); } catch { return null; } };
+
+  // The server separates browser starts by five seconds. Ask once after
+  // that window, or when a slot frees up. Keep idle polling unchanged and
+  // never start new discovery work on these extra checks.
+  function checkWaitingExecutions(delay) {
+    if (stopped || !pollTimer || executionTimer || active.size >= DISCOVERY_CONCURRENCY) return;
+    executionTimer = timers.setTimeout(() => {
+      executionTimer = undefined;
+      if (!stopped && !polling) pollPromise = tick(true);
+    }, delay);
+  }
 
   function launch(job, execution = false) {
     const controller = new AbortController();
@@ -264,11 +276,12 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
         if (endedEvent) emit("attempt_ended", { ...endedEvent,
           ...(endedEvent.metrics ?? settledWorkerMetrics ? { metrics: endedEvent.metrics ?? settledWorkerMetrics } : {}) });
         active.delete(key);
+        if (execution) checkWaitingExecutions(500);
       }
     })();
   }
 
-  async function tick() {
+  async function tick(executionsOnly = false) {
     if (stopped || polling) return;
     polling = true;
     try {
@@ -280,9 +293,11 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
             validateClaimedRecipeExecution(execution, now());
             if (active.has(`execution:${execution.id}`)) { emit("duplicate_claim_rejected"); break; }
             launch(execution, true);
+            checkWaitingExecutions(5_250);
             continue;
           }
         }
+        if (executionsOnly) break;
         // Warm recipes need no model catalog. Prepare cold-worker capability
         // before claiming a job so a local prerequisite cannot consume an attempt.
         await ensureWorkerPrepared();
@@ -310,13 +325,14 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     start() {
       if (stopped || pollTimer) throw discoveryError("DISCOVERY_SUPERVISOR_ALREADY_STARTED");
       emit("supervisor_started", { observedAt: new Date(now()).toISOString(), ...(mode ? { workerMode: mode } : {}) });
-      pollTimer = timers.setInterval(() => { pollPromise = tick(); }, DISCOVERY_POLL_MS);
+      pollTimer = timers.setInterval(() => { if (!polling) pollPromise = tick(); }, DISCOVERY_POLL_MS);
       pollPromise = tick();
       return pollPromise;
     },
     async stop() {
       stopped = true;
       timers.clearInterval(pollTimer);
+      timers.clearTimeout(executionTimer);
       for (const entry of active.values()) entry.controller.abort(discoveryError("DISCOVERY_CANCELLED"));
       await pollPromise;
       await Promise.allSettled([...active.values()].map(entry => entry.promise));

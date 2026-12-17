@@ -25,6 +25,21 @@ beforeEach(() => {
 });
 afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
 
+it.each([
+  ["2026-10-04T00:30:00Z", "America/New_York", "CHECKED"],
+  ["2026-10-04T03:59:59Z", "America/New_York", "CHECKED"],
+  ["2026-10-04T04:00:00Z", "America/New_York", "UNAVAILABLE"],
+  ["2026-10-03T16:00:00Z", "Asia/Tokyo", "UNAVAILABLE"],
+  ["2026-07-05T12:00:00Z", "America/New_York", "CHECKED"],
+  ["2026-07-04T23:30:00Z", "America/New_York", "UNAVAILABLE"],
+] as const)("uses venue-local dates across UTC midnight and the 90-day limit at %s in %s", async (instant, timeZone, status) => {
+  vi.setSystemTime(new Date(instant));
+  mocks.find.mockResolvedValue({ ...offering(), verifiedAt: new Date("2026-01-01"), course: { timeZone } });
+  mocks.fetch.mockResolvedValue({ complete: true, observedAt: new Date(), slots: [] });
+  expect((await (await GET(request("&durationMinutes=60"))).json()).status).toBe(status);
+  expect(mocks.fetch).toHaveBeenCalledTimes(status === "CHECKED" ? 1 : 0);
+});
+
 it("reads offering-scoped public sessions for Any duration without outdoor identity or party-size predicates", async () => {
   const response = await GET(request("&players=4")); const data = await response.json();
   expect(response.headers.get("cache-control")).toBe("no-store");

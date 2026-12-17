@@ -43,6 +43,26 @@ describe.runIf(process.platform === "win32")("Windows supervisor lifecycle dry r
       rmSync(temporary, { recursive: true, force: true });
     }
   });
+  it.each(interpreters)("appends a heartbeat exactly once after brief log contention with %s", interpreter => {
+    const source = readFileSync(resolve("scripts/automation/run-course-discovery-supervisor.ps1"), "utf8").replaceAll("\r\n", "\n");
+    const start = source.indexOf("      for ($attempt = 0; ; $attempt++)");
+    const end = source.indexOf("    }\n  }", start);
+    expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
+    // Release the competing handle at the first backoff without depending on process timing.
+    const script = `$ErrorActionPreference='Stop'
+      $log=[IO.Path]::GetTempFileName()
+      $line='heartbeat'
+      $lock=[IO.File]::Open($log,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      function Start-Sleep([int]$Milliseconds) { $lock.Dispose() }
+      try {
+        ${source.slice(start, end)}
+        if ($attempt -ne 1 -or [IO.File]::ReadAllText($log) -cne ($line + [Environment]::NewLine)) { throw 'HEARTBEAT_NOT_RECOVERED' }
+      } finally { $lock.Dispose(); [IO.File]::Delete($log) }`;
+    const result = spawnSync(interpreter, ["-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8", windowsHide: true, timeout: 10_000 });
+    expect(result.status, result.stderr).toBe(0);
+  }, 15_000);
+
   it.each(interpreters)("keeps real Node stderr nonfatal, preserves its exit code, and keeps log failures fatal with %s", interpreter => {
     const temporary = mkdtempSync(join(tmpdir(), "course-discovery-task-"));
     const source = readFileSync(resolve("scripts/automation/run-course-discovery-supervisor.ps1"), "utf8");
@@ -71,7 +91,7 @@ describe.runIf(process.platform === "win32")("Windows supervisor lifecycle dry r
         expect(log + result.stdout + result.stderr).not.toContain("private-fixture-warning");
       }
       const blockedLogs = join(temporary, "blocked-logs"); mkdirSync(blockedLogs);
-      // An exclusively held logfile makes the actual Add-Content fail. The
+      // An exclusively held logfile makes the actual append fail. The
       // logger must still stop, independently of the child's stderr policy.
       writeFileSync(harness, `$ErrorActionPreference='Stop'\n${projectors}$runtime=@{NodePath=${quote(process.execPath)};WorkspacePath=${quote(temporary)}}\n$logs=${quote(blockedLogs)}\n$path=Join-Path $logs ((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')+'.jsonl')\n$locked=[IO.File]::Open($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)\ntry {\n${pipeline}\nexit $supervisorResult.ExitCode\n} catch { [Console]::Error.WriteLine('TEST_LOG_WRITE_FAILED');exit 91 } finally {$locked.Dispose()}`);
       const blocked = spawnSync(interpreter, ["-NoProfile", "-NonInteractive", "-File", harness], { encoding: "utf8", windowsHide: true });

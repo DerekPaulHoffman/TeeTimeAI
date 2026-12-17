@@ -347,6 +347,35 @@ describe("bounded discovery supervisor", () => {
     await supervisor.stop();
   });
 
+  it("checks for waiting browser work after staggered starts and slot release without polling idle workers faster", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const warm = (id: string) => ({ job: { id, leaseToken: "lease", recipe: {}, input: {}, deadlineAt: new Date(now + 60_000).toISOString() } });
+    const work = deferred(), second = deferred();
+    const client = { nextExecution: vi.fn().mockResolvedValueOnce(warm("first")).mockResolvedValueOnce({ job: null })
+      .mockResolvedValueOnce(warm("second")).mockResolvedValue({ job: null }),
+      next: vi.fn(async () => ({ job: null })), executionResult: vi.fn(async () => ({})) };
+    const executeRecipe = vi.fn().mockReturnValueOnce(work.promise).mockReturnValueOnce(second.promise);
+    const supervisor = createCourseDiscoverySupervisor({ client, startWorker: vi.fn(), executeRecipe });
+    await supervisor.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(executeRecipe).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(executeRecipe).toHaveBeenCalledTimes(2);
+    const attempts = client.nextExecution.mock.calls.length;
+    work.resolve({ status: "EMPTY", complete: true });
+    await vi.advanceTimersByTimeAsync(501);
+    expect(client.nextExecution).toHaveBeenCalledTimes(attempts + 1);
+    expect(client.next).toHaveBeenCalledOnce();
+    second.resolve({ status: "EMPTY", complete: true });
+    await vi.advanceTimersByTimeAsync(501);
+    const idle = client.nextExecution.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(client.nextExecution).toHaveBeenCalledTimes(idle);
+    await supervisor.stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.nextExecution).toHaveBeenCalledTimes(idle);
+  });
+
   it("prioritizes warm recipes and never launches a model for them", async () => {
     vi.useFakeTimers(); vi.setSystemTime(now);
     const warm = { id: "warm-1", leaseToken: "lease", recipe: {}, input: {}, deadlineAt: new Date(now + 60_000).toISOString() };

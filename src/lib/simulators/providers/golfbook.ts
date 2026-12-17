@@ -67,21 +67,24 @@ export function parseGolfBookSlots(html: string, input: SimulatorAvailabilityInp
   const max = settings.maxDurationMinutes;
   const increment = settings.incrementMinutes;
   const sheet = simulatorSheet(input);
-  if (sheet) {
-    try {
-      const document = golfBookDocument(html);
-      const identity = verifyGolfBookIdentity({ ...sheet, bookingUrl: input.offering.bookingUrl, timeZone: input.timeZone }, document);
-      const live = golfBookSettings(document, input.date, golfBookTemplate(document, input.date), identity);
-      if (live.templateId !== templateId || live.resourceIds.join(",") !== sheet.resourceIds.join(",")) throw Error();
-    } catch {
-      throw sourceError("The selected calendar did not confirm the reviewed venue and simulator bays");
-    }
-  }
   if (!Number.isInteger(min) || !Number.isInteger(max) || min < 30 || max < min || max > 1440 || (increment !== 30 && !(sheet && increment === 15))) throw schemaError("The official simulator session lengths are not verified");
   if (input.durationMinutes < min || input.durationMinutes > max || (input.durationMinutes - min) % increment !== 0) throw new SimulatorAvailabilityError("UNSUPPORTED_DURATION", "The official simulator scheduler does not offer the requested session length");
   const tables = elements.filter((element) => element.tagName === "table" && attr(element, "id") === "bookingsheet");
   if (tables.length !== 1) throw schemaError("The public simulator calendar grid is missing or ambiguous");
   const table = tables[0];
+  if (sheet) {
+    try {
+      const document = golfBookDocument(html);
+      const identity = verifyGolfBookIdentity({ ...sheet, bookingUrl: input.offering.bookingUrl, timeZone: input.timeZone }, document);
+      const selected = golfBookTemplate(document, input.date);
+      if (selected !== templateId) throw Error();
+      if (increment === 15 && min === 60 && isReservedMixedDay(table, sheet.resourceIds)) return [];
+      const live = golfBookSettings(document, input.date, selected, identity);
+      if (live.templateId !== templateId || live.resourceIds.join(",") !== sheet.resourceIds.join(",")) throw Error();
+    } catch {
+      throw sourceError("The selected calendar did not confirm the reviewed venue and simulator bays");
+    }
+  }
   const heads = descendants(table).filter((element) => element.tagName === "th" && attr(element, "id").startsWith("th_"));
   if (!heads.length || heads.length > 40) throw schemaError("The public simulator bay list is missing or invalid");
   const resources = heads.map((head) => {
@@ -136,6 +139,50 @@ export function parseGolfBookSlots(html: string, input: SimulatorAvailabilityInp
     }
   }
   return slots.sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime() || a.resourceId.localeCompare(b.resourceId));
+}
+
+// For a full-venue reservation the selected sheet can show every activity.
+// Recognize only a complete, inert 4am-to-4am grid with one contiguous
+// reservation across every reviewed bay. Never extract mixed-sheet slots.
+function isReservedMixedDay(table: Element, ids: string[]) {
+  const sections = childElements(table);
+  if (sections.length !== 2 || sections[0].tagName !== "thead" || sections[1].tagName !== "tbody") return false;
+  const headers = childElements(sections[0]);
+  if (headers.length !== 1 || headers[0].tagName !== "tr") return false;
+  const [time, ...heads] = childElements(headers[0]);
+  if (!time || textContent(time).trim() !== "Time" || heads.length <= ids.length || heads.length > 40) return false;
+  const keys = heads.map(head => attr(head, "id"));
+  if (new Set(keys).size !== keys.length || !heads.every((head, i) => {
+    if (head.tagName !== "th" || !/^th_[1-9]\d{0,9}$/u.test(keys[i])) return false;
+    const label = textContent(head).trim().replace(/\s+/gu, " ");
+    return i < ids.length
+      ? keys[i] === "th_" + ids[i] && /^Bay \d+ (?:Standard|Widescreen)$/u.test(label)
+      : /^(Darts|Karaoke) \d+ \1$/u.test(label);
+  })) return false;
+
+  const rows = childElements(sections[1]);
+  if (rows.length !== 96) return false;
+  let sawReservation = false;
+  let ended = false;
+  for (const [index, row] of rows.entries()) {
+    const [clockCell, ...cells] = childElements(row);
+    if (row.tagName !== "tr" || cells.length !== heads.length || clockCell.tagName !== "td" ||
+        attr(clockCell, "class") !== "time-col" || row.attrs.some(a => a.name.startsWith("on")) ||
+        parseClock(textContent(clockCell).trim()) !== (240 + index * 15) % 1440) return false;
+    const reserved = attr(cells[0], "class") === "status_3";
+    if (reserved && ended) return false;
+    if (!reserved && sawReservation) ended = true;
+    sawReservation ||= reserved;
+    for (const [i, cell] of cells.entries()) {
+      if (cell.tagName !== "td" || cell.attrs.some(a => a.name !== "class" && a.name !== "style")) return false;
+      const children = descendants(cell);
+      if (reserved || i >= ids.length) {
+        if (attr(cell, "class") !== "status_3" || textContent(cell).trim() !== "Reserved" ||
+            children.length !== 1 || children[0].tagName !== "b" || children[0].attrs.length) return false;
+      } else if (attr(cell, "class") !== "status_" || textContent(cell).trim() || children.length) return false;
+    }
+  }
+  return sawReservation;
 }
 
 function readGolfBookPublicSettings(elements: Element[]) {

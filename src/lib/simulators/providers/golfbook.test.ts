@@ -34,6 +34,37 @@ describe("GolfBook public simulator availability", () => {
     fixture([[1, 1], [1, 1], [1, 2], [1, 1]], input.date, 540, 15)
       .replace('increment_mins" value="30"', 'increment_mins" value="15"').replace(">VIP<", ">Bay 2<");
 
+  const reserved = '<td class="status_3"><b>Reserved</b></td>';
+  const closed = '<td class="status_"></td>';
+  const mixed = calendar.slice(0, calendar.indexOf("<table")) +
+    '<table id="bookingsheet"><thead><tr><th>Time</th><th id="th_1">Bay 1 Standard</th>' +
+    '<th id="th_20">Bay 2 Widescreen</th><th id="th_7">Darts 1 Darts</th></tr></thead><tbody>' +
+    Array.from({ length: 96 }, (_, index) => {
+      const minute = (240 + 15 * index) % 1440;
+      const hour = Math.floor(minute / 60);
+      const label = `${hour % 12 || 12}:${String(minute % 60).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
+      const bay = hour >= 12 && hour < 22 ? reserved : closed;
+      return `<tr><td class="time-col">${label}</td>${bay}${bay}${reserved}</tr>`;
+    }).join("") + "</tbody></table>";
+
+  it("accepts an entire venue reservation only after confirming a complete reviewed sheet", () => {
+    expect(parseGolfBookSlots(mixed, scoped, "53")).toEqual([]);
+    expect(() => parseGolfBookSlots(mixed, { ...scoped, durationMinutes: 45 }, "53")).toThrow("session length");
+  });
+
+  it.each([
+    mixed.replace("th_20", "th_2"), mixed.replace("th_7", "th_1"),
+    mixed.replace("templateId=53", "templateId=57"), mixed.replace("Darts 1 Darts", "Bay 3 Standard"),
+    mixed.replace("Indoor Golf", "Other Venue"), mixed.replace("4:00 AM", "4:15 AM"),
+    mixed.replace(/<tr><td.*?<\/tr>/u, ""), mixed.replace(closed, '<td class="status_1"></td>'),
+    mixed.replace(closed, '<td class="status_" onclick="select()"></td>'),
+    mixed.replace(reserved, closed), mixed.replace(reserved.repeat(3), reserved + closed + reserved),
+    mixed.replaceAll(reserved.repeat(3), closed + closed + reserved),
+    mixed.replace("Reserved", "Call us"), mixed.replace("<b>", '<b onclick="open()">'),
+  ])("refuses ambiguous or incomplete mixed activity calendars %#", html => {
+    expect(() => parseGolfBookSlots(html, scoped, "53")).toThrow();
+  });
+
   it("requests the reviewed simulator sheet and requires four consecutive quarter hours on the same bay", async () => {
     const read = vi.fn<typeof fetch>().mockResolvedValue(htmlResponse(calendar));
     const { slots } = await fetchGolfBookAvailability(scoped, read);

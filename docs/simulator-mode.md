@@ -194,7 +194,9 @@ is 30 seconds. Pending, failed and explicitly slower schedules keep their timing
 These intervals measure availability checks. Receipt at the inbox is separate.
 
 The browser worker starts heavy simulator reads at least five seconds apart,
-with at most two in flight. An unclaimed check goes ahead of an expired lease
+with at most two in flight. It looks for waiting checks after the five-second
+gap and when a browser finishes. Idle polling remains every 15 seconds.
+An unclaimed check goes ahead of an expired lease
 retry. While a saved recipe is waiting or running, new background history reads
 yield the shared provider capacity. Already running reads finish normally.
 For supported browser calendars, decorative images and fonts are skipped.

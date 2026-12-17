@@ -252,7 +252,22 @@ try {
     $line = ConvertTo-SafeDiscoveryLogLine -Line ([string]$_)
     $log = Join-Path $logs ((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') + '.jsonl')
     if (-not (Test-Path -LiteralPath $log) -or (Get-Item -LiteralPath $log).Length -lt 8388608) {
-      Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+      # Windows PowerShell Add-Content can collide with a heartbeat reader.
+      # Share with readers and retry brief sharing conflicts only on open,
+      # before any bytes can be written. A persistent failure remains fatal.
+      for ($attempt = 0; ; $attempt++) {
+        try {
+          $stream = [IO.File]::Open($log, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+          break
+        } catch [IO.IOException] {
+          if ($attempt -ge 5 -or ($_.Exception.GetBaseException().HResult -band 65535) -notin @(32,33)) { throw }
+          Start-Sleep -Milliseconds (50 * ($attempt + 1))
+        }
+      }
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($line + [Environment]::NewLine)
+        $stream.Write($bytes, 0, $bytes.Length)
+      } finally { $stream.Dispose() }
     }
   }
   if($supervisorResult.ExitCode -ne 0){Write-CourseDiscoveryStartupFailure 'SUPERVISOR_EXIT' 'SUPERVISOR_EXITED_NONZERO' $supervisorResult.ExitCode}
