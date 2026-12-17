@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED } from "@/lib/customer-monitoring-status";
 
 import {
   buildSearchStatusSnapshot,
@@ -1052,6 +1053,22 @@ describe("renderSearchStatusHtml", () => {
       expect(html).not.toContain("fresh public-page check is in progress");
       expect(html).not.toContain("WE’RE CHECKING ON IT");
       expect(html).not.toContain("automatic alerts are unavailable");
+    }
+  );
+
+  it.each([GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED, "unknown internal provider detail"])(
+    "only shows approved booking notices for pending courses with an older review (%s)",
+    (message) => {
+      const html = renderSearchStatusHtml({
+        searchId: "test-booking-notice", to: "player@example.com", kind: "setup",
+        targetDate: "2026-07-26", startTime: "09:00", endTime: "13:00", players: 2,
+        checkedAt: new Date("2026-07-23T14:15:00.000Z"),
+        courses: [{ courseId: "test", courseName: "Public Course", availableMatches: 0,
+          outcome: "CHECK_PENDING", message, supportStatus: "NEEDS_HUMAN_REVIEW",
+          bookingUrl: "https://course.example/book" }]
+      });
+      if (message.startsWith("unknown")) expect(html).not.toContain(message);
+      else expect(html).toContain(message);
     }
   );
 

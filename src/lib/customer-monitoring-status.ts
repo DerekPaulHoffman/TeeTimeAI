@@ -1,6 +1,13 @@
 import type { MonitoringDisposition } from "@/lib/automation/policy";
 
 export const BOOKING_SITE_MAINTENANCE = "The booking site reported scheduled maintenance.";
+export const ONLINE_BOOKING_PAUSED = "Online booking is paused for this date. Check the official site or call the course.";
+export const GROUP_SIZE_UNAVAILABLE = "This course doesn’t offer online tee times for that group size. Change the player count or call the course.";
+
+// Only these customer-facing facts can replace generic pending copy.
+export function isBookingNotice(message: unknown): message is typeof ONLINE_BOOKING_PAUSED | typeof GROUP_SIZE_UNAVAILABLE {
+  return message === ONLINE_BOOKING_PAUSED || message === GROUP_SIZE_UNAVAILABLE;
+}
 export const BOOKING_SITE_MAINTENANCE_DETAIL =
   "The booking site was down for maintenance at our last check. Your alert is still active. We'll check again automatically.";
 

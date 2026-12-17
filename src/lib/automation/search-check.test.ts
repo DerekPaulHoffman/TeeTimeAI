@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerCountUnavailableError, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
+import { GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED } from "@/lib/customer-monitoring-status";
 
 const verifiedAccess = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/course-discovery/public-access", () => ({ hasVerifiedPublicAccess: verifiedAccess }));
@@ -579,6 +580,12 @@ describe("active discovery pending projection", () => {
     const ordinary = { ...pending };
     applyCustomerMonitoringProjection(current, [ordinary], PLAYBOOK_OBSERVED_AT);
     expect(ordinary.outcome).toBe("NEEDS_ADAPTER");
+    for (const message of [ONLINE_BOOKING_PAUSED, GROUP_SIZE_UNAVAILABLE]) {
+      const latest = { ...pending, message };
+      applyCustomerMonitoringProjection(current, [latest], PLAYBOOK_OBSERVED_AT);
+      applyCustomerMonitoringProjection(current, [latest], PLAYBOOK_OBSERVED_AT);
+      expect(latest).toMatchObject({ outcome: "CHECK_PENDING", availableMatches: 0, message, supportStatus: "NEEDS_HUMAN_REVIEW" });
+    }
     applyCustomerMonitoringProjection(current, [pending], PLAYBOOK_OBSERVED_AT, new Set(["course-1"]));
     expect(pending).toMatchObject({ outcome: "CHECK_PENDING", supportStatus: "IN_OPERATOR_QUEUE",
       message: "We’re checking this course’s official availability." });

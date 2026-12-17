@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { PlayerCountUnavailableError, ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
-import { BOOKING_SITE_MAINTENANCE } from "@/lib/customer-monitoring-status";
+import { BOOKING_SITE_MAINTENANCE, GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED, isBookingNotice } from "@/lib/customer-monitoring-status";
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
@@ -2507,7 +2507,7 @@ async function checkSearch(
         await maintainSearchCheckLease(lease);
         if (providerRequestStarted && error instanceof PlayerCountUnavailableError) {
           courseResults.push(buildPlaybookPendingCourseReport(
-            course, "This course doesn’t offer online tee times for that group size. Change the player count or call the course.",
+            course, GROUP_SIZE_UNAVAILABLE,
           ));
           return;
         }
@@ -2515,7 +2515,7 @@ async function checkSearch(
           // Leave the saved search on its regular cadence. A pause supplies no
           // inventory evidence and does not need a provider repair or fast retry.
           courseResults.push(buildPlaybookPendingCourseReport(
-            course, "Online booking is paused for this date. Check the official site or call the course.",
+            course, ONLINE_BOOKING_PAUSED,
           ));
           return;
         }
@@ -3007,7 +3007,8 @@ async function checkSearch(
         : []),
     ].sort((left, right) => left.getTime() - right.getTime())[0] ?? null;
   let supportRetryNeeded = supportRetryAt !== null;
-  if (await isDiscoveryPilotSearch(search.id) && courseResults.some(result => result.outcome === "CHECK_PENDING")) {
+  if (await isDiscoveryPilotSearch(search.id) && courseResults.some(result =>
+    result.outcome === "CHECK_PENDING" && !isBookingNotice(result.message))) {
     supportRetryAt = new Date(Date.now() + 60_000);
     supportRetryNeeded = true;
   }
@@ -3643,6 +3644,13 @@ export function applyCustomerMonitoringProjection(
       customerStatus === "NEEDS_HUMAN_REVIEW" &&
       result.supportStatus !== "NEEDS_HUMAN_REVIEW"
     ) {
+      // A fresh booking restriction says nothing about the repair's outcome.
+      // Keep the review open without manufacturing a missing-adapter result
+      // that has no corresponding failure observation for this search.
+      if (result.outcome === "CHECK_PENDING" && result.availableMatches === 0 && isBookingNotice(result.message)) {
+        result.supportStatus = "NEEDS_HUMAN_REVIEW";
+        continue;
+      }
       if (result.outcome === "CHECK_PENDING") {
         result.outcome = "NEEDS_ADAPTER";
       }

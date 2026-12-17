@@ -14,6 +14,7 @@ import {
 import {
   getCustomerMonitoringStatus,
   BOOKING_SITE_MAINTENANCE,
+  isBookingNotice,
   isCustomerMonitoringStatusReportable,
   type CustomerMonitoringStatus
 } from "@/lib/customer-monitoring-status";
@@ -337,8 +338,11 @@ function toMonitoringCourse(
     ? "Open official booking page"
     : "Open official site";
 
+  const restriction = !identityBlocked && course.outcome === "CHECK_PENDING" &&
+    course.availableMatches === 0 && isBookingNotice(course.message) ? course.message : undefined;
   const state: CustomerEmailState = blockedCategory === "IDENTITY_FINAL" ? "invalid"
     : blockedCategory === "IDENTITY_RECHECK" ? "identity"
+    : restriction ? "direct"
     : course.outcome === "CHECK_PENDING" ? "checking"
     : course.outcome === "NO_MATCH" && course.bookingWindow ? course.bookingWindow.basis === "OBSERVED_INVENTORY" ? "expected" : "window"
     : course.outcome === "NO_MATCH" && (course.availability?.closestBefore || course.availability?.closestAfter) ? "outside"
@@ -350,7 +354,8 @@ function toMonitoringCourse(
     : customerStatus === "RETRYING_AUTOMATICALLY" ? "retrying"
     : "direct";
 
-  const facts = state === "retrying" && course.outcome === "FETCH_FAILED" && course.message === BOOKING_SITE_MAINTENANCE
+  const facts = restriction ? restriction
+    : state === "retrying" && course.outcome === "FETCH_FAILED" && course.message === BOOKING_SITE_MAINTENANCE
     ? BOOKING_SITE_MAINTENANCE
     : ["window", "expected", "watching", "outside", "invalid", "direct", "phone"].includes(state)
       ? `${description.stateLabel}. ${description.detail}` : undefined;

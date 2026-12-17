@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED } from "@/lib/customer-monitoring-status";
 import type { KnownTeeTime } from "@/lib/courses/known-tee-times";
 import type { CourseAlertSupport } from "@/lib/courses/intelligence";
 import { getDashboardCourseAction } from "@/lib/searches/dashboard-course-action";
@@ -70,10 +71,10 @@ export function CourseTimeCheckStatus({ check, alertSupport, simulator = false }
   </p>;
   if (check.status === "CHECKED") return <p className="course-time-check">Tee times checked just now</p>;
   if (check.status === "UNSUPPORTED_PLAYERS") return <p className="course-time-check" role="status">
-    <span>This course doesn’t offer online tee times for that group size. Change the player count or call the course.</span>
+    <span>{GROUP_SIZE_UNAVAILABLE}</span>
   </p>;
   if (check.status === "BOOKING_PAUSED") return <p className="course-time-check" role="status">
-    <CourseStatusEmoji emoji="🕒" /><span>Online booking is paused for this date. Check the official site or call the course.</span>
+    <CourseStatusEmoji emoji="🕒" /><span>{ONLINE_BOOKING_PAUSED}</span>
   </p>;
   if (check.status === "UNAVAILABLE" && alertSupport) {
     const action = getDashboardCourseAction(alertSupport);
