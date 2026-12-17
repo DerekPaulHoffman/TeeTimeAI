@@ -5,6 +5,64 @@ import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscal
 const action = "outdoor_scheduled_review_v1";
 const batchSize = 3;
 
+// Only a detached, unchanged release with no dispatch, search, request or
+// proof can be retired here. Never import evidence across runtime versions.
+export async function retireStaleOutdoorVerification(apply = false) {
+  return prisma.$transaction(async tx => {
+    const [r] = await tx.$queryRaw<{
+      batch: string; entry: string; incident: string; course: string; name: string;
+      cycle: number; stamp: Date;
+    }[]>`
+      select b.id batch, e.id entry, i.id incident, c.id course, c.name, i.cycle,
+        now() at time zone 'utc' stamp
+      from "CourseSupportBatch" b
+      join "CourseSupportBatchIncident" e on e."batchId"=b.id
+      join "CourseSupportIncident" i on i.id=e."incidentId" and i."activeBatchId"=b.id
+      join "Course" c on c.id=i."courseId" and c.id=e."courseId"
+      join "CourseMonitoringStatus" m on m."courseId"=c.id
+      where b.status='VERIFYING' and b."completedAt" is null
+        and b."leaseExpiresAt" <= (now() at time zone 'utc') - interval '5 minutes'
+        and b."releaseSha"=b."baseSha" and b."deployedAt" is not null
+        and b."verificationRuntimeHold" is null and b."recheckDispatchedAt" is null
+        and b.summary->'plannedPaths'='[]'::jsonb and b.summary->'dispatchSourceSearchRefs'='[]'::jsonb
+        and b.summary->'selectionLane'->>'lane'='BACKGROUND' and b.summary ? 'dispatchAssignmentRef'
+        and b.summary->'remediation'->'allowUnchangedRuntime'='true'::jsonb
+        and e.result='STALE_EVIDENCE' and e."proofSnapshot" is null and e."postProbeId" is null
+        and e."verifiedIncidentUpdatedAt"=i."updatedAt" and e."verifiedAt" >= b."deployedAt"
+        and i.status='AUTO_INVESTIGATING' and m.state='AUTO_INVESTIGATING' and i.cycle=e.cycle
+        and i."activeRealSearchCount"=0 and i."engineeringOnly" and c."isPublic"
+        and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
+        and (i."nextAttemptAt" is null or i."nextAttemptAt"<=now() at time zone 'utc')
+        and exists(select from "CourseOffering" o where o."courseId"=c.id and o.active and o.kind='OUTDOOR')
+        and not exists(select from "CourseOffering" o where o."courseId"=c.id and o.active and o.kind!='OUTDOOR')
+        and not exists(select from "CoursePreference" p join "TeeSearch" t on t.id=p."teeSearchId"
+          where p."courseId"=c.id and t.status in ('ACTIVE','PAUSED'))
+        and not exists(select from "CourseSupportBatchSearch" s where s."batchId"=b.id)
+        and not exists(select from "CourseSupportBatchIncident" x where x."batchId"=b.id and x.id<>e.id)
+        and not exists(select from "CourseSupportVerificationRequest" v where v."batchIncidentId"=e.id)
+        and not exists(select from "CourseMonitoringEvent" v where v."courseId"=c.id
+          and v.audit->>'action'='expired_outdoor_verification' and v."occurredAt">now()-interval '1 day')
+      order by b."leaseExpiresAt", b.id limit 1`;
+    if (!r || !apply) return r?.name;
+    await acquireCourseMonitoringWriteLockInTransaction(tx, r.course);
+    const message = "Verification expired without a search or provider result. Verify again on the current release.";
+    await tx.courseSupportBatch.update({where:{id:r.batch,status:"VERIFYING",completedAt:null,
+      leaseExpiresAt:{lte:r.stamp}},data:{status:"RETRYABLE_FAILED",completedAt:r.stamp,revision:{increment:1}}});
+    await tx.courseSupportBatchIncident.update({where:{id:r.entry,result:"STALE_EVIDENCE"},
+      data:{result:"RETRY_SCHEDULED",message}});
+    await tx.courseSupportIncident.update({where:{id:r.incident,activeBatchId:r.batch,cycle:r.cycle},
+      data:{activeBatchId:null,nextAttemptAt:r.stamp,nextAction:message,revision:{increment:1}}});
+    await tx.courseMonitoringStatus.update({where:{courseId:r.course,state:"AUTO_INVESTIGATING"},
+      data:{nextAutomaticAttemptAt:r.stamp,revision:{increment:1}}});
+    await tx.courseMonitoringEvent.create({data:{courseId:r.course,incidentId:r.incident,
+      eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",occurredAt:r.stamp,
+      fromState:"AUTO_INVESTIGATING",toState:"AUTO_INVESTIGATING",message,
+      idempotencyKey:`retry-stale-outdoor-${r.batch}`,
+      audit:{action:"expired_outdoor_verification",cycle:r.cycle,customerDataIncluded:false}}});
+    return r.name;
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000});
+}
+
 export async function findExpiredOutdoorAssignment() {
   const [row] = await prisma.$queryRaw<{ id: string }[]>`
     select b.id from "CourseSupportBatch" b

@@ -101,6 +101,10 @@ export function Verification({
 }) {
   const now = overview.generatedAt;
   const rows = data.rows;
+  const repairs = rows.filter(r => r.mode === "OUTDOOR" && r.repair);
+  const recentRepairs = repairs.filter(r => r.repair === "Restored" && r.repairedAt &&
+    r.repairedAt.getTime() >= now.getTime() - 7 * 86400000);
+  const waiting = repairs.filter(r => r.repair === "Scheduled" || r.repair === "Queued");
   const cohorts = [
     {
       key: "requested",
@@ -205,6 +209,10 @@ export function Verification({
   const follow = summaries.slice(0, 3).filter((g) => g.gaps.length);
   return (
     <section className="ops-report">
+      <div className="ops-line">
+        <strong>Outdoor repairs</strong>
+        <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
+      </div>
       {compact && (
         <>
           <div className={`ops-status${problems ? " has-problems" : ""}`}>
@@ -571,13 +579,13 @@ export function Verification({
                             prefetch={false}
                             href={pageLink({ tab: "responder" }, { q: r.name })}
                           >
-                            {r.support === "AUTO_INVESTIGATING" ? "In queue" :
-                              r.support === "NEEDS_HUMAN" ? "Review" : r.support === "RESOLVED" ? "Resolved" : "View course"}
+                            {r.repair ?? (r.support === "RESOLVED" ? "Classified" : "View course")}
                           </Link>
                         ) : (
                           (r.support?.replaceAll("_", " ") ?? "No incident")
                         )}
-                        {r.retry && r.support === "AUTO_INVESTIGATING" && (
+                        {r.repairedAt && r.repair === "Restored" && <small>{date(r.repairedAt)}</small>}
+                        {r.retry && (r.mode === "OUTDOOR" ? ["Queued", "Scheduled"].includes(r.repair ?? "") : r.support === "AUTO_INVESTIGATING") && (
                           <small>
                             {r.retry <= now ? "Due since" : "Retry"}{" "}
                             {date(r.retry)}

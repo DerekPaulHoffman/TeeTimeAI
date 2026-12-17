@@ -18,6 +18,8 @@ export type Evidence = {
   active: number;
   retry: Date | null;
   support: string | null;
+  repair?: string | null;
+  repairedAt?: Date | null;
 };
 
 export async function loadCoverage(now: Date) {
@@ -27,15 +29,26 @@ export async function loadCoverage(now: Date) {
       WITH venues AS (
         SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
           coalesce(o."providerFamilyKey", c."providerFamilyKey") AS provider,
-          o."publicAccessStatus"::text AS access, i.status::text AS support, i."retryAt" AS retry
+          o."publicAccessStatus"::text AS access, i.status::text AS support, i."retryAt" AS retry,
+          null::text AS repair, null::timestamp AS "repairedAt"
         FROM "CourseOffering" o JOIN "Course" c ON c.id=o."courseId"
         LEFT JOIN "SimulatorSupportIncident" i ON i."offeringId"=o.id
         WHERE o.active AND o.kind='SIMULATOR'
         UNION ALL
         SELECT c.id,c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state,'OUTDOOR',c."providerFamilyKey",
-          coalesce(o."publicAccessStatus"::text,'LEGACY'), i.status::text,i."nextAttemptAt"
+          coalesce(o."publicAccessStatus"::text,'LEGACY'), i.status::text,i."nextAttemptAt",
+          CASE WHEN i.status='RESOLVED' AND i.resolution='MONITORING_RESTORED' THEN 'Restored'
+               WHEN i.status='NEEDS_HUMAN' AND i."nextAttemptAt" IS NULL THEN 'Needs review'
+               WHEN i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') THEN
+                 CASE WHEN b."verificationRuntimeHold" IS NOT NULL THEN 'On hold'
+                      WHEN b.id IS NOT NULL AND b."leaseExpiresAt" <= ${now} THEN 'Expired'
+                      WHEN b.id IS NOT NULL THEN 'In progress'
+                      WHEN i."nextAttemptAt" > ${now} THEN 'Scheduled'
+                      ELSE 'Queued' END END,
+          i."resolvedAt"
         FROM "Course" c LEFT JOIN "CourseOffering" o ON o."courseId"=c.id AND o.kind='OUTDOOR'
         LEFT JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+        LEFT JOIN "CourseSupportBatch" b ON b.id=i."activeBatchId" AND b."completedAt" IS NULL
         WHERE o.active OR NOT EXISTS (SELECT FROM "CourseOffering" x WHERE x."courseId"=c.id)
       ), demand AS (
         SELECT p."courseId", s.mode, count(*) FILTER (WHERE s."createdAt">=${since})::int AS demand,

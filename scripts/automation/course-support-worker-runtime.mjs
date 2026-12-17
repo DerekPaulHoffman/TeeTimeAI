@@ -336,7 +336,12 @@ export function prepareCourseSupportWorkerRuntime(options = {}, dependencies = {
     const startedAt = new Date().toISOString();
     const started = performance.now();
     const command = stage === "vercel_cli" ? { command: runtime.nodePath, args } : courseSupportWorkerNpmCommand(runtime, args);
-    const result = run(command.command, command.args, { cwd: checkout, env: localEnv, timeout: stage === "vercel_cli" ? 10_000 : 600_000 });
+    let result = run(command.command, command.args, { cwd: checkout, env: localEnv, timeout: stage === "vercel_cli" ? 10_000 : 600_000 });
+    // Do not retry installation. Only repeat the read-only CLI probe when
+    // contention exhausted its first deadline.
+    if (stage === "vercel_cli" && result.errorCode === "ETIMEDOUT") {
+      result = run(command.command, command.args, { cwd: checkout, env: localEnv, timeout: 45_000 });
+    }
     const cliVersionVerified = stage !== "vercel_cli" || [result.stdout, result.stderr].some(value => typeof value === "string" && [vercelVersion, `Vercel CLI ${vercelVersion}`].includes(value.trim()));
     stages.push({ stage, startedAt, completedAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - started), exitCode: result.status,
       ...(stage === "dependencies" ? { seededPackageCount, ...(result.errorCode === "ETIMEDOUT" ? { timedOut: true } : {}) } : {}),

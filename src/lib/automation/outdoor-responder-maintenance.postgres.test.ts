@@ -12,7 +12,7 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
   if (parsed.hostname !== "127.0.0.1" || parsed.pathname !== "/outdoor_preview") throw Error("Isolated outdoor database required");
   client = new PrismaClient({ adapter: new PrismaPg({connectionString:url!}) });
   try {
-    const { scheduleOutdoorReviews, findExpiredOutdoorAssignment } = await import("./outdoor-responder-maintenance");
+    const { scheduleOutdoorReviews, findExpiredOutdoorAssignment, retireStaleOutdoorVerification } = await import("./outdoor-responder-maintenance");
     expect(await client.courseSupportIncident.count({where:{status:"NEEDS_HUMAN"}})).toBe(0);
     const ids: string[] = [];
     for (const name of ["NY","NJ","RI","CT","future","account","active","private"]) {
@@ -42,5 +42,27 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     await client.courseMonitoringStatus.updateMany({where,data:{state:"ENGINEERING_VERIFICATION_NEEDED"}});
     expect(await scheduleOutdoorReviews(true)).toHaveLength(1);
     expect(await client.courseMonitoringEvent.count({where})).toBe(4);
+    const target = await client.courseSupportIncident.findUniqueOrThrow({where:{courseId:ids[3]}});
+    const started = new Date(Date.now()-3600000);
+    const batch = await client.courseSupportBatch.create({data:{
+      reference:randomUUID(),providerFamilyKey:"WEBTRAC",failureFingerprint:"test",status:"VERIFYING",
+      leaseToken:randomUUID(),leaseExpiresAt:started,heartbeatAt:started,baseSha:"a".repeat(40),
+      releaseSha:"a".repeat(40),deployedAt:started,
+      summary:{plannedPaths:[],dispatchSourceSearchRefs:[],dispatchAssignmentRef:"test",
+        selectionLane:{lane:"BACKGROUND"},remediation:{allowUnchangedRuntime:true}}
+    }});
+    const incident = await client.courseSupportIncident.update({where:{id:target.id},data:{
+      activeBatchId:batch.id,engineeringOnly:true,status:"AUTO_INVESTIGATING",humanReviewReason:null}});
+    await client.courseMonitoringStatus.update({where:{courseId:target.courseId},data:{state:"AUTO_INVESTIGATING"}});
+    await client.courseSupportBatchIncident.create({data:{batchId:batch.id,incidentId:target.id,cycle:target.cycle,
+      courseId:target.courseId,result:"STALE_EVIDENCE",verifiedAt:new Date(),verifiedIncidentUpdatedAt:incident.updatedAt}});
+    expect(await retireStaleOutdoorVerification()).toBe("CT");
+    await client.courseSupportBatch.update({where:{id:batch.id},data:{leaseExpiresAt:new Date(Date.now()+60000)}});
+    expect(await retireStaleOutdoorVerification(true)).toBeUndefined();
+    await client.courseSupportBatch.update({where:{id:batch.id},data:{leaseExpiresAt:started}});
+    expect(await retireStaleOutdoorVerification(true)).toBe("CT");
+    expect(await retireStaleOutdoorVerification(true)).toBeUndefined();
+    expect(await client.courseSupportIncident.findUnique({where:{id:target.id}})).toMatchObject({
+      activeBatchId:null,status:"AUTO_INVESTIGATING",resolution:null});
   } finally {await client.$disconnect();}
 },30000);

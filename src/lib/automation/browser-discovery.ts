@@ -1098,6 +1098,14 @@ export function buildBrowserDiscovery(
   );
 }
 
+// A club may publish several calendars on the same provider. A members'
+// button is not the public tee sheet, even if it appears first.
+export function membersOnlyTeeTimeLabel(text: string) {
+  return /\bmembers?\b/iu.test(text) &&
+    !/\b(?:non[\s-]?members?|public|guests?)\b/iu.test(text) &&
+    /\b(?:book(?:ing)?|reserve|tee\s*times?)\b/iu.test(text);
+}
+
 export function pickLikelyBookingHref(
   candidates: Array<{ href: string; text: string }>,
   currentPageUrl: string,
@@ -1109,7 +1117,8 @@ export function pickLikelyBookingHref(
       !parsed ||
       !["http:", "https:"].includes(parsed.protocol) ||
       !isSafeManualEvidenceUrl(parsed) ||
-      isClearlyUnrelatedBookingLabel(candidate.text)
+      isClearlyUnrelatedBookingLabel(candidate.text) ||
+      membersOnlyTeeTimeLabel(candidate.text)
     ) {
       return [];
     }

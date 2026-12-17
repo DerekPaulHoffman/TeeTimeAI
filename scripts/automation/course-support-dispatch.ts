@@ -19,7 +19,7 @@ import {
 } from "@/lib/automation/course-support-continuation";
 import { classifySimulatorSupportFailure } from "@/lib/automation/simulator-support-failure";
 import { inspectCourseSupportQueue, recoverCourseSupportBatch } from "@/lib/automation/course-support-batches";
-import { findExpiredOutdoorAssignment, scheduleOutdoorReviews } from "@/lib/automation/outdoor-responder-maintenance";
+import { findExpiredOutdoorAssignment, retireStaleOutdoorVerification, scheduleOutdoorReviews } from "@/lib/automation/outdoor-responder-maintenance";
 import { refreshPendingCustomerRecoveries } from "@/lib/automation/course-support-customer-recovery";
 import {
   AUTOMATION_WORKERS,
@@ -205,7 +205,8 @@ async function main() {
         // Legacy inspection is skipped whenever there is other work. Do not
         // let a steady stream of new launches strand expired background jobs.
         try {
-          const batchId = await findExpiredOutdoorAssignment();
+          const retired = await retireStaleOutdoorVerification(true);
+          const batchId = retired ? undefined : await findExpiredOutdoorAssignment();
           if (batchId) {
             await recoverCourseSupportBatch({
               batchId, requestingThreadId: ownerThreadId, currentBranch: branch,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const prismaMocks = vi.hoisted(() => ({
+  courseOffering: { findMany: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
   $queryRawUnsafe: vi.fn(),
@@ -7165,6 +7166,22 @@ describe("course monitoring watchdog", () => {
         }),
       }),
     );
+  });
+
+  it("leaves due outdoor background work available until dispatch actually starts", async () => {
+    const pending = incident({status:"NEEDS_HUMAN",attemptLedger:exhaustedLedger(),
+      confirmedAt:new Date("2026-07-27T10:00:00.000Z"),humanReviewReason:"SOURCE_UNVERIFIED",
+      activeRealSearchCount:0,nextReminderAt:now,nextAttemptAt:now});
+    prismaMocks.courseMonitoringStatus.findMany.mockResolvedValue([{
+      courseId:"course-1",state:"ENGINEERING_VERIFICATION_NEEDED",revision:3,
+      firstDegradedAt:new Date("2026-07-27T10:00:00.000Z"),nextAutomaticAttemptAt:now,
+      course:course(pending),
+    }]);
+    prismaMocks.courseSupportIncident.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([pending]);
+    prismaMocks.courseOffering.findMany.mockResolvedValueOnce([{courseId:"course-1"}]);
+    await runCourseMonitoringWatchdog(now);
+    expect(prismaMocks.courseOffering.findMany).toHaveBeenCalledOnce();
+    expect(prismaMocks.courseSupportIncident.updateMany).not.toHaveBeenCalled();
   });
 
   it("keeps due six-hour human review parked without repeating the playbook", async () => {

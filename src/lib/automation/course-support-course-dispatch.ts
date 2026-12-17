@@ -257,6 +257,7 @@ function matchesOriginalDispatchSourceRefs(summary: unknown, assignmentRefs: rea
 export function selectCourseDispatchTargets<T extends {
   formerDemand?: boolean;
   interrupted?: boolean;
+  recentlyAssigned?: boolean;
   connecticut?: boolean;
   updatedAt?: string;
   courseId: string;
@@ -302,7 +303,11 @@ export function selectCourseDispatchTargets<T extends {
   }
   // An interrupted reservation conveys priority only. Always reserve a fresh
   // assignment against the current base, incident and occupancy checks.
+  // Each new background worker installs a private dependency tree. Leave
+  // capacity for active demand and avoid five competing cold installs.
+  let backgroundStarts = 0;
   for (const candidate of ordered.sort((a,b) =>
+    Number(Boolean(a.recentlyAssigned)) - Number(Boolean(b.recentlyAssigned)) ||
     Number(Boolean(b.connecticut)) - Number(Boolean(a.connecticut)) ||
     Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
     (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""))) {
@@ -313,7 +318,10 @@ export function selectCourseDispatchTargets<T extends {
         input.sourceSearchesByCourse.get(candidate.courseId)?.length) continue;
     seen.add(candidate.courseId);
     eligibleCount++;
-    if (selected.length < input.maxStarts) selected.push({ candidate });
+    if (selected.length < input.maxStarts && backgroundStarts < 2) {
+      selected.push({ candidate });
+      backgroundStarts++;
+    }
   }
   return { selected, eligibleCount, admittedSearchCount: admitted.size };
 }
@@ -562,7 +570,7 @@ export async function planCourseSupportCourseDispatch(input: {
       const [recent, pending, priority] = outdoorIds.length ? await Promise.all([
         tx.automationRun.findMany({
           where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION, startedAt: { gte: new Date(now.getTime() - 7200000) } },
-          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 64, select: { audit: true, outcome: true },
+          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 64, select: { audit: true, outcome: true, startedAt: true },
         }),
         tx.coursePreference.findMany({ where: { courseId: { in: outdoorIds },
           teeSearch: { mode: "OUTDOOR", status: { in: ["ACTIVE", "PAUSED"] },
@@ -572,15 +580,19 @@ export async function planCourseSupportCourseDispatch(input: {
       const ct = new Set(priority.filter(row=>row.stateCode==="CT").map(row=>row.id));
       const busy = new Set(pending.map(p => p.courseId));
       const latest = new Map<string, string | undefined>();
+      const recentAttempts = new Set<string>();
       for (const run of recent) {
         const target = parseCourseDispatchAudit(run.audit)?.target;
         if (target && !target.mode && !latest.has(target.incidentId)) {
+          if (target.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
+              run.startedAt > new Date(now.getTime() - 30 * 60000)) recentAttempts.add(target.incidentId);
           latest.set(target.incidentId, target.detachedOutdoor && run.outcome === "base_changed_before_claim"
             ? target.incidentFingerprint : undefined);
         }
       }
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
         connecticut: ct.has(c.courseId),
+        recentlyAssigned: recentAttempts.has(c.incidentId),
         formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
         interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),
       })), ...simulatorCandidates];

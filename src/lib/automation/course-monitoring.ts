@@ -9690,6 +9690,15 @@ async function advanceHumanReviewVisibility(
   }
 
   const rechecksQueued = 0;
+  const outdoorCandidates = incidents.filter(incident =>
+    !parkedIncidentIds.has(incident.id) && incident.activeRealSearchCount === 0 &&
+    !incident.activeBatchId && (!incident.nextAttemptAt || incident.nextAttemptAt <= now) &&
+    ["AUTOMATION_STALLED", "SOURCE_UNVERIFIED", "OTHER_TECHNICAL_LIMITATION"].includes(incident.humanReviewReason ?? ""));
+  const dispatcherOwned = new Set(outdoorCandidates.length ? (await prisma.courseOffering.findMany({
+    where: { courseId: { in: outdoorCandidates.map(row => row.courseId) }, kind: "OUTDOOR",
+      active: true, publicAccessStatus: "PUBLIC", course: { isPublic: true } },
+    select: { courseId: true },
+  })).map(row => row.courseId) : []);
   for (const incident of incidents) {
     if (parkedIncidentIds.has(incident.id)) {
       if (!incident.nextReminderAt || incident.nextReminderAt <= now) {
@@ -9714,6 +9723,9 @@ async function advanceHumanReviewVisibility(
       continue;
     }
     if (!incident.nextAttemptAt || incident.nextAttemptAt <= now) {
+      // A visibility pass does not run a provider check. Keep due outdoor
+      // work visible to the ten-minute dispatcher, even if cron gets here first.
+      if (dispatcherOwned.has(incident.courseId)) continue;
       const nextAttemptAt = getHumanReviewRetryAt(
         now,
         incident.activeRealSearchCount,

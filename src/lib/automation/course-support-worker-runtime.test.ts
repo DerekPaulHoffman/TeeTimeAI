@@ -728,6 +728,18 @@ describe("private Windows worker runtime", () => {
     expect(options.environment.CODEX_THREAD_ID).toBe("private-native-identity");
   });
 
+  it("retries a timed out CLI probe without a second installation", () => {
+    const { checkout, options, dependencies } = fixture();
+    const original = dependencies.runCommand.getMockImplementation()!;
+    const cli = join(checkout,"node_modules","vercel","dist","vc.js");
+    let probes = 0;
+    dependencies.runCommand.mockImplementation((command,args) =>
+      args[0] === cli && ++probes === 1 ? {status:null,errorCode:"ETIMEDOUT",stdout:""} : original(command,args));
+    expect(prepareCourseSupportWorkerRuntime(options, dependencies).outcome).toBe("prepared");
+    expect(probes).toBe(2);
+    expect(dependencies.runCommand.mock.calls.filter(([,args])=>args.includes("ci"))).toHaveLength(1);
+  });
+
   it("installs a missing CLI during credential-free setup and verifies it before generation", () => {
     const { checkout, options, dependencies } = fixture();
     unlinkSync(join(checkout, "node_modules", "vercel", "package.json"));

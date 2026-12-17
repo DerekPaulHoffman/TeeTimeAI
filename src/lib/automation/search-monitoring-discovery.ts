@@ -23,6 +23,7 @@ import {
   isEvidenceOnlyOfficialBookingAccountLink,
   isLegacyTeeItUpPlayUrl,
   keepPolicyOnlyDiscoveryActionable,
+  membersOnlyTeeTimeLabel,
   prioritizeBrowserDiscoveryLinks,
   sanitizeBrowserDiscoveryAccessEvidence,
   shouldQueueBrowserProbe,
@@ -3758,6 +3759,7 @@ function getUniqueTargetScopedBookingProviderLink(
 }
 
 function isDifferentBookingProduct(candidate: { url: string; label: string }) {
+  if (membersOnlyTeeTimeLabel(candidate.label)) return true;
   const page = parseSafePublicUrl(candidate.url);
   const description = `${candidate.label} ${page.pathname.replace(/[-_]+/gu, " ")}`;
   return /\b(?:simulator|indoor)(?:\s+golf)?\s+(?:booking|time|tee\s*times?)\b|\bmembers?\s+(?:booking|access|tee\s*times?)\b/iu.test(
@@ -4026,7 +4028,10 @@ function extractHtmlEvidence(html: string, pageUrl: string, courseName?: string)
     /<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi
   )) {
     const rawHref =match[1] ?? match[2] ?? match[3];
-    const label = stripHtml(match[4] ?? "");
+    const tag = match[0].slice(0, match[0].indexOf(">") + 1);
+    const label = stripHtml(match[4] ?? "").trim() ||
+      readHtmlTagAttribute(tag, "aria-label")?.trim() ||
+      readHtmlTagAttribute(tag, "title")?.trim() || "";
     const publicUrl = resolveHttpUrl(rawHref, pageUrl);
     const evidenceOnlyAccountAccessUrl = publicUrl
       ? null
@@ -4409,12 +4414,14 @@ function scoreBookingCandidate(
   const searchable = `${candidate.label} ${parsed.hostname} ${parsed.pathname} ${parsed.search}`;
   let score = 0;
   if (
+    isProviderPublicBookingLandingUrl(parsed) ||
     /foreupsoftware\.com|\.book\.teeitup\.(?:golf|com)|\.cps\.golf|\.teesnap\.net|fox\.tenfore\.golf/i.test(
       candidate.url
     )
   ) {
     score += 100;
   }
+  if (membersOnlyTeeTimeLabel(candidate.label)) return 0;
   if (/tee.?times?/i.test(searchable)) {
     score += 25;
   }

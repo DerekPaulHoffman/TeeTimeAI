@@ -195,6 +195,14 @@ describe("booking-link selection", () => {
     );
   });
 
+  it("prefers the public tee sheet when a club lists member calendars first", () => {
+    const page = "https://course.example/";
+    const member = { href:"https://member.example/book", text:"For Full Members – Book Tee Times" };
+    const guest = { href:"https://public.example/book", text:"Non-member Tee Times" };
+    expect(pickLikelyBookingHref([member], page)).toBeNull();
+    expect(pickLikelyBookingHref([member, guest], page)).toBe(guest.href);
+  });
+
   it("does not select account, checkout, or unrelated booking links", () => {
     expect(
       pickLikelyBookingHref(

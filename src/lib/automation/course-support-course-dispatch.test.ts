@@ -32,6 +32,11 @@ it("admits fingerprinted outdoor engineering work after the test expires without
   expect(result.admittedSearchCount).toBe(1);
   const former = { ...incident, courseId: "old", engineeringOnly: false, formerDemand: true, interrupted: true };
   const ct = { ...incident, courseId: "ct", connecticut: true };
+  const crowded = selectCourseDispatchTargets({ ...input, maxStarts: 5, candidates: [...input.candidates, former, ct] });
+  expect(crowded.selected.map(x => x.candidate.courseId)).toEqual(["active", "ct", "old"]);
+  expect(crowded.eligibleCount).toBe(4);
+  expect(selectCourseDispatchTargets({...input, maxStarts:1,
+    candidates:[{...ct,recentlyAssigned:true},incident]}).selected[0].candidate.courseId).toBe("ended");
   expect(selectCourseDispatchTargets({ ...input, candidates: [...input.candidates, former, ct] })
     .selected.map(x => x.candidate.courseId)).toEqual(["active", "ct"]);
   expect(selectCourseDispatchTargets({ ...input, candidates: [...input.candidates, former] })
