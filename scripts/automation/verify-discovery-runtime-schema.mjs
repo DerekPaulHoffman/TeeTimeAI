@@ -9,12 +9,22 @@ import pg from "pg";
 // Explicit operator rollout only. The unattended worker cannot opt in.
 // The worker has no database credential. Only this read-only preflight
 // uses the operator's production environment, before the worker drains.
-export function verifyRuntimeFiles(before, after, changes, readMigration, applied) {
+function compatiblePackage(before, after) {
   const { scripts: oldScripts, ...oldPackage } = before;
   const { scripts: newScripts, ...newPackage } = after;
-  if (!isDeepStrictEqual(oldPackage, newPackage) ||
-      Object.entries(oldScripts).some(([key, value]) => newScripts[key] !== value) ||
-      Object.keys(newScripts).some(key => !Object.hasOwn(oldScripts, key) && !/^(?:automation|seo):[a-z-]+$/u.test(key))) return false;
+  return isDeepStrictEqual(oldPackage, newPackage) &&
+    Object.entries(oldScripts).every(([key, value]) => newScripts[key] === value) &&
+    Object.keys(newScripts).every(key => Object.hasOwn(oldScripts, key) ||
+      (/^(?:automation|seo):[a-z-]+$/u.test(key) && typeof newScripts[key] === "string"));
+}
+
+export function verifyAddedCommands(before, after, changes) {
+  return changes.length === 1 && changes[0] === "M\tpackage.json" &&
+    compatiblePackage(before, after) && Object.keys(after.scripts).length > Object.keys(before.scripts).length;
+}
+
+export function verifyRuntimeFiles(before, after, changes, readMigration, applied) {
+  if (!compatiblePackage(before, after)) return false;
   let schema = false, migrations = 0;
   for (const line of changes) {
     if (line === "M\tpackage.json") continue;
@@ -34,8 +44,17 @@ export function verifyRuntimeFiles(before, after, changes, readMigration, applie
 }
 
 async function verify(oldHead, version, envPath) {
-  if (![oldHead, version].every(sha => /^[a-f0-9]{40}$/u.test(sha)) || !isAbsolute(envPath)) return false;
+  if (![oldHead, version].every(sha => /^[a-f0-9]{40}$/u.test(sha))) return false;
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", windowsHide: true });
+  if (envPath === "--commands-only") {
+    // The operator checks the installed reader separately. No database access
+    // or client regeneration is necessary for new operator commands alone.
+    const files = git("diff", "--name-status", "--no-renames", oldHead, version, "--",
+      "package.json", "package-lock.json", "prisma").trimEnd().split(/\r?\n/u);
+    return verifyAddedCommands(JSON.parse(git("show", oldHead + ":package.json")),
+      JSON.parse(git("show", version + ":package.json")), files);
+  }
+  if (!isAbsolute(envPath)) return false;
   const changes = git("diff", "--name-status", "--no-renames", oldHead, version, "--", "package.json",
     "package-lock.json", "prisma", "tools/local-chrome-reader").trimEnd().split(/\r?\n/u);
   const env = parseEnv(readFileSync(envPath, "utf8"));
@@ -57,7 +76,7 @@ async function verify(oldHead, version, envPath) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   verify(...process.argv.slice(2)).then(ok => {
-    if (ok) console.log("MIGRATIONS_VERIFIED");
+    if (ok) console.log(process.argv[4] === "--commands-only" ? "COMMANDS_VERIFIED" : "MIGRATIONS_VERIFIED");
     else process.exitCode = 1;
   }).catch(() => { process.exitCode = 1; });
 }
