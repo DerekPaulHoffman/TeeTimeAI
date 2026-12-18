@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
   const latitude = Number(request.nextUrl.searchParams.get("latitude"));
   const longitude = Number(request.nextUrl.searchParams.get("longitude"));
   const radiusMeters = normalizeCourseSearchRadiusMeters(
-    request.nextUrl.searchParams.get("radiusMeters")
+    request.nextUrl.searchParams.get("radiusMeters"), mode
   );
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
     return NextResponse.json({ error: "Latitude and longitude are required" }, { status: 400 });

@@ -23,6 +23,28 @@ function responses(payload: unknown = [], html = config()) {
 describe("YourGolfBooking public simulator calendar", () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-06T16:00:00.000Z")); });
   afterEach(() => vi.useRealTimers());
+  it("uses the active dated public price sheet and rejects overlapping sheets", async () => {
+    const offering = { ...input.offering, providerMetadata: { ...input.offering.providerMetadata as object,
+      rentalContract: "PUBLIC_DATED_SLOT_V1", resourceIds: ["9224"], slotIntervalStart: 0,
+      category: null, maintenanceMode: false, publicCapacity: 4, publicStartMinute: 360, publicEndMinute: 1200, bookingWindowDaysAhead: 14 } };
+    const sheet = { from: "2026-09-01", to: null, schedule: { Sa: { 0: "unavailable", 540: 2000, 630: "unavailable" } } };
+    const html = (overlap: boolean) => config({ openingHours: "Mo open;Tu open;We open;Th open;Fr open;Sa open;Su open" },
+      { name: "Public Sim Rental", category: null, price: 2200, slotSchedules: [sheet, { ...sheet, from: null, to: overlap ? "2026-10-10" : "2026-08-31" }] });
+    expect((await fetchSimulatorAvailability({ ...input, offering }, responses([], html(false)))).slots).toHaveLength(2);
+    await expect(fetchSimulatorAvailability({ ...input, offering }, responses([], html(true)))).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+  });
+
+  it("binds fixed one-hour weekend rentals to a public guest option", async () => {
+    const offering = { ...input.offering, providerMetadata: { ...input.offering.providerMetadata as object,
+      rentalContract: "FIXED_HOUR_V1", resourceIds: ["9224"], slotIntervalStart: null, publicOptionId: "120",
+      weekendOptionId: "21451", category: null, maintenanceMode: null, sundayEndMinute: 1260, bookingWindowDaysAhead: 14 } };
+    const html = (name: string) => config({ slotIntervalStart: null, slotInterval: null, bookingUi: "new-grid-vertical", customerBookingUi: null },
+      { name: "1 Hour Weekend", duration: 2, category: null, durationType: "fixed", slotSchedules: null, price: 5000, purchaseOptions: [{ name }] })
+      .replace('"maintenanceMode":false', '"maintenanceMode":null');
+    expect((await fetchSimulatorAvailability({ ...input, offering }, responses([], html("Guest")))).slots).toHaveLength(11);
+    await expect(fetchSimulatorAvailability({ ...input, offering }, responses([], html("Member")))).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+  });
+
   describe("separate public hours on a 24-hour member calendar", () => {
     const offering = { ...input.offering, maxPartySize: 4, providerMetadata: {
       ...input.offering.providerMetadata as object, rentalContract: "PUBLIC_SIMULATOR_BAYS_V1",

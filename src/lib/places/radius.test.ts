@@ -21,6 +21,12 @@ describe("course search radius", () => {
     expect(normalizeCourseSearchRadiusMeters("24140")).toBe(24140);
   });
 
+  it("allows up to 50 miles for simulator results without changing outdoor requests", () => {
+    expect(normalizeCourseSearchRadiusMeters("999999", "SIMULATOR")).toBe(80467);
+    expect(normalizeCourseSearchRadiusMeters("80467", "OUTDOOR")).toBe(50000);
+    expect(normalizeCourseSearchRadiusMeters("24140", "SIMULATOR")).toBe(24140);
+  });
+
   it("caps requests at the Google Nearby Search maximum", () => {
     expect(normalizeCourseSearchRadiusMeters("999999")).toBe(
       MAX_GOOGLE_NEARBY_SEARCH_RADIUS_METERS

@@ -50,7 +50,9 @@ test("shows session availability and honest result states on every simulator car
     unexpected.push(`${route.request().method()} ${url.pathname}`);
     return route.abort();
   });
-  await page.goto("/search?mode=SIMULATOR");
+  await page.goto("/search?mode=SIMULATOR&radius=50");
+  await expect(page.locator("#searchRadius")).toHaveAttribute("max", "50");
+  await expect(page.locator("#searchRadius")).toHaveValue("50");
   await page.getByLabel("Location", { exact: true }).fill("Monroe, CT");
   await page.getByLabel("Date", { exact: true }).fill("2080-06-02");
   await page.getByRole("button", { name: "Search", exact: true }).click();

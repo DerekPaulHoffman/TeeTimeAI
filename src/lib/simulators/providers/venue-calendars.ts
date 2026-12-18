@@ -276,6 +276,69 @@ const publicGrid = z.object({ public_reserve_page: z.object({
   times: z.array(z.object({ project_id: z.uuid(), day_type: z.string(), start_date: z.iso.datetime(),
     num_spots_left: z.union([z.literal(0), z.literal(1)]), total_spots: z.literal(1) })).max(50)
 }) });
+const sharedGrid = publicGrid.shape.public_reserve_page;
+const multiBayGrid = z.object({ public_reserve_page: sharedGrid.extend({
+  project: sharedGrid.shape.project.extend({ num_bays: id.max(40), min_bay_minutes: id.max(60),
+    time_length_minute_increment: z.union([z.literal(30), z.literal(60)]) }),
+  custom_events: z.array(sharedGrid.shape.custom_events.element.extend({
+    visibility: z.enum(["DISABLED", "BLOCKED"]), specific_days: z.array(z.string()).max(7),
+    bays: z.array(z.unknown()).max(40)
+  })).min(1).max(30),
+  items: sharedGrid.shape.items.max(150),
+  times: z.array(sharedGrid.shape.times.element.extend({ num_spots_left: z.number().int().nonnegative(), total_spots: id })).min(1).max(50)
+}) });
+const multiBay = singleBay.extend({ bays: id.max(40) });
+const minute = (clock: string) => Number(clock.slice(11,13))*60 + Number(clock.slice(14,16));
+
+// The grid does not identify named bays. Only claim a continuous hour if
+// the same bay is guaranteed free in both halves, even under worst-case overlap.
+export async function fetchBirrdiGrid(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
+  const { date, timeZone, offering } = input;
+  const info = multiBay.safeParse(offering.providerMetadata);
+  if (!info.success || offering.providerFamilyKey !== "BIRRDI_PUBLIC_GRID" || offering.active !== true ||
+      offering.publicAccessStatus !== "PUBLIC" || !z.iso.date().safeParse(date).success || input.durationMinutes !== 60 ||
+      !offering.supportedDurationsMinutes.includes(60) || input.partySize !== 1 ||
+      offering.bookingUrl !== "https://app.birrdi.com/u/reserve?team_booking_link_id=" + info.data.link) return source();
+  const { name, team, projectId, link, bays } = info.data;
+  const { public_reserve_page: page } = await read(fetchImpl, "https://app.birrdi.com/api/v2/ui/get_public_reserve_page", multiBayGrid,
+    JSON.stringify({ team_id: "", team_booking_link_id: link, local_date: date + "T00:00:00Z",
+      local_hotel_date_end: new Date(Date.parse(date) + 86400000).toISOString().replace(".000Z", "Z") }));
+  const day = new Date(date).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long" });
+  const p = page.project;
+  const hours = page.custom_events.filter(h => h.visibility === "DISABLED");
+  const h = hours[0];
+  if (p.id !== projectId || p.num_bays !== bays || p.name !== name || p.timezone !== timeZone ||
+      page.team.name !== team || p.max_bay_minutes < 60 || hours.length !== 1 || h.project_id !== projectId ||
+      h.specific_days.length !== 1 || h.specific_days[0] !== day.toLowerCase() || h.name !== day + " Hours" || h.bays.length ||
+      h.start_date.slice(0,10) > date || h.end_date.slice(0,10) < date || minute(h.start_time) >= minute(h.end_time)) return changed();
+  const rates = page.items.filter(r => r.day_type === day.toUpperCase() && r.item_type === "PRICE" && r.project_id === p.id &&
+    /\bPublic\b/u.test(r.name) && !/lesson|league|member|pass|guest|fitting/iu.test(r.name) &&
+    r.is_active && !r.is_archived && !r.is_secret && !r.is_staff_only && !r.is_lesson &&
+    !r.plan_ids.length && !r.league_ids.length && !r.punch_card_ids.length && !r.min_minutes_in_advance);
+  if (!rates.length) return changed();
+  const grid = new Map<number, number>();
+  for (const t of page.times) {
+    const at = new Date(t.start_date);
+    if (t.project_id !== projectId || t.day_type !== day.toUpperCase() || localDate(at, timeZone) !== date ||
+        at.getUTCMinutes() % 30 || at.getUTCSeconds() || at.getUTCMilliseconds() || grid.has(+at) ||
+        t.total_spots !== bays || t.num_spots_left > bays) return changed();
+    grid.set(+at, t.num_spots_left);
+  }
+  const slots = [];
+  const atMidnight = +zonedDateTimeToDate(date + "T00:00:00", timeZone);
+  if (localDate(new Date(atMidnight + 86400000 - 1), timeZone) !== date ||
+      localDate(new Date(atMidnight + 86400000), timeZone) === date) return changed();
+  for (let start = 0; start + 60 <= minute(h.end_time) + 1; start += p.time_length_minute_increment) {
+    if (start < minute(h.start_time) || !rates.some(r => minute(r.start_time) <= start && minute(r.end_time) + 1 >= start + 60) ||
+        page.custom_events.some(c => c.visibility === "BLOCKED" && start < minute(c.end_time)+1 && start+60 > minute(c.start_time))) continue;
+    const at = atMidnight + start * 60000;
+    const first = grid.get(at), second = grid.get(at + 1800000);
+    if (first === undefined || second === undefined) return changed();
+    if (first + second > bays) slots.push(slot(input, new Date(at), "ANY", "Public", null));
+  }
+  return complete(input, slots);
+}
+
 export async function fetchBirrdiBay(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
   const capacity = validate(input, "BIRRDI_SINGLE_BAY");
   const info = singleBay.safeParse(input.offering.providerMetadata);

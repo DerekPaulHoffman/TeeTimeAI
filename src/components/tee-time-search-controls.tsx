@@ -8,6 +8,7 @@ import { LOCATION_INPUT_PLACEHOLDER } from "@/lib/places/location-input";
 import {
   DEFAULT_COURSE_SEARCH_RADIUS_MILES,
   MAX_COURSE_SEARCH_RADIUS_MILES,
+  MAX_SIMULATOR_SEARCH_RADIUS_MILES,
   MIN_COURSE_SEARCH_RADIUS_MILES
 } from "@/lib/places/radius";
 import { MAX_PLAYERS_PER_SEARCH } from "@/lib/validation/search-constraints";
@@ -144,9 +145,10 @@ export function TeeTimeSearchControls({
     timeSummaryRef.current?.focus();
   }
 
+  const maxRadiusMiles = mode === "SIMULATOR" ? MAX_SIMULATOR_SEARCH_RADIUS_MILES : MAX_COURSE_SEARCH_RADIUS_MILES;
   const radiusProgress =
     ((searchRadiusMiles - MIN_COURSE_SEARCH_RADIUS_MILES) /
-      (MAX_COURSE_SEARCH_RADIUS_MILES - MIN_COURSE_SEARCH_RADIUS_MILES)) *
+      (maxRadiusMiles - MIN_COURSE_SEARCH_RADIUS_MILES)) *
     100;
 
   return (
@@ -380,7 +382,7 @@ export function TeeTimeSearchControls({
               aria-valuetext={`${searchRadiusMiles} miles`}
               disabled={loading}
               id="searchRadius"
-              max={MAX_COURSE_SEARCH_RADIUS_MILES}
+              max={maxRadiusMiles}
               min={MIN_COURSE_SEARCH_RADIUS_MILES}
               step="5"
               type="range"
@@ -390,7 +392,7 @@ export function TeeTimeSearchControls({
                 background: `linear-gradient(to right, #18332b 0 ${radiusProgress}%, #d9e4df ${radiusProgress}% 100%)`
               }}
             />
-            <span>{MAX_COURSE_SEARCH_RADIUS_MILES} mi</span>
+            <span>{maxRadiusMiles} mi</span>
           </div>
         </div>
         <button

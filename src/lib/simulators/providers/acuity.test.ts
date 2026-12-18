@@ -68,6 +68,17 @@ describe("explicit public single simulator resource", () => {
     });
 });
 
+it("requires a matching public one-hour service and calendar per numbered simulator bay", async () => {
+  const catalog = business();
+  const html = (calendarName: string) => landing({ ...catalog, ...{ name: "Club Golf Simulators" },
+    calendars: { ...catalog.calendars, "X-Golf Stratford": [{ id: 11388341, name: calendarName, timezone: input.timeZone }] },
+    appointmentTypes: { "": [{ ...catalog.appointmentTypes[""][0], name: "Bay 1", calendarIDs: [11388341] }] } });
+  const request = { ...input, durationMinutes: 60, offering: { ...input.offering, providerMetadata: {
+    ownerKey: catalog.ownerKey, businessId: catalog.id, businessName: "Club Golf Simulators", rentalProductIds: ["73234482"], numberedBays: [11388341] } } };
+  expect((await fetchSimulatorAvailability(request, mockReads(undefined, html("Bay 1")))).slots).toHaveLength(1);
+  await expect(fetchSimulatorAvailability(request, mockReads(undefined, html("Lessons")))).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+});
+
 const pooledUrl = "https://app.acuityscheduling.com/schedule/pool1234";
 function pooledBusiness() {
   return { ...business(), name: "Example Simulator Pool", ownerKey: "pool1234", description: "Public simulator rental",

@@ -5,6 +5,7 @@ import {
 import type { GooglePlaceReviewIndex } from "@/lib/places/google-place-reviews";
 import { getSafeCustomerBookingUrl } from "@/lib/email/customer-booking-url";
 import { fetchGooglePlacesJsonWithRetry } from "@/lib/places/google-places-request";
+import { MAX_GOOGLE_NEARBY_SEARCH_RADIUS_METERS } from "./radius";
 import { readOfficialSimulatorEvidence } from "./simulator-official-evidence";
 import {
   getPersistedSimulatorCandidates, hasVerifiedPublicSimulatorRental, mapSimulatorCandidate,
@@ -226,7 +227,7 @@ export async function searchNearbySimulatorVenues(input: NearbyCourseSearchInput
   const results = await Promise.allSettled([
     requestPlaces("searchNearby", {
       includedTypes: ["indoor_golf_course"], maxResultCount: 20, rankPreference: "DISTANCE",
-      locationRestriction: { circle: { center: { latitude: input.latitude, longitude: input.longitude }, radius } }
+      locationRestriction: { circle: { center: { latitude: input.latitude, longitude: input.longitude }, radius: Math.min(radius, MAX_GOOGLE_NEARBY_SEARCH_RADIUS_METERS) } }
     }, input.signal),
     ...["golf simulators", "indoor golf"].map((textQuery) => requestPlaces("searchText", {
       textQuery, pageSize: 20, rankPreference: "RELEVANCE", ...getTextSearchLocation({ ...input, radiusMeters: radius })

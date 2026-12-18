@@ -159,6 +159,15 @@ describe("public simulator calendars", () => {
         start_date: "2029-01-01T00:00:00Z", end_date: "2031-12-31T00:00:00Z" }],
       times: ["17:00","17:30","18:00","18:30"].map((t,i) => ({ day_type: "SATURDAY", project_id: tenant,
         start_date: date+"T"+t+":00Z", num_spots_left: i===2?0:1, total_spots: 1 })) };
+    const multi = { ...request, partySize: 1, offering: { ...request.offering, active: true, publicAccessStatus: "PUBLIC",
+      providerFamilyKey: "BIRRDI_PUBLIC_GRID", providerMetadata: { ...request.offering.providerMetadata as object, bays: 3 } } };
+    const grid = { ...day, project: { ...day.project, num_bays: 3 },
+      times: day.times.map((t, i) => ({ ...t, num_spots_left: [2, 2, 1, 1][i], total_spots: 3 })) };
+    // Two free out of three guarantees overlap. One free in each half does not.
+    expect((await fetchSimulatorAvailability(multi, fixture({ public_reserve_page: grid }))).slots.map(s => s.startsAt.toISOString()))
+      .toEqual([date+"T17:00:00.000Z"]);
+    await expect(fetchSimulatorAvailability(multi, fixture({ public_reserve_page: { ...grid, times: grid.times.slice(1) } })))
+      .rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
     const fetch = fixture({ public_reserve_page: day });
     expect((await fetchSimulatorAvailability(request, fetch)).slots.map(s => s.startsAt.toISOString())).toEqual([date+"T17:00:00.000Z"]);
     expect(fetch).toHaveBeenCalledTimes(1);

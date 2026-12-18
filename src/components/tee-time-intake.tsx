@@ -75,6 +75,7 @@ import type { KnownTeeTime } from "@/lib/courses/known-tee-times";
 import {
   DEFAULT_COURSE_SEARCH_RADIUS_MILES,
   MAX_COURSE_SEARCH_RADIUS_MILES,
+  MAX_SIMULATOR_SEARCH_RADIUS_MILES,
   milesToMeters
 } from "@/lib/places/radius";
 import {
@@ -317,6 +318,7 @@ function TeeTimeIntakeContent({
   const [mode, setMode] = useState<SearchMode>(simulatorEnabled && initialValues.mode === "SIMULATOR" ? "SIMULATOR" : "OUTDOOR");
   const [durationMinutes, setDurationMinutes] = useState<number | null>(initialValues.durationMinutes ?? null);
   const [locationText, setLocationText] = useState(initialValues.location ?? "");
+  const maxRadiusMiles = mode === "SIMULATOR" ? MAX_SIMULATOR_SEARCH_RADIUS_MILES : MAX_COURSE_SEARCH_RADIUS_MILES;
   const [searchRadiusMiles, setSearchRadiusMiles] = useState(
     initialValues.radius ?? DEFAULT_COURSE_SEARCH_RADIUS_MILES
   );
@@ -956,6 +958,8 @@ function TeeTimeIntakeContent({
     modeRef.current = nextMode;
     setMode(nextMode);
     trackWebsiteEvent({ name: "search_step", metadata: { step: "mode_changed", mode: nextMode } });
+    const nextRadius = nextMode === "OUTDOOR" ? Math.min(searchRadiusMiles, MAX_COURSE_SEARCH_RADIUS_MILES) : searchRadiusMiles;
+    setSearchRadiusMiles(nextRadius);
     if (nextMode === "SIMULATOR") setDurationMinutes(nextDraft?.durationMinutes ?? null);
     if (nextMode === "OUTDOOR" && nextDraft?.holes !== undefined) setHoleFilter(nextDraft.holes);
     if (nextMode === "OUTDOOR" && endTime === "24:00") setEndTime("23:59");
@@ -976,7 +980,7 @@ function TeeTimeIntakeContent({
     setNotice({ type: "info", message: "Select Search to find nearby locations." });
     if (searchCoordinates) {
       setLoading(true);
-      void discoverCourses(searchCoordinates, searchRadiusMiles, nextMode);
+      void discoverCourses(searchCoordinates, nextRadius, nextMode);
     }
   }
 
@@ -997,13 +1001,13 @@ function TeeTimeIntakeContent({
   }, [discoverCourses, draftReady, searchCoordinates]);
 
   function expandEmptySearch() {
-    if (!searchCoordinates || searchRadiusMiles >= MAX_COURSE_SEARCH_RADIUS_MILES) {
+    if (!searchCoordinates || searchRadiusMiles >= maxRadiusMiles) {
       return;
     }
 
-    setSearchRadiusMiles(MAX_COURSE_SEARCH_RADIUS_MILES);
+    setSearchRadiusMiles(maxRadiusMiles);
     setLoading(true);
-    void discoverCourses(searchCoordinates, MAX_COURSE_SEARCH_RADIUS_MILES);
+    void discoverCourses(searchCoordinates, maxRadiusMiles);
   }
 
   useEffect(() => {
@@ -1519,13 +1523,13 @@ function TeeTimeIntakeContent({
             <div className="figma-empty-results" role="status" aria-atomic="true">
               <h3>No simulators found within {searchRadiusMiles} miles.</h3>
               <p>
-                {searchRadiusMiles < MAX_COURSE_SEARCH_RADIUS_MILES
-                  ? `Widen the search to ${MAX_COURSE_SEARCH_RADIUS_MILES} miles, or look up a simulator by name.`
-                  : `You searched the full ${MAX_COURSE_SEARCH_RADIUS_MILES}-mile range. Look up a simulator by name and we'll review any miss.`}
+                {searchRadiusMiles < maxRadiusMiles
+                  ? `Widen the search to ${maxRadiusMiles} miles, or look up a simulator by name.`
+                  : `You searched the full ${maxRadiusMiles}-mile range. Look up a simulator by name and we'll review any miss.`}
               </p>
-              {searchCoordinates && searchRadiusMiles < MAX_COURSE_SEARCH_RADIUS_MILES ? (
+              {searchCoordinates && searchRadiusMiles < maxRadiusMiles ? (
                 <button className="button button-ghost" disabled={loading} onClick={expandEmptySearch} type="button">
-                  {loading ? "Searching" : `Search ${MAX_COURSE_SEARCH_RADIUS_MILES} miles`}
+                  {loading ? "Searching" : `Search ${maxRadiusMiles} miles`}
                 </button>
               ) : null}
             </div>
@@ -1552,18 +1556,18 @@ function TeeTimeIntakeContent({
             <div className="figma-empty-results" role="status" aria-atomic="true">
               <h3>No public courses found within {searchRadiusMiles} miles.</h3>
               <p>
-                {searchRadiusMiles < MAX_COURSE_SEARCH_RADIUS_MILES
-                  ? `Widen the search to ${MAX_COURSE_SEARCH_RADIUS_MILES} miles, or look up a course by name below.`
-                  : `You searched the full ${MAX_COURSE_SEARCH_RADIUS_MILES}-mile range. Look up a course by name below and we'll review any miss.`}
+                {searchRadiusMiles < maxRadiusMiles
+                  ? `Widen the search to ${maxRadiusMiles} miles, or look up a course by name below.`
+                  : `You searched the full ${maxRadiusMiles}-mile range. Look up a course by name below and we'll review any miss.`}
               </p>
-              {searchRadiusMiles < MAX_COURSE_SEARCH_RADIUS_MILES ? (
+              {searchRadiusMiles < maxRadiusMiles ? (
                 <button
                   className="button button-ghost"
                   disabled={loading}
                   onClick={expandEmptySearch}
                   type="button"
                 >
-                  {loading ? "Searching" : `Search ${MAX_COURSE_SEARCH_RADIUS_MILES} miles`}
+                  {loading ? "Searching" : `Search ${maxRadiusMiles} miles`}
                 </button>
               ) : null}
             </div>
