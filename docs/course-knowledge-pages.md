@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Hebron and East Providence guides, December 18, 2026
+
+Published [Tallwood](https://www.tallwoodcountryclub.com/) with its 18-hole
+layout, practice facilities and [ownership history](https://www.tallwoodcountryclub.com/our-history/).
+The new [Met Links guide](https://www.metlinksgolf.com/about-us/) covers the
+public nine and the [restoration of the former Metacomet grounds](https://www.metlinksgolf.com/history/).
+Tunxis remained unpublished after source verification failed. Its
+[course descriptions](https://www.tunxisgolf.com/our-courses) exceeded the
+publisher's 400,000-byte limit.
+
+Published profiles rose from 260 to 262 and visible guides from 279 to 281.
+Actionable entries fell from 20 to 18. Stale profiles held at 19.
+Both guides matched their drafts and four saved sources. Desktop and mobile
+checks passed for copy, metadata, canonical URLs, structured data, directory
+links and sitemap inclusion.
+
 ## Canton, Fairfield and Scituate guides, December 17, 2026
 
 Published a new guide to [Brookmeadow](https://www.brookmeadowgolf.com/)
