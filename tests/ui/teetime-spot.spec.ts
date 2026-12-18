@@ -1449,6 +1449,9 @@ test.describe("Tee Time Spot UI smoke", () => {
     await expect(instantFrame.locator("body")).toContainText("NEW TEE TIME ALERT");
     await expect(instantFrame.locator("body")).toContainText("Pinebrook Golf Club");
     await expect(instantFrame.locator("body")).toContainText("18 holes");
+    const teeTimes = instantFrame.locator(".time-pill-cell");
+    await expect(teeTimes.filter({ hasText: "9:30 AM" }).locator("[data-round-length]")).toHaveText("18 holes");
+    await expect(teeTimes.filter({ hasText: "12:28 PM" }).locator("[data-round-length]")).toHaveText("9 holes");
     await expect(
       instantFrame.getByRole("link", { name: "Open official booking page" }).first()
     ).toBeVisible();

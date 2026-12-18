@@ -32,6 +32,36 @@ function simulatorInput(): CustomerEmailRenderInput {
 }
 
 describe("shared customer email rendering", () => {
+  it("pairs each start with its own round length across new and existing groups", () => {
+    const html = renderCustomerEmail({ ...outdoorInput, variant: "instant", availabilityCourses: [
+      { ...outdoorInput.availabilityCourses[0], times: [
+        { startsAt: "2026-10-10T13:48:00-04:00", availableSpots: 2, holes: 18, isNew: false },
+        { startsAt: "2026-10-10T15:09:00-04:00", availableSpots: 2, holes: 9, isNew: true },
+        { startsAt: "2026-10-10T15:18:00-04:00", availableSpots: 4, bookableHoleCounts: [18, 9, 18] },
+        { startsAt: "2026-10-10T15:27:00-04:00", availableSpots: 4 }
+      ] }
+    ] });
+    const cells = html.split('class="time-pill-cell"').slice(1).map(
+      cell => cell.split("</td>")[0].replace(/<[^>]+>/g, " ").replace(/\s+/g, " "),
+    );
+    expect(cells.find(cell => cell.includes("1:48 PM"))).toContain("18 holes");
+    expect(cells.find(cell => cell.includes("3:09 PM"))).toContain("9 holes");
+    expect(cells.find(cell => cell.includes("3:18 PM"))).toContain("9/18 holes");
+    expect(cells.find(cell => cell.includes("3:27 PM"))).not.toContain("holes");
+    expect(html.match(/9\/18 holes/g)).toHaveLength(1);
+  });
+
+  it("keeps one shared length when all tee times offer the same round", () => {
+    const html = renderCustomerEmail({ ...outdoorInput, variant: "instant", availabilityCourses: [
+      { ...outdoorInput.availabilityCourses[0], times: [
+        { startsAt: "2026-10-10T13:48:00-04:00", availableSpots: 2, holes: 9 },
+        { startsAt: "2026-10-10T13:57:00-04:00", availableSpots: 4, bookableHoleCounts: [9] }
+      ] }
+    ] });
+    expect(html.match(/9 holes/g)).toHaveLength(1);
+    expect(html).not.toContain('data-round-length');
+  });
+
   it("does not label unclassified availability as previously shared or mutate caller ordering", () => {
     const input: CustomerEmailRenderInput = { ...outdoorInput, variant: "instant",
       availabilityCourses: [
