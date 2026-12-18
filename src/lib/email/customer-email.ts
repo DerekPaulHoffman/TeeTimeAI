@@ -302,6 +302,12 @@ function renderSearchSummary(summary: CustomerEmailSearchSummary, mode?: "SIMULA
   `;
 }
 
+function roundLengthLabel(time: CustomerEmailAvailabilityTime) {
+  const lengths = new Set([...(time.bookableHoleCounts ?? []), time.holes]);
+  const known = [9, 18].filter(holes => lengths.has(holes));
+  return known.length ? `${known.join("/")} holes` : "";
+}
+
 function renderAvailabilityCard(
   course: CustomerEmailAvailabilityCourse,
   userTimeZone?: string,
@@ -313,6 +319,10 @@ function renderAvailabilityCard(
   const normalizedTimes = normalizeAvailabilityTimes(course.times, timeZone, mode, durationMinutes);
   if (mode === "SIMULATOR" && normalizedTimes.length === 0) return "";
   const visibleTimes = selectVisibleAvailabilityTimes(normalizedTimes);
+  // A course can sell shorter rounds late in the day. Only share a label
+  // when it describes every visible time, including previously shared times.
+  const roundLabels = new Set(mode === "SIMULATOR" ? [] : visibleTimes.map(roundLengthLabel));
+  const holesLabel = roundLabels.size === 1 ? [...roundLabels][0] : "";
   const hiddenTimeCount = normalizedTimes.length - visibleTimes.length;
   const date = visibleTimes[0]?.startsAtDate.toLocaleDateString("en-US", {
     weekday: "long",
@@ -323,7 +333,11 @@ function renderAvailabilityCard(
   const renderGroup = (times: typeof visibleTimes, label: string, fresh: boolean) => {
     if (!times.length) return "";
     const columns = Math.min(times.length, mode === "SIMULATOR" ? 2 : 4);
-    const rows = chunkAvailabilityTimes(times, columns)
+    const labeledTimes = times.map(time => ({
+      ...time,
+      roundLabel: roundLabels.size > 1 ? roundLengthLabel(time) : ""
+    }));
+    const rows = chunkAvailabilityTimes(labeledTimes, columns)
       .map((row) => renderAvailabilityPillRow(row, timeZone, userTimeZone, mode, columns)).join("");
     return `<div data-availability-group="${fresh ? "new" : "existing"}" style="margin-bottom:16px;${fresh ? "padding:14px 10px;background:#fff3df;border:1px solid #efd1a4;border-radius:12px;" : ""}">
       <h3 style="color:${fresh ? EMAIL_COLORS.dark : "#1c593d"};font-family:Inter,Arial,sans-serif;font-size:14px;line-height:21px;margin:0 4px 9px">${fresh ? `<span style="background:${EMAIL_COLORS.orange};color:#251807;padding:4px 8px;border-radius:5px;font-size:11px">NEW</span> &nbsp; ` : ""}${label} (${times.length})</h3>
@@ -338,14 +352,6 @@ function renderAvailabilityCard(
   const price = mode === "SIMULATOR" ? null : formatPriceRange(
     visibleTimes.flatMap((time) => time.priceCents == null ? [] : [time.priceCents])
   );
-  const holes = mode === "SIMULATOR" ? [] : [...new Set(visibleTimes.flatMap((time) => [
-    ...(time.bookableHoleCounts ?? []),
-    ...(time.holes ? [time.holes] : [])
-  ]))].filter((value): value is 9 | 18 => value === 9 || value === 18)
-    .sort((left, right) => left - right);
-  const holesLabel = holes.length > 0
-    ? `${holes.join("/")} holes`
-    : "";
   const metaItems = [
     price
       ? `<span style="color:${EMAIL_COLORS.dark};font-weight:700">${price}</span>`
@@ -423,8 +429,14 @@ function renderAvailabilityCard(
   `;
 }
 
+type AvailabilityPill = CustomerEmailAvailabilityTime & {
+  startsAtDate: Date;
+  endsAtDate?: Date;
+  roundLabel?: string;
+};
+
 function renderAvailabilityPillRow(
-  times: Array<CustomerEmailAvailabilityTime & { startsAtDate: Date; endsAtDate?: Date }>,
+  times: AvailabilityPill[],
   courseTimeZone: string,
   userTimeZone?: string,
   mode?: "SIMULATOR",
@@ -445,7 +457,7 @@ function renderAvailabilityPillRow(
 }
 
 function renderAvailabilityPill(
-  time: CustomerEmailAvailabilityTime & { startsAtDate: Date; endsAtDate?: Date },
+  time: AvailabilityPill,
   courseTimeZone: string,
   userTimeZone?: string,
   mode?: "SIMULATOR",
@@ -469,13 +481,16 @@ function renderAvailabilityPill(
   const background = time.isNew ? EMAIL_COLORS.dark : "#eaf3ee";
   const border = time.isNew ? "#1f7a4d" : "#c8e6d2";
   const textColor = time.isNew ? "#ffffff" : "#1c593d";
+  const round = time.roundLabel
+    ? `<span data-round-length="true" style="color:${textColor};display:block;font-size:12px;font-weight:600;line-height:16px;margin-top:2px">${escapeHtml(time.roundLabel)}</span>`
+    : "";
 
   return `
     <td class="time-pill-cell" width="${100 / columns}%" style="box-sizing:border-box;padding:4px;vertical-align:top">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate!important">
         <tr>
           <td align="center" bgcolor="${background}" style="background:${background};border:1px solid ${border};border-radius:10px;font-family:Inter,Arial,sans-serif;line-height:18px;padding:8px 6px;white-space:${mode === "SIMULATOR" ? "normal" : "nowrap"}">
-            <span style="color:${textColor};font-size:14px;font-weight:800">${escapeHtml(primaryTime)}</span>${newBadge}${userNote}
+            <span style="color:${textColor};font-size:14px;font-weight:800">${escapeHtml(primaryTime)}</span>${round}${newBadge}${userNote}
           </td>
         </tr>
       </table>

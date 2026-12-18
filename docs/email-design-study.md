@@ -35,6 +35,9 @@ be in. The first set removed too much of that recognizable visual design. The us
 - Setup/morning email purpose and per-venue availability are independent. A morning
   report can have real matches. Selecting a non-new scenario switches the instant
   email preview to a visible morning/status report; no unsupported instant send is implied.
+- Outdoor cards show a shared round length only when it applies to every visible time.
+  When lengths differ, show each known length below its start time. Leave unknown
+  lengths blank. A course's physical layout is independent of the rounds it sells.
 - Simulator examples use a complete 60-minute interval for one bay. Never display holes,
   green fees, golfer capacity claims or outdoor availability as simulator rental evidence.
 - Unconfirmed and private/invalid states never claim public rental/access or show active

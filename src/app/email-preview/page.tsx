@@ -46,12 +46,12 @@ const previewStopUrls = {
   cancelled: "/alerts/stop?token=preview-cancelled"
 };
 
-function buildPreviewTimes(times: string[], priceCents: number) {
+function buildPreviewTimes(times: string[], priceCents: number, nineHoleStart?: string) {
   return times.map((time, index) => ({
     startsAt: `2026-07-18T${time}:00-04:00`,
     availableSpots: 4,
     priceCents,
-    holes: 18,
+    holes: nineHoleStart && time >= nineHoleStart ? 9 : 18,
     isNew: index < 2
   }));
 }
@@ -105,7 +105,8 @@ const previewCourses: SearchStatusEmailInput["courses"] = [
         "12:14",
         "12:28"
       ],
-      4800
+      4800,
+      "12:00"
     )
   },
   {
