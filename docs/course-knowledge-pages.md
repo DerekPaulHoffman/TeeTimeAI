@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Canton, Fairfield and Scituate guides, December 17, 2026
+
+Published a new guide to [Brookmeadow](https://www.brookmeadowgolf.com/)
+and recorded its 18-hole layout from the [hole tour](https://www.brookmeadowgolf.com/golf).
+Refreshed [Carl Dickman](https://hsrgolf.com/carl-dickman-par-3/) with walking
+and visitor information. The [Widow’s Walk](https://widowswalkgolf.com/) refresh
+covers the [town-owned riverfront course](https://scituatema.gov/1216/Widows-Walk-Golf-Course)
+and [seasonal rates](https://widowswalkgolf.com/rates/).
+
+Published profiles rose from 257 to 260 and visible guides from 278 to 279.
+Stale profiles fell from 21 to 19 and actionable entries from 23 to 20.
+All six source records matched the drafts. All three pages passed desktop and
+mobile checks for copy, metadata, canonical URLs, structured data, directory
+links and sitemap inclusion.
+
 ## Boise Ranch, Shadowmoss and Toddy Brook guide refresh, December 17, 2026
 
 Refreshed three guides with two official sources each. [Boise Ranch](https://www.boiseranchgc.com/-home)
