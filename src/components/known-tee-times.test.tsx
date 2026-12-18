@@ -90,6 +90,38 @@ describe("known tee-time links", () => {
     expect(screen.getByText("No supported session length fits these filters. Change the time window or session length.")).toBeTruthy();
     expect(screen.queryByText(/No matching sessions/)).toBeNull();
   });
+  it("retries only unclaimed simulator checks once after the first pass and cancels stale retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (path: string) => {
+        const id = new URL(path, "https://example.org").searchParams.get("offeringId")!;
+        const second = calls.includes(id);
+        calls.push(id);
+        const status = id === "failed" ? "FAILED" : id === "ok" || (id === "later" && second) ? "CHECKED" : "BUSY";
+        return { ok: true, json: async () => ({ status, times: [], sessions: [] }) };
+      });
+      function Harness() {
+        const checks = useCourseTimeChecks(["later", "ok", "full", "failed"], "2026-12-19", 1, 0, undefined,
+          { startTime: "09:00", endTime: "12:00", durationMinutes: null });
+        return <span>{[checks.later?.status, checks.full?.status].join("/")}</span>;
+      }
+      const first = render(<Harness />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(calls).toEqual(["later", "ok", "full", "failed"]);
+      expect(screen.getByText("LOADING/LOADING")).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(calls).toEqual(["later", "ok", "full", "failed", "later", "full"]);
+      expect(screen.getByText("CHECKED/BUSY")).toBeTruthy();
+      first.unmount();
+      calls.length = 0;
+      const next = render(<Harness />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      next.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(calls).toHaveLength(4);
+    } finally { vi.useRealTimers(); }
+  });
   it("uses offering-scoped session reads and invalidates old data when the session length changes", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ status: "CHECKED", times: [], sessions: [] }));
     vi.stubGlobal("fetch", fetchMock);

@@ -23,12 +23,13 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
     if (!ids || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
     const controller = new AbortController();
     const pending = ids.split(",");
+    const busy: string[] = [];
     const update = (id: string, check: CourseTimeCheck) => {
       if (!controller.signal.aborted) setResult(previous => ({ key, courses: { ...(previous?.key === key ? previous.courses : {}), [id]: check } }));
     };
-    async function worker() {
-      while (pending.length && !controller.signal.aborted) {
-        const id = pending.shift()!;
+    async function worker(queue: string[], deferBusy: boolean) {
+      while (queue.length && !controller.signal.aborted) {
+        const id = queue.shift()!;
         update(id, { status: "LOADING", times: [] });
         try {
           const params = isSimulator
@@ -38,6 +39,12 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
           const signal = isSimulator ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
           const response = await fetch(`/api/courses/${isSimulator ? "check-sessions" : "check-times"}?${params}`, { signal });
           const data = response.ok ? await response.json() : { status: "FAILED", times: [] };
+          // BUSY means this request never acquired the venue or a provider slot.
+          // Finish the other cards first. Never replay a completed or failed read.
+          if (deferBusy && data.status === "BUSY") {
+            busy.push(id);
+            continue;
+          }
           if (!controller.signal.aborted && Array.isArray(data.facilityCourses)) onFacility?.(id, data.facilityCourses);
           update(id, { status: data.status ?? "FAILED", times: data.times ?? [],
             ...(isSimulator ? { sessions: data.sessions ?? [] } : {}),
@@ -46,8 +53,14 @@ export function useCourseTimeChecks(courseIds: string[], date: string, players: 
         } catch { update(id, { status: "FAILED", times: [] }); }
       }
     }
-    const timer = setTimeout(() => { void Promise.all([worker(), worker()]); }, 150);
-    return () => { clearTimeout(timer); controller.abort(); };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(async () => {
+      await Promise.all([worker(pending, isSimulator), worker(pending, isSimulator)]);
+      if (busy.length && !controller.signal.aborted) {
+        retry = setTimeout(() => { void worker(busy, false); }, 1_000);
+      }
+    }, 150);
+    return () => { clearTimeout(timer); clearTimeout(retry); controller.abort(); };
   }, [ids, date, players, revision, key, onFacility, isSimulator, startTime, endTime, durationMinutes]);
   return result?.key === key ? result.courses : {};
 }
