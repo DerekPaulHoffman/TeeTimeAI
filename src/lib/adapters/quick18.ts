@@ -17,6 +17,7 @@ type HtmlElement = DefaultTreeAdapterMap["element"];
 export type Quick18Metadata = {
   provider: "QUICK18";
   bookingBaseUrl: string;
+  singleCourseMatrix?: true;
   providerCourseId?: string;
   courseName?: string;
   providerCourses?: Array<{ providerCourseId: string; courseName: string }>;
@@ -56,6 +57,8 @@ export function isQuick18Metadata(value: unknown): value is Quick18Metadata {
   return (
     metadata.provider === "QUICK18" &&
     typeof metadata.bookingBaseUrl === "string" &&
+    (metadata.singleCourseMatrix === undefined ||
+      (metadata.singleCourseMatrix === true && !!metadata.courseName && !metadata.providerCourses && !metadata.providerCourseId)) &&
     (metadata.providerCourses === undefined || (
       metadata.providerCourseId === undefined && metadata.courseName === undefined &&
       Array.isArray(metadata.providerCourses) && metadata.providerCourses.length > 0 &&
@@ -141,6 +144,7 @@ export async function fetchQuick18TeeSheet(
   const html = await readBoundedHtml(response);
   const slots = parseQuick18Slots({
     html,
+    singleCourseMatrix: input.metadata.singleCourseMatrix,
     courseId: input.courseId,
     targetDate,
     players: input.players,
@@ -209,6 +213,7 @@ function publicCalendar(html: string, date: string, courseId: string, name: stri
 
 export function parseQuick18Slots(input: {
   html: string;
+  singleCourseMatrix?: true;
   courseId: string;
   targetDate: string;
   players: number;
@@ -274,6 +279,26 @@ export function parseQuick18Slots(input: {
   ).sort((left, right) => roundRatePriority(headers[left]) - roundRatePriority(headers[right]));
   if (publicColumns.length === 0) {
     throw schemaError("Quick18 public rate column is missing");
+  }
+  if (input.singleCourseMatrix) {
+    // The tenant's zero-valued filter is not a provider course ID. Bind to
+    // the exact masthead and the selected day again on every read instead.
+    const normalize = (name: string) => name.trim().replace(/\s+/gu, " ").toLowerCase();
+    const titles = findElements(document, "div").filter(e => attribute(e, "id") === "be_coursename");
+    const filters = findElements(document, "input").filter(e => attribute(e, "id") === "SearchForm_CourseId");
+    const selected = findElements(matrixContainer, "li").filter(e => attribute(e, "class") === "matrixToday");
+    const links = selected.length === 1 ? findElements(selected[0], "a") : [];
+    if (!input.courseName || titles.length !== 1 || normalize(textContent(titles[0])) !== normalize(input.courseName) ||
+        courseColumn !== null || filters.length !== 1 || attribute(filters[0], "type") !== "hidden" ||
+        attribute(filters[0], "value") !== "0" ||
+        findElements(document, "select").some(e => /course/iu.test(attribute(e, "name") ?? "")) ||
+        findElements(document, "input").filter(e => attribute(e, "id") === "SearchForm_Date").length !== 1 ||
+        findElements(document, "div").filter(e => attribute(e, "id") === "searchMatrix").length !== 1 ||
+        findElements(matrixContainer, "table").filter(e => (attribute(e, "class") ?? "").split(/\s+/u).includes("matrixTable")).length !== 1 ||
+        !links.length || links.some(e => attribute(e, "href") !== "/teetimes/searchmatrix?teedate=" + expectedDate) ||
+        !publicColumns.some(index => /^public\b/iu.test(headers[index]))) {
+      throw schemaError("Quick18 single-course page did not confirm the course and date");
+    }
   }
   for (const roundPriority of [0, 1]) {
     if (publicColumns.filter((index) => roundRatePriority(headers[index]) === roundPriority).length > 1) {

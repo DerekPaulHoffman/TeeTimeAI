@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../src/lib/prisma";
 import { getTimeZoneForCoordinates } from "../../src/lib/timezones";
 import { squareSource } from "../../src/lib/simulators/providers/square-bays";
+import { wixSimulatorSource } from "../../src/lib/simulators/providers/wix-simulators";
 import { sesamiSource } from "../../src/lib/simulators/providers/sesami-bays";
 import { teeItUpHalfHourSource } from "../../src/lib/simulators/providers/venue-calendars";
 import { reviewedUScheduleService, uschedulePublicTenant } from "../../src/lib/simulators/providers/public-configuration";
@@ -57,6 +58,12 @@ const offeringManifestSchema = z.object({
       row.supportedDurationsMinutes[0] !== 55 || row.maxPartySize !== 4 || row.providerMetadata?.publicUrl !== row.bookingUrl
       : row.supportedDurationsMinutes.includes(55) && !reviewed55) {
     context.addIssue({ code: "custom", path: ["supportedDurationsMinutes"], message: "A 55-minute rental requires a reviewed simulator service" });
+  }
+  if (row.providerFamilyKey === "WIX_SIMULATORS" && (!wixSimulatorSource.safeParse(row.providerMetadata).success ||
+      row.website !== "https://www.bushwoodindoorgolf.com/" || row.bookingUrl !== "https://www.bushwoodindoorgolf.com/book-online" ||
+      row.evidenceUrl !== row.bookingUrl || row.maxPartySize !== 1 || row.supportedDurationsMinutes.length !== 1 ||
+      row.supportedDurationsMinutes[0] !== 60 || row.publicAccessStatus !== "PUBLIC")) {
+    context.addIssue({ code: "custom", path: ["providerMetadata"], message: "Verify the three public simulator schedules and one-hour appointments" });
   }
   if (row.providerFamilyKey === "SESAMI_BAYS") {
     const meta = sesamiSource.safeParse(row.providerMetadata);

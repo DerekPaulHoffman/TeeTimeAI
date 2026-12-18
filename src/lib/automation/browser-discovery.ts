@@ -249,6 +249,7 @@ export type BrowserDiscovery = {
   } | {
     provider: "QUICK18";
     bookingBaseUrl: string;
+    singleCourseMatrix?: true;
     providerCourseId?: string;
     courseName?: string;
   } | {
@@ -2776,6 +2777,8 @@ export async function enrichQuick18Discovery(
   bareMatrixDate?: Date
 ): Promise<BrowserDiscovery> {
   const officialLink = discovery.evidence.courseIdentityCorroboration;
+  const fromTenantRoot = officialLink?.kind === "OFFICIAL_COURSE_PROVIDER_LINK" &&
+    isObservedQuick18Root(officialLink.providerUrl, discovery.bookingUrl, discovery.evidence.observedUrls);
   if (
     discovery.status !== "INSPECTED" ||
     discovery.evidence.learnedFrom !== "quick18-public-matrix-pending" ||
@@ -2783,7 +2786,7 @@ export async function enrichQuick18Discovery(
     officialLink?.kind !== "OFFICIAL_COURSE_PROVIDER_LINK" ||
     !officialLink.courseName ||
     !haveCompatibleCourseNames(courseName, officialLink.courseName) ||
-    canonicalQuick18Matrix(officialLink.providerUrl) !== discovery.bookingUrl
+    (!fromTenantRoot && canonicalQuick18Matrix(officialLink.providerUrl) !== discovery.bookingUrl)
   ) return discovery;
   const evidenceUrl = parseUrl(discovery.evidence.finalUrl);
   const compactDate = evidenceUrl?.searchParams.get("teedate");
@@ -2798,20 +2801,25 @@ export async function enrichQuick18Discovery(
   if (!date || !Number.isFinite(date.getTime())) return discovery;
   const datedEvidenceUrl = new URL(discovery.bookingUrl);
   datedEvidenceUrl.searchParams.set("teedate", date.toISOString().slice(0, 10).replaceAll("-", ""));
-  let providerCourseId: string;
+  let binding: { providerCourseId: string } | { singleCourseMatrix: true };
   try {
     const matrix = await fetchQuick18TeeSheet({
       courseId: discovery.courseId,
       date,
       players: 2,
-      metadata: { provider: "QUICK18", bookingBaseUrl: discovery.bookingUrl, courseName }
+      metadata: { provider: "QUICK18", bookingBaseUrl: discovery.bookingUrl, courseName,
+        ...(fromTenantRoot && { singleCourseMatrix: true as const }) }
     }, fetchImpl);
-    if (matrix.slots.length === 0) return discovery;
-    const courseIds = new Set(matrix.slots.map((slot) => new URL(slot.bookingUrl).pathname.match(
-      /^\/teetimes\/course\/([1-9]\d{0,9})\/teetime\//u
-    )?.[1]));
-    if (courseIds.size !== 1 || courseIds.has(undefined)) return discovery;
-    providerCourseId = [...courseIds][0]!;
+    if (fromTenantRoot) {
+      binding = { singleCourseMatrix: true };
+    } else {
+      if (matrix.slots.length === 0) return discovery;
+      const courseIds = new Set(matrix.slots.map((slot) => new URL(slot.bookingUrl).pathname.match(
+        /^\/teetimes\/course\/([1-9]\d{0,9})\/teetime\//u
+      )?.[1]));
+      if (courseIds.size !== 1 || courseIds.has(undefined)) return discovery;
+      binding = { providerCourseId: [...courseIds][0]! };
+    }
   } catch (error) {
     if (error instanceof BrowserDiscoveryEnrichmentDeferredError) throw error;
     return discovery;
@@ -2822,9 +2830,11 @@ export async function enrichQuick18Discovery(
     bookingMethod: "PUBLIC_ONLINE",
     automationEligibility: "ALLOWED",
     automationReason: "NONE",
-    policyNotes: "The public Quick18 matrix exposed selectable public availability. Tee Time Spot reads the public page and leaves booking on the course's site.",
+    policyNotes: fromTenantRoot
+      ? "The official course link opened a dated public calendar with an exact course heading and public rates."
+      : "The public Quick18 matrix exposed selectable public availability. Tee Time Spot reads the public page and leaves booking on the course's site.",
     apiEndpoint: discovery.bookingUrl,
-    apiMetadata: { provider: "QUICK18", bookingBaseUrl: discovery.bookingUrl, providerCourseId, courseName },
+    apiMetadata: { provider: "QUICK18", bookingBaseUrl: discovery.bookingUrl, ...binding, courseName },
     confidence: 0.9,
     evidence: {
       ...discovery.evidence,
@@ -2833,6 +2843,12 @@ export async function enrichQuick18Discovery(
       learnedFrom: "quick18-validated-public-matrix"
     }
   };
+}
+
+function isObservedQuick18Root(root: string, matrix: string | undefined, observed: string[]) {
+  if (!matrix || !isQuick18PublicSearchUrl(matrix)) return false;
+  return root === new URL(matrix).origin + "/" && observed.includes(root) &&
+    observed.some(url => canonicalQuick18Matrix(url) === matrix);
 }
 
 function canonicalQuick18Matrix(value: string) {
@@ -2981,7 +2997,8 @@ function getOfficialCourseProviderLinkCorroboration(
     (candidate) =>
       haveSameExactUrl(candidate.url, providerUrl.toString()) ||
       (quick18Matrix !== null &&
-        canonicalQuick18Matrix(candidate.url) === quick18Matrix)
+        (canonicalQuick18Matrix(candidate.url) === quick18Matrix ||
+          isObservedQuick18Root(candidate.url, quick18Matrix, evidence.observedUrls)))
   );
   if (!exactProviderLink) {
     return null;

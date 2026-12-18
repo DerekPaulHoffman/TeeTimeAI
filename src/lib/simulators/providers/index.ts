@@ -1,4 +1,5 @@
 import { browserFamily } from "../browser-calendar";
+import { fetchWixSimulators } from "./wix-simulators";
 import { fetchPlaceFull, fetchOneHourAppointments, fetchWooAppointments } from "./appointment-calendars";
 import { fetchPublicRental } from "./public-rentals";
 import { fetchGolfLounge18Availability } from "./golf-lounge-18";
@@ -20,10 +21,11 @@ export { SimulatorAvailabilityError } from "./types";
 
 export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = [browserFamily, "PLACEFULL_SIMULATORS", "GODADDY_SIMULATORS", "WOO_SIMULATOR_HOUR",
   "WHOOSH_SIMULATOR", "USCHEDULE_SIM_BOOKING", "BIRRDI_PUBLIC_GRID", "GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
-  "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY", "SESAMI_BAYS",
+  "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY", "SESAMI_BAYS", "WIX_SIMULATORS",
   "FIVE_IRON", "CLUB_SIM_POOL", "TEEITUP_SIMULATOR", "TENFORE_BAYS", "PASSFACTORY", "SQUARE_BAYS", "BIRRDI_SINGLE_BAY"] as const;
 
 export function fetchSimulatorAvailability(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch = fetch) {
+  if (input.offering.providerFamilyKey === "WIX_SIMULATORS") return fetchWixSimulators(input, fetchImpl);
   if (input.offering.providerFamilyKey === "PLACEFULL_SIMULATORS") return fetchPlaceFull(input, fetchImpl);
   if (input.offering.providerFamilyKey === "GODADDY_SIMULATORS") return fetchOneHourAppointments(input, fetchImpl);
   if (input.offering.providerFamilyKey === "WOO_SIMULATOR_HOUR") return fetchWooAppointments(input, fetchImpl);
