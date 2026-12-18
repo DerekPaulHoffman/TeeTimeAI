@@ -1,5 +1,10 @@
 # Local Chrome tee-time reader
 
+Version 1.13.18 recognizes both native and role-based Chronogolf tee-time
+buttons. Readiness and availability use the same visible, enabled cards.
+An empty calendar needs a visible provider notice. Course settings continue
+to arrive with the server job.
+
 Version 1.13.17 receives course settings with each authenticated job. Deploy
 the server before reloading the extension. Edit `src/lib/local-reader/course-key.ts`
 for Prophet V3 tenants, date and empty-calendar evidence, or MemberSports

@@ -10,6 +10,7 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 async function readPublicPage(options: {
   players?: number; delayed?: boolean; challenge?: boolean; malformed?: boolean;
+  nativeButtons?: boolean;
   calendar?: "mobile" | "desktop" | "wrong" | "absent";
   empty?: "waiting" | "no-times" | "blank";
 } = {}) {
@@ -51,6 +52,15 @@ async function readPublicPage(options: {
         ].map(([time, capacity]) => `<div data-testid="teeTimeCard" role="button">${time} $39
           <span title="# of players available">${capacity}</span><span title="Hole count">9, 18</span>
         </div>`).join("");
+    if (options.nativeButtons) {
+      for (const card of document.querySelectorAll("[data-testid='teeTimeCard']")) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.testid = "teeTimeCard";
+        button.innerHTML = card.innerHTML;
+        card.replaceWith(button);
+      }
+    }
     for (const card of document.querySelectorAll("[data-testid='teeTimeCard']")) card.addEventListener("click", clicked);
   }
   if (options.delayed) setTimeout(renderCards, 12_000);
@@ -82,6 +92,13 @@ describe("Chronogolf group capacity through the complete content reader", () => 
   });
   it("waits for delayed public cards without depending on hydrated filters", async () => {
     expect((await readPublicPage({delayed: true, calendar: "desktop"})).status).toBe("AVAILABLE");
+  });
+  it.each(["mobile", "desktop"] as const)("reads native tee time buttons on %s without clicking", async calendar => {
+    const result = await readPublicPage({ nativeButtons: true, delayed: true, calendar });
+    expect(result.status).toBe("AVAILABLE");
+    expect(result.slots.map(slot => slot.startsAtLocal)).toEqual([
+      "2026-09-19T12:51:00", "2026-09-19T13:00:00"
+    ]);
   });
   it.each(["wrong", "absent"] as const)("rejects cards when the selected day is %s", async calendar => {
     expect(await readPublicPage({calendar})).toMatchObject({status: "READER_ERROR", slots: []});

@@ -73,12 +73,27 @@
   }
 
   function hasEmptyNotice(documentRoot) {
+    if (/\bno tee times (?:found|available)\b/i.test(normalizeText(documentRoot.body?.innerText))) {
+      return true;
+    }
     return Array.from(documentRoot.querySelectorAll("h3")).some(heading =>
       heading.getClientRects().length > 0 &&
       normalizeText(heading.innerText) === "New tee times coming soon" &&
       normalizeText(heading.parentElement?.innerText).includes(
         "New tee times will be released for booking shortly."
       )
+    );
+  }
+
+  // The same public calendar can render native buttons or role-based controls.
+  // Readiness and parsing must agree on which cards are actionable.
+  function renderedCards(documentRoot) {
+    return Array.from(documentRoot.querySelectorAll(
+      "button[data-testid='teeTimeCard'], [data-testid='teeTimeCard'][role='button']",
+    )).filter((card) =>
+      !card.matches(":disabled") &&
+      !card.closest("[hidden], [inert], [aria-hidden='true'], [aria-disabled='true']") &&
+      (!card.checkVisibility || card.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
     );
   }
 
@@ -136,11 +151,10 @@
       );
     }
 
-    const cards = Array.from(
-      documentRoot.querySelectorAll(
-        "[data-testid='teeTimeCard'][role='button']",
-      ),
-    );
+    const cards = renderedCards(documentRoot);
+    if (!cards.length && !hasEmptyNotice(documentRoot)) {
+      return result(courseKey, "READER_ERROR", pageUrl, pageTitle || courseName, []);
+    }
     const parsed = cards.map((card) => parseCard(card, job));
     const slots = parsed
       .filter(Boolean)
@@ -179,6 +193,7 @@
     // without depending on the responsive, asynchronously loaded controls.
     SKIP_PLAYER_SELECTION: true,
     WAIT_FOR_EXPLICIT_EMPTY_STATE: true,
+    countRenderedSlots: (documentRoot) => renderedCards(documentRoot).length,
     isAllowedPageUrl,
     isTargetDateVisible,
     hasEmptyNotice,

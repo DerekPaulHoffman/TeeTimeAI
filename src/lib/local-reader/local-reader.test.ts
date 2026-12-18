@@ -445,7 +445,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.17");
+    expect(manifest.version).toBe("1.13.18");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
@@ -1302,6 +1302,28 @@ describe("local Chrome reader contract", () => {
     expect(reader.hasEmptyNotice(notice(message))).toBe(true);
     expect(reader.hasEmptyNotice(notice(message, false))).toBe(false);
     expect(reader.hasEmptyNotice(notice("Loading..."))).toBe(false);
+  });
+
+  it("waits for and reads native Chronogolf buttons without clicking or counting unavailable controls", () => {
+    const reader = loadChronogolfReader() as Reader & { countRenderedSlots(doc: Document): number };
+    const job = dynamicChronogolfJob("fixture-course", "Fixture Course");
+    const card = (attrs: string, hour: string) => `<button type="button" data-testid="teeTimeCard" ${attrs}>
+      <span>${hour} am</span> from <span>$44</span>
+      <span title="Green">Green</span><span title="# of players available">2 - 4</span>
+      <span title="Hole count">Hole count: 9, 18</span>
+    </button>`;
+    document.body.innerHTML = card("", "9:04") + card("disabled", "9:12") +
+      card('aria-disabled="true"', "9:20") + card("hidden", "9:28") +
+      '<button type="button">9:36 am</button>';
+    expect(reader.countRenderedSlots(document)).toBe(1);
+    expect(reader.readSnapshot(document, job.bookingUrl, job)).toMatchObject({
+      status: "AVAILABLE",
+      slots: [{ startsAtLocal: job.targetDate + "T09:04:00", holes: [9, 18],
+        minimumPlayers: 2, availableSpots: 4, priceCents: 4400 }]
+    });
+    document.body.firstElementChild?.remove();
+    expect(reader.countRenderedSlots(document)).toBe(0);
+    expect(reader.readSnapshot(document, job.bookingUrl, job).status).toBe("READER_ERROR");
   });
 
   it("parses current signed-out Chronogolf tee-time cards", () => {
