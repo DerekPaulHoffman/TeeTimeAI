@@ -502,12 +502,31 @@ model CourseOffering {
   probes                    CourseProbe[]
   matches                   TeeTimeMatch[]
   simulatorSupportIncident  SimulatorSupportIncident?
+  publicCalendar            SimulatorCalendar?
   accessRecipes             CourseAccessRecipe[]
   discoveryJobs             CourseDiscoveryJob[]
 
   @@unique([courseId, kind])
   @@index([kind, active, publicAccessStatus])
   @@index([kind, monitoringState])
+}
+
+// One bounded, replaceable public calendar per explicitly enrolled rental.
+// A refresh lease never replaces the previous source proof until it settles.
+model SimulatorCalendar {
+  offeringId       String         @id
+  offering         CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  nextCheckAt      DateTime
+  leaseToken       String?
+  leaseExpiresAt   DateTime?
+  leaseStartedAt   DateTime?
+  leaseSource      String?
+  requestedDates   String[]       @default([])
+  sourceFingerprint String?
+  observedAt       DateTime?
+  readerVersion    String?
+  days             Json?
+  failure          String?
 }
 
 // One bounded learning attempt owns a target; native model sessions are disposable.

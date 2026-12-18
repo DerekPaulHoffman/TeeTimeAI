@@ -67,6 +67,8 @@ export function createCourseDiscoveryClient({ baseUrl, deviceToken, browserTrans
         COURSE_DISCOVERY_JOB_ID: identifier(job.id), COURSE_DISCOVERY_LEASE_TOKEN: job.leaseToken, COURSE_DISCOVERY_JOB_KIND: kind,
         COURSE_DISCOVERY_BROWSER_TRANSPORT: browserTransport };
     },
+    nextCalendar: signal => post("/api/course-discovery/public-calendars", { next: true }, signal),
+    calendarResult: (job, result, signal) => post("/api/course-discovery/public-calendars", { job, version: runtimeVersion, result }, signal),
     nextExecution: (workerId, signal) => post("/api/course-discovery/executions/next", { workerId: identifier(workerId) }, signal),
     async executionResult(id, leaseToken, result, signal) {
       // Only this callback accepts an identical completed lease and result.

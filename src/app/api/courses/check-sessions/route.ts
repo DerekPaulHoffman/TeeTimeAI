@@ -1,3 +1,5 @@
+import { browserFamily, calendarMaxAge } from "@/lib/simulators/browser-calendar";
+import { readBrowserCalendar } from "@/lib/simulators/browser-calendar-availability";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -63,7 +65,12 @@ export async function GET(request: NextRequest) {
         request.signal, AbortSignal.timeout(Math.min(remaining, 15_000)), ...(init?.signal ? [init.signal] : []),
       ]) });
     };
-    const read = roomRecipeId ? { acquired: true as const, value: await readPublicRoomSessions({
+    const browser = offering.providerFamilyKey === browserFamily;
+    const calendar = browser ? await readBrowserCalendar(offering, date, offering.course.timeZone) : null;
+    if (browser && !calendar) return reply("UNAVAILABLE");
+    const read = calendar ? { acquired: true as const, value: calendar.slots.filter(slot => slot.startsAt > new Date())
+      .map(slot => ({ startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString(), bookingUrl,
+        confirmedAt: calendar.observedAt.toISOString() })) } : roomRecipeId ? { acquired: true as const, value: await readPublicRoomSessions({
       courseId: offering.courseId, offeringId, recipeId: roomRecipeId, bookingUrl, timeZone: offering.course.timeZone,
       date, startTime, endTime, durations, deadlineAt: new Date(deadline), signal: request.signal,
     }) } : await runWithProviderRequestLease(new URL(bookingUrl).hostname, async () => {
@@ -89,6 +96,9 @@ export async function GET(request: NextRequest) {
     if (!eligible(current) || !current || current.observationToken ||
       current.activeAccessRecipeId !== offering.activeAccessRecipeId || current.courseId !== offering.courseId ||
       fingerprint !== getSimulatorOfferingSourceFingerprint(current) || current.course.timeZone !== offering.course.timeZone) return reply("UNAVAILABLE");
+    if (calendar && (current.monitoringState !== "HEALTHY" ||
+      current.monitoringVerifiedAt?.getTime() !== +calendar.observedAt ||
+      Date.now() - +calendar.observedAt > calendarMaxAge)) return reply("UNAVAILABLE");
     const visible = filterVisibleSimulatorSessions(read.value, offering.course.timeZone, date, startTime, endTime, durationMinutes);
     const unique = new Map(visible.map(session => [`${session.startsAt}|${session.endsAt}|${session.bookingUrl}`, session]));
     return reply("CHECKED", [...unique.values()].sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.endsAt.localeCompare(b.endsAt)));

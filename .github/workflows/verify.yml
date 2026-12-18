@@ -72,6 +72,7 @@ jobs:
       - run: npm run prisma:generate
       - run: npx prisma migrate deploy
       - run: npx vitest run src/lib/automation/simulator-support-ownership.postgres.test.ts
+      - run: npx vitest run src/lib/simulators/browser-calendar.postgres.test.ts
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25

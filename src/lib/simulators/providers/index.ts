@@ -1,3 +1,4 @@
+import { browserFamily } from "../browser-calendar";
 import { fetchPlaceFull, fetchOneHourAppointments, fetchWooAppointments } from "./appointment-calendars";
 import { fetchPublicRental } from "./public-rentals";
 import { fetchGolfLounge18Availability } from "./golf-lounge-18";
@@ -17,7 +18,7 @@ import { SimulatorAvailabilityError, type SimulatorAvailabilityInput } from "./t
 export type { SimulatorAvailabilityInput, SimulatorAvailabilityResult, SimulatorAvailabilitySlot, SimulatorProviderOffering } from "./types";
 export { SimulatorAvailabilityError } from "./types";
 
-export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["PLACEFULL_SIMULATORS", "GODADDY_SIMULATORS", "WOO_SIMULATOR_HOUR",
+export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = [browserFamily, "PLACEFULL_SIMULATORS", "GODADDY_SIMULATORS", "WOO_SIMULATOR_HOUR",
   "WHOOSH_SIMULATOR", "USCHEDULE_SIM_BOOKING", "BIRRDI_PUBLIC_GRID", "GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
   "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY", "SESAMI_BAYS",
   "FIVE_IRON", "CLUB_SIM_POOL", "TEEITUP_SIMULATOR", "TENFORE_BAYS", "PASSFACTORY", "SQUARE_BAYS", "BIRRDI_SINGLE_BAY"] as const;

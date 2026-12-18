@@ -1,3 +1,4 @@
+import { browserFamily, calendarMaxAge } from "@/lib/simulators/browser-calendar";
 import { createHash } from "node:crypto";
 
 import { clearCourseMonitoringEvidence } from "@/lib/places/course-monitoring-evidence";
@@ -17,6 +18,7 @@ export type SimulatorOfferingRecord = {
   supportedDurationsMinutes: number[];
   automationEligibility: string;
   monitoringState: string;
+  providerFamilyKey?: string | null;
   providerMetadata?: unknown;
   monitoringVerifiedAt?: Date | null;
   observationToken?: string | null;
@@ -71,7 +73,7 @@ export async function loadSimulatorOfferingIndex(): Promise<SimulatorOfferingInd
     select: {
       id: true, courseId: true, active: true, publicAccessStatus: true, bookingUrl: true, evidenceUrl: true,
       verifiedAt: true, updatedAt: true, maxPartySize: true, supportedDurationsMinutes: true,
-      automationEligibility: true, monitoringState: true, monitoringVerifiedAt: true, providerMetadata: true,
+      automationEligibility: true, monitoringState: true, monitoringVerifiedAt: true, providerMetadata: true, providerFamilyKey: true,
       observationToken: true, lastFailureAt: true,
       course: { select: {
       id: true, googlePlaceId: true, name: true, address: true,
@@ -113,7 +115,7 @@ export function mapSimulatorCandidate(candidate: CourseCandidate, index: Simulat
     offering.monitoringState === "HEALTHY" && checkedAt !== undefined &&
     offering.observationToken == null &&
     (!offering.lastFailureAt || offering.lastFailureAt.getTime() < checkedAt) &&
-    checkedAt <= now && now - checkedAt <= 30 * 60_000;
+    checkedAt <= now && now - checkedAt <= (offering.providerFamilyKey === browserFamily ? calendarMaxAge : 30 * 60_000);
   const unavailable = offering?.automationEligibility === "BLOCKED" ||
     offering?.monitoringState === "FINAL_TECHNICAL" || offering?.monitoringState === "FINAL_IDENTITY";
   return {

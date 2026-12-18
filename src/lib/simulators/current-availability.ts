@@ -1,3 +1,4 @@
+import { browserFamily, calendarMaxAge } from "./browser-calendar";
 import { createHash } from "node:crypto";
 import { isYouCanBookRecipeSlotLink } from "@/lib/course-discovery/youcanbook-public";
 import { getSimulatorOfferingSourceFingerprint } from "./source-fingerprint";
@@ -73,6 +74,8 @@ export function isCurrentSimulatorMatch(match: SimulatorMatchProof, now = new Da
     offering.monitoringVerifiedAt < match.lastConfirmedAt || offering.monitoringVerifiedAt > now ||
     match.lastConfirmedAt > now || now.getTime() - match.lastConfirmedAt.getTime() > 30 * 60_000 ||
     (offering.lastFailureAt && offering.lastFailureAt >= match.lastConfirmedAt)) return false;
+  if (offering.providerFamilyKey === browserFamily &&
+    (+now - +match.lastConfirmedAt > calendarMaxAge || +offering.monitoringVerifiedAt !== +match.lastConfirmedAt)) return false;
   const duration = (match.endsAt.getTime() - match.startsAt.getTime()) / 60_000;
   return duration > 0 && offering.supportedDurationsMinutes.includes(duration);
 }

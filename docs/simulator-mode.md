@@ -1,5 +1,27 @@
 # Simulator alerts
 
+## Public browser calendars
+
+The Windows discovery supervisor uses idle capacity to refresh the reviewed
+one-hour rentals at The Shattuck, Mount Anthony, Mully’s and The Back Nine in
+Concord. The PC must be awake with its existing supervised Chrome runtime
+running. No golfer search or provider account is needed. Each read opens an
+isolated minimized browser, reads the seven dates starting today in Eastern
+time, and closes it. The only UI actions are selecting dates and expanding
+the list of times. A missing date stays unconfirmed.
+
+The signed calendar endpoint grants a short lease on one exact rental and
+the background provider slot. It accepts only the assigned dates, bay IDs
+and local starts. The latest result replaces the previous one. The supervisor
+tries again after three and a half minutes. Browsing and alert checks reject
+results over five minutes old or from a changed rental. Failed reads clear
+the starts. No cookies, raw pages, account information or visitor data are
+stored. Apply the public calendar migration before upgrading the app and
+supervisor. Enable only the reviewed simulator offerings with the operator
+manifest after both releases are confirmed.
+
+## Simulator mode
+
 Simulator mode discovers public venues with rentable golf simulator bays, saves
 ranked demand for one bay with a hidden default 60-minute session, and sends official booking
 links when a complete matching session is observed. The golfer books on the

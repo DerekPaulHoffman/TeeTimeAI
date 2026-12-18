@@ -1,0 +1,160 @@
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { claimProviderSlot, GLOBAL_PROVIDER_REQUEST_KEY } from "@/lib/automation/provider-request-lease";
+import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
+import { DiscoveryConflictError } from "@/lib/course-discovery/service";
+import { getSimulatorOfferingSourceFingerprint as fingerprint } from "./source-fingerprint";
+import { isSimulatorModeEnabled } from "./config";
+import {
+  addDays,
+  browserFamily,
+  calendars,
+  calendarReport,
+  localIsoDay,
+  validCalendarDays,
+  type CalendarJob,
+} from "./browser-calendar";
+import { eligibleCalendar } from "./browser-calendar-availability";
+
+const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
+
+export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null }> {
+  if (!isSimulatorModeEnabled()) return { job: null };
+  const candidates = await prisma.courseOffering.findMany({
+    where: {
+      kind: "SIMULATOR",
+      active: true,
+      providerFamilyKey: browserFamily,
+      publicAccessStatus: "PUBLIC",
+      bookingUrl: { in: Object.values(calendars).map((v) => v.booking) },
+    },
+    select: { id: true, publicCalendar: { select: { nextCheckAt: true } } },
+    take: 8,
+  });
+  candidates.sort(
+    (a, b) => (a.publicCalendar?.nextCheckAt.getTime() ?? 0) - (b.publicCalendar?.nextCheckAt.getTime() ?? 0),
+  );
+  for (const candidate of candidates) {
+    if (candidate.publicCalendar && +candidate.publicCalendar.nextCheckAt > Date.now()) break;
+    const job = await prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`);
+        const row = await tx.courseOffering.findUnique({ where: { id: candidate.id }, include });
+        const now = new Date();
+        if (!row || (row.publicCalendar && row.publicCalendar.nextCheckAt > now)) return null;
+        const expired = row.observationToken && row.observationExpiresAt && row.observationExpiresAt < now;
+        const key = eligibleCalendar(expired ? { ...row, observationToken: null } : row, row.course.timeZone, now);
+        if (!key || (await hasSimulatorSupportOwnership(tx, row.id))) return null;
+        // A crashed search must not block refresh forever. Recover only an expired token under this row lock.
+        if (expired)
+          await tx.courseOffering.update({
+            where: { id: row.id },
+            data: { observationToken: null, observationExpiresAt: null },
+          });
+        const today = localIsoDay(now);
+        // Read the same rolling week for every venue without inspecting customer requests.
+        const dates = Array.from({ length: 7 }, (_, day) => addDays(today, day));
+        const token = randomUUID(),
+          expires = new Date(+now + 80000);
+        const slot = await claimProviderSlot(tx, new URL(calendars[key].root).hostname, true, token, now, expires);
+        if (!slot) return null;
+        const claim = {
+          leaseToken: token,
+          leaseStartedAt: now,
+          leaseExpiresAt: expires,
+          leaseSource: fingerprint(row),
+          nextCheckAt: expires,
+          requestedDates: dates,
+        };
+        await tx.simulatorCalendar.upsert({
+          where: { offeringId: row.id },
+          create: { offeringId: row.id, ...claim },
+          update: claim,
+        });
+        return { key, offeringId: row.id, dates, leaseToken: token, deadline: expires.toISOString() };
+      },
+      { timeout: 10000 },
+    );
+    if (job) return { job };
+  }
+  return { job: null };
+}
+
+export async function settlePublicCalendar(input: z.infer<typeof calendarReport>) {
+  const { job, version, result } = input;
+  if (!isSimulatorModeEnabled()) throw new DiscoveryConflictError();
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "CourseOffering" WHERE id=${job.offeringId} FOR UPDATE`);
+      const row = await tx.courseOffering.findUnique({ where: { id: job.offeringId }, include });
+      const state = row?.publicCalendar,
+        now = new Date();
+      if (
+        !row ||
+        !state ||
+        !state.leaseStartedAt ||
+        state.leaseToken !== job.leaseToken ||
+        !state.leaseExpiresAt ||
+        state.leaseExpiresAt <= now ||
+        state.leaseExpiresAt.toISOString() !== job.deadline ||
+        state.requestedDates.join() !== job.dates.join() ||
+        eligibleCalendar(row, row.course.timeZone, now) !== job.key ||
+        state.leaseSource !== fingerprint(row) ||
+        (await hasSimulatorSupportOwnership(tx, row.id))
+      )
+        throw new DiscoveryConflictError();
+      const days = "days" in result ? result.days : null;
+      if (
+        days &&
+        (!days.every((d) => job.dates.includes(d.date)) ||
+          !validCalendarDays(
+            job.key,
+            days.map((d) => d.date),
+            days,
+          ))
+      )
+        throw new DiscoveryConflictError();
+      const freed = await tx.providerRequestLease.deleteMany({
+        where: {
+          leaseToken: job.leaseToken,
+          leaseExpiresAt: { gt: now },
+          providerFamilyKey: { in: [new URL(calendars[job.key].root).hostname, GLOBAL_PROVIDER_REQUEST_KEY] },
+        },
+      });
+      if (freed.count !== 2) throw new DiscoveryConflictError();
+      // Timestamp from the server immediately before the browser read. A
+      // failure replaces all previous starts rather than renewing them.
+      const observedAt = state.leaseStartedAt;
+      await tx.simulatorCalendar.update({
+        where: { offeringId: row.id },
+        data: {
+          nextCheckAt: new Date(+observedAt + 210000),
+          leaseToken: null,
+          leaseStartedAt: null,
+          leaseExpiresAt: null,
+          leaseSource: null,
+          requestedDates: [],
+          readerVersion: version,
+          sourceFingerprint: state.leaseSource,
+          observedAt,
+          days: days ?? Prisma.DbNull,
+          failure: "failure" in result ? result.failure : null,
+        },
+      });
+      await tx.courseOffering.update({
+        where: { id: row.id },
+        data: days
+          ? {
+              automationEligibility: "ALLOWED",
+              monitoringState: "HEALTHY",
+              monitoringVerifiedAt: observedAt,
+            }
+          : { monitoringState: "DEGRADED_RETRYING", lastFailureAt: now },
+      });
+      return { accepted: true };
+    },
+    { timeout: 10000 },
+  );
+}

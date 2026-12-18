@@ -1,3 +1,5 @@
+import { browserFamily, calendarMaxAge } from "@/lib/simulators/browser-calendar";
+import { readBrowserCalendar } from "@/lib/simulators/browser-calendar-availability";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type CourseOffering } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -146,6 +148,11 @@ async function commitObservation(input: {
       JSON.stringify(offering.providerMetadata) !== JSON.stringify(input.offering.providerMetadata)) throw new SimulatorObservationSupersededError("Simulator provider observation was superseded");
     if (!Number.isFinite(input.observedAt.getTime()) || input.observedAt > new Date()) throw new Error("Simulator observation time is invalid");
     const success = input.outcome === "MATCH_FOUND" || input.outcome === "NO_MATCH";
+    if (success && offering.providerFamilyKey === browserFamily &&
+      (offering.monitoringVerifiedAt?.getTime() !== +input.observedAt || Date.now() - +input.observedAt > calendarMaxAge ||
+        getSimulatorOfferingSourceFingerprint(input.offering) !== getSimulatorOfferingSourceFingerprint(offering))) {
+      throw new SimulatorObservationSupersededError("Simulator calendar changed");
+    }
     const retained: string[] = [];
     if (success) {
       const current = input.slots.map(slot => ({ slot, startsAt: slot.startsAt, endsAt: slot.endsAt,
@@ -245,7 +252,7 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
     if (!(await isSearchCheckLeaseCurrent(lease))) throw new SimulatorSearchLeaseLostError();
     const offering = preference.offering;
     let learnedRead: Awaited<ReturnType<typeof learnedSimulatorAvailability>>;
-    try { learnedRead = offering ? await learnedSimulatorAvailability(search, preference) : null; }
+    try { learnedRead = offering && (offering.providerFamilyKey !== browserFamily || offering.activeAccessRecipeId) ? await learnedSimulatorAvailability(search, preference) : null; }
     catch {
       retryNeeded = true;
       courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
@@ -375,6 +382,15 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank, outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: offering.bookingUrl });
       return;
     }
+    const browser = offering.providerFamilyKey === browserFamily;
+    const calendar = browser ? await readBrowserCalendar(offering, date, preference.course.timeZone) : null;
+    if (browser && !calendar) {
+      retryNeeded = true;
+      waitingForSlot.add(preference.rank);
+      courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
+        outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: offering.bookingUrl });
+      return;
+    }
     const claimed = await beginObservation(offering.id, search, lease);
     if (!claimed || claimed === "busy") {
       if (claimed === "busy") waitingForSlot.add(preference.rank);
@@ -427,7 +443,11 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       // Wait through short bursts of browser work. Only an unclaimed lease
       // gets another turn. Never replay a provider read or extend its deadline.
       waitingForCapacity = true;
-      let read = await readOnce();
+      if (calendar && (claimed.offering.monitoringVerifiedAt?.getTime() !== +calendar.observedAt ||
+          getSimulatorOfferingSourceFingerprint(claimed.offering) !== getSimulatorOfferingSourceFingerprint(offering))) {
+        throw new SimulatorObservationSupersededError("Simulator calendar changed");
+      }
+      let read = calendar ? { acquired: true as const, value: calendar } : await readOnce();
       if (!read.acquired && !signal.aborted) read = await readOnce();
       if (!read.acquired) {
         if (!signal.aborted) waitingForSlot.add(preference.rank);
@@ -442,12 +462,15 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
       const slots = result.slots.filter((slot, index) => matchingSessions.has(sessions[index]) && slot.startsAt > new Date());
       const count = await commitObservation({ search, lease, offering: claimed.offering, token: claimed.token, runId,
         outcome: slots.length ? "MATCH_FOUND" : "NO_MATCH", slots, observedAt: result.observedAt, evidenceUrl: result.evidenceUrl });
+      if (calendar) readerObservations.push(+calendar.observedAt);
       availableMatches += count;
       courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank, outcome: count ? "MATCH_FOUND" : "NO_MATCH", availableMatches: count, bookingUrl: offering.bookingUrl });
     } catch (error) {
       retryNeeded = true;
       if (error instanceof SimulatorObservationSupersededError) {
         if (!(await isSearchCheckLeaseCurrent(lease))) throw error;
+        if (calendar) await prisma.courseOffering.updateMany({ where: { id: offering.id, observationToken: claimed.token },
+          data: { observationToken: null, observationExpiresAt: null } });
         courseResults.push({ courseId: preference.courseId, courseName: preference.course.name, rank: preference.rank,
           outcome: "CHECK_PENDING", availableMatches: 0, bookingUrl: claimed.offering.bookingUrl ?? undefined });
         return;

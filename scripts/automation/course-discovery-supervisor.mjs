@@ -55,7 +55,7 @@ export function validateClaimedRecipeExecution(job, now = Date.now()) {
 }
 
 /** Polling, leases and deadlines are controller-owned, independent of inference. */
-export function createCourseDiscoverySupervisor({ client, startWorker, executeRecipe, prepareWorker, mode, workerId = `discovery-${randomUUID()}`,
+export function createCourseDiscoverySupervisor({ client, startWorker, executeRecipe, prepareWorker, readCalendar, mode, workerId = `discovery-${randomUUID()}`,
   now = Date.now, onEvent = () => {}, readDrain = () => null, runtimeVersion,
   timers = { setInterval, clearInterval, setTimeout, clearTimeout } }) {
   if (mode !== undefined && !DISCOVERY_WORKER_MODES.includes(mode)) throw discoveryError("DISCOVERY_WORKER_MODE_INVALID");
@@ -281,6 +281,22 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     })();
   }
 
+  let nextCalendarPoll = 0;
+  async function pollCalendars() {
+    const key = "public-calendar";
+    if (!readCalendar || !runtimeVersion || active.has(key) || now() < nextCalendarPoll || drainRequest()) return;
+    nextCalendarPoll = now() + DISCOVERY_POLL_MS;
+    const { job } = await client.nextCalendar();
+    if (!job) nextCalendarPoll = now() + 30_000;
+    if (!job || stopped || drainRequest()) return;
+    const controller = new AbortController();
+    const promise = Promise.resolve().then(async () => {
+      const result = await readCalendar(job, controller.signal);
+      if (!controller.signal.aborted) await client.calendarResult(job, result, controller.signal);
+    }).catch(() => emit("calendar_refresh_failed")).finally(() => active.delete(key));
+    active.set(key, { controller, promise });
+  }
+
   async function tick(executionsOnly = false) {
     if (stopped || polling) return;
     polling = true;
@@ -303,7 +319,11 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
         await ensureWorkerPrepared();
         if (stopped || drainRequest()) break;
         const { job } = await client.next(workerId);
-        if (!job || stopped) break;
+        if (stopped) break;
+        if (!job) {
+          await pollCalendars();
+          break;
+        }
         validateClaimedDiscoveryJob(job, now());
         if (active.has(`discovery:${job.id}`)) { emit("duplicate_claim_rejected"); break; }
         launch(job);
@@ -350,6 +370,10 @@ async function main() {
   });
   const handlers = createCourseDiscoveryHandlers({ client, cwd, mode: process.env.COURSE_DISCOVERY_WORKER_MODE ?? "STAGEHAND_SOL" });
   const supervisor = createCourseDiscoverySupervisor({ ...handlers,
+    async readCalendar(job, signal) {
+      const { require: load } = await import("tsx/cjs/api");
+      return load("./simulator-calendar-reader.ts", import.meta.url).readCalendar(job, signal);
+    },
     runtimeVersion: process.env.COURSE_DISCOVERY_RUNTIME_SHA,
     readDrain: createRuntimeDrainReader({ path: process.env.COURSE_DISCOVERY_DRAIN_PATH,
       runtimeVersion: process.env.COURSE_DISCOVERY_RUNTIME_SHA }),

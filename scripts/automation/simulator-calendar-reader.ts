@@ -1,0 +1,350 @@
+import type { Browser, Page, Request } from "@playwright/test";
+import { createNativePublicBrowserProxy } from "../../src/lib/course-discovery/native-public-browser";
+import { launchPublicReadBrowser } from "../../src/lib/course-discovery/public-browser-launch";
+import {
+  calendarJob,
+  calendars,
+  hourStart,
+  localIsoDay,
+  validCalendarDays,
+  venueClock,
+  type CalendarDay,
+  type CalendarKey,
+} from "../../src/lib/simulators/browser-calendar";
+import { readAppointments, readHourSheet, readPublicBays, requireProof } from "./simulator-calendar-data";
+
+type Query = { kind: "asset" } | { kind: "sheet" | "bays" | "appointments"; date: string; resource: string };
+const asset = { kind: "asset" } as const;
+const validDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s);
+const keysWithin = (data: Record<string, unknown>, keys: string[]) =>
+  Object.keys(data).every((key) => keys.includes(key));
+
+// Admit only the reviewed anonymous page, its assets and its own read calls.
+// Do not forward, persist, generate or replay browser credentials or form values.
+export function calendarRequest(
+  key: CalendarKey,
+  raw: string,
+  method: string,
+  type: string,
+  body: Record<string, unknown> = {},
+): Query | null {
+  const root = calendars[key].root,
+    origin = new URL(root),
+    url = new URL(raw);
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.hash ||
+    !["document", "script", "stylesheet", "xhr", "fetch", "other"].includes(type)
+  )
+    return null;
+  const { hostname: host, pathname: path } = url;
+  const same = host === origin.hostname;
+  const snap = key === "anthony" || key === "shattuck";
+  if (method === "GET") {
+    if (type === "document") return raw === root ? asset : null;
+    if (
+      (same || (key === "mullys" && ["static.parastorage.com", "static.wixstatic.com"].includes(host))) &&
+      /\.(?:js|css)$/i.test(path) &&
+      !/analytics|tracking|tag-manager|challenge|stripe/i.test(path)
+    )
+      return asset;
+    if (
+      key === "mullys" &&
+      ((host === "siteassets.parastorage.com" && path === "/pages/pages/thunderbolt") ||
+        (host === "static.parastorage.com" && path.startsWith("/services/") && path.endsWith(".json")) ||
+        (same &&
+          (path.startsWith("/_api/public-csm-server/v1/client-spec-map/public/") || path === "/_api/v1/access-tokens")))
+    )
+      return asset;
+    if (snap && host === origin.hostname.replace(".teesnap.net", ".api.teesnap.net")) {
+      if (path === "/api/bookingsite/property" && !url.search) return asset;
+      const id = /^\/api\/bookingsite\/simulators\/(\d+)\/teetimes-day$/.exec(path)?.[1];
+      const date = url.searchParams.get("date");
+      if (id && calendars[key].resources.includes(id) && validDay(date) && url.searchParams.size === 1)
+        return { kind: "sheet", date, resource: id };
+    }
+  }
+  if (method !== "POST" || !same || url.search || !["xhr", "fetch"].includes(type)) return null;
+  if (
+    key === "concord" &&
+    path === "/local/concord-nh/bookings/fetch_availability" &&
+    String(body.franchise_id) === "462" &&
+    body.booking_type === "booking" &&
+    validDay(body.date) &&
+    keysWithin(body, ["franchise_id", "booking_type", "date", "telemetry_session_key"])
+  )
+    return { kind: "bays", date: body.date, resource: "public" };
+  if (key === "mullys") {
+    if (path === "/_api/bookings/v2/services/query" && keysWithin(body, ["query", "conditionalFields"])) return asset;
+    if (
+      path === "/_api/service-availability/v2/time-slots" &&
+      body.serviceId === calendars.mullys.service &&
+      body.timeZone === venueClock &&
+      typeof body.fromLocalDate === "string" &&
+      keysWithin(body, [
+        "serviceId",
+        "fromLocalDate",
+        "toLocalDate",
+        "timeZone",
+        "includeNonBookable",
+        "timeSlotsPerDay",
+        "shouldReturnAllResources",
+      ])
+    ) {
+      const date = body.fromLocalDate.slice(0, 10);
+      // The month preview is truncated to one offer per day. It never proves a full calendar.
+      if (
+        validDay(date) &&
+        body.fromLocalDate === date + "T00:00:00" &&
+        body.toLocalDate === date + "T23:59:59" &&
+        body.timeSlotsPerDay === undefined
+      )
+        return { kind: "appointments", date, resource: "ANY" };
+      return asset;
+    }
+  }
+  return null;
+}
+
+function longDate(day: string) {
+  const d = new Date(day + "T12:00:00Z");
+  const label = (options: Intl.DateTimeFormatOptions) => d.toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
+  const full = label({ month: "long", day: "numeric", year: "numeric" });
+  const n = d.getUTCDate();
+  const suffix = n >= 11 && n <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  const ordinal = label({ weekday: "long", month: "long", day: "numeric" }) + suffix;
+  return { full, ordinal, year: d.getUTCFullYear() };
+}
+
+async function chooseDay(page: Page, key: CalendarKey, date: string, previous: string) {
+  const label = longDate(date);
+  if (key === "mullys") {
+    const day = page.getByRole("button", { name: label.ordinal + ", " + label.year, exact: true });
+    if (date.slice(0, 7) !== previous.slice(0, 7) && !(await day.isVisible())) {
+      await page.getByRole("button", { name: /^Next month/i }).click();
+    }
+    if (await day.isDisabled()) return false;
+    await day.click();
+  } else {
+    await page.getByRole("textbox", { name: "Date:", exact: true }).click();
+    const button = page.locator('.flatpickr-calendar.open .flatpickr-day[aria-label="' + label.full + '"]');
+    if (date.slice(0, 7) !== previous.slice(0, 7) && !(await button.isVisible())) {
+      await page.locator(".flatpickr-calendar.open .flatpickr-next-month").click();
+    }
+    await button.waitFor();
+    if (/flatpickr-disabled/.test((await button.getAttribute("class")) ?? "")) {
+      await page.keyboard.press("Escape");
+      return false;
+    }
+    await button.click();
+  }
+  return true;
+}
+
+async function sheetStarts(page: Page, key: "anthony" | "shattuck", date: string, sheets: Map<string, Set<string>>) {
+  const venue = calendars[key];
+  const label = longDate(date);
+  requireProof(
+    (await page.getByRole("textbox", { name: "Date:", exact: true }).inputValue()) === label.ordinal + " " + label.year,
+  );
+  requireProof((await page.getByRole("option", { name: "1 Hour", exact: true, selected: true }).count()) === 1);
+  const buttons = page.getByRole("button", { name: "View All Times", exact: true });
+  const count = await buttons.count();
+  requireProof(count <= venue.resources.length);
+  for (let i = count - 1; i >= 0; i--) await buttons.nth(i).click();
+  await buttons.first().waitFor({ state: "hidden" });
+  const links = page.getByRole("button", { name: /, 1 hr, .*Simulator \d+$/i, disabled: false });
+  const starts: CalendarDay["starts"] = [];
+  for (const name of await links.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") ?? ""))) {
+    const m = /^(\d{1,2}):(\d\d)(am|pm), 1 hr, \$[\d.]+, Simulator (\d+)$/.exec(name);
+    requireProof(m);
+    const resource = venue.resources[Number(m[4]) - 1];
+    const time = String((Number(m[1]) % 12) + (m[3] === "pm" ? 12 : 0)).padStart(2, "0") + ":" + m[2];
+    requireProof(resource && sheets.get(date + "/" + resource)?.has(time));
+    starts.push({ time, resource });
+  }
+  for (const resource of venue.resources) {
+    const offers = sheets.get(date + "/" + resource);
+    requireProof(offers);
+    for (const time of offers) {
+      requireProof(
+        +hourStart(date, time) <= Date.now() || starts.some((s) => s.resource === resource && s.time === time),
+      );
+    }
+  }
+  return { date, starts };
+}
+
+type Result = { days: CalendarDay[] } | { failure: "PAGE" | "IDENTITY" | "CALENDAR" | "TIMEOUT" };
+export async function readCalendar(input: unknown, signal: AbortSignal): Promise<Result> {
+  const job = calendarJob.parse(input);
+  const { key, dates } = job;
+  const remaining = Math.min(70_000, Date.parse(job.deadline) - Date.now() - 3000);
+  if (remaining < 1000 || signal.aborted) return { failure: "TIMEOUT" };
+  const cancel = new AbortController();
+  const stop = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(remaining)]);
+  const proxy = await createNativePublicBrowserProxy({ signal: stop, requireHostAdmission: true });
+  let browser: Browser | undefined;
+  let phase: "PAGE" | "IDENTITY" | "CALENDAR" = "PAGE";
+  const root = calendars[key].root;
+  const snap = key === "anthony" || key === "shattuck";
+  try {
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) =>
+        /^(?:systemroot|windir|temp|tmp|path|programfiles(?:\(x86\))?|userprofile|appdata|localappdata|comspec)$/i.test(
+          k,
+        ),
+      ),
+    ) as Record<string, string>;
+    browser = await launchPublicReadBrowser({
+      channel: "chrome",
+      headless: false,
+      env,
+      args: ["--disable-quic", "--start-minimized"],
+      timeout: 15000,
+      proxy: { server: proxy.server, bypass: "<-loopback>" },
+    });
+    stop.throwIfAborted();
+    stop.addEventListener("abort", () => void browser?.close().catch(() => {}), { once: true });
+    const context = await browser.newContext({
+      timezoneId: venueClock,
+      locale: "en-US",
+      acceptDownloads: false,
+      serviceWorkers: "block",
+    });
+    await context.addInitScript(() => sessionStorage.setItem("tee-time-spot:traffic-class", "AUTOMATION"));
+    await context.routeWebSocket("**/*", (ws) => ws.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const admitted = new Map<Request, Query>();
+    const days = new Map<string, CalendarDay>(),
+      sheets = new Map<string, Set<string>>();
+    let property = false,
+      failed = false,
+      requests = 0;
+    await context.route("**/*", async (route) => {
+      const req = route.request();
+      try {
+        if (
+          ++requests > 500 ||
+          stop.aborted ||
+          (req.isNavigationRequest() && (req.frame() !== page.mainFrame() || req.url() !== root)) ||
+          (req.postDataBuffer()?.length ?? 0) > 32000
+        )
+          return await route.abort();
+        const query = calendarRequest(
+          key,
+          req.url(),
+          req.method(),
+          req.resourceType(),
+          req.method() === "POST" ? req.postDataJSON() : {},
+        );
+        if (!query) return await route.abort();
+        admitted.set(req, query);
+        proxy.allowHostConnections(new URL(req.url()).hostname);
+        await route.continue();
+      } catch {
+        await route.abort().catch(() => {});
+      }
+    });
+    page.on("response", async (response) => {
+      const query = admitted.get(response.request());
+      try {
+        if (!query) return;
+        if (query.kind === "asset") {
+          if (snap && new URL(response.url()).pathname === "/api/bookingsite/property") {
+            const list = (await response.json()).data.simulators;
+            requireProof(
+              Array.isArray(list) &&
+                list.length === calendars[key].resources.length &&
+                calendars[key].resources.every((id, i) =>
+                  list.some((v) => String(v.id) === id && v.name === "Simulator " + (i + 1)),
+                ),
+            );
+            property = true;
+          }
+          return;
+        }
+        const { date, resource } = query;
+        if (!dates.includes(date)) return;
+        requireProof(response.status() === 200);
+        const bytes = await response.body();
+        requireProof(bytes.length < 2000000);
+        const body = JSON.parse(bytes.toString("utf8"));
+        if (query.kind === "sheet") sheets.set(date + "/" + resource, readHourSheet(date, body));
+        else days.set(date, query.kind === "appointments" ? readAppointments(date, body) : readPublicBays(date, body));
+      } catch {
+        failed = true;
+      }
+    });
+    const visit = await page.goto(root, { waitUntil: "domcontentloaded", timeout: 20000 });
+    requireProof(visit?.status() === 200 && page.url() === root);
+    phase = "IDENTITY";
+    if (snap) {
+      await page.getByText(calendars[key].name, { exact: true }).first().waitFor();
+      requireProof((await page.locator("body").innerText()).includes(calendars[key].address));
+    } else if (key === "concord") {
+      await page.getByText("Members Only", { exact: true }).first().waitFor({ timeout: 12000 });
+      requireProof(
+        /Booking at\s+Concord, NH/i.test(await page.locator("body").innerText()) &&
+          (await page.getByRole("columnheader", { name: /Public Bay/i }).count()) >= 4,
+      );
+    } else {
+      await page.getByText("Staff (All)", { exact: true }).first().waitFor({ timeout: 15000 });
+      requireProof(/1 Hour/i.test(await page.title()));
+    }
+    phase = "CALENDAR";
+    let previous = localIsoDay(new Date());
+    const correctPage = () => {
+      const u = new URL(page.url());
+      return !snap
+        ? u.href === root
+        : u.origin + u.pathname === root &&
+            !u.hash &&
+            [...u.searchParams.keys()].every((k) => ["date", "session", "players"].includes(k)) &&
+            u.searchParams.get("date") === previous &&
+            u.searchParams.get("players") === "1" &&
+            u.searchParams.get("session") === "60";
+    };
+    const collected: CalendarDay[] = [];
+    for (const date of dates) {
+      if (key !== "concord" && previous !== date) {
+        if (!(await chooseDay(page, key, date, previous))) continue;
+      }
+      previous = date;
+      const ready = () =>
+        snap ? property && calendars[key].resources.every((id) => sheets.has(date + "/" + id)) : days.has(date);
+      if (key === "concord" && !ready() && date > dates[2]) {
+        await page.getByRole("button", { name: "Next range", exact: true }).click();
+      }
+      const until = Date.now() + 8000;
+      while (!failed && !ready() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+      requireProof(!failed && correctPage());
+      if (!ready()) continue;
+      if (snap) {
+        // The dated sheet and the loaded one-hour buttons must agree.
+        const target = await sheetStarts(page, key, date, sheets);
+        collected.push(target);
+      } else collected.push(days.get(date)!);
+    }
+    requireProof(
+      !failed &&
+        correctPage() &&
+        validCalendarDays(
+          key,
+          collected.map((day) => day.date),
+          collected,
+        ),
+    );
+    return { days: collected };
+  } catch {
+    return { failure: stop.aborted ? "TIMEOUT" : phase };
+  } finally {
+    cancel.abort();
+    await browser?.close().catch(() => {});
+    await proxy.close();
+  }
+}

@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 
 import { normalizeProviderFamilyKey } from "./provider-capabilities";
 
-const GLOBAL_PROVIDER_REQUEST_KEY = "__GLOBAL_PROVIDER_REQUEST__";
+export const GLOBAL_PROVIDER_REQUEST_KEY = "__GLOBAL_PROVIDER_REQUEST__";
 const PROVIDER_FAMILY_MUTEX_SLOT = -1;
 const PROVIDER_REQUEST_SLOTS = 2;
 const PROVIDER_REQUEST_LEASE_MS = 2 * 60 * 1000;
