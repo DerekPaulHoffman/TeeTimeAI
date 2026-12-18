@@ -19,6 +19,19 @@ it("requires an explicit fingerprinted outdoor synthetic assignment for an empty
   }
 });
 
+it("works through the outdoor list after CT without reassigning busy or recently attempted courses", () => {
+  const base = {activeRealSearchCount:0,engineeringOnly:false,formerDemand:true,incidentFingerprint:"a".repeat(64)};
+  const candidates = [
+    {...base,courseId:"other"}, {...base,courseId:"target",outdoorPriority:1},
+    {...base,courseId:"busy",outdoorPriority:1}, {...base,courseId:"ct",connecticut:true},
+    {...base,courseId:"retry",outdoorPriority:1,lastOutdoorAttemptMs:123},
+    {...base,courseId:"blocked",formerDemand:false,outdoorPriority:1}
+  ];
+  const {selected}=selectCourseDispatchTargets({candidates,maxStarts:5,occupiedCourses:new Set(["busy"]),
+    priorSearchIds:new Set(),sourceSearchesByCourse:new Map()});
+  expect(selected.map(x=>x.candidate.courseId)).toEqual(["ct","target"]);
+});
+
 it("visits all 82 eligible outdoor courses before repeating either Connecticut course even if every retry is due", () => {
   const candidates = Array.from({ length: 82 }, (_, i) => ({
     courseId: String(i), activeRealSearchCount: 0, engineeringOnly: true, incidentFingerprint: "a".repeat(64),

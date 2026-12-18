@@ -2411,12 +2411,26 @@ function scoreClubCaddieCandidate(
   return score;
 }
 
+// Some municipal sites include the presentation-only detail view. Keep
+// every facility selector and validate the resulting search as usual.
+function webTracSearchUrl(value: string) {
+  const url = parseUrl(value);
+  if (url?.hostname.endsWith(".myvscloud.com") &&
+      url.searchParams.getAll("secondarycode").length === 1 &&
+      /^[a-z0-9_-]{1,24}$/i.test(url.searchParams.get("secondarycode") ?? "") &&
+      url.searchParams.getAll("display").length === 1 &&
+      url.searchParams.get("display") === "detail") {
+    url.searchParams.delete("display");
+  }
+  return url;
+}
+
 function learnWebTracDiscovery(
   evidence: BrowserDiscoveryEvidence,
   observedUrls: string[]
 ): BrowserDiscovery | null {
   const bookingUrl = observedUrls
-    .map(parseUrl)
+    .map(webTracSearchUrl)
     .find((url) => Boolean(
       url &&
       (
@@ -2460,7 +2474,7 @@ function learnWebTracDiscovery(
     automationEligibility: "ALLOWED",
     automationReason: "NONE",
     policyNotes:
-      "The official Vermont Systems WebTrac golf search exposes signed-out tee-time availability. Tee Time Spot reads only search results and leaves cart, account, and booking actions to the golfer on the provider site.",
+      "The official site links to WebTrac golf search. A separate signed-out calendar check must confirm availability.",
     apiEndpoint: `${bookingUrl.origin}${bookingUrl.pathname}?module=GR${
       courseCode ? `&secondarycode=${encodeURIComponent(courseCode)}` : ""
     }&begindate={date}`,

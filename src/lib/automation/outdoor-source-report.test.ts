@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { buildBrowserDiscovery } from "./browser-discovery";
+import { collectOfficialSiteEvidence } from "./search-monitoring-discovery";
+import { outdoorSourceHints } from "./outdoor-source-report";
+
+const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
+function discover(url: string) {
+  return buildBrowserDiscovery({
+    courseId: "test",
+    courseName: "Town Golf Course",
+    sourceUrl: "https://town.example/",
+    finalUrl: "https://town.example/",
+    observedUrls: [url],
+    linkCandidates: [{ label: "Book Tee Times", url }],
+  });
+}
+describe("outdoor source recovery", () => {
+  it("preserves the WebTrac facility selector while ignoring detail view", () => {
+    expect(
+      discover(base + "&display=detail&secondarycode=2").apiMetadata,
+    ).toMatchObject({
+      provider: "WEBTRAC",
+      courseCode: "2",
+      bookingBaseUrl: base + "&secondarycode=2",
+    });
+  });
+  it.each([
+    "&display=detail",
+    "&display=detail&secondarycode=1&action=checkout",
+    "&secondarycode=1&display=detail&display=detail",
+    "&display=other&secondarycode=2",
+  ])("does not broaden authorization for %s", (query) => {
+    expect(discover(base + query).apiMetadata).toBeUndefined();
+  });
+  it("finds an embedded course calendar without issuing requests to the frame", async () => {
+    const fetched: string[] = [];
+    const url = "https://bookateetime.teequest.com/course/48";
+    const page = await collectOfficialSiteEvidence(
+      "https://town.example/",
+      async (input) => {
+        fetched.push(String(input));
+        return new Response(
+          '<h1>Town Golf Course</h1><iframe src="' +
+            url +
+            '"></iframe><a href="/yardage-book/">Yardage Book</a><a href="/reserve-a-shelter/">Reserve a shelter</a>',
+          { headers: { "Content-Type": "text/html" } },
+        );
+      },
+      "Town Golf Course",
+    );
+    expect(outdoorSourceHints(page).urls).toEqual([url]);
+    expect(fetched).toHaveLength(1);
+  });
+  it("rejects private links and unrelated products even when repeated without a label", () => {
+    const linkCandidates = [
+      "/members/tee-times",
+      "/tee-times?token=abc",
+      "/reserve-a-shelter",
+      "/outing",
+      "/tee-times",
+    ].map((path) => ({
+      url: "https://example.com" + path,
+      label: "Members Only Tee Times",
+    }));
+    expect(
+      outdoorSourceHints({
+        linkCandidates,
+        observedUrls: linkCandidates.map((x) => x.url),
+      }).urls,
+    ).toEqual([]);
+  });
+  it("keeps phone and walk-in clues separate from calendar proof", () => {
+    expect(
+      outdoorSourceHints({
+        observedUrls: [],
+        visibleText: "Call today for tee times!",
+      }).reason,
+    ).toBe("CHECK_PHONE");
+    expect(
+      outdoorSourceHints({
+        observedUrls: [],
+        visibleText: "We don't take tee times",
+      }).reason,
+    ).toBe("CHECK_WALK_IN");
+  });
+});

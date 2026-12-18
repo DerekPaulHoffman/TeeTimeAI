@@ -259,6 +259,7 @@ export function selectCourseDispatchTargets<T extends {
   interrupted?: boolean;
   recentlyAssigned?: boolean;
   lastOutdoorAttemptMs?: number;
+  outdoorPriority?: number;
   connecticut?: boolean;
   updatedAt?: string;
   courseId: string;
@@ -311,6 +312,7 @@ export function selectCourseDispatchTargets<T extends {
     (a.lastOutdoorAttemptMs ?? 0) - (b.lastOutdoorAttemptMs ?? 0) ||
     Number(Boolean(a.recentlyAssigned)) - Number(Boolean(b.recentlyAssigned)) ||
     Number(Boolean(b.connecticut)) - Number(Boolean(a.connecticut)) ||
+    (b.outdoorPriority ?? 0) - (a.outdoorPriority ?? 0) ||
     Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
     (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""))) {
     if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority ||
@@ -606,7 +608,12 @@ export async function planCourseSupportCourseDispatch(input: {
             ? target.incidentFingerprint : undefined);
         }
       }
+      // A local worklist only breaks ties between eligible, unclaimed
+      // background courses. It never authorizes claims or provider writes.
+      const worklist = new Set(outdoorOnly ? (process.env.TEE_TIME_OUTDOOR_WORKLIST ?? "")
+        .split(",").slice(0,100).filter(id=>/^c[a-z0-9]{20,32}$/.test(id)) : []);
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
+        outdoorPriority: worklist.has(c.courseId) ? 1 : 0,
         connecticut: ct.has(c.courseId),
         lastOutdoorAttemptMs: lastOutdoorAttempts.get(c.courseId),
         recentlyAssigned: recentAttempts.has(c.incidentId),

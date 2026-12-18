@@ -2585,6 +2585,7 @@ export async function collectOfficialSiteEvidence(
       (candidate) =>
         !candidate.embeddedProviderEvidence &&
         !candidate.evidenceOnlyAccountAccess &&
+        !unrelatedBookingLink(candidate) &&
         !visited.has(normalizeSourceKey(candidate.url)) &&
         isInspectablePublicHtmlLink(candidate.url)
     );
@@ -4055,6 +4056,12 @@ function extractHtmlEvidence(html: string, pageUrl: string, courseName?: string)
       continue;
     }
     const chronogolfProfileUrl = deriveChronogolfWidgetProfileUrl(url);
+    if (/^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?$/.test(url)) {
+      // Frame evidence only. Never navigate or infer an adapter from it.
+      observedUrls.push(url);
+      linkCandidates.push({ url, label: "Book tee times", embeddedProviderEvidence: true });
+      continue;
+    }
     if (!isLegacyTeeItUpPlayUrl(url) && !chronogolfProfileUrl) {
       continue;
     }
@@ -4412,6 +4419,7 @@ function scoreBookingCandidate(
 ) {
   const parsed = new URL(candidate.url);
   const searchable = `${candidate.label} ${parsed.hostname} ${parsed.pathname} ${parsed.search}`;
+  if (unrelatedBookingLink(candidate)) return 0;
   let score = 0;
   if (
     isProviderPublicBookingLandingUrl(parsed) ||
@@ -4468,6 +4476,13 @@ function scoreBookingCandidate(
     score -= 100;
   }
   return score;
+}
+
+export function unrelatedBookingLink(candidate: {url: string; label: string}) {
+  const path = new URL(candidate.url).pathname.replace(/[-_]+/g, " ");
+  return /\b(?:(?:yardage|parks?|history|city of parks|rule|coupon) books?|book (?:an? |your )?(?:outing|event|lesson|party)|reserve (?:an? )?(?:shelter|pavilion)|cancel (?:a |your )?tee times?|player development|gift cards?)\b/i.test(
+    candidate.label + " " + path,
+  );
 }
 
 function parseSafePublicUrl(value: string) {
