@@ -376,6 +376,10 @@
     SKIP_PLAYER_SELECTION,
     SKIP_DATE_SELECTION,
     countRenderedSlots,
+    // The shared wait loop must see the same selected day and notice as
+    // readSnapshot. Otherwise it waits for cards until the job times out.
+    isTargetDateVisible: (doc, _url, day) => isTargetDateVisible(doc, day),
+    hasEmptyNotice: hasBookingPause,
     selectCalendarDate,
     isAllowedPageUrl,
     readSnapshot,

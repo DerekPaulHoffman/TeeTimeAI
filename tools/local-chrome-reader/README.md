@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.13 waits for the selected TenFore day and a stable notice before
+reporting a pause. Blank and incomplete calendars still require a retry.
+
 Version 1.13.12 recognizes TenFore's date-specific notice asking golfers to
 call the pro shop. A pause supplies no tee times and leaves the alert on its
 normal schedule. Deploy the server that accepts BOOKING_PAUSED before reloading.
