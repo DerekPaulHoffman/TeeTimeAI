@@ -46,6 +46,7 @@ import {
 import {
   getLocalReaderCourse,
   getLocalReaderCourseKey,
+  getLocalReaderCourseRules,
   getLocalReaderJobUrl,
 } from "./course-key";
 import {
@@ -1187,6 +1188,7 @@ export async function claimNextLocalReaderJob(
       leaseExpiresAt: leaseExpiresAt.toISOString(),
       courseName: readerCourse.courseName,
       bookingUrl: candidate.bookingUrl,
+      courseRules: getLocalReaderCourseRules(courseKey),
       cardTextIncludes: [...readerCourse.cardTextIncludes],
       requiredCapability: {
         key,

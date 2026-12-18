@@ -35,6 +35,11 @@ export type LocalReaderCourse = {
     | "TEEITUP"
     | "PROPHET";
   prophetCourseIds?: string;
+  prophetRules?: {
+    allowTenantRoot: boolean;
+    allowTableDate: boolean;
+    requireEmptyNotice: boolean;
+  };
 };
 
 const CPS_TENANT_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cps\.golf$/u;
@@ -72,16 +77,41 @@ export const LOCAL_READER_COURSES = {
     bookingUrl: "https://secure.east.prophetservices.com/FrearParkV3/Home/NIndex",
     cardTextIncludes: [],
     provider: "PROPHET",
-    prophetCourseIds: "1,2"
+    prophetCourseIds: "1,2",
+    prophetRules: { allowTenantRoot: false, allowTableDate: false, requireEmptyNotice: false }
   },
   "simsbury-farms": {
     courseName: "Simsbury Farms Golf Course",
     bookingUrl: "https://secure.east.prophetservices.com/SimsburyFarmsV3/Home/NIndex",
     cardTextIncludes: [],
     provider: "PROPHET",
-    prophetCourseIds: "1"
+    prophetCourseIds: "1",
+    prophetRules: { allowTenantRoot: true, allowTableDate: true, requireEmptyNotice: true }
   }
 } as const satisfies Record<StaticLocalReaderCourseKey, LocalReaderCourse>;
+
+// Send data only. The extension owns the allowed hosts, page shapes and read-only actions.
+export function getLocalReaderCourseRules(courseKey: LocalReaderCourseKey) {
+  if (isDynamicMemberSportsCourseKey(courseKey)) {
+    return {
+      version: 1,
+      kind: "membersports",
+      courseKey,
+      roundHoles: courseKey === "membersports:3713:4781" ? [9] : [9, 18]
+    } as const;
+  }
+  if (!Object.hasOwn(LOCAL_READER_COURSES, courseKey)) return undefined;
+  const course = LOCAL_READER_COURSES[courseKey as StaticLocalReaderCourseKey];
+  return {
+    version: 1,
+    kind: "prophet",
+    courseKey,
+    courseName: course.courseName,
+    tenant: new URL(course.bookingUrl).pathname.split("/")[1],
+    courseIds: course.prophetCourseIds,
+    ...course.prophetRules
+  } as const;
+}
 
 export function getLocalReaderCourseKey(
   bookingUrl: string | null | undefined
@@ -235,7 +265,7 @@ export function isAllowedLocalReaderUrl(courseKey: LocalReaderCourseKey, value: 
     const url = new URL(value);
     const commonSafeUrl =
       url.protocol === "https:" &&
-      url.hostname === expected.hostname &&
+      url.host === expected.host &&
       url.username === "" &&
       url.password === "";
     if (!commonSafeUrl) return false;

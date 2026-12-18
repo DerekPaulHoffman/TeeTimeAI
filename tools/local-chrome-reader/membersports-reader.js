@@ -65,6 +65,17 @@
   }
 
   function isAllowedPageUrl(job, value) {
+    const rules = job?.courseRules;
+    if (
+      rules?.version !== 1 || rules.kind !== "membersports" ||
+      rules.courseKey !== job.courseKey || Object.keys(rules).length !== 4 ||
+      !Array.isArray(rules.roundHoles) ||
+      !["[9]", "[18]", "[9,18]"].includes(JSON.stringify(rules.roundHoles)) ||
+      typeof job.courseName !== "string" || !job.courseName.trim() || job.courseName.length > 160 ||
+      !Array.isArray(job.cardTextIncludes) || job.cardTextIncludes.length !== 0 ||
+      !LOCAL_DATE.test(job.targetDate) ||
+      !Number.isInteger(job.players) || job.players < 1 || job.players > 4
+    ) return false;
     const key = COURSE_KEY.exec(job?.courseKey || "");
     const expected = readScope(job?.bookingUrl || "");
     const actual = readScope(value);
@@ -142,7 +153,7 @@
       timeLabel: normalizeText(
         row.querySelector(".timeCol")?.textContent,
       ).toUpperCase(),
-      holes: job.courseKey === "membersports:3713:4781" ? [9] : [9, 18],
+      holes: [...job.courseRules.roundHoles],
       minimumPlayers: Number(capacity[1]),
       availableSpots: Number(capacity[2]),
       priceCents: Number(price[1]) * 100 + Number(price[2] || 0),

@@ -3,24 +3,21 @@
 
   const READER_VERSION = "legacy-prophet-rendered-v4";
   const HOSTNAME = "secure.east.prophetservices.com";
-  const COURSE_CONFIGS = Object.freeze({
-    "frear-park": {
-      courseName: "Frear Park Municipal Golf Course",
-      jobPath: "/FrearParkV3/Home/NIndex",
-      courseIds: "1,2",
-      renderedPath:
-        /^\/FrearParkV3\/(?:\(S\([A-Za-z0-9_-]{1,128}\)\)\/)?Home\/NIndex(?:\/Home\/nIndex)?\/?$/i,
-      title: "Frear Park"
-    },
-    "simsbury-farms": {
-      courseName: "Simsbury Farms Golf Course",
-      jobPath: "/SimsburyFarmsV3/Home/NIndex",
-      courseIds: "1",
-      renderedPath:
-        /^\/SimsburyFarmsV3\/(?:\(S\([A-Za-z0-9_-]{1,128}\)\)\/)?(?:Home\/NIndex(?:\/Home\/nIndex)?)?\/?$/i,
-      title: "Simsbury Farms"
-    }
-  });
+  const PUBLIC_PATH =
+    /^\/([a-z0-9][a-z0-9_-]{0,60}V3)\/(?:\(S\([a-z0-9_-]{1,128}\)\)\/)?(Home\/NIndex(?:\/Home\/nIndex)?)?\/?$/iu;
+
+  function validRules(job, rules) {
+    return rules?.version === 1 && rules.kind === "prophet" &&
+      Object.keys(rules).length === 9 &&
+      typeof job.courseKey === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/u.test(job.courseKey) &&
+      job.courseKey === rules.courseKey &&
+      typeof job.courseName === "string" && job.courseName.trim().length > 0 &&
+      job.courseName.length <= 160 && job.courseName === rules.courseName &&
+      typeof rules.tenant === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,60}V3$/u.test(rules.tenant) &&
+      typeof rules.courseIds === "string" && /^[1-9]\d{0,8}(?:,[1-9]\d{0,8}){0,7}$/u.test(rules.courseIds) &&
+      typeof rules.allowTenantRoot === "boolean" && typeof rules.allowTableDate === "boolean" &&
+      typeof rules.requireEmptyNotice === "boolean";
+  }
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
   const CHALLENGE_TEXT =
     /\b(?:just a moment|verify you are human|checking your browser|captcha|turnstile|waiting room)\b/i;
@@ -65,10 +62,9 @@
 
   function isAllowedPageUrl(job, value) {
     try {
-      const config = COURSE_CONFIGS[job?.courseKey];
+      const config = job?.courseRules;
       if (
-        !config ||
-        job.courseName !== config.courseName ||
+        !validRules(job, config) ||
         !LOCAL_DATE.test(job.targetDate || "") ||
         !Number.isInteger(job.players) ||
         job.players < 1 ||
@@ -80,16 +76,19 @@
       }
       const expected = new URL(job.bookingUrl);
       const rendered = new URL(value);
+      const path = PUBLIC_PATH.exec(rendered.pathname);
       return (
         expected.protocol === "https:" &&
-        expected.hostname === HOSTNAME &&
-        expected.pathname === config.jobPath &&
+        expected.host === HOSTNAME &&
+        expected.pathname === `/${config.tenant}/Home/NIndex` &&
+        expected.searchParams.get("Date") === job.targetDate &&
         expected.username === "" &&
         expected.password === "" &&
         isExpectedQuery(expected, job, config) &&
         rendered.protocol === "https:" &&
-        rendered.hostname === HOSTNAME &&
-        config.renderedPath.test(rendered.pathname) &&
+        rendered.host === HOSTNAME &&
+        path?.[1].toLowerCase() === config.tenant.toLowerCase() &&
+        (Boolean(path[2]) || config.allowTenantRoot) &&
         rendered.username === "" &&
         rendered.password === "" &&
         isExpectedQuery(rendered, job, config)
@@ -111,7 +110,7 @@
   function isTargetDateDisplayed(documentRoot, job) {
     const inputDate = displayedDate(documentRoot);
     if (inputDate) return inputDate === job.targetDate;
-    if (job.courseKey !== "simsbury-farms") return false;
+    if (!job.courseRules.allowTableDate) return false;
 
     const [year, month, day] = job.targetDate.split("-").map(Number);
     const targetDate = new Date(Date.UTC(year, month - 1, day));
@@ -171,14 +170,14 @@
   }
 
   function readSnapshot(documentRoot, pageUrl, job) {
-    const config = COURSE_CONFIGS[job?.courseKey];
+    const config = job?.courseRules;
     const pageTitle = normalizeText(documentRoot.title);
     if (!config || !isAllowedPageUrl(job, pageUrl)) {
       return result("PAGE_MISMATCH", job, pageTitle, []);
     }
     const bodyText = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
     if (CHALLENGE_TEXT.test(bodyText)) {
-      return result("ACCESS_CHALLENGE", job, pageTitle || "Frear Park access challenge", []);
+      return result("ACCESS_CHALLENGE", job, pageTitle || "Calendar access challenge", []);
     }
     if (!isTargetDateDisplayed(documentRoot, job)) {
       return result("PAGE_MISMATCH", job, pageTitle, []);
@@ -198,11 +197,11 @@
         ? "AVAILABLE"
         : cards.length > 0 && parsed.every((slot) => slot === null)
           ? "READER_ERROR"
-          : job.courseKey === "simsbury-farms" &&
+          : config.requireEmptyNotice &&
               !/\bNo tee times available\b/i.test(bodyText)
             ? "READER_ERROR"
           : "NO_AVAILABILITY";
-    return result(status, job, pageTitle || config.title, slots);
+    return result(status, job, pageTitle, slots);
   }
 
   function result(status, job, pageTitle, slots) {
@@ -211,7 +210,7 @@
       status,
       observedAt: new Date().toISOString(),
       pageUrl: job.bookingUrl,
-      pageTitle: pageTitle || COURSE_CONFIGS[job.courseKey]?.title || job.courseName,
+      pageTitle: pageTitle || job.courseName,
       slots,
       readerVersion: READER_VERSION
     };

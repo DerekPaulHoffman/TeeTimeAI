@@ -62,6 +62,11 @@ describe("official-source extension worker and content transport", () => {
         navigations.push(update.url); pageUrl = `${update.url.replace(/\/$/u, "")}/`;
       } } };
     const workerContext = { chrome, URL, Date, AbortController, TextEncoder, crypto: webcrypto, setTimeout, clearTimeout,
+      importScripts(...scripts: string[]) {
+        for (const script of scripts) {
+          runInNewContext(readFileSync(resolve("tools/local-chrome-reader", script), "utf8"), workerContext);
+        }
+      },
       fetch: async (url: string, options: { method: string; body: string; headers: Record<string, string> }) => {
         expect(options.method).toBe("POST");
         expect(url).toBe(`https://teetimespot.com/api/local-reader/jobs/${job.id}/result`);

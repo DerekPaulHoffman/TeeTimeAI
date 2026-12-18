@@ -1609,6 +1609,27 @@ describe("local reader job service", () => {
     });
   });
 
+  it("sends the approved calendar rules with a claimed Simsbury job", async () => {
+    const capabilities = [{ key: "PROPHET_FREAR_RENDERED" as const, parserVersion: 4 }];
+    const identity = { readerVersion: "1.13.17", buildId: "reader-build", capabilities };
+    prismaMocks.localReaderAgent.findUnique.mockResolvedValue(identity);
+    prismaMocks.course.findUnique.mockResolvedValue({ name: "Simsbury Farms Golf Course" });
+    prismaMocks.localReaderJob.updateMany.mockResolvedValue({ count: 1 });
+    prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{
+      id: "job-1", teeSearchId: "search-1", purpose: "ALERT_CHECK", courseId: "course-1",
+      courseKey: "simsbury-farms", requiredCapabilityKey: "PROPHET_FREAR_RENDERED",
+      requiredParserVersion: 4, targetDate: "2026-07-25", players: 2,
+      bookingUrl: "https://secure.east.prophetservices.com/SimsburyFarmsV3/Home/NIndex?CourseId=1&Date=2026-07-25&Time=AnyTime&Player=2&Hole=18",
+      createdAt: new Date("2026-07-24T15:59:00.000Z"),
+      jobExpiresAt: new Date("2026-07-24T16:04:00.000Z"),
+    }]);
+    await expect(claimNextLocalReaderJob({ ...identity, deviceId: "chrome-home" })).resolves.toMatchObject({
+      courseRules: { kind: "prophet", version: 1, courseKey: "simsbury-farms",
+        courseName: "Simsbury Farms Golf Course", tenant: "SimsburyFarmsV3", courseIds: "1",
+        allowTenantRoot: true, allowTableDate: true, requireEmptyNotice: true }
+    });
+  });
+
   it("claims an eligible job with a bounded lease", async () => {
     prismaMocks.localReaderJob.updateMany.mockResolvedValue({ count: 1 });
     prismaMocks.localReaderJob.findMany

@@ -1,10 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
 import {
   LOCAL_READER_COURSE_KEYS,
   getLocalReaderCourse,
+  getLocalReaderCourseRules,
+  getLocalReaderJobUrl,
   isAllowedLocalReaderUrl,
   type DynamicCpsCourseKey,
   type DynamicChronogolfCourseKey,
@@ -97,6 +100,7 @@ export const localReaderJobSchema = z
     requestedAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
     courseName: z.string().min(1).max(160),
+    courseRules: z.custom<ReturnType<typeof getLocalReaderCourseRules>>().optional(),
     bookingUrl: z.string().url(),
     cardTextIncludes: z.array(z.string().min(1).max(80)).max(4),
     requiredCapability: z
@@ -118,7 +122,17 @@ export const localReaderJobSchema = z
       });
       return;
     }
+    const rules = getLocalReaderCourseRules(job.courseKey);
+    if (job.courseRules !== undefined && !isDeepStrictEqual(job.courseRules, rules)) {
+      context.addIssue({
+        code: "custom",
+        message: "Reader rules must match the server course configuration",
+        path: ["courseRules"]
+      });
+    }
     if (!isAllowedLocalReaderUrl(job.courseKey, job.bookingUrl) ||
+        (rules?.kind === "prophet" && job.bookingUrl !== course.bookingUrl &&
+          job.bookingUrl !== getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players)) ||
         (job.courseKey.startsWith("membersports:") && /\/\d{4}-\d{2}-\d{2}$/.test(job.bookingUrl)
           && !job.bookingUrl.endsWith("/" + job.targetDate))) {
       context.addIssue({
@@ -148,6 +162,14 @@ export const localReaderJobSchema = z
         path: ["expiresAt"]
       });
     }
+  })
+  .transform((job) => {
+    const courseRules = getLocalReaderCourseRules(job.courseKey);
+    // The local mock starts with the registered base route. Always send the dated URL.
+    const bookingUrl = courseRules?.kind === "prophet"
+      ? getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players)
+      : job.bookingUrl;
+    return { ...job, bookingUrl, courseRules };
   });
 
 export const localReaderSlotSchema = z
@@ -217,7 +239,7 @@ export const localReaderResultSchema = z
     }
   });
 
-export type LocalReaderJob = z.infer<typeof localReaderJobSchema>;
+export type LocalReaderJob = z.input<typeof localReaderJobSchema>;
 export type LocalReaderResult = z.infer<typeof localReaderResultSchema>;
 
 export function validateLocalReaderResultForJob(
@@ -226,6 +248,9 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (job.courseRules?.kind === "prophet" && result.pageUrl !== job.bookingUrl) {
+    throw new Error("Prophet calendar does not match the requested course, date and players");
+  }
   if (job.courseKey.startsWith("membersports:") &&
       (/\/\d{4}-\d{2}-\d{2}$/.test(result.pageUrl) || job.bookingUrl.endsWith("/" + job.targetDate)) &&
       !result.pageUrl.endsWith("/" + job.targetDate)) {
@@ -243,6 +268,10 @@ export function validateLocalReaderResultForJob(
     throw new Error("The result observation is outside the job lifetime");
   }
   for (const slot of result.slots) {
+    if (job.courseRules?.kind === "membersports" &&
+        !isDeepStrictEqual(slot.holes, job.courseRules.roundHoles)) {
+      throw new Error("The round length does not match this course");
+    }
     if (!slot.startsAtLocal.startsWith(`${job.targetDate}T`)) {
       throw new Error("A returned slot is outside the requested local date");
     }

@@ -1,6 +1,13 @@
 # Local Chrome tee-time reader
 
-Version 1.13.17 stops when a visible verification prompt covers the TenFore
+Version 1.13.17 receives course settings with each authenticated job. Deploy
+the server before reloading the extension. Edit `src/lib/local-reader/course-key.ts`
+for Prophet V3 tenants, date and empty-calendar evidence, or MemberSports
+round lengths. Chrome accepts only the packaged rule types and checks the
+requested course and date before reading. New hosts and new browser actions
+still need a reader release. No permissions were added.
+
+This version also stops when a visible verification prompt covers the TenFore
 calendar. A hidden frame or corner badge alone does not indicate a prompt.
 
 Version 1.13.16 stops resubmitting rejected calendar evidence after an explicit

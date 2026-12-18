@@ -17,6 +17,7 @@ import {
 } from "./contracts";
 import {
   getLocalReaderJobUrl,
+  getLocalReaderCourseRules,
   getLocalReaderCourse,
   getLocalReaderCourseKey,
   isLocalReaderCandidateUrl,
@@ -47,6 +48,7 @@ function jobFor(courseKey: keyof typeof LOCAL_READER_COURSES = "frear-park"): Lo
   return {
     id: "job-1",
     courseKey,
+    courseRules: getLocalReaderCourseRules(courseKey),
     targetDate: "2026-07-25",
     players: 2,
     requestedAt: "2026-07-24T12:00:00.000Z",
@@ -136,6 +138,7 @@ function dynamicMemberSportsJob(
   return {
     id: "job-membersports",
     courseKey: "membersports:7128:8903",
+    courseRules: getLocalReaderCourseRules("membersports:7128:8903"),
     targetDate: "2026-08-28",
     players: 2,
     requestedAt: "2026-08-28T12:00:00.000Z",
@@ -274,6 +277,11 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
   const claims: string[] = [];
   const addListener = () => undefined;
   const context: Record<string, unknown> = {
+    importScripts(...scripts: string[]) {
+      for (const script of scripts) {
+        runInNewContext(readFileSync(resolve("tools/local-chrome-reader", script), "utf8"), context);
+      }
+    },
     URL,
     AbortController,
     TextEncoder,
@@ -437,7 +445,8 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.16");
+    expect(manifest.version).toBe("1.13.17");
+    expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -502,14 +511,57 @@ describe("local Chrome reader contract", () => {
       const course = LOCAL_READER_COURSES[courseKey];
       const hostname = new URL(course.bookingUrl).hostname;
       expect(manifest.host_permissions).toContain(`https://${hostname}/*`);
-      expect(contentMatches).toContain(`${course.bookingUrl.replace(/\/Home\/NIndex$/u, "")}/*`);
-      expect(backgroundSource).toContain(courseKey);
-      expect(backgroundSource).toContain(`"${course.courseName}"`);
-      expect(backgroundSource).toContain(`"${hostname}"`);
+      expect(contentMatches).toContain(`https://${hostname}/*V3/*`);
+      const parser = readFileSync(resolve("tools/local-chrome-reader/prophet-reader.js"), "utf8");
+      expect(parser).toContain(`"${hostname}"`);
+      for (const source of [backgroundSource, parser]) {
+        expect(source).not.toContain(courseKey);
+        expect(source).not.toContain(course.courseName);
+        expect(source).not.toContain(new URL(course.bookingUrl).pathname.split("/")[1]);
+      }
     }
     expect(backgroundSource).not.toContain("ALLOWED_COURSES");
     expect(backgroundSource).not.toContain("grassy-hill");
     expect(backgroundSource).not.toContain("crestbrook");
+  });
+
+  it("applies new tenant settings with the same installed scripts and rejects unrelated routes", () => {
+    const { context } = loadBackgroundHarness();
+    const accepts = context.isAllowlistedJob as (job: unknown) => boolean;
+    const base = localReaderJobSchema.parse({
+      ...jobFor("simsbury-farms"),
+      bookingUrl: getLocalReaderJobUrl("simsbury-farms", "2026-07-25", 2),
+      requiredCapability: { key: "PROPHET_FREAR_RENDERED", parserVersion: 4 }
+    });
+    expect(accepts(base)).toBe(true);
+    expect(localReaderJobSchema.parse(jobFor("simsbury-farms")).bookingUrl).toBe(base.bookingUrl);
+    const courseKey = "fixture-links";
+    const courseName = "Fixture Links";
+    const rules = { ...base.courseRules, courseKey, courseName, tenant: "FixtureV3" };
+    const bookingUrl = base.bookingUrl.replace("SimsburyFarmsV3", "FixtureV3");
+    const job = { ...base, courseKey, courseName, courseRules: rules, bookingUrl };
+    expect(accepts(job)).toBe(true);
+    document.body.innerHTML = `
+      <table><tr><td>Saturday July 25</td></tr></table>
+      <div>No tee times available</div>
+    `;
+    const reader = loadProphetReader();
+    const read = (value: unknown) => reader.readSnapshot(document, bookingUrl, value as LocalReaderJob).status;
+    expect(read(job)).toBe("NO_AVAILABILITY");
+    expect(read({ ...job, courseRules: { ...rules, allowTableDate: false } })).toBe("PAGE_MISMATCH");
+    for (const courseRules of [undefined, base.courseRules, { ...rules, version: 2 },
+      { ...rules, tenant: "../FixtureV3" }, { ...rules, courseIds: "2" },
+      { ...rules, allowTableDate: "false" }, { ...rules, script: "untrusted" }]) {
+      expect(accepts({ ...job, courseRules })).toBe(false);
+      expect(read({ ...job, courseRules })).toBe("PAGE_MISMATCH");
+    }
+    for (const wrong of [bookingUrl.replace("/Home/NIndex", "/Checkout"), bookingUrl + "&Hole=9",
+      bookingUrl.replace(".com/", ".com:444/"), bookingUrl.replace("Player=2", "Player=3"),
+      bookingUrl.replace("07-25", "07-26"), bookingUrl.replace(".com/", ".com.example/")]) {
+      expect(accepts({ ...job, bookingUrl: wrong })).toBe(false);
+    }
+    expect(localReaderJobSchema.safeParse({ ...base, courseRules: rules }).success).toBe(false);
+    expect(localReaderJobSchema.safeParse({ ...base, players: 3 }).success).toBe(false);
   });
 
   it("requires the exact provider capability and parser contract", () => {
@@ -646,6 +698,20 @@ describe("local Chrome reader contract", () => {
     expect(isAllowlistedJob({ ...job, requiredCapability: { key: "CPS_RENDERED", parserVersion: 1 } })).toBe(false);
   });
 
+  it("rejects missing, invalid or swapped MemberSports round settings before opening a tab", () => {
+    const { context } = loadBackgroundHarness();
+    const accepts = context.isAllowlistedJob as (job: unknown) => boolean;
+    const job = { ...dynamicMemberSportsJob(), requiredCapability: { key: "MEMBERSPORTS_RENDERED", parserVersion: 1 } };
+    expect(accepts(job)).toBe(true);
+    for (const courseRules of [undefined, getLocalReaderCourseRules("membersports:3713:4781"),
+      { ...job.courseRules, roundHoles: [7] }, { ...job.courseRules, url: "unexpected" }]) {
+      expect(accepts({ ...job, courseRules })).toBe(false);
+    }
+    expect(localReaderJobSchema.safeParse({
+      ...job, courseRules: { ...job.courseRules, roundHoles: [9] }
+    }).success).toBe(false);
+  });
+
   it("accepts exact MemberSports course routes and rejects sibling or transaction paths", () => {
     const job = dynamicMemberSportsJob();
     expect(getLocalReaderCourseKey(job.bookingUrl)).toBe("membersports:7128:8903");
@@ -680,6 +746,7 @@ describe("local Chrome reader contract", () => {
     const bookingUrl = getLocalReaderJobUrl(courseKey, "2026-08-28", 2, base);
     expect(bookingUrl).toBe(base + "/2026-08-28");
     const job = localReaderJobSchema.parse({...dynamicMemberSportsJob(), courseKey, bookingUrl,
+      courseRules: undefined,
       courseName: getLocalReaderCourse(courseKey, name)?.courseName});
     const reader = loadMemberSportsReader();
     const card = (text:string) => `<div class="teeTimeCard" role="button">
@@ -692,6 +759,13 @@ describe("local Chrome reader contract", () => {
     expect(reader.readSnapshot(document,bookingUrl,job)).toMatchObject({
       status:"AVAILABLE",slots:[{startsAtLocal:"2026-08-28T10:20:00",holes:ids.startsWith("3713:")?[9]:[9,18]}]
     });
+    const result = localReaderResultSchema.parse({
+      ...reader.readSnapshot(document, bookingUrl, job), jobId: job.id, observedAt: "2026-08-28T12:01:00.000Z"
+    });
+    expect(() => validateLocalReaderResultForJob(job, result)).not.toThrow();
+    expect(() => validateLocalReaderResultForJob(job, {
+      ...result, slots: [{ ...result.slots[0], holes: [18] }]
+    })).toThrow(/round length/);
     for(const wrong of [base+"/2026-08-29",bookingUrl+"/checkout",bookingUrl+"?token=x",base+"/2026-02-30"]){
       expect(reader.isAllowedPageUrl(job,wrong)).toBe(false);
       expect(localReaderJobSchema.safeParse({...job,bookingUrl:wrong}).success).toBe(false);

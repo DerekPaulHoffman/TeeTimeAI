@@ -16,18 +16,8 @@ const READER_CAPABILITIES = Object.freeze([
   ["TEEITUP_RENDERED", 2],
   ["PROPHET_FREAR_RENDERED", 4]
 ]);
-const PROPHET_COURSES = Object.freeze({
-  "frear-park": [
-    "Frear Park Municipal Golf Course",
-    "/FrearParkV3/Home/NIndex",
-    "1,2"
-  ],
-  "simsbury-farms": [
-    "Simsbury Farms Golf Course",
-    "/SimsburyFarmsV3/Home/NIndex",
-    "1"
-  ]
-});
+// Use the same packaged validators before opening a tab and when reading it.
+importScripts("prophet-reader.js", "membersports-reader.js");
 let pollInProgress = false;
 let refillRequested = false;
 let pendingJobsOperation = Promise.resolve();
@@ -241,81 +231,11 @@ function isAllowlistedWebTracJob(job) {
 }
 
 function isAllowlistedProphetJob(job) {
-  try {
-    const config = PROPHET_COURSES[job?.courseKey];
-    if (
-      !config ||
-      job.courseName !== config[0] ||
-      !Array.isArray(job.cardTextIncludes) ||
-      job.cardTextIncludes.length !== 0 ||
-      !/^\d{4}-\d{2}-\d{2}$/u.test(job.targetDate || "") ||
-      !Number.isInteger(job.players) ||
-      job.players < 1 ||
-      job.players > 4
-    ) {
-      return false;
-    }
-    const url = new URL(job.bookingUrl);
-    const allowedKeys = new Set(["CourseId", "Date", "Time", "Player", "Hole"]);
-    return (
-      url.protocol === "https:" &&
-      url.hostname === "secure.east.prophetservices.com" &&
-      url.pathname === config[1] &&
-      url.searchParams.size === allowedKeys.size &&
-      Array.from(allowedKeys).every((key) => url.searchParams.has(key)) &&
-      Array.from(url.searchParams.keys()).every((key) =>
-        allowedKeys.has(key)
-      ) &&
-      url.searchParams.get("CourseId") === config[2] &&
-      url.searchParams.get("Date") === job.targetDate &&
-      url.searchParams.get("Time") === "AnyTime" &&
-      url.searchParams.get("Player") === String(job.players) &&
-      url.searchParams.get("Hole") === "18" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.hash === ""
-    );
-  } catch {
-    return false;
-  }
+  return globalThis.TeeTimeSpotProphetReader.isAllowedPageUrl(job, job?.bookingUrl);
 }
 
 function isAllowlistedMemberSportsJob(job) {
-  try {
-    const match = /^membersports:([1-9]\d{0,9}):([1-9]\d{0,9})$/u.exec(
-      job?.courseKey || ""
-    );
-    if (
-      !match ||
-      Number(match[1]) > 2_147_483_647 ||
-      Number(match[2]) > 2_147_483_647 ||
-      typeof job.courseName !== "string" ||
-      job.courseName.trim().length === 0 ||
-      job.courseName.length > 160 ||
-      !Array.isArray(job.cardTextIncludes) ||
-      job.cardTextIncludes.length !== 0
-    ) {
-      return false;
-    }
-    const url = new URL(job.bookingUrl);
-    const path = new RegExp(
-      `^/tee-times/${match[1]}/${match[2]}/(?:0|[1-9]\\d{0,9})(?:/(?:0|[1-9]\\d{0,9})/(?:0|[1-9]\\d{0,9}))?/?$`,
-      "u"
-    );
-    return (
-      url.protocol === "https:" &&
-      url.host === "app.membersports.com" &&
-      (path.test(url.pathname) ||
-        (/^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) &&
-          url.pathname === `/tee-times/${match[1]}/${match[2]}/0/1/0/${job.targetDate}`)) &&
-      url.search === "" &&
-      url.hash === "" &&
-      url.username === "" &&
-      url.password === ""
-    );
-  } catch {
-    return false;
-  }
+  return globalThis.TeeTimeSpotMemberSportsReader.isAllowedPageUrl(job, job?.bookingUrl);
 }
 
 function isAllowlistedTeeItUpJob(job) {
