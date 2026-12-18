@@ -224,7 +224,36 @@ export function parseForeupPublicConfiguration(input: {
   return parseSchedule(input, false);
 }
 
-function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
+// A saved public sheet can label its only rate with the venue name, or
+// separate public rates by age. These are not generic public class names.
+// Verify the entire audience split before using the ordinary adult rate.
+function namedPublicRate(
+  sheet: Record<string, unknown>,
+  classes: Record<string, unknown>[],
+  courseName: string,
+): number | null {
+  if (sheet.course_name !== courseName || sheet.online_booking !== "1" ||
+      sheet.can_book_teetimes !== true || (sheet.block_online_booking !== "0" && sheet.block_online_booking !== "1") ||
+      new Set(classes.map(c => positiveProviderId(c.booking_class_id))).size !== classes.length ||
+      classes.some(c => c.deleted !== "0" || typeof c.name !== "string" ||
+        (c.online_booking_protected !== "0" && c.online_booking_protected !== "1"))) return null;
+  const publicRates = classes.filter(c => c.online_booking_protected === "0");
+  if (publicRates.some(c => c.block_online_booking !== "0" || !Array.isArray(c.pass_item_ids) ||
+      c.pass_item_ids.length > 30 || c.pass_item_ids.some(id => id !== ""))) return null;
+  if (classes.length === 1 && publicRates.length === 1 && sheet.block_online_booking === "0" &&
+      sheet.title === courseName && (publicRates[0].name as string).trim() === courseName) {
+    return positiveProviderId(publicRates[0].booking_class_id);
+  }
+  // On age-split sheets the course default can be blocked while all three
+  // public categories explicitly allow online times. Require both the live
+  // sheet's can_book_teetimes and each category's independent permission.
+  const names = new Set(publicRates.map(c => c.name));
+  if (publicRates.length !== 3 || !names.has("Junior (17 years & Under)") ||
+      !names.has("Senior (60 years & Up)")) return null;
+  return positiveProviderId(publicRates.find(c => c.name === "Adult (18-59 years)")?.booking_class_id);
+}
+
+function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date; bookingClassId?: number }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
   let url: URL;
   try { url = new URL(input.bookingUrl); }
   catch { return null; }
@@ -319,6 +348,12 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
       String(entry.active) === "1" && String(entry.hidden) === "0" &&
       positiveProviderId(entry.booking_class_id) !== null;
   });
+  if (ordinaryRead && schedules.length === 1 && classes.length === visibleClasses.length &&
+      url.pathname === `/index.php/booking/${facilityId}/${scheduleId}`) {
+    const rate = namedPublicRate(selected, visibleClasses, input.courseName);
+    if (rate !== null && rate === input.bookingClassId) return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
+      scheduleId, bookingClassId: rate, calendarOnly: false };
+  }
   // Some venues keep publishing a calendar while reservations are paused.
   // Only the ordinary reader can observe this class, never shared facility
   // discovery or recipes. A branded caption must match the selected venue.

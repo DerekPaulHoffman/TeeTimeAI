@@ -15,6 +15,7 @@ import {
   normalizeGolfNowBookingUrl
 } from "@/lib/adapters/golfnow";
 import { fetchQuick18TeeSheet, isQuick18PublicSearchUrl } from "@/lib/adapters/quick18";
+import type { TeeItUpMetadata } from "@/lib/adapters/teeitup";
 import {
   getKnownProviderFamilyForHostname,
   getProviderReadinessFailure,
@@ -212,11 +213,7 @@ export type BrowserDiscovery = {
     scheduleId: number;
     bookingClassId?: number;
     bookingBaseUrl: string;
-  } | {
-    aliases: string[];
-    bookingBaseUrl: string;
-    facilityIds?: number[];
-  } | {
+  } | TeeItUpMetadata | {
     provider: "CPS";
     siteName: string;
     bookingBaseUrl: string;

@@ -15,6 +15,9 @@ export type TeeItUpMetadata = {
   aliases: string[];
   bookingBaseUrl: string;
   facilityIds?: number[];
+  // Only persisted for a directory observed on the public booking page.
+  // Never derive an alternate tenant by stripping a suffix from a URL.
+  publicDirectory?: { alias: string; courseId: string };
 };
 
 type TeeItUpFacility = {
@@ -86,6 +89,15 @@ export function isTeeItUpMetadata(value: unknown): value is TeeItUpMetadata {
     return false;
   }
 
+  if (metadata.publicDirectory !== undefined) {
+    const directory = metadata.publicDirectory;
+    if (!directory || typeof directory.alias !== "string" ||
+        !/^[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?$/u.test(directory.alias) ||
+        typeof directory.courseId !== "string" || !/^[a-f0-9]{24}$/u.test(directory.courseId) ||
+        aliases.length !== 1 || aliases[0] !== directory.alias + "-public" ||
+        !bookingUrl.facilityId || parseTeeItUpV2PublicSource(metadata.bookingBaseUrl)) return false;
+  }
+
   if (metadata.facilityIds === undefined) {
     return bookingUrl.facilityId === undefined;
   }
@@ -145,13 +157,17 @@ export async function fetchTeeItUpTeeSheet(input: {
   let incompleteAvailability = false;
   let bookingWindowEvidence: BookingWindowEvidence | null = null;
   const targetDate = formatDate(input.date);
+  const directory = input.metadata.publicDirectory;
+  if (directory && resolvedPublicApiAlias !== undefined && resolvedPublicApiAlias !== directory.alias) {
+    throw new Error("TeeItUp public directory conflicts with the verified source");
+  }
 
   for (const alias of input.metadata.aliases) {
     const aliasBookingBaseUrl = getAliasBookingBaseUrl(alias, input.metadata);
     const facilityResolution = await fetchFacilities(
       alias,
       aliasBookingBaseUrl,
-      input.timeZone ?? "America/New_York", fetchImpl, resolvedPublicApiAlias
+      input.timeZone ?? "America/New_York", fetchImpl, resolvedPublicApiAlias ?? directory?.alias
     );
     const discoveredFacilities = facilityResolution.facilities;
     const facilities = input.metadata.facilityIds
@@ -176,6 +192,11 @@ export async function fetchTeeItUpTeeSheet(input: {
     }
     if (!facilities.every((facility) => isPositiveSafeInteger(facility.id))) {
       throw new Error("TeeItUp returned an invalid facility identifier");
+    }
+    if (directory && (!input.timeZone || facilities.length !== 1 || facilities[0].courseId !== directory.courseId ||
+        facilities[0].timeZone !== input.timeZone ||
+        discoveredFacilities.filter(facility => facility.courseId === directory.courseId).length !== 1)) {
+      throw new Error("TeeItUp public directory no longer matches the selected course");
     }
 
     const facilityIds = facilities

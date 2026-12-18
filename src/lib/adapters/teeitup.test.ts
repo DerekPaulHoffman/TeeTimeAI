@@ -7,6 +7,52 @@ import {
 } from "./teeitup";
 
 describe("TeeItUp adapter", () => {
+  describe("verified public directory for a shared booking site", () => {
+    const courseId = "54f14ba50c8ad60378b01375";
+    const facility = { id: 935, name: "El Dorado Park Golf Course", courseId, timeZone: "America/Los_Angeles" };
+    const origin = "https://american-golf-long-beach-public.book.teeitup.com";
+    const metadata = {
+      aliases: ["american-golf-long-beach-public"], bookingBaseUrl: origin + "/?course=935", facilityIds: [935],
+      publicDirectory: { alias: "american-golf-long-beach", courseId },
+    };
+    const input = { metadata, date: new Date("2026-12-19T00:00:00Z"), players: 2,
+      courseId: "selected", timeZone: facility.timeZone };
+    it("uses only the observed directory and keeps the exact public booking link", async () => {
+      const read = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json([facility,
+        { ...facility, id: 1202, courseId: "other", name: "Heartwell Golf Course" }]))
+        .mockResolvedValueOnce(Response.json([{ courseId, teetimes: [
+          { courseId, teetime: "2026-12-19T21:50:00Z", rates: [{ allowedPlayers: [2, 3, 4], holes: 18 }] },
+        ] }]));
+      const result = await fetchTeeItUpTeeSheet(input, read);
+      expect(read.mock.calls.map(([url]) => String(url))).toEqual([
+        "https://phx-api-be-east-1b.kenna.io/alias/american-golf-long-beach/facilities",
+        "https://phx-api-be-east-1b.kenna.io/v2/tee-times?date=2026-12-19&facilityIds=935&returnPromotedRates=true",
+      ]);
+      for (const [, init] of read.mock.calls) expect(init?.headers).toMatchObject({ origin, "x-be-alias": metadata.publicDirectory.alias });
+      expect(result.slots).toMatchObject([{ startsAt: "2026-12-19T13:50", bookingUrl: metadata.bookingBaseUrl + "&date=2026-12-19" }]);
+    });
+    it("never falls back to a different source or accepts unrelated routing data", async () => {
+      for (const changes of [{ publicDirectory: { alias: "another", courseId } },
+        { publicDirectory: { alias: metadata.publicDirectory.alias, courseId: "" } },
+        { facilityIds: undefined, bookingBaseUrl: origin + "/" }, { facilityIds: [1202] }]) {
+        expect(isTeeItUpMetadata({ ...metadata, ...changes })).toBe(false);
+      }
+      const read = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await expect(fetchTeeItUpTeeSheet(input, read, "unrelated")).rejects.toThrow(/conflicts/);
+      expect(read).not.toHaveBeenCalled();
+      await expect(fetchTeeItUpTeeSheet(input, read)).rejects.toThrow(/404/);
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+    it("stops before reading times if the facility mapping changes", async () => {
+      for (const directory of [[{ ...facility, courseId: "different" }], [{ ...facility, timeZone: "America/New_York" }],
+        [facility, { ...facility, id: 937 }], [{ ...facility, id: 1202 }]]) {
+        const read = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(directory));
+        await expect(fetchTeeItUpTeeSheet(input, read)).rejects.toThrow(/selected/);
+        expect(read).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
+
   it.each([
     { stamp: "2026-11-20T14:15:00Z", course: "desert-springs", allowed: [1, 2], status: "OPEN" },
     { stamp: "2026-11-21T14:15:00Z", course: "desert-springs", allowed: [1, 2], status: "UNKNOWN" },

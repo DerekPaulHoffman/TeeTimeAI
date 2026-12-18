@@ -14,6 +14,58 @@ import {
 
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
 
+describe("saved single-course public rates", () => {
+  const rate = (name: string, id: string, sheet: string) => ({
+    name, booking_class_id: id, teesheet_id: sheet, active: "1", hidden: "0", deleted: "0",
+    online_booking_protected: "0", block_online_booking: "0", pass_item_ids: [""],
+  });
+  const mile = {
+    course_id: "20096", teesheet_id: "3759", course_name: "Mile Square Golf Course", title: "Mile Square Golf Course",
+    can_book_teetimes: true, online_booking: "1", block_online_booking: "0",
+    booking_classes: [rate("Mile Square Golf Course ", "11094", "3759")],
+  };
+  const municipal = {
+    ...mile, course_id: "18754", teesheet_id: "413", course_name: "San Clemente Municipal Golf Course",
+    title: "SC Muni", block_online_booking: "1",
+    booking_classes: [
+      rate("Adult (18-59 years)", "5925", "413"), rate("Senior (60 years & Up)", "5926", "413"),
+      rate("Junior (17 years & Under)", "5927", "413"),
+      { ...rate("Resident Membership Cardholder", "6261", "413"), online_booking_protected: "1", pass_item_ids: ["101"] },
+    ],
+  };
+  function read(row: typeof mile, bookingClassId: number | undefined, changes = {}, rateChanges = {}) {
+    const classes = row.booking_classes.map((item, i) => i === 0 ? { ...item, ...rateChanges } : item);
+    const html = "SCHEDULES = " + JSON.stringify([{ ...row, booking_classes: classes, ...changes }]) + ";";
+    const url = "https://foreupsoftware.com/index.php/booking/" + row.course_id + "/" + row.teesheet_id + "#teetimes";
+    return readForeupStandardPublicSchedule({ bookingUrl: url, courseName: row.course_name,
+      scheduleId: Number(row.teesheet_id), bookingClassId,
+      fetchImpl: async () => new Response(html, { headers: { "content-type": "text/html" } }) });
+  }
+  it("binds a sole venue-labelled public rate to its exact active calendar", async () => {
+    expect(await read(mile, 11094)).toMatchObject({ scheduleId: 3759, bookingClassId: 11094, calendarOnly: false });
+    expect(await read(mile, 11094, { block_online_booking: "1" })).toBeNull();
+    expect(await read(mile, 11094, { title: "Other Golf Course" })).toBeNull();
+    expect(await read(mile, 11094, {}, { name: "Mile Square Golf Course Members" })).toBeNull();
+  });
+  it("uses only the verified adult rate from a complete split, including a protected resident class", async () => {
+    expect(await read(municipal, 5925)).toMatchObject({ scheduleId: 413, bookingClassId: 5925, calendarOnly: false });
+    for (const id of [5926, 5927, 6261]) expect(await read(municipal, id)).toBeNull();
+    const classes = municipal.booking_classes;
+    expect(await read(municipal, 5925, { booking_classes: classes.slice(0, 2) })).toBeNull();
+    expect(await read(municipal, 5925, { booking_classes: [...classes, classes[0]] })).toBeNull();
+    expect(await read(municipal, 5925, {}, { name: "Adult Members (18-59 years)" })).toBeNull();
+  });
+  it.each([[mile, 11094], [municipal, 5925]] as const)("rejects missing and changed evidence for $0.course_name", async (sheet, id) => {
+    expect(await read(sheet, undefined)).toBeNull();
+    expect(await read(sheet, id, { can_book_teetimes: false })).toBeNull();
+    expect(await read(sheet, id, { online_booking: "0" })).toBeNull();
+    for (const changes of [{ hidden: "1" }, { deleted: "1" }, { online_booking_protected: "1" },
+      { pass_item_ids: ["1"] }, { block_online_booking: "1" }, { active: "0" }, { teesheet_id: "3760" }]) {
+      expect(await read(sheet, id, {}, changes)).toBeNull();
+    }
+  });
+});
+
 describe("ordinary public calendars with paused reservations", () => {
   it("recognizes disabled calendars only for the exact facility and never borrows a replacement sheet", async () => {
     const courseName = "Sample Golf Course";
