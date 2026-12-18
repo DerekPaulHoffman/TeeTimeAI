@@ -26,6 +26,7 @@ import {
   type CustomerMonitoringStatusInput,
 } from "@/lib/customer-monitoring-status";
 import { clearCourseMonitoringEvidence } from "./course-monitoring-evidence";
+import { withCurrentCourseLayout } from "./hole-layout-enrichment";
 import { loadSharedFacilityCourses } from "@/lib/courses/shared-facility-store";
 
 const COURSE_MATCH_COORDINATE_TOLERANCE = 0.06;
@@ -113,6 +114,12 @@ export async function enrichCoursesWithAlertSupport(candidates: CourseCandidate[
       phone: true,
       rating: true,
       ratingObservedAt: true,
+      layoutHoleCounts: true,
+      layoutHolesEvidenceUrl: true,
+      layoutHolesVerifiedAt: true,
+      par: true,
+      parEvidenceUrl: true,
+      parVerifiedAt: true,
       bookingMethod: true,
       bookingAccessMode: true,
       automationEligibility: true,
@@ -152,8 +159,12 @@ export async function enrichCoursesWithAlertSupport(candidates: CourseCandidate[
     }
   });
 
+  // Both cached discovery and name lookup refresh this query. Reuse only
+  // exact place identities, without borrowing a layout from a nearby club.
+  const layouts = new Map(knownCourses.filter(row => row.googlePlaceId).map(row => [row.googlePlaceId, row]));
   return Promise.all(candidates.map(async (course) => {
-    const candidate = clearCourseMonitoringEvidence(course);
+    const layout = layouts.get(course.googlePlaceId);
+    const candidate = clearCourseMonitoringEvidence(layout ? withCurrentCourseLayout(course, layout) : course);
     // Runtime-cache membership is not current authority. Rebuild it only from
     // the current persisted manifest, including when a group was removed.
     delete candidate.facilityCourses;

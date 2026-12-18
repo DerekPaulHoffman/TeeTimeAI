@@ -9,6 +9,29 @@ vi.mock("@/lib/prisma", () => ({ prisma: { course: { findMany: vi.fn() } } }));
 const mockedPrisma = vi.mocked(prisma, { deep: true });
 
 describe("course alert support enrichment", () => {
+  it("refreshes cached hole counts and removes outdated evidence in the existing support read", async () => {
+    const course = { id: "rolling", googlePlaceId: "place", name: "Rolling Meadows Country Club",
+      latitude: 41.9154, longitude: -72.4931, timeZone: "America/New_York" };
+    const verifiedAt = new Date("2026-12-18T00:00:00Z");
+    mockedPrisma.course.findMany.mockResolvedValue([{ ...course, layoutHoleCounts: [18],
+      layoutHolesEvidenceUrl: "https://example.com/tour", layoutHolesVerifiedAt: verifiedAt, parVerifiedAt: null }] as never);
+    const cached = { ...course, layoutHolesStatus: "UNVERIFIED" as const, par: 72, parEvidenceUrl: "https://example.com/old" };
+    const [fresh, nearby] = await enrichCoursesWithAlertSupport([cached, { ...cached, googlePlaceId: "different" }]);
+    expect(mockedPrisma.course.findMany).toHaveBeenCalledTimes(1);
+    expect(fresh).toMatchObject({ layoutHolesStatus: "VERIFIED", layoutHoleCounts: [18],
+      layoutHolesVerifiedAt: verifiedAt.toISOString(), layoutHolesEvidenceUrl: "https://example.com/tour" });
+    expect(fresh).not.toHaveProperty("par");
+    expect(fresh).not.toHaveProperty("parEvidenceUrl");
+    expect(nearby).not.toHaveProperty("layoutHoleCounts");
+    expect(cached.layoutHolesStatus).toBe("UNVERIFIED");
+    mockedPrisma.course.findMany.mockResolvedValue([{ ...course, layoutHoleCounts: [], layoutHolesVerifiedAt: null }] as never);
+    const [removed] = await enrichCoursesWithAlertSupport([fresh]);
+    expect(removed.layoutHolesStatus).toBe("UNVERIFIED");
+    expect(removed).not.toHaveProperty("layoutHoleCounts");
+    expect(removed).not.toHaveProperty("layoutHolesEvidenceUrl");
+    expect(removed).not.toHaveProperty("layoutHolesVerifiedAt");
+  });
+
   it("does not retain stale shared-facility members from a discovery cache", async () => {
     mockedPrisma.course.findMany.mockResolvedValue([]);
     const candidate = { courseId: "knolls", googlePlaceId: "tashua", name: "Tashua", latitude: 41.24, longitude: -73.2, timeZone: "America/New_York" };

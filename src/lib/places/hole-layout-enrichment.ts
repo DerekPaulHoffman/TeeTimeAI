@@ -42,33 +42,45 @@ export async function enrichCoursesWithHoleLayouts(candidates: CourseCandidate[]
       return { ...candidate, layoutHolesStatus: "UNVERIFIED" as const };
     }
 
-    const layoutHoleCounts = persistedCourse.layoutHolesVerifiedAt
-      ? normalizeLayoutHoleCounts(persistedCourse.layoutHoleCounts)
-      : [];
-    const par = persistedCourse.parVerifiedAt
-      ? normalizeCoursePar(persistedCourse.par)
-      : undefined;
-    return {
-      ...candidate,
-      layoutHolesStatus: layoutHoleCounts.length > 0
-        ? "VERIFIED" as const
-        : "UNVERIFIED" as const,
-      ...(layoutHoleCounts.length > 0 ? { layoutHoleCounts } : {}),
-      ...(layoutHoleCounts.length > 0 && persistedCourse.layoutHolesEvidenceUrl
-        ? { layoutHolesEvidenceUrl: persistedCourse.layoutHolesEvidenceUrl }
-        : {}),
-      ...(layoutHoleCounts.length > 0 && persistedCourse.layoutHolesVerifiedAt
-        ? { layoutHolesVerifiedAt: persistedCourse.layoutHolesVerifiedAt.toISOString() }
-        : {}),
-      ...(par !== undefined ? { par } : {}),
-      ...(par !== undefined && persistedCourse.parEvidenceUrl
-        ? { parEvidenceUrl: persistedCourse.parEvidenceUrl }
-        : {}),
-      ...(par !== undefined && persistedCourse.parVerifiedAt
-        ? { parVerifiedAt: persistedCourse.parVerifiedAt.toISOString() }
-        : {})
-    };
+    return withCurrentCourseLayout(candidate, persistedCourse);
   });
+}
+
+export function withCurrentCourseLayout(candidate: CourseCandidate, persistedCourse: CourseLayoutRecord): CourseCandidate {
+  const current = { ...candidate };
+  // A removed or superseded fact must also remove its old supporting details.
+  delete current.layoutHoleCounts;
+  delete current.layoutHolesEvidenceUrl;
+  delete current.layoutHolesVerifiedAt;
+  delete current.par;
+  delete current.parEvidenceUrl;
+  delete current.parVerifiedAt;
+  const layoutHoleCounts = persistedCourse.layoutHolesVerifiedAt
+    ? normalizeLayoutHoleCounts(persistedCourse.layoutHoleCounts)
+    : [];
+  const par = persistedCourse.parVerifiedAt
+    ? normalizeCoursePar(persistedCourse.par)
+    : undefined;
+  return {
+    ...current,
+    layoutHolesStatus: layoutHoleCounts.length > 0
+      ? "VERIFIED" as const
+      : "UNVERIFIED" as const,
+    ...(layoutHoleCounts.length > 0 ? { layoutHoleCounts } : {}),
+    ...(layoutHoleCounts.length > 0 && persistedCourse.layoutHolesEvidenceUrl
+      ? { layoutHolesEvidenceUrl: persistedCourse.layoutHolesEvidenceUrl }
+      : {}),
+    ...(layoutHoleCounts.length > 0 && persistedCourse.layoutHolesVerifiedAt
+      ? { layoutHolesVerifiedAt: persistedCourse.layoutHolesVerifiedAt.toISOString() }
+      : {}),
+    ...(par !== undefined ? { par } : {}),
+    ...(par !== undefined && persistedCourse.parEvidenceUrl
+      ? { parEvidenceUrl: persistedCourse.parEvidenceUrl }
+      : {}),
+    ...(par !== undefined && persistedCourse.parVerifiedAt
+      ? { parVerifiedAt: persistedCourse.parVerifiedAt.toISOString() }
+      : {})
+  };
 }
 
 export function findCourseLayout(
