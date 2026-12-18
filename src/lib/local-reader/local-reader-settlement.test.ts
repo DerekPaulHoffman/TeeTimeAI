@@ -203,6 +203,47 @@ describe("rendered reader snapshot settlement", () => {
     });
   }
 
+  function verificationFrame(doc: Document, style = "", left = 100, attribute = 'title="reCAPTCHA challenge expires in two minutes"') {
+    const wrapper = doc.createElement("div");
+    wrapper.style.cssText = style;
+    wrapper.innerHTML = `<iframe ${attribute}></iframe>`;
+    doc.body.appendChild(wrapper);
+    const frame = wrapper.querySelector("iframe")!;
+    frame.getBoundingClientRect = () => new DOMRect(left, 60, 350, 400);
+  }
+
+  it.each([
+    ["pause", "<div><h2>Call For Tee Time Availability</h2> <p>No online bookings available for this date. Call the pro shop for more information.</p></div>", 1000],
+    ["empty sheet", "No tee times available", 1000],
+    ["open slot", card("open", "1-4"), 250],
+    ["incomplete slot", card("pending", null), 1250],
+  ] as const)("stops when a visible verification frame covers a %s", async (_label, cards, changeAtMs) => {
+    const result = await runContent({ cards, changeAtMs, change: ({ document }) => verificationFrame(document) });
+    expect(result.snapshot).toMatchObject({ status: "ACCESS_CHALLENGE", slots: [] });
+    expect(result.submittedAtMs).toBe(changeAtMs);
+  });
+
+  it("stops before selecting a date if an embedded prompt is already visible", async () => {
+    const result = await runContent({ cards: "", calendar: doc => {
+      doc.querySelector(".filter-value")!.textContent = "Jul 28, 2026";
+      verificationFrame(doc, "", 20, 'src="/recaptcha/enterprise/bframe"');
+    } });
+    expect(result.snapshot).toMatchObject({ status: "ACCESS_CHALLENGE", slots: [] });
+    expect(result.submittedAtMs).toBe(0);
+  });
+
+  it("distinguishes a badge and hidden or offscreen frames from a challenge", async () => {
+    const result = await runContent({ cards: card("open", "1-4"), calendar: doc => {
+      verificationFrame(doc, "", 20, 'title="reCAPTCHA" src="/recaptcha/enterprise/anchor"');
+      verificationFrame(doc, "display:none");
+      verificationFrame(doc, "visibility:hidden");
+      verificationFrame(doc, "opacity:0");
+      verificationFrame(doc, "", -500);
+    } });
+    expect(result.snapshot.status).toBe("AVAILABLE");
+    expect(result.snapshot.slots).toHaveLength(1);
+  });
+
   it("submits a dated pause after the notice settles without waiting for tee time cards", async () => {
     const result = await runContent({
       cards: "",

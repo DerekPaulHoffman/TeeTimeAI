@@ -434,7 +434,7 @@
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
-      if (CHALLENGE_TEXT.test(body)) {
+      if (CHALLENGE_TEXT.test(body) || reader?.isAccessChallenge?.(document)) {
         throw new Error("The public page displayed an access challenge.");
       }
       // On a split calendar an unrelated date in the page text cannot
@@ -581,7 +581,7 @@
       }
       const snapshot = await readSettledSnapshot(reader, pending.job, snapshotDeadline);
       // Preserve an explicit date rejection instead of replacing it with a generic error.
-      if (snapshot.status !== "PAGE_MISMATCH" && reader.isTargetDateVisible &&
+      if (snapshot.status !== "PAGE_MISMATCH" && snapshot.status !== "ACCESS_CHALLENGE" && reader.isTargetDateVisible &&
           !reader.isTargetDateVisible(document, location.href, pending.job.targetDate)) {
         throw new Error("The public calendar date changed while reading.");
       }

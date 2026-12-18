@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.17 stops when a visible verification prompt covers the TenFore
+calendar. A hidden frame or corner badge alone does not indicate a prompt.
+
 Version 1.13.16 stops resubmitting rejected calendar evidence after an explicit
 server rejection. Network and service failures retain the ordinary retry path.
 

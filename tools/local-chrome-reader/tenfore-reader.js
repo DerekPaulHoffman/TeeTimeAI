@@ -121,6 +121,31 @@
     return true;
   }
 
+  // Challenge text lives in a separate frame. The calendar behind it can
+  // still show cards or a call-the-shop notice. Check the frame's visibility
+  // only, without accessing its contents or treating the badge as a prompt.
+  function isAccessChallenge(doc) {
+    const frames = doc.querySelectorAll(
+      'iframe[title*="recaptcha challenge" i], iframe[src*="/recaptcha/enterprise/bframe"], iframe[src*="/recaptcha/api2/bframe"]',
+    );
+    for (const frame of frames) {
+      if (!isRendered(frame)) continue;
+      const view = doc.defaultView;
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+          rect.left >= view.innerWidth || rect.top >= view.innerHeight) continue;
+      let transparent = false;
+      for (let node = frame; node; node = node.parentElement) {
+        if (view.getComputedStyle(node).opacity === "0") {
+          transparent = true;
+          break;
+        }
+      }
+      if (!transparent) return true;
+    }
+    return false;
+  }
+
   function parseGridCard(card, job) {
     const times = card.querySelectorAll(".tt-time");
     const capacities = card.querySelectorAll(".slots-icons");
@@ -238,7 +263,7 @@
     const visible = selector => Array.from(doc.querySelectorAll(selector)).filter(isRendered);
     const safe = () => {
       const text = normalizeText(doc.body?.innerText || doc.body?.textContent);
-      if (!isAllowedPageUrl(job, currentUrl()) || CHALLENGE_TEXT.test(text) ||
+      if (!isAllowedPageUrl(job, currentUrl()) || CHALLENGE_TEXT.test(text) || isAccessChallenge(doc) ||
           /verification check|please try again/i.test(text) || visible(".search-error").length) {
         throw new Error("Could not verify the public calendar");
       }
@@ -305,7 +330,7 @@
     const bodyText = normalizeText(
       documentRoot.body?.textContent || documentRoot.body?.innerText,
     );
-    if (CHALLENGE_TEXT.test(bodyText)) {
+    if (CHALLENGE_TEXT.test(bodyText) || isAccessChallenge(documentRoot)) {
       return result(
         courseKey,
         "ACCESS_CHALLENGE",
@@ -380,6 +405,7 @@
     // readSnapshot. Otherwise it waits for cards until the job times out.
     isTargetDateVisible: (doc, _url, day) => isTargetDateVisible(doc, day),
     hasEmptyNotice: hasBookingPause,
+    isAccessChallenge,
     selectCalendarDate,
     isAllowedPageUrl,
     readSnapshot,
