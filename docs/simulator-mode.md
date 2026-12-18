@@ -163,6 +163,25 @@ The canonical Acuity schedule may retain the exact published
 availability API. Other, duplicate, tenant/resource-selecting or credential
 query parameters remain rejected, as do mismatched tenant/configuration facts.
 
+## Search radius and reviewed calendars
+
+Simulator searches can extend to 50 miles. The location filter uses the full
+selected radius for existing offerings and text search results. The Google
+Nearby request stays within its 50,000 meter limit. Outdoor radius choices
+are unchanged.
+
+Public one-hour reads include reviewed Whoosh simulator agendas, USchedule
+Sim Booking, Acuity numbered bays, Trackman bay rentals and Birrdi public grids.
+When Birrdi supplies only counts, two consecutive half hours qualify only if
+their combined vacancies exceed the number of bays. That proves at least one
+bay is free for both halves without assigning a specific bay.
+
+The reviewed GoDaddy weekday and weekend services and WooCommerce appointment
+calendar supply one-hour rentals. The PlaceFull reader requires a published
+two-hour interval on a single simulator and enforces its minimum notice.
+Leave an unconfirmed calendar unavailable when a reader cannot establish the
+venue, date, product or full interval.
+
 ## Session proof and scheduling
 
 For verified YouCanBook.me room directories, public search can replay an

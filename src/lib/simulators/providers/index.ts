@@ -1,3 +1,4 @@
+import { fetchPlaceFull, fetchOneHourAppointments, fetchWooAppointments } from "./appointment-calendars";
 import { fetchPublicRental } from "./public-rentals";
 import { fetchGolfLounge18Availability } from "./golf-lounge-18";
 import { fetchGolfBookAvailability } from "./golfbook";
@@ -16,11 +17,15 @@ import { SimulatorAvailabilityError, type SimulatorAvailabilityInput } from "./t
 export type { SimulatorAvailabilityInput, SimulatorAvailabilityResult, SimulatorAvailabilitySlot, SimulatorProviderOffering } from "./types";
 export { SimulatorAvailabilityError } from "./types";
 
-export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["WHOOSH_SIMULATOR", "USCHEDULE_SIM_BOOKING", "BIRRDI_PUBLIC_GRID", "GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
+export const RUNNABLE_SIMULATOR_PROVIDER_FAMILIES = ["PLACEFULL_SIMULATORS", "GODADDY_SIMULATORS", "WOO_SIMULATOR_HOUR",
+  "WHOOSH_SIMULATOR", "USCHEDULE_SIM_BOOKING", "BIRRDI_PUBLIC_GRID", "GOLF_LOUNGE_18", "GOLFBOOK", "ACUITY", "YOUR_GOLF_BOOKING", "USCHEDULE", "TEESHEET", "UPPER_HAND",
   "ALBA_PLAY", "TENFORE_ACTIVITIES", "GROUPEXPRO", "PGA_PRACTICE_BAY", "SESAMI_BAYS",
   "FIVE_IRON", "CLUB_SIM_POOL", "TEEITUP_SIMULATOR", "TENFORE_BAYS", "PASSFACTORY", "SQUARE_BAYS", "BIRRDI_SINGLE_BAY"] as const;
 
 export function fetchSimulatorAvailability(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch = fetch) {
+  if (input.offering.providerFamilyKey === "PLACEFULL_SIMULATORS") return fetchPlaceFull(input, fetchImpl);
+  if (input.offering.providerFamilyKey === "GODADDY_SIMULATORS") return fetchOneHourAppointments(input, fetchImpl);
+  if (input.offering.providerFamilyKey === "WOO_SIMULATOR_HOUR") return fetchWooAppointments(input, fetchImpl);
   if (input.offering.providerFamilyKey === "WHOOSH_SIMULATOR" || input.offering.providerFamilyKey === "USCHEDULE_SIM_BOOKING") return fetchPublicRental(input, fetchImpl);
   if (input.offering.providerFamilyKey === "BIRRDI_PUBLIC_GRID") return fetchBirrdiGrid(input, fetchImpl);
   if (input.offering.providerFamilyKey === "SESAMI_BAYS") return fetchSesamiBays(input, fetchImpl);
