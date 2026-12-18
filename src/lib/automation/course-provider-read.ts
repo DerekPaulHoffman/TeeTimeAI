@@ -25,6 +25,7 @@ import {
 import { fetchTeeItUpTeeSheet, isTeeItUpMetadata } from "@/lib/adapters/teeitup";
 import { fetchTeesnapTeeSheet, isTeesnapMetadata } from "@/lib/adapters/teesnap";
 import { fetchWebTracTeeSheet, isWebTracMetadata } from "@/lib/adapters/webtrac";
+import { fetchTeeQuest, isTeeQuestMetadata } from "@/lib/adapters/teequest";
 import { fetchWhooshTeeSheet, isWhooshMetadata } from "@/lib/adapters/whoosh";
 import {
   fetchSupremeGolfTeeSheet,
@@ -224,6 +225,12 @@ async function readCourseTeeSheet(
       players,
       metadata: course.bookingMetadata
     });
+  }
+  if (providerFamily==="TEEQUEST" && isTeeQuestMetadata(course.bookingMetadata)) {
+    if(course.detectedBookingUrl!==course.bookingMetadata.bookingBaseUrl ||
+      course.name?.toLowerCase().replace(/ golf course$/,"")!==course.bookingMetadata.label.split(" - ")[0].toLowerCase())
+      throw Error("TeeQuest course mismatch");
+    return fetchTeeQuest({courseId:course.id,date,players,metadata:course.bookingMetadata});
   }
   if (
     providerFamily === "GOLF_WITH_ACCESS" &&

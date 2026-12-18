@@ -3080,6 +3080,14 @@ function createProviderLeasedDiscoveryFetch(fetchImpl: typeof fetch): typeof fet
   }) as typeof fetch;
 }
 
+export async function readOfficialOutdoorPage(url: string, website: string) {
+  const domain = parseSafePublicUrl(website).hostname.replace(/^www\./,"");
+  const page = await fetchPublicHtmlFromUrl(url, addressPinnedPublicFetch,
+    candidate => candidate.hostname.replace(/^www\./,"") === domain);
+  if (page.accessBarrier || page.status !== 200) throw Error("Official page unavailable");
+  return page;
+}
+
 async function fetchPublicHtmlFromUrl(
   sourceUrl: string,
   fetchImpl: typeof fetch,

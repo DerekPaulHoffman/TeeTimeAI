@@ -1,0 +1,217 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
+import {
+  fetchGolfWithAccessTeeSheet,
+  isGolfWithAccessMetadata,
+} from "@/lib/adapters/golf-with-access";
+import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import { buildBrowserDiscovery } from "./browser-discovery";
+import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
+import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
+import type { BrowserDiscovery } from "./browser-discovery";
+
+const normalize = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/ golf course$/, "");
+export function exactPublicSheet(html: string, course: string, landing: URL) {
+  const matches = [
+    ...html.matchAll(
+      /\{id:"([a-f0-9-]{36})",name:"([^"\\]{1,100})",facilityName:"([^"\\]{1,100})",slug:"([a-z0-9-]+)",holeCount:(9|18),isBookable:!0,/gi,
+    ),
+  ].filter((m) => normalize(m[2]) === normalize(course));
+  if (matches.length !== 1) return null;
+  const [, id, , facility, slug] = matches[0];
+  if (
+    landing.pathname.split("/")[2] !==
+      facility.toLowerCase().replace(/[^a-z0-9]+/g, "-") ||
+    !landing.searchParams.getAll("filterFacilities").includes(slug)
+  )
+    return null;
+  const metadata = {
+    provider: "GOLF_WITH_ACCESS",
+    bookingBaseUrl: landing.origin + landing.pathname,
+    courseIds: [id],
+  };
+  return isGolfWithAccessMetadata(metadata) ? metadata : null;
+}
+
+function inspectPage(html: string, base: string, name: string) {
+  const headings: string[] = [],
+    links: { url: string; label: string }[] = [];
+  function visit(node: DefaultTreeAdapterMap["node"]): string {
+    if ("value" in node) return node.value;
+    if (!("childNodes" in node)) return "";
+    if (
+      "tagName" in node &&
+      ["script", "style", "template", "noscript"].includes(node.tagName)
+    )
+      return "";
+    const text = node.childNodes
+      .map(visit)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if ("tagName" in node) {
+      if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
+        headings.push(text);
+      const href =
+        node.tagName === "a" &&
+        node.attrs.find((a) => a.name === "href")?.value;
+      if (href && URL.canParse(href, base))
+        links.push({ url: new URL(href, base).href, label: text });
+    }
+    return text;
+  }
+  visit(parse(html));
+  return { headings, links };
+}
+
+// Report URLs are routing clues only. Rediscover the exact sheet from the
+// stored website, the linked provider catalog and a positive live read.
+export async function proveOutdoorCalendar(
+  course: { id: string; name: string; website: string; address: string | null },
+  date: Date,
+): Promise<BrowserDiscovery | undefined> {
+  let page = await readOfficialOutdoorPage(course.website, course.website);
+  let facts = inspectPage(page.html, page.finalUrl, course.name);
+  const teePages = new Set(
+    facts.links
+      .filter(
+        (l) =>
+          new URL(l.url).origin === new URL(page.finalUrl).origin &&
+          /^\/teetimes\/?$/i.test(new URL(l.url).pathname) &&
+          !new URL(l.url).search &&
+          /^book a tee time$/i.test(l.label),
+      )
+      .map((l) => l.url),
+  );
+  if (teePages.size === 1 && course.address) {
+    const source = await readOfficialOutdoorPage(
+      [...teePages][0],
+      course.website,
+    );
+    const frames = [
+      ...source.html.matchAll(
+        /<iframe\b[^>]*\ssrc=["'](https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8})["']/gi,
+      ),
+    ];
+    if (frames.length === 1) {
+      const url = frames[0][1];
+      const m = await identifyTeeQuest(url, course.name, course.address);
+      if (!m) return;
+      const sheet = await fetchTeeQuest({
+        courseId: course.id,
+        metadata: m,
+        date,
+        players: 2,
+      });
+      if (!sheet.slots.length) return;
+      return {
+        courseId: course.id,
+        status: "LEARNED",
+        detectedPlatform: "CUSTOM",
+        sourceUrl: source.finalUrl,
+        bookingUrl: url,
+        bookingMethod: "PUBLIC_ONLINE",
+        automationEligibility: "ALLOWED",
+        automationReason: "NONE",
+        apiMetadata: m,
+        confidence: 0.95,
+        evidence: {
+          finalUrl: url,
+          observedUrls: [source.finalUrl, url],
+          learnedFrom: "teequest-public-availability",
+          courseIdentityCorroboration: {
+            kind: "OFFICIAL_COURSE_PROVIDER_LINK",
+            courseName: course.name,
+            officialWebsiteUrl: course.website,
+            officialPageUrl: source.finalUrl,
+            providerUrl: url,
+          },
+        },
+      };
+    }
+  }
+  if (!facts.headings.length) {
+    const paths = new Set(
+      facts.links
+        .filter((l) => {
+          const u = new URL(l.url);
+          return (
+            u.origin === new URL(page.finalUrl).origin &&
+            !u.search &&
+            !u.hash &&
+            normalize(
+              u.pathname
+                .split("/")
+                .filter(Boolean)
+                .at(-1)
+                ?.replaceAll("-", " ") ?? "",
+            ) === normalize(course.name)
+          );
+        })
+        .map((l) => l.url),
+    );
+    if (paths.size !== 1) return;
+    page = await readOfficialOutdoorPage([...paths][0], course.website);
+    facts = inspectPage(page.html, page.finalUrl, course.name);
+  }
+  if (!facts.headings.length) return;
+  const links = facts.links.filter(
+    (l) =>
+      /^https:\/\/golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?/.test(
+        l.url,
+      ) && /\bbook\b.*\btee times?\b/i.test(l.label),
+  );
+  if (new Set(links.map((l) => l.url)).size !== 1) return;
+  const landing = new URL(links[0].url);
+  const root = landing.origin + landing.pathname;
+  const response = await fetchWithProviderTimeout(root, {
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (
+    !response.ok ||
+    !response.headers.get("content-type")?.includes("text/html")
+  )
+    return;
+  const metadata = exactPublicSheet(
+    await response.text(),
+    course.name,
+    landing,
+  );
+  if (!metadata) return;
+  const sheet = await fetchGolfWithAccessTeeSheet({
+    courseId: course.id,
+    date,
+    players: 2,
+    metadata,
+  });
+  const api = sheet.slots[0]?.evidenceUrl;
+  if (!api) return;
+  const discovery = buildBrowserDiscovery({
+    courseId: course.id,
+    courseName: course.name,
+    sourceUrl: page.finalUrl,
+    officialCourseWebsite: course.website,
+    finalUrl: root,
+    observedUrls: [links[0].url, api],
+    linkCandidates: links,
+    officialPage: {
+      url: page.finalUrl,
+      courseName: course.name,
+      linkCandidates: links,
+      visibleText: facts.headings.join(" "),
+    },
+  });
+  if (
+    discovery.status === "LEARNED" &&
+    isGolfWithAccessMetadata(discovery.apiMetadata) &&
+    discovery.apiMetadata.courseIds.length === 1 &&
+    discovery.apiMetadata.courseIds[0] === metadata.courseIds[0] &&
+    discovery.evidence.courseIdentityCorroboration
+  )
+    return discovery;
+}

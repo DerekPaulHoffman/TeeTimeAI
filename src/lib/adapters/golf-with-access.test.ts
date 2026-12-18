@@ -69,8 +69,20 @@ describe("isGolfWithAccessMetadata", () => {
 });
 
 describe("fetchGolfWithAccessTeeSheet", () => {
+  const guest = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  function publicFetch() {
+    return vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, {
+      headers: { "Set-Cookie": "tgid=" + guest + "; Path=/; Secure" }
+    }));
+  }
+  it("rejects an absent guest session before treating empty inventory as success", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(response({teeTimes:[]}));
+    await expect(fetchGolfWithAccessTeeSheet({courseId:"test",date:new Date(),players:2,metadata},request))
+      .rejects.toThrow("session unavailable");
+    expect(request).toHaveBeenCalledOnce();
+  });
   it("reads public availability without entering a reservation flow", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+    const fetchMock = publicFetch().mockResolvedValue(
       response({
         teeTimes: [
           teeTime(),
@@ -138,7 +150,10 @@ describe("fetchGolfWithAccessTeeSheet", () => {
     expect(result.slots[0]?.sourceId).toMatch(/^golf-with-access-[a-f0-9]{64}$/u);
     expect(result.slots[0]?.evidenceUrl).toContain("/api/v1/tee-times?");
 
-    const [requestInput, requestInit] = fetchMock.mock.calls[0] ?? [];
+    expect(fetchMock.mock.calls[0]?.[0]).toEqual(metadata.bookingBaseUrl);
+    expect(JSON.stringify(result)).not.toContain(guest);
+    const [requestInput, requestInit] = fetchMock.mock.calls[1] ?? [];
+    expect(requestInit).toMatchObject({redirect:"error",headers:{Cookie:"tgid="+guest,"x-session-id":guest}});
     const requestUrl = new URL(requestInput!.toString());
     expect(requestUrl.origin + requestUrl.pathname).toBe(
       "https://golfwithaccess.com/api/v1/tee-times"
@@ -159,7 +174,7 @@ describe("fetchGolfWithAccessTeeSheet", () => {
   });
 
   it("treats a valid empty public response as checked with no availability", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+    const fetchMock = publicFetch().mockResolvedValue(
       response({ teeTimes: [] })
     );
     await expect(
@@ -185,7 +200,7 @@ describe("fetchGolfWithAccessTeeSheet", () => {
       teeTime({ course: { id: "33333333-3333-4333-8333-333333333333" } })] },
     { teeTimes: [teeTime(), teeTime({ displayRate: {} })] },
   ])("fails closed on an incomplete or unscoped tee sheet %#", async payload => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+    const fetchMock = publicFetch().mockResolvedValue(
       response(payload)
     );
     await expect(
@@ -202,14 +217,14 @@ describe("fetchGolfWithAccessTeeSheet", () => {
   });
 
   it("treats explicitly unavailable and party-filtered rows as checked with no availability", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response({ teeTimes: [
+    const fetchMock = publicFetch().mockResolvedValue(response({ teeTimes: [
       teeTime({ displayRate: { isAvailableToUser: false }, players: undefined }),
       teeTime({ players: { min: 3, max: 4 } }),
       teeTime({ players: { min: 1, max: 1 } }),
     ] }));
     await expect(fetchGolfWithAccessTeeSheet({ courseId: "course-1", date: new Date("2026-07-24T00:00:00Z"),
       players: 2, metadata }, fetchMock)).resolves.toMatchObject({ slots: [], targetDateStatus: "OPEN" });
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("preserves provider HTTP status and retry headers", async () => {

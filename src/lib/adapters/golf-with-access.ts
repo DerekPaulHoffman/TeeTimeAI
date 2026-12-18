@@ -131,10 +131,27 @@ export async function fetchGolfWithAccessTeeSheet(
   requestUrl.searchParams.set("endAt", "23:59:59");
   requestUrl.searchParams.set("day", targetDate);
 
+  // Without the public landing page's guest session the provider returns
+  // HTTP 200 and an empty list even for dates with available slots.
+  const landing = await fetchWithProviderTimeout(input.metadata.bookingBaseUrl, {
+    redirect: "error", cache: "no-store", headers: { Accept: "text/html" }
+  }, fetchImpl);
+  await landing.body?.cancel();
+  if (!landing.ok) throw providerHttpError("Golf with Access public calendar", landing);
+  const guests = landing.headers.getSetCookie().filter(value => value.startsWith("tgid="));
+  const guest = guests[0]?.split(";", 1)[0]?.slice(5);
+  if (guests.length !== 1 || !guest || !GOLF_WITH_ACCESS_COURSE_ID.test(guest)) {
+    throw new Error("Golf with Access public calendar session unavailable");
+  }
   const response = await fetchWithProviderTimeout(
     requestUrl,
     {
+      redirect: "error",
+      cache: "no-store",
       headers: {
+        Cookie: "tgid=" + guest,
+        "x-session-id": guest,
+        "x-troon-client-platform": "web",
         Accept: "application/json",
         "User-Agent": "TeeTimeSpot/1.0 (+https://teetimespot.com)"
       }

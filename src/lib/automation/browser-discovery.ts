@@ -267,6 +267,12 @@ export type BrowserDiscovery = {
     playerTypeId: number;
     bookingBaseUrl: string;
   } | {
+    provider: "TEEQUEST";
+    bookingBaseUrl: string;
+    sheet: string;
+    label: string;
+    holes: 9 | 18;
+  } | {
     provider: "GOLF_WITH_ACCESS";
     courseIds: string[];
     bookingBaseUrl: string;

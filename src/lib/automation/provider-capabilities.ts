@@ -11,6 +11,7 @@ import { isGolfGeekMetadata } from "@/lib/adapters/golf-geek";
 import { isGolfNowMetadata } from "@/lib/adapters/golfnow";
 import { isQuick18Metadata, isQuick18PublicSearchUrl } from "@/lib/adapters/quick18";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
+import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
 import { isTeeItUpMetadata } from "@/lib/adapters/teeitup";
 import { parseTeeItUpV2PublicSource } from "@/lib/adapters/teeitup-public-source";
 import { isTeesnapMetadata } from "@/lib/adapters/teesnap";
@@ -32,6 +33,7 @@ export const KNOWN_PROVIDER_FAMILIES = [
   "GOLFBACK",
   "GOLF_GEEK",
   "GOLF_WITH_ACCESS",
+  "TEEQUEST",
   "WEBTRAC",
   "EZLINKS",
   "GOLFNOW",
@@ -161,6 +163,11 @@ export const PROVIDER_CAPABILITIES = {
     supportsAutomation: true,
     matchesHostname: (hostname) => hostname === "xq8v7un6ad.execute-api.us-east-1.amazonaws.com",
     validatesMetadata: isGolfGeekMetadata
+  },
+  TEEQUEST: {
+    family: "TEEQUEST", detectedPlatform: "CUSTOM", supportsAutomation:true,
+    matchesHostname: hostname => hostname==="bookateetime.teequest.com",
+    validatesMetadata:isTeeQuestMetadata
   },
   GOLF_WITH_ACCESS: {
     family: "GOLF_WITH_ACCESS",
@@ -310,6 +317,7 @@ const metadataProviderFamilies = new Map<string, KnownProviderFamily>([
   ["QUICK18", "QUICK18"],
   ["AGILYSYS", "AGILYSYS"],
   ["GOLF_WITH_ACCESS", "GOLF_WITH_ACCESS"],
+  ["TEEQUEST", "TEEQUEST"],
   ["WEBTRAC", "WEBTRAC"],
   ["CLUB_CADDIE", "CLUB_CADDIE"],
   ["WHOOSH", "WHOOSH"],
@@ -651,6 +659,7 @@ export function getProviderPublicBookingLandingIdentity(value: URL | string) {
       )?.[1];
       return `${providerFamily}:${hostname}:${scopedCourse?.toLocaleLowerCase("en-US") ?? "root"}`;
     }
+    case "TEEQUEST":
     case "FOREUP":
       return `${providerFamily}:${hostname}:${pathname}`;
     case "TEEITUP":
@@ -756,6 +765,8 @@ function isProviderFamilyPublicBookingLandingUrl(
           url.hash
         )
       );
+    case "TEEQUEST":
+      return hostname==="bookateetime.teequest.com" && /^\/course\/[1-9]\d{0,8}$/.test(pathname) && !url.search && !url.hash;
     case "GOLF_WITH_ACCESS":
       return Boolean(
         hostname === "golfwithaccess.com" &&

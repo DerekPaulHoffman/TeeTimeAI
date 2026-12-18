@@ -77,6 +77,7 @@ const runnableMetadata = {
     bookingBaseUrl:
       "https://book.onagilysys.com/onecart/golf/courses/553/biltmorehotel"
   },
+  TEEQUEST: {provider:"TEEQUEST",sheet:"42-1",label:"Test Course",holes:18,bookingBaseUrl:"https://bookateetime.teequest.com/course/42"},
   GOLF_WITH_ACCESS: {
     provider: "GOLF_WITH_ACCESS",
     courseIds: ["123e4567-e89b-42d3-a456-426614174000"],
@@ -443,6 +444,7 @@ describe("provider capability registry", () => {
       TEESNAP: [true, "CUSTOM"],
       GOLFBACK: [true, "CUSTOM"],
       GOLF_WITH_ACCESS: [true, "CUSTOM"],
+      TEEQUEST: [true, "CUSTOM"],
       WEBTRAC: [true, "CUSTOM"],
       EZLINKS: [false, "CUSTOM"],
       GOLFNOW: [true, "GOLFNOW"],

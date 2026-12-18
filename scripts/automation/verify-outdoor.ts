@@ -3,14 +3,60 @@ import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
+import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
+import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import type { Prisma } from "@prisma/client";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { proveOutdoorCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 
 const owner = "synthetic-outdoor-verification-v1";
 const email = "outdoor-verification@example.org";
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const responder = args.includes("--responder");
+function linkedCandidates(): string[] {
+  try {
+    const rows: {
+      id: string;
+      reason: string;
+      urls: string[];
+      checked: string;
+    }[] = JSON.parse(
+      readFileSync(
+        join(
+          process.env.USERPROFILE!,
+          ".codex",
+          "automations",
+          "tee-time-spot-course-support-responder",
+          "outdoor-sources.json",
+        ),
+        "utf8",
+      ),
+    );
+    return rows
+      .filter(
+        (r) =>
+          r.reason === "CHECK_COURSE_IDENTITY" &&
+          Date.parse(r.checked) > Date.now() - 86400000 &&
+          r.urls.some(
+            (u) =>
+              /^https:\/\/(?:golfwithaccess\.com|bookateetime\.teequest\.com)\/course\//.test(
+                u,
+              ) ||
+              (URL.canParse(u) &&
+                /^\/book-tee-times\/?$/.test(new URL(u).pathname)),
+          ),
+      )
+      .slice(0, 10)
+      .map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+const linked = responder ? linkedCandidates() : [];
 const names = args.filter((a) => !a.startsWith("--"));
 const test = {
   trafficClass: "TEST",
@@ -22,15 +68,39 @@ const test = {
 
 // Recheck only independently readable calendars. A catalog is selection
 // evidence, never a repair. Only the deployed workflow can restore monitoring.
-async function reviewCandidates(db: Pick<Prisma.TransactionClient, "$queryRaw">) {
-  return db.$queryRaw<{ id: string; name: string; timeZone: string; bookingMetadata: unknown }[]>`
-    SELECT c.id,c.name,c."timeZone",c."bookingMetadata"
+async function reviewCandidates(
+  db: Pick<Prisma.TransactionClient, "$queryRaw">,
+) {
+  return db.$queryRaw<
+    {
+      id: string;
+      name: string;
+      timeZone: string;
+      bookingMetadata: unknown;
+      website: string | null;
+      address: string | null;
+      updatedAt: Date;
+      detectedBookingUrl: string | null;
+      bookingMethod: string;
+      automationEligibility: string;
+      incidentId: string;
+      cycle: number;
+      revision: number;
+    }[]
+  >`
+    SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
+      c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c."isPublic" AND c."automationEligibility"='ALLOWED' AND c."automationReason"='NONE'
-      AND c."monitoringMode"='AUTOMATIC' AND c."bookingMethod"='PUBLIC_ONLINE'
-      AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
-      AND c."bookingMetadata"->>'scheduleId' IS NOT NULL
-      AND i.status='AUTO_INVESTIGATING' AND i."engineeringOnly" AND i."activeBatchId" IS NULL
+    WHERE c."isPublic" AND c."automationReason"='NONE' AND c."monitoringMode"='AUTOMATIC'
+      AND ((i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
+        AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
+        AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
+        OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
+          ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND i."failureClass"='MISSING_SOURCE'
+            AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
+          OR (c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST') AND c."bookingMethod"='PUBLIC_ONLINE'
+            AND c."automationEligibility"='ALLOWED'))))
+      AND i.status='AUTO_INVESTIGATING' AND i."activeBatchId" IS NULL
       AND i."activeRealSearchCount"=0 AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -41,28 +111,91 @@ async function reviewCandidates(db: Pick<Prisma.TransactionClient, "$queryRaw">)
           (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours')))
       AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
         AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
-    ORDER BY (c."stateCode"='CT') DESC NULLS LAST, i."updatedAt", c.id LIMIT 10`;
+    ORDER BY (c."stateCode"='CT') DESC NULLS LAST, i."updatedAt", c.id LIMIT 20`;
 }
 
 async function main() {
   if (
     !process.env.DATABASE_URL ||
-    args.some((a) => a.startsWith("--") && a !== "--apply" && a !== "--responder")
+    args.some(
+      (a) => a.startsWith("--") && a !== "--apply" && a !== "--responder",
+    )
   )
     throw Error("Check database and arguments");
   const now = new Date();
   const approved = new Set<string>();
+  const updates = new Map<string, () => Promise<unknown>>();
   if (responder) {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
     for (const c of await reviewCandidates(prisma)) {
+      if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if (linked.includes(c.id) && c.website && !isForeupMetadata(m)) {
+        try {
+          const proof = await proveOutdoorCalendar(
+            { ...c, website: c.website },
+            date,
+          );
+          if (!proof) continue;
+          if (c.bookingMethod === "UNKNOWN") {
+            updates.set(c.id, async () => {
+              const fresh = (await reviewCandidates(prisma)).find(
+                (item) => item.id === c.id,
+              );
+              if (
+                !fresh ||
+                fresh.revision !== c.revision ||
+                fresh.cycle !== c.cycle ||
+                fresh.incidentId !== c.incidentId
+              )
+                throw Error("Outdoor assignment changed");
+              const result = await recordAndApplyBrowserDiscoveryToCourse(
+                proof,
+                c,
+                {
+                  id: c.incidentId,
+                  status: "AUTO_INVESTIGATING",
+                  cycle: c.cycle,
+                  revision: c.revision,
+                },
+                { recordIfNotApplied: false },
+              );
+              if (!result?.applied)
+                throw Error("Course evidence changed before verification");
+            });
+          } else if (isTeeQuestMetadata(m)) {
+            if (
+              !isTeeQuestMetadata(proof.apiMetadata) ||
+              m.sheet !== proof.apiMetadata.sheet ||
+              m.label !== proof.apiMetadata.label ||
+              m.holes !== proof.apiMetadata.holes
+            )
+              continue;
+          } else if (
+            !isGolfWithAccessMetadata(m) ||
+            !isGolfWithAccessMetadata(proof.apiMetadata) ||
+            m.bookingBaseUrl !== proof.apiMetadata.bookingBaseUrl ||
+            m.courseIds.length !== 1 ||
+            m.courseIds[0] !== proof.apiMetadata.courseIds[0]
+          )
+            continue;
+          approved.add(c.id);
+        } catch {
+          continue;
+        }
+        continue;
+      }
       if (!isForeupMetadata(m)) continue;
       try {
         const schedule = await readForeupStandardPublicSchedule({
-          bookingUrl: m.bookingBaseUrl, courseName: c.name, timeZone: c.timeZone,
-          scheduleId: m.scheduleId, bookingClassId: m.bookingClassId, date,
+          bookingUrl: m.bookingBaseUrl,
+          courseName: c.name,
+          timeZone: c.timeZone,
+          scheduleId: m.scheduleId,
+          bookingClassId: m.bookingClassId,
+          date,
         });
         if (schedule) approved.add(c.id);
       } catch {
@@ -75,7 +208,8 @@ async function main() {
       console.log({ apply, courses: [] });
       return;
     }
-    if (apply && !names.length) throw Error("Review the exact responder names before applying");
+    if (apply && !names.length)
+      throw Error("Review the exact responder names before applying");
   }
   const { rows } = await loadCoverage(now);
   const eligible = new Set(
@@ -109,16 +243,18 @@ async function main() {
     (a.testing?.getTime() ?? 0) - (b.testing?.getTime() ?? 0);
   const picks = names.length
     ? available.filter((r) => names.includes(r.name))
-    : responder ? available : [
-        ...available
-          .filter((r) => r.demand > 0)
-          .sort(oldest)
-          .slice(0, 3),
-        ...available
-          .filter((r) => !r.demand)
-          .sort(oldest)
-          .slice(0, 2),
-      ];
+    : responder
+      ? available
+      : [
+          ...available
+            .filter((r) => r.demand > 0)
+            .sort(oldest)
+            .slice(0, 3),
+          ...available
+            .filter((r) => !r.demand)
+            .sort(oldest)
+            .slice(0, 2),
+        ];
   if (
     !picks.length ||
     picks.length > 5 ||
@@ -129,7 +265,7 @@ async function main() {
     throw Error(
       "Supply up to five unique public outdoor offerings without active demand",
     );
-  const courses = await prisma.courseOffering.findMany({
+  const offerings = await prisma.courseOffering.findMany({
     where: {
       courseId: { in: picks.map((r) => r.id) },
       kind: "OUTDOOR",
@@ -146,16 +282,40 @@ async function main() {
     select: { id: true, courseId: true },
   });
   console.log({ apply, courses: picks.map((r) => r.name) });
-  if (courses.length !== picks.length)
+  if (offerings.length !== picks.length)
     throw Error("Private, inactive or owned course. Refresh selection");
   if (!apply) return;
   const key = process.env.AUTOMATION_API_KEY?.trim();
   if (!key) throw Error("Missing automation key");
+  const courses: typeof offerings = [];
+  for (const c of offerings) {
+    try {
+      await updates.get(c.courseId)?.();
+      courses.push(c);
+    } catch {
+      console.warn(
+        "Skipped changed or unconfirmed course",
+        picks.find((p) => p.id === c.courseId)?.name,
+      );
+      process.exitCode = 1;
+    }
+  }
+  if (!courses.length) throw Error("No confirmed courses remain");
   const run = await prisma.$transaction(
     async (tx) => {
       if (responder) {
-        const ready = new Set((await reviewCandidates(tx)).map(c => c.id));
-        if (courses.some(c => !ready.has(c.courseId))) throw Error("Responder ownership or demand changed");
+        const ready = new Set((await reviewCandidates(tx)).map((c) => c.id));
+        for (let i = courses.length - 1; i >= 0; i--) {
+          if (ready.has(courses[i].courseId)) continue;
+          console.warn(
+            "Responder ownership or demand changed",
+            picks.find((p) => p.id === courses[i].courseId)?.name,
+          );
+          courses.splice(i, 1);
+          process.exitCode = 1;
+        }
+        if (!courses.length)
+          throw Error("No eligible responder courses remain");
       }
       const user = await tx.user.upsert({
         where: { clerkUserId: owner },
@@ -170,7 +330,9 @@ async function main() {
       )
         throw Error("Test owner unavailable");
       // Use the same time source as the schedule, even with workstation clock drift.
-      const [{ createdAt }] = await tx.$queryRaw<Array<{ createdAt: Date }>>`SELECT clock_timestamp() AS "createdAt"`;
+      const [{ createdAt }] = await tx.$queryRaw<
+        Array<{ createdAt: Date }>
+      >`SELECT clock_timestamp() AS "createdAt"`;
       const date = new Date(
         createdAt.toISOString().slice(0, 10) + "T00:00:00Z",
       );
@@ -290,9 +452,20 @@ async function main() {
     );
     if (responder) {
       for (const pick of picks) {
-        const observations = result.probes.filter(p => p.courseId === pick.id);
-        console.log(pick.name, observations.length, observations.some(p =>
-          (p.rawSummary as { reservationsPaused?: boolean } | null)?.reservationsPaused) ? "reservations paused" : "check results above");
+        const observations = result.probes.filter(
+          (p) => p.courseId === pick.id,
+        );
+        console.log(
+          pick.name,
+          observations.length,
+          observations.some(
+            (p) =>
+              (p.rawSummary as { reservationsPaused?: boolean } | null)
+                ?.reservationsPaused,
+          )
+            ? "reservations paused"
+            : "check results above",
+        );
       }
     }
     if (
@@ -302,7 +475,8 @@ async function main() {
     )
       throw Error("Check cleanup and delivery evidence");
     if (
-      launched && !courses.every(
+      launched &&
+      !courses.every(
         (o) =>
           new Set(
             result.probes
