@@ -35,7 +35,7 @@ import { continueGenericRecipeMatchSources } from "@/lib/course-discovery/match-
 import { reconcileSimulatorSupportIncidentFailure, resolveUnownedSimulatorSupportIncident } from "./simulator-support-incidents";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
 import { recordCourseSetupProbe } from "@/lib/searches/course-setup-receipts";
-import { simulatorCapacityRetryAt } from "./simulator-capacity";
+import { readWhenSimulatorSlotOpens, simulatorCapacityRetryAt } from "./simulator-capacity";
 
 const OBSERVATION_LEASE_MS = 2 * 60_000;
 const OBSERVATION_COMMIT_RESERVE_MS = 15_000;
@@ -469,8 +469,8 @@ export async function runSimulatorSearchCheck(search: ActiveAutomationSearch, ru
           getSimulatorOfferingSourceFingerprint(claimed.offering) !== getSimulatorOfferingSourceFingerprint(offering))) {
         throw new SimulatorObservationSupersededError("Simulator calendar changed");
       }
-      let read = calendar ? { acquired: true as const, value: calendar } : await readOnce();
-      if (!read.acquired && !signal.aborted) read = await readOnce();
+      const read = calendar ? { acquired: true as const, value: calendar }
+        : await readWhenSimulatorSlotOpens(readOnce, signal, search.preferences.length > 1);
       if (!read.acquired) {
         if (!signal.aborted) waitingForSlot.add(preference.rank);
         throw new Error("Simulator provider is busy");

@@ -1,12 +1,33 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { simulatorCapacityRetryAt } from "./simulator-capacity";
+import { readWhenSimulatorSlotOpens, simulatorCapacityRetryAt } from "./simulator-capacity";
 
 const now = new Date("2026-12-17T18:10:00Z");
 const failed = { rank: 2, outcome: "FETCH_FAILED" };
 const waits = new Set([2]);
 
 describe("simulator checks waiting on local capacity", () => {
+  it("uses a later local slot without repeating the provider read", async () => {
+    const attempt = vi.fn().mockResolvedValueOnce({ acquired: false }).mockResolvedValueOnce({ acquired: false })
+      .mockResolvedValue({ acquired: true, value: "ready" });
+    expect(await readWhenSimulatorSlotOpens(attempt, new AbortController().signal, true))
+      .toEqual({ acquired: true, value: "ready" });
+    expect(attempt).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, false])("bounds contention and stops on cancellation or provider failure (group %s)", async multi => {
+    const controller = new AbortController();
+    const busy = vi.fn().mockResolvedValue({ acquired: false });
+    await readWhenSimulatorSlotOpens(busy, controller.signal, multi);
+    expect(busy).toHaveBeenCalledTimes(multi ? 4 : 2);
+    const failed = vi.fn().mockRejectedValue(new Error("provider error"));
+    await expect(readWhenSimulatorSlotOpens(failed, controller.signal, multi)).rejects.toThrow("provider error");
+    expect(failed).toHaveBeenCalledOnce();
+    const cancelled = vi.fn(async () => { controller.abort(); return { acquired: false }; });
+    await readWhenSimulatorSlotOpens(cancelled, controller.signal, multi);
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
   it("retries an unclaimed venue promptly even if its siblings succeeded", () => {
     const mixed = [{ rank: 3, outcome: "NO_MATCH" }, failed, { rank: 1, outcome: "MATCH_FOUND" }];
     expect(simulatorCapacityRetryAt(5, mixed, waits, now)).toEqual(new Date("2026-12-17T18:10:30Z"));
