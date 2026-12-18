@@ -282,9 +282,12 @@ export function calculateNextSimulatorCheckAt(input: {
       const hours = (start.getTime() - input.now.getTime()) / 3_600_000;
       return hours <= 24 ? 1 : hours <= 72 ? 2 : 5;
     }));
-    // Include the previous check and allow for the workflow handoff and
-    // provider startup. Seven seconds fell short on multi-venue alerts.
-    cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - 10_000);
+    // A group of direct calendars can need a second wave of available slots.
+    // Allow for that wait on the two-minute schedule while keeping the rest
+    // after a slow check and the existing browser refresh times.
+    const multiple = openings.filter(opening => !opening || opening <= input.now).length > 1;
+    const allowance = minutes === 2 && multiple && !input.oldestReaderObservation ? 20_000 : 10_000;
+    cadence = Math.max(input.now.getTime() + 30_000, input.checkStartedAt.getTime() + minutes * 60_000 - allowance);
   }
   // The next public read needs time to start, render and return to the workflow.
   // Measure from the oldest accepted observation, even in a mixed venue alert.

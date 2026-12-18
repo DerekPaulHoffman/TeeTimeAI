@@ -1,3 +1,17 @@
+// One turn already waits through eight local slot checks. In a multi-venue
+// search the next available slot can go to another venue twice in a row.
+// Only retry an unclaimed slot, never an attempted provider request.
+export async function readWhenSimulatorSlotOpens<T extends { acquired: boolean }>(
+  read: () => Promise<T>, signal: AbortSignal, multiVenue: boolean,
+) {
+  const turns = multiVenue ? 4 : 2;
+  let result = await read();
+  for (let turn = 1; turn < turns && !result.acquired && !signal.aborted; turn++) {
+    result = await read();
+  }
+  return result;
+}
+
 // A full worker pool or another search holding the venue can delay a read.
 // Give a five-minute search another turn soon when that is all it needs.
 // Keep normal backoff for a real provider failure or an unfinished browser job.
