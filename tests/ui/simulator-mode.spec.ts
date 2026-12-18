@@ -397,7 +397,7 @@ test.describe("simulator mode", () => {
     expect(requests.unexpectedRequests).toEqual([]);
   });
 
-  test("shows one empty state after reducing the radius and expands only to 30 miles", async ({ page }, testInfo) => {
+  test("shows one empty state after reducing the radius and expands to 50 miles", async ({ page }, testInfo) => {
     const unreviewed = { ...simulatorVenue, name: "Site-only Simulator", courseId: undefined, offeringId: undefined,
       publicAccessStatus: "UNVERIFIED", googlePlaceId: "site-only-place", distanceMeters: 10_000 };
     const requests = await mockPublicReads(page, [unreviewed]);
@@ -411,7 +411,8 @@ test.describe("simulator mode", () => {
     await expect(page.locator(".figma-empty-results")).toHaveCount(1);
     await expect(page.getByText("No courses match these filters.", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Expand search", exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "Search 30 miles", exact: true }).click();
+    await page.getByRole("button", { name: "Search 50 miles", exact: true }).click();
+    await expect(page.getByRole("slider", { name: "Distance from me", exact: true })).toHaveValue("50");
     await expect(page.getByRole("heading", { name: unreviewed.name, exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /Search (30|50) miles/ })).toHaveCount(0);
     await expect(page.getByText(/No public courses|sold out|no matching session/i)).toHaveCount(0);

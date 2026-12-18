@@ -1046,13 +1046,13 @@ describe("TeeTimeIntake", () => {
     expect(within(mainList).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Nearby site-only", ...supported.map((venue) => venue.name)]);
   });
 
-  it("explains an empty simulator search and expands only to the normal 30-mile limit", async () => {
+  it("explains an empty simulator search and expands only to the simulator 50-mile limit", async () => {
     const other = simulatorTestVenue("Rental venue without alerts", 1_000, false);
-    const supported = simulatorTestVenue("Supported farther away", 30_000);
+    const supported = simulatorTestVenue("Supported farther away", 79_000);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.startsWith("/api/location/geocode")) return Response.json({ latitude: 41.33, longitude: -73.21 });
-      if (url.startsWith("/api/courses/discover")) return Response.json({ courses: url.includes("radiusMeters=48280") ? [other, supported] : [] });
+      if (url.startsWith("/api/courses/discover")) return Response.json({ courses: url.includes("radiusMeters=80467") ? [other, supported] : [] });
       if (url === "/api/analytics/events") return Response.json({ event: { id: "test-event" } }, { status: 201 });
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -1065,7 +1065,7 @@ describe("TeeTimeIntake", () => {
     await screen.findByRole("heading", { name: "No simulators found within 15 miles." });
     expect(screen.queryByRole("heading", { name: other.name })).toBeNull();
     expect(screen.queryByText(/No public courses|no matching session|sold out/i)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Search 30 miles", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Search 50 miles", exact: true }));
     await screen.findByRole("heading", { name: supported.name });
     const discoveryEvents = fetchMock.mock.calls
       .filter(([input]) => input === "/api/analytics/events")
@@ -1074,11 +1074,11 @@ describe("TeeTimeIntake", () => {
     expect(discoveryEvents).toHaveLength(2);
     expect(discoveryEvents.every((event) => event.metadata.mode === "SIMULATOR")).toBe(true);
     const discoveryCalls = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("/api/courses/discover"));
-    expect(discoveryCalls.map(([input]) => new URL(String(input), "https://example.com").searchParams.get("radiusMeters"))).toEqual(["24140", "48280"]);
+    expect(discoveryCalls.map(([input]) => new URL(String(input), "https://example.com").searchParams.get("radiusMeters"))).toEqual(["24140", "80467"]);
     expect(screen.queryByRole("button", { name: "Search 50 miles" })).toBeNull();
   });
 
-  it("shows one simulator empty notice after reducing the radius and expands only to 30 miles", async () => {
+  it("shows one simulator empty notice after reducing the radius and expands to 50 miles", async () => {
     const supported = simulatorTestVenue("Supported outside five miles", 10_000);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -1099,12 +1099,12 @@ describe("TeeTimeIntake", () => {
     expect(document.querySelectorAll(".figma-empty-results")).toHaveLength(1);
     expect(screen.queryByText("No courses match these filters.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Expand search", exact: true })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Search 50 miles" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Search 30 miles", exact: true }));
+    expect(screen.queryByRole("button", { name: "Search 30 miles" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Search 50 miles", exact: true }));
     await screen.findByRole("heading", { name: supported.name });
-    expect((screen.getByRole("slider", { name: "Distance from me" }) as HTMLInputElement).value).toBe("30");
+    expect((screen.getByRole("slider", { name: "Distance from me" }) as HTMLInputElement).value).toBe("50");
     const discoveryCalls = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("/api/courses/discover"));
-    expect(discoveryCalls.map(([input]) => new URL(String(input), "https://example.com").searchParams.get("radiusMeters"))).toEqual(["24140", "48280"]);
+    expect(discoveryCalls.map(([input]) => new URL(String(input), "https://example.com").searchParams.get("radiusMeters"))).toEqual(["24140", "80467"]);
   });
 
   it("lets an unknown simulator found by name use the normal notification dialog and map", async () => {
