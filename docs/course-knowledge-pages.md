@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Pomfret, Rocky Hill and Coventry guides, December 18, 2026
+
+Published three Connecticut guides. [Vineyard Valley](https://www.vineyardvalleygolf.com/course/)
+covers the former vineyard and marsh carry on the ninth. [Rolling Greens](https://www.ctrollinggreens.com/)
+includes [walking and riding options](https://www.ctrollinggreens.com/golf/rates).
+Both clubs confirmed nine-hole layouts. The [state directory](https://portal.ct.gov/-/media/opm/igpp/municipal-directories/municipalities-planning-region-cog.pdf)
+confirmed their planning regions. [Twin Hills](https://www.twinhillscountryclub.com/about-us/)
+covers tee lengths, practice facilities and [cart availability](https://www.twinhillscountryclub.com/rates/).
+
+Published profiles rose from 262 to 265 and visible guides from 281 to 284.
+Actionable entries fell from 19 to 16 and missing profiles from 38 to 36.
+Stale profiles held at 19. All three profiles and seven saved source records
+matched the drafts. Desktop and mobile checks passed for guide text, metadata,
+canonical URLs, structured data, directory links and sitemap inclusion.
+
 ## Hebron and East Providence guides, December 18, 2026
 
 Published [Tallwood](https://www.tallwoodcountryclub.com/) with its 18-hole
