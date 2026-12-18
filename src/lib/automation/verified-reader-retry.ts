@@ -31,6 +31,15 @@ export async function verifiedReaderRetry(
   // TenFore has separate simulator and outdoor calendars. Only the original
   // outdoor tenant can qualify, even if both share an address and course ID.
   const tenFore = /^https:\/\/fox\.tenfore\.golf\/([a-z0-9][a-z0-9-]{0,127})\/?$/u.exec(source);
+  const webTrac = /^https:\/\/([a-z0-9-]+\.myvscloud\.com)\/webtrac\/web\/search\.html$/u.exec(source);
+  if (webTrac) {
+    // Only the single, course-bound public golf search can be replayed.
+    // A secondary course code would change the scope of the signed read.
+    const metadata = course.bookingMetadata;
+    if (!metadata || typeof metadata !== "object" || !("provider" in metadata) ||
+        metadata.provider !== "WEBTRAC" || !("bookingBaseUrl" in metadata) ||
+        metadata.bookingBaseUrl !== source + "?module=GR" || "courseCode" in metadata) return null;
+  }
   // A browser-only TeeItUp link must still identify the single facility
   // bound to the saved course. A tenant's landing page can list other clubs.
   const teeItUp = /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,9})$/u.exec(source);
@@ -41,8 +50,8 @@ export async function verifiedReaderRetry(
         !("bookingBaseUrl" in metadata) || metadata.bookingBaseUrl !== source ||
         !("facilityIds" in metadata) || !Array.isArray(metadata.facilityIds) ||
         metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
-  } else if (tenFore) {
-    if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== "TENFORE" ||
+  } else if (tenFore || webTrac) {
+    if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== (tenFore ? "TENFORE" : "WEBTRAC") ||
         course.activeAccessRecipeId || course.bookingAccessMode !== "CAPTCHA_OR_QUEUE" ||
         course.automationEligibility !== "NEEDS_REVIEW" || course.automationReason !== "OTHER" ||
         (offering && (!offering.active || offering.publicAccessStatus !== "PUBLIC" ||
@@ -54,8 +63,8 @@ export async function verifiedReaderRetry(
   // server request hit a challenge. Never change the server access policy.
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&
     course.automationEligibility === "NEEDS_REVIEW" && course.automationReason === "CAPTCHA_OR_QUEUE";
-  if (!publicRead && !browserOnly && !tenFore) return null;
-  if (!teeItUp && !cps && !tenFore && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
+  if (!publicRead && !browserOnly && !tenFore && !webTrac) return null;
+  if (!teeItUp && !cps && !tenFore && !webTrac && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
   if (course.activeAccessRecipeId && !cps) {
@@ -70,6 +79,7 @@ export async function verifiedReaderRetry(
   }
   const key = getLocalReaderCourseKey(url);
   if (tenFore ? key !== "tenfore:" + tenFore[1] :
+      webTrac ? key !== "webtrac:" + webTrac[1] :
       !key?.startsWith(teeItUp ? "teeitup:" : cps ? "cps:" : "chronogolf:")) return null;
   if (status.state === "HEALTHY" && incident.status === "RESOLVED") {
     const at = status.lastSuccessfulAt;
@@ -94,7 +104,7 @@ export async function verifiedReaderRetry(
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
   const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
   if (playbook.conclusion !== "INCOMPLETE" ||
-      ((teeItUp || tenFore) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
+      ((teeItUp || tenFore || webTrac) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
     incident.lastSeenAt, incident.confirmedAt, course.intelligenceVerifiedAt]
@@ -103,7 +113,8 @@ export async function verifiedReaderRetry(
   const verification = await getLocalReaderCourseVerification({
     courseId, bookingUrl: url, targetDate: date, players: search.players, notBefore: new Date(fence + 1),
   });
-  if (verification?.status !== "COMPLETED" || !(verification.observedAt <= now) ||
+  if (verification?.status !== "COMPLETED" || (webTrac && verification.readerVersion !== "webtrac-rendered-v2") ||
+      !(verification.observedAt <= now) ||
       !(verification.observedAt.getTime() > fence)) return null;
   return url;
 }
