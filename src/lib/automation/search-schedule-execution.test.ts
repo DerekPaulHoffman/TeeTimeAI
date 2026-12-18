@@ -105,7 +105,7 @@ describe("priority outdoor monitoring", () => {
     expect(result.nextCheckAt).toBe(new Date(Date.now() + expected * 1000).toISOString());
   });
 
-  it.each(["CPS", "WHOOSH", "TEESNAP", "SUPREME_GOLF"])("includes the full handoff time when %s finishes a mixed direct alert", async family => {
+  it.each(["CPS", "WHOOSH", "TEESNAP", "SUPREME_GOLF", "QUICK18"])("includes the full handoff time when %s finishes a mixed direct alert", async family => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T10:00:00Z"));
     const timing = { date, startTime: "08:00", endTime: "13:00", userTimeZone: course.timeZone, cadenceMinutes: 5,
@@ -131,6 +131,9 @@ describe("priority outdoor monitoring", () => {
     ["SUPREME_GOLF", null, { status: "RESOLVED" }, 48],
     ["SUPREME_GOLF", "current", null, 300],
     ["SUPREME_GOLF", null, { status: "AUTO_INVESTIGATING" }, 300],
+    ["QUICK18", null, { status: "RESOLVED" }, 48],
+    ["QUICK18", "current", null, 300],
+    ["QUICK18", null, { status: "AUTO_INVESTIGATING" }, 300],
   ] as const)("schedules next-day %s only on current public evidence (%#)", async (providerFamilyKey, activeAccessRecipeId, supportIncident, seconds) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));

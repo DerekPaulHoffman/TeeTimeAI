@@ -28,7 +28,7 @@ export { SYNTHETIC_MULTI_CYCLE_LIFETIME_MS } from "@/lib/automation/synthetic-te
 
 const FAILED_CHECK_RETRY_MINUTES = 5;
 const SUPPORT_DISCOVERY_RETRY_MINUTES = 15;
-const EXTENDED_DIRECT_FAMILIES = new Set(["CPS", "WHOOSH", "TEESNAP", "SUPREME_GOLF"]);
+const EXTENDED_DIRECT_FAMILIES = new Set(["CPS", "WHOOSH", "TEESNAP", "SUPREME_GOLF", "QUICK18"]);
 
 export async function executeScheduledSearchCheck(searchId: string, scheduleVersion: number) {
   const claimed = await claimScheduledSearchCheck(searchId, scheduleVersion);
