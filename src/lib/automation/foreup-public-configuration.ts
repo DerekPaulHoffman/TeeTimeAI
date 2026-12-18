@@ -253,7 +253,30 @@ function namedPublicRate(
   return positiveProviderId(publicRates.find(c => c.name === "Adult (18-59 years)")?.booking_class_id);
 }
 
-function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date; bookingClassId?: number }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
+// Never infer a public class from the cheapest rate or the position in the array.
+// The complete advertised windows must agree with the provider's numeric limits.
+function publicWindowRate(classes: Record<string, unknown>[], date: Date, timeZone: string) {
+  if (!Number.isFinite(+date) || !timeZone || classes.some(c => c.deleted !== "0" ||
+      (c.online_booking_protected !== "0" && c.online_booking_protected !== "1")) ||
+      new Set(classes.map(c => positiveProviderId(c.booking_class_id))).size !== classes.length) return null;
+  const windows: { start: number; end: number; id: number | null }[] = [];
+  for (const c of classes.filter(c => c.online_booking_protected === "0")) {
+    if (typeof c.name !== "string" || c.block_online_booking !== "0" || !Array.isArray(c.pass_item_ids) ||
+        c.pass_item_ids.length > 30 || !c.pass_item_ids.every(id => id === "")) return null;
+    const first = /^Public: Up to ([1-9]\d{0,2}) Days - No Booking Fee$/u.exec(c.name);
+    const later = /^Public: ([1-9]\d{0,2}) to ([1-9]\d{0,2}) Days - \$[1-9]\d{0,3} Booking Fee$/u.exec(c.name);
+    const end = first?.[1] ?? later?.[2];
+    if (!end || end !== c.days_in_booking_window) return null;
+    windows.push({ start: later ? Number(later[1]) : 0, end: Number(end), id: positiveProviderId(c.booking_class_id) });
+  }
+  windows.sort((a,b) => a.start - b.start);
+  if (windows.length < 2 || windows.some((w,i) => w.end < w.start || w.start !== (i ? windows[i-1].end + 1 : 0))) return null;
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const days = (Date.parse(date.toISOString().slice(0, 10)) - Date.parse(today)) / 86400000;
+  return windows.find(w => days >= w.start && days <= w.end)?.id ?? null;
+}
+
+function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date; bookingClassId?: number; timeZone?: string }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
   let url: URL;
   try { url = new URL(input.bookingUrl); }
   catch { return null; }
@@ -348,9 +371,17 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
       String(entry.active) === "1" && String(entry.hidden) === "0" &&
       positiveProviderId(entry.booking_class_id) !== null;
   });
-  if (ordinaryRead && schedules.length === 1 && classes.length === visibleClasses.length &&
+  if (ordinaryRead && schedules.length === 1 &&
+      classes.every(c => visibleClasses.includes(c) || (c?.hidden === "1" && c.online_booking_protected === "1" &&
+        positiveProviderId(c.teesheet_id) === scheduleId && positiveProviderId(c.booking_class_id) !== null)) &&
       url.pathname === `/index.php/booking/${facilityId}/${scheduleId}`) {
-    const rate = namedPublicRate(selected, visibleClasses, input.courseName);
+    const rate = classes.length === visibleClasses.length ? namedPublicRate(selected, visibleClasses, input.courseName) : null;
+    if (input.date && input.timeZone && selected.course_name === input.courseName && selected.title === input.courseName &&
+        selected.online_booking === "1" && selected.block_online_booking === "0" && selected.can_book_teetimes === true) {
+      const windowRate = publicWindowRate(classes, input.date, input.timeZone);
+      if (windowRate) return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
+        scheduleId, bookingClassId: windowRate, calendarOnly: false };
+    }
     if (rate !== null && rate === input.bookingClassId) return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
       scheduleId, bookingClassId: rate, calendarOnly: false };
   }
@@ -365,7 +396,9 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
     const paused = String(selected.block_online_booking) === "1" || guest?.block_online_booking === "1";
     if (guests.length === 1 && typeof guest.name === "string" &&
         (guest.name === "Guests" || /^Public - \([1-9]\d? Day Advanced\)$/u.test(guest.name) ||
-          (paused && /^(Public|Standard Tee Times|Book a Tee Time|Public Golfers)$/u.test(guest.name))) &&
+          (paused && /^(Public|Standard Tee Times|Book a Tee Time|Public Golfers)$/u.test(guest.name)) ||
+          (guest.name === "Online Booking" && selected.block_online_booking === "1" &&
+            guest.block_online_booking === "1" && selected.can_book_teetimes === true && classes.length === 1)) &&
         guest.online_booking_protected === "0" &&
         guest.deleted === "0" && ["0","1"].includes(guest.block_online_booking) &&
         Array.isArray(guest.pass_item_ids) && guest.pass_item_ids.every((v: unknown) => v === "")) {
@@ -455,13 +488,14 @@ async function readForeupPublicDocument(input: {
 // Neither a missing class nor a different default sheet is proof of a closure.
 // Require the provider's own disabled state for the exact named facility.
 function hasDisabledPublicCalendar(html: string, facilityId: number, courseName: string): boolean {
-  if (!html.includes("<title>" + courseName + " - Online Booking</title>")) return false;
+  const title = html.match(/<title>([^<>]+) - Online Booking<\/title>/u)?.[1];
+  if (title?.trimEnd() !== courseName) return false;
   const assignments = [...html.matchAll(/^[ \t]*COURSE\s*=\s*(\{[^\r\n]+\});[ \t]*\r?$/gm)];
   const ids = [...html.matchAll(/^[ \t]*COURSE_ID\s*=\s*(\d+);[ \t]*\r?$/gm)];
   if (assignments.length !== 1 || ids.length !== 1 || positiveProviderId(ids[0][1]) !== facilityId ||
       [...html.matchAll(/\bSCHEDULES\s*=/g)].length !== 1) return false;
   const course = JSON.parse(assignments[0][1]);
-  if (positiveProviderId(course.course_id) !== facilityId || course.name !== courseName ||
+  if (positiveProviderId(course.course_id) !== facilityId || course.name !== title ||
       course.online_booking !== "0" || course.online_booking_protected !== "0") return false;
   if (/^[ \t]*SCHEDULES\s*=\s*false;[ \t]*\r?$/m.test(html) &&
       /^[ \t]*DEFAULT_FILTER\s*=\s*false;[ \t]*\r?$/m.test(html)) return true;
@@ -480,6 +514,7 @@ function hasDisabledPublicCalendar(html: string, facilityId: number, courseName:
 /** One fresh bounded public catalog read for an ordinary Course check. The
  * selected class is ephemeral; this function never updates stored metadata. */
 export async function readForeupStandardPublicSchedule(input: {
+  timeZone?: string;
   bookingUrl: string;
   courseName: string;
   scheduleId: number;

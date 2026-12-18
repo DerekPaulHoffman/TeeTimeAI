@@ -2,11 +2,15 @@ import { prisma } from "@/lib/prisma";
 import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
+import { isForeupMetadata } from "@/lib/adapters/foreup";
+import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
+import type { Prisma } from "@prisma/client";
 
 const owner = "synthetic-outdoor-verification-v1";
 const email = "outdoor-verification@example.org";
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
+const responder = args.includes("--responder");
 const names = args.filter((a) => !a.startsWith("--"));
 const test = {
   trafficClass: "TEST",
@@ -16,13 +20,63 @@ const test = {
   user: { clerkUserId: owner, email },
 } as const;
 
+// Recheck only independently readable calendars. A catalog is selection
+// evidence, never a repair. Only the deployed workflow can restore monitoring.
+async function reviewCandidates(db: Pick<Prisma.TransactionClient, "$queryRaw">) {
+  return db.$queryRaw<{ id: string; name: string; timeZone: string; bookingMetadata: unknown }[]>`
+    SELECT c.id,c.name,c."timeZone",c."bookingMetadata"
+    FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+    WHERE c."isPublic" AND c."automationEligibility"='ALLOWED' AND c."automationReason"='NONE'
+      AND c."monitoringMode"='AUTOMATIC' AND c."bookingMethod"='PUBLIC_ONLINE'
+      AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
+      AND c."bookingMetadata"->>'scheduleId' IS NOT NULL
+      AND i.status='AUTO_INVESTIGATING' AND i."engineeringOnly" AND i."activeBatchId" IS NULL
+      AND i."activeRealSearchCount"=0 AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
+      AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
+      AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
+        AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
+      AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
+      AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
+        WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
+          (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours')))
+      AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
+        AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
+    ORDER BY (c."stateCode"='CT') DESC NULLS LAST, i."updatedAt", c.id LIMIT 10`;
+}
+
 async function main() {
   if (
     !process.env.DATABASE_URL ||
-    args.some((a) => a.startsWith("--") && a !== "--apply")
+    args.some((a) => a.startsWith("--") && a !== "--apply" && a !== "--responder")
   )
     throw Error("Check database and arguments");
   const now = new Date();
+  const approved = new Set<string>();
+  if (responder) {
+    const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
+    date.setUTCDate(date.getUTCDate() + 1);
+    for (const c of await reviewCandidates(prisma)) {
+      if (names.length && !names.includes(c.name)) continue;
+      const m = c.bookingMetadata;
+      if (!isForeupMetadata(m)) continue;
+      try {
+        const schedule = await readForeupStandardPublicSchedule({
+          bookingUrl: m.bookingBaseUrl, courseName: c.name, timeZone: c.timeZone,
+          scheduleId: m.scheduleId, bookingClassId: m.bookingClassId, date,
+        });
+        if (schedule) approved.add(c.id);
+      } catch {
+        // A disabled calendar or maintenance page cannot prove a provider read.
+        continue;
+      }
+      if (approved.size >= 5) break;
+    }
+    if (!approved.size && !names.length) {
+      console.log({ apply, courses: [] });
+      return;
+    }
+    if (apply && !names.length) throw Error("Review the exact responder names before applying");
+  }
   const { rows } = await loadCoverage(now);
   const eligible = new Set(
     (
@@ -46,6 +100,7 @@ async function main() {
   const available = rows.filter(
     (r) =>
       eligible.has(r.id) &&
+      (!responder || approved.has(r.id)) &&
       r.mode === "OUTDOOR" &&
       r.access === "PUBLIC" &&
       r.active === 0,
@@ -54,7 +109,7 @@ async function main() {
     (a.testing?.getTime() ?? 0) - (b.testing?.getTime() ?? 0);
   const picks = names.length
     ? available.filter((r) => names.includes(r.name))
-    : [
+    : responder ? available : [
         ...available
           .filter((r) => r.demand > 0)
           .sort(oldest)
@@ -98,6 +153,10 @@ async function main() {
   if (!key) throw Error("Missing automation key");
   const run = await prisma.$transaction(
     async (tx) => {
+      if (responder) {
+        const ready = new Set((await reviewCandidates(tx)).map(c => c.id));
+        if (courses.some(c => !ready.has(c.courseId))) throw Error("Responder ownership or demand changed");
+      }
       const user = await tx.user.upsert({
         where: { clerkUserId: owner },
         update: {},
@@ -218,6 +277,7 @@ async function main() {
             outcome: true,
             message: true,
             runtimeVersion: true,
+            rawSummary: true,
           },
         },
       },
@@ -228,6 +288,13 @@ async function main() {
       "Notices",
       result.emailDeliveries.map((d) => d.status),
     );
+    if (responder) {
+      for (const pick of picks) {
+        const observations = result.probes.filter(p => p.courseId === pick.id);
+        console.log(pick.name, observations.length, observations.some(p =>
+          (p.rawSummary as { reservationsPaused?: boolean } | null)?.reservationsPaused) ? "reservations paused" : "check results above");
+      }
+    }
     if (
       result.status === "ACTIVE" ||
       result.checkStatus !== "STOPPED" ||

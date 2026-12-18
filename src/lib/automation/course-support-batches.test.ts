@@ -21221,6 +21221,39 @@ describe("course-support inspection history parity", () => {
     expectNoCourseAttempts();
   });
 
+  it("isolates a known incident with a revalidation before its evidence floor", async () => {
+    const blocked = dueIncident("blocked", true);
+    const control = dueIncident("control", true);
+    queue([blocked, control]);
+    prismaMocks.monitoringEventFindMany.mockResolvedValue([
+      { ...history(blocked, 1)[0], occurredAt: new Date(now.getTime() - 90_000) },
+    ]);
+    expect(await inspectCourseSupportQueue({ now })).toMatchObject({
+      outcome: "ready", candidateHistoryBlockedCount: 1, dueIncidentCount: 1,
+      readOnlyDispatchPlan: { groups: [{ providerFamilyKey: control.providerFamilyKey }] },
+    });
+    expectNoCourseAttempts();
+  });
+
+  it("admits only the independently reread course when one incident consumes the aggregate event budget", async () => {
+    const blocked = dueIncident("blocked", true);
+    const control = dueIncident("control", true);
+    queue([blocked, control]);
+    prismaMocks.monitoringEventFindMany.mockResolvedValueOnce(history(blocked, 41))
+      .mockResolvedValueOnce(history(control, 2));
+    expect(await inspectCourseSupportQueue({ now })).toMatchObject({
+      outcome: "ready", candidateHistoryBlockedCount: 1, dueIncidentCount: 1,
+      candidateHistoryEvidenceStatus: "PER_INCIDENT_BOUND_EXCEEDED",
+      readOnlyDispatchPlan: { groups: [{ providerFamilyKey: control.providerFamilyKey }] },
+    });
+    expect(prismaMocks.monitoringEventFindMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { eventType: "REVALIDATION_REQUESTED", OR: [
+        { incidentId: control.id, audit: { path: ["cycle"], equals: control.cycle } },
+      ] }, take: 21,
+    }));
+    expectNoCourseAttempts();
+  });
+
   it("fences the entire unprovable aggregate without calling each incident an individual overflow", async () => {
     const blocked = dueIncident("blocked", true);
     const control = dueIncident("control", true);

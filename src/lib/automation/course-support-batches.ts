@@ -19534,6 +19534,7 @@ type CourseSupportCandidateHistoryEvidenceStatus =
 type CourseSupportCandidateHistoryIdentity = Pick<
   CourseSupportCandidateIncident, "id" | "cycle" | "confirmedAt" | "firstSeenAt"
 > & {
+  status?: string;
   batchIncidents?: readonly { verificationRequests?: readonly unknown[] }[];
 };
 
@@ -19570,6 +19571,7 @@ async function retainBoundedCourseSupportCandidates<T extends CourseSupportCandi
 async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
   client: Pick<Prisma.TransactionClient, "courseMonitoringEvent">,
   incidents: readonly CourseSupportCandidateHistoryIdentity[],
+  allowIsolationRead = true,
 ) {
   if (incidents.length === 0) return;
   const maximumAllowedEvents =
@@ -19587,6 +19589,31 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
     select: { id: true, incidentId: true, occurredAt: true, source: true, toState: true, audit: true },
   });
   if (events.length > maximumAllowedEvents) {
+    // A truncated read can exclude a known overflow, never admit a course.
+    // Allow one fresh, complete read of only the remaining candidates.
+    // A partial ordinary read cannot authorize a parked campaign or a separate recovery lane.
+    if (allowIsolationRead && incidents.length > 1 && incidents.every(i => i.status === "AUTO_INVESTIGATING")) {
+      const counts = new Map<string, number>();
+      for (const event of events) {
+        if (event.incidentId) counts.set(event.incidentId, (counts.get(event.incidentId) ?? 0) + 1);
+      }
+      const blocked = new Set(incidents.filter(i =>
+        (counts.get(i.id) ?? 0) > COURSE_SUPPORT_CANDIDATE_CURRENT_CYCLE_EVENT_READ_LIMIT,
+      ).map(i => i.id));
+      const remaining = incidents.filter(i => !blocked.has(i.id));
+      if (blocked.size && remaining.length) {
+        try {
+          await assertBoundedCourseSupportCandidateCurrentCycleHistory(client, remaining, false);
+        } catch (error) {
+          if (!(error instanceof CourseSupportCandidateHistoryOverflow)) throw error;
+          if (error.evidenceStatus === "AGGREGATE_BOUND_EXCEEDED") {
+            throw new CourseSupportCandidateHistoryOverflow(new Set(incidents.map(i => i.id)), error.evidenceStatus);
+          }
+          for (const id of error.incidentIds) blocked.add(id);
+        }
+        throw new CourseSupportCandidateHistoryOverflow(blocked);
+      }
+    }
     throw new CourseSupportCandidateHistoryOverflow(
       new Set(incidents.map((incident) => incident.id)),
       "AGGREGATE_BOUND_EXCEEDED",
@@ -19615,11 +19642,14 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
       (event.source === "SEARCH_WORKFLOW" || event.source === "RECOVERY_CRON") &&
       event.toState === "AUTO_INVESTIGATING" && audit.cycle === incident.cycle &&
       audit.action === "playbook_deadline_continuation";
-    if (!incident || (event.occurredAt < (incident.confirmedAt ?? incident.firstSeenAt) &&
-        !preConfirmationContinuation)) {
+    if (!incident) {
       throw new Error(
         "Course-support candidate history exceeds the bounded read limit.",
       );
+    }
+    if (event.occurredAt < (incident.confirmedAt ?? incident.firstSeenAt) && !preConfirmationContinuation) {
+      overflowingIncidentIds.add(incident.id);
+      continue;
     }
     const eventCount = (eventCountByIncidentId.get(incident.id) ?? 0) + 1;
     if (

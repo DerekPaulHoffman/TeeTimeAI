@@ -105,6 +105,7 @@ async function readCourseTeeSheet(
       courseName: course.name,
       scheduleId: metadata.scheduleId,
       bookingClassId: metadata.bookingClassId,
+      timeZone: course.timeZone,
       date,
     });
     if (!publicSchedule) throw new Error("ForeUP Standard Public class could not be verified");

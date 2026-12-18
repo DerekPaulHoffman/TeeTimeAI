@@ -47,6 +47,44 @@ describe("saved single-course public rates", () => {
     expect(await read(mile, 11094, { title: "Other Golf Course" })).toBeNull();
     expect(await read(mile, 11094, {}, { name: "Mile Square Golf Course Members" })).toBeNull();
   });
+
+  it("selects only the applicable public fee window by course-local day and rejects ambiguous sheets", async () => {
+    const rates = [
+      { ...rate("Public: Up to 20 Days - No Booking Fee", "101", "3759"), days_in_booking_window: "20" },
+      { ...rate("Public: 21 to 40 Days - $25 Booking Fee", "102", "3759"), days_in_booking_window: "40" },
+      { ...rate("Travel", "103", "3759"), hidden: "1", online_booking_protected: "1" },
+    ];
+    const readDate = (day: number, changes = {}, index = 0, bookingClassId?: number) => {
+      const html = "SCHEDULES = " + JSON.stringify([{ ...mile, booking_classes:
+        rates.map((r,i) => i === index ? { ...r, ...changes } : r) }]) + ";";
+      return readForeupStandardPublicSchedule({
+        courseName: mile.course_name, bookingUrl: "https://foreupsoftware.com/index.php/booking/20096/3759#teetimes",
+        scheduleId: 3759, date: new Date(Date.UTC(2026, 2, 1 + day)), timeZone: "America/New_York", bookingClassId,
+        fetchImpl: async () => new Response(html, { headers: { "content-type": "text/html" } }),
+      });
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-03-02T02:00:00Z"));
+      expect(await readDate(20)).toMatchObject({ bookingClassId: 101, calendarOnly: false });
+      expect(await readDate(21)).toMatchObject({ bookingClassId: 102 });
+      expect(await readDate(41)).toBeNull();
+      expect(await readDate(21, {}, 0, 101)).toBeNull();
+      for (const changes of [{ pass_item_ids: ["1"] }, { hidden: "1" }, { block_online_booking: "1" },
+        { days_in_booking_window: "21" }, { booking_class_id: "102" }, { online_booking_protected: "1" }])
+        expect(await readDate(1, changes)).toBeNull();
+      expect(await readDate(20, { name: "Public: 20 to 40 Days - $25 Booking Fee" }, 1)).toBeNull();
+      expect(await readDate(1, { online_booking_protected: "0" }, 2)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the single disabled Online Booking rate calendar-only", async () => {
+    const paused = { ...mile, block_online_booking: "1", booking_classes: [
+      { ...rate("Online Booking", "808", "3759"), block_online_booking: "1" },
+    ] };
+    expect(await read(paused, undefined)).toMatchObject({ bookingClassId: 808, calendarOnly: true });
+    expect(await read(paused, undefined, {}, { online_booking_protected: "1" })).toBeNull();
+  });
   it("uses only the verified adult rate from a complete split, including a protected resident class", async () => {
     expect(await read(municipal, 5925)).toMatchObject({ scheduleId: 413, bookingClassId: 5925, calendarOnly: false });
     for (const id of [5926, 5927, 6261]) expect(await read(municipal, id)).toBeNull();
@@ -79,6 +117,8 @@ describe("ordinary public calendars with paused reservations", () => {
     const check = (html: string) => readForeupStandardPublicSchedule({ bookingUrl, courseName, scheduleId: 6582,
       fetchImpl: async () => new Response(html, { headers: { "content-type": "text/html" } }) });
     await expect(check(render())).rejects.toThrow("paused online booking");
+    await expect(check(render({ name: courseName + " " }).replace("Course - Online", "Course  - Online")))
+      .rejects.toThrow("paused online booking");
     for (const changes of [{ online_booking: "1" }, { online_booking_protected: "1" }, { course_id: "21008" },
       { name: "Another Course" }]) expect(await check(render(changes))).toBeNull();
     expect(await check(render() + "\nSCHEDULES = [];")).toBeNull();
