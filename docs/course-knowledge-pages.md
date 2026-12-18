@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Tucson municipal guides, December 18, 2026
+
+Published three new guides using Tucson City Golf’s [visitor FAQ](https://www.tucsoncitygolf.com/faq/)
+and course pages. [El Rio](https://www.tucsoncitygolf.com/el-rio/) covers the walkable
+former country club and its small greens. [Randolph North](https://www.tucsoncitygolf.com/randolph-golf-complex/)
+distinguishes the 1925 course from Dell Urich. [Silverbell](https://www.tucsoncitygolf.com/silverbell/)
+explains how two lakes affect five holes along the Santa Cruz River.
+
+The live layout check could not confirm hole counts from the page text.
+Revised editorial drafts passed without changing structured layout or par.
+Published profiles rose from 265 to 268 and visible guides from 284 to 287.
+Actionable entries fell from 25 to 22. Stale profiles stayed at 19, missing
+profiles at 36 and location entries at six. All three guides and six source
+records matched the drafts. Mobile and desktop checks confirmed the copy,
+metadata, canonical URLs, structured data, directory links and sitemap entries.
+
 ## Pomfret, Rocky Hill and Coventry guides, December 18, 2026
 
 Published three Connecticut guides. [Vineyard Valley](https://www.vineyardvalleygolf.com/course/)
