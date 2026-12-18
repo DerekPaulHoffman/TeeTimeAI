@@ -46,7 +46,7 @@ describe("simulator discovery response isolation", () => {
     expect(body.courses[0]).not.toHaveProperty("layoutHoleCounts");
     expect(body.courses[0]).not.toHaveProperty("priceEstimate");
     expect(mocks.readCache).toHaveBeenCalledWith(expect.stringContaining("lookup-simulator-v2:outdoor-review-1:rentals:"));
-    expect(mocks.readCache).toHaveBeenCalledWith(expect.stringContaining(":classification:public-rentals-v6"));
+    expect(mocks.readCache).toHaveBeenCalledWith(expect.stringContaining(":classification:public-rentals-v7"));
   });
 
   it("checks rental reviews before serving cached discovery and fails closed when they cannot be read", async () => {
@@ -61,7 +61,18 @@ describe("simulator discovery response isolation", () => {
     const response = await simulatorDiscoveryResponse({ latitude: 41.24, longitude: -73.2, radiusMeters: 24140 });
     expect(await response.json()).toMatchObject({ mode: "SIMULATOR", demo: false, courses: [{ googlePlaceId: "place-1", offeringId: "rental-1" }] });
     expect(mocks.writeCache).toHaveBeenCalledWith(expect.stringContaining("discover-simulator-v1:"), expect.any(Array), "course-discovery");
-    expect(mocks.readCache).toHaveBeenCalledWith(expect.stringContaining(":classification:public-rentals-v6"));
+    expect(mocks.readCache).toHaveBeenCalledWith(expect.stringContaining(":classification:public-rentals-v7"));
+  });
+
+  it("matches short names consistently during an outage without matching an address alone", async () => {
+    mocks.searchByName.mockRejectedValue(new Error("Google quota"));
+    mocks.loadOfferings.mockResolvedValue(buildSimulatorOfferingIndex([{ ...row,
+      course: { ...row.course, name: "Brookfield Indoor Golf + Event Lounge at Maggie McFly’s",
+        address: "195 Federal Rd, Brookfield, CT 06804, USA" },
+      monitoringState: "FINAL_TECHNICAL" }]));
+    const response = await simulatorLookupResponse({ query: "Maggie McFlys Brookfield CT" });
+    expect(await response.json()).toMatchObject({ courses: [{ offeringId: "rental-1", monitoringSupport: "MANUAL_ONLY" }] });
+    expect((await simulatorLookupResponse({ query: "Brookfield CT" })).status).toBe(503);
   });
 
   it("keeps an unverified venue selectable during provider failure without inventing rental proof", async () => {

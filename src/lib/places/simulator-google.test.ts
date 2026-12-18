@@ -35,10 +35,44 @@ describe("simulator Places discovery", () => {
     expect(await lookup(legalName, "Hillside Golf Club Elsewhere CT")).toEqual([]);
     expect(await lookup(legalName, "Golf Club LLC")).toEqual([]);
     expect(await lookup({}, "Golf Club")).toEqual([]);
+    expect(await lookup({}, "Hillside CT")).toMatchObject([{ offeringId: "bay", publicAccessStatus: "UNVERIFIED" }]);
+    expect(await lookup({}, "Hillside Main")).toEqual([]);
+    expect(await lookup({}, "Golf Club Example CT")).toEqual([]);
+    expect(await lookup({}, "Hillside Elsewhere CT")).toEqual([]);
     expect(await lookup({ active: false })).toEqual([]);
     expect(await lookup({ publicAccessStatus: "NOT_PUBLIC" })).toEqual([]);
     results.push({ ...place, businessStatus: "CLOSED_PERMANENTLY" });
     expect(await lookup()).toEqual([]);
+    expect(await lookup({}, "Hillside CT")).toEqual([]);
+    expect(await searchNearbySimulatorVenues({ latitude: 41.24, longitude: -73.2 }, reviews,
+      buildSimulatorOfferingIndex([row]))).toEqual([]);
+  });
+
+  it("recovers abbreviated names with a location while preserving the rental's existing status", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ places: [] })));
+    const offering = (id: string, name: string, address: string, manual = false) => ({
+      id, courseId: id, active: true, publicAccessStatus: manual ? "PUBLIC" : "UNVERIFIED",
+      bookingUrl: "https://venue.example/sims", evidenceUrl: "https://venue.example", verifiedAt: new Date(),
+      updatedAt: new Date(), maxPartySize: null, supportedDurationsMinutes: [],
+      automationEligibility: "UNKNOWN", monitoringState: manual ? "FINAL_TECHNICAL" : "UNKNOWN",
+      course: { id, googlePlaceId: id, name, address, latitude: 41.24, longitude: -73.2,
+        timeZone: "America/New_York", website: "https://venue.example", phone: null }
+    });
+    const offerings = buildSimulatorOfferingIndex([
+      offering("lounge", "Brookfield Indoor Golf + Event Lounge at Maggie McFly's", "195 Federal Rd, Brookfield, CT 06804, USA", true),
+      offering("windham", "Windham Golf Course", "184 Club Rd, North Windham, CT 06256, USA"),
+      offering("ct", "Bushwood Indoor Golf", "188 W Town St, Norwich, CT 06360, USA"),
+      offering("other", "Bushwood Indoor Golf", "12 Main St, Norwich, NY 13815, USA")
+    ]);
+    const search = (query: string) => searchSimulatorVenuesByName({ query }, reviews, offerings);
+    expect(await search("Maggie McFlys Brookfield CT")).toMatchObject([{ offeringId: "lounge", monitoringSupport: "MANUAL_ONLY" }]);
+    expect(await search("Maggie McFly’s Brookfield")).toHaveLength(1);
+    expect(await search("Windham Golf CT")).toMatchObject([{ offeringId: "windham", monitoringSupport: "UNCONFIRMED" }]);
+    expect(await search("Bushwood CT")).toMatchObject([{ offeringId: "ct" }]);
+    for (const query of ["Brookfield CT", "Bush CT", "Golf CT", "Indoor Golf Norwich CT", "Bushwood Hartford CT", "Maggie CT"]) {
+      expect(await search(query)).toEqual([]);
+    }
   });
   it.each(["golf_instructor", "sports_coaching", "sports_school", "indoor_golf_course"])("admits a coaching venue as unverified demand only after official bay evidence (%s)", async primaryType => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";

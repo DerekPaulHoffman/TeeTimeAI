@@ -23,7 +23,7 @@ const NON_RENTAL_PRIMARY_TYPES = new Set([
   "store"
 ]);
 const LESSON_OR_FITTING_PATH = /\/(?:golf-lessons?|golf-school|club-fitting)(?:\/|$)/i;
-export const SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION = "public-rentals-v6";
+export const SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION = "public-rentals-v7";
 
 type SimulatorConfirmationDiagnostic = {
   reason: "CONFIGURATION_MISSING" | "REQUEST_FAILED" | "UPSTREAM_HTTP_ERROR" | "MALFORMED_RESPONSE";
@@ -94,6 +94,53 @@ function isCompletePlaceIdentity(value: unknown): value is GooglePlace {
 
 export function getReviewedPersistedSimulatorCandidates(reviews: GooglePlaceReviewIndex, offerings: SimulatorOfferingIndex) {
   return filterReviewedSimulatorCandidates(getPersistedSimulatorCandidates(offerings), reviews, offerings);
+}
+
+const venueWords = (value: string) => value.toLowerCase().replace(/['’]/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+const rentalDescriptors = new Set([
+  "and", "at", "the", "indoor", "virtual", "golf", "club", "country", "course", "simulator", "simulators",
+  "lounge", "event", "events", "center", "sports", "academy", "studio", "lab", "llc", "inc", "ltd"
+]);
+
+// Only match names against existing offerings. A location can qualify a short
+// name, but street addresses and generic words alone cannot identify a rental.
+export function matchSimulatorOfferings(candidates: CourseCandidate[], queryText: string) {
+  const tokens = venueWords(queryText);
+  if (!tokens.length) return [];
+  const query = new Set(tokens);
+  const exact: CourseCandidate[] = [];
+  const shortened: CourseCandidate[] = [];
+  for (const candidate of candidates) {
+    const name = venueWords(candidate.name);
+    const address = candidate.address ?? "";
+    const identity = new Set([...name, ...venueWords(address)]);
+    if (!tokens.every(word => identity.has(word))) continue;
+    const required = name.length > 1 && /^(llc|inc|ltd)$/u.test(name.at(-1)!) ? name.slice(0, -1) : name;
+    if (required.length && required.every(word => query.has(word))) {
+      exact.push(candidate);
+      continue;
+    }
+    const location = venueWords(address.split(",").slice(1).join(" "));
+    const distinctive = required.filter(word => !rentalDescriptors.has(word));
+    if (distinctive.some(word => /\p{L}/u.test(word)) && distinctive.every(word => query.has(word)) &&
+        location.some(word => word !== "usa" && query.has(word) && distinctive.some(other => other !== word))) {
+      shortened.push(candidate);
+    }
+  }
+  return [...exact, ...shortened];
+}
+
+function eligibleSavedVenues(places: GooglePlace[], reviews: GooglePlaceReviewIndex, offerings: SimulatorOfferingIndex) {
+  // Never put a closed or excluded venue back into results from saved data.
+  const excludedIds = new Set<string>();
+  for (const place of places) {
+    const id = (place.id ?? place.name ?? "").replace(/^places\//, "");
+    const reason = simulatorRejectionReason(place, reviews, offerings, true);
+    if (reason && reason !== "MISSING_SIMULATOR_EVIDENCE") {
+      excludedIds.add(reviews.byPlaceId.get(id)?.canonicalPlaceId ?? id);
+    }
+  }
+  return getReviewedPersistedSimulatorCandidates(reviews, offerings).filter(row => !excludedIds.has(row.googlePlaceId));
 }
 
 export function filterReviewedSimulatorCandidates(candidates: CourseCandidate[], reviews: GooglePlaceReviewIndex, offerings: SimulatorOfferingIndex) {
@@ -236,7 +283,7 @@ export async function searchNearbySimulatorVenues(input: NearbyCourseSearchInput
   if (input.signal?.aborted) throw input.signal.reason;
   const places = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
   const courses = mergeSimulatorCandidates(
-    mapSimulatorPlaces(places, reviews, offerings), getReviewedPersistedSimulatorCandidates(reviews, offerings)
+    mapSimulatorPlaces(places, reviews, offerings), eligibleSavedVenues(places, reviews, offerings)
   ).map((candidate) => ({ ...candidate, distanceMeters: simulatorDistanceMeters(input, candidate) }))
     .filter((candidate) => candidate.distanceMeters <= radius)
     .sort((left, right) => left.distanceMeters - right.distanceMeters);
@@ -270,29 +317,9 @@ export async function searchSimulatorVenuesByName(input: CourseNameSearchInput, 
   if (input.signal?.aborted) throw input.signal.reason;
   // Only likely identity is recovered; mapSimulatorCandidate keeps rental access unverified.
   const recovered = witnessed.map(place => mapSimulatorCandidate(mapGooglePlaceToCourseCandidate(place, reviews), offerings));
-  // Some hybrid venues are listed only as a restaurant or outdoor course.
-  // Restore an exact venue-name lookup from the same offerings as nearby
-  // search. A current closure or explicit exclusion still wins.
-  const words = (value: string) => value.toLowerCase().replace(/['’]/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const query = new Set(words(input.query));
-  const excludedIds = new Set<string>();
-  for (const place of places) {
-    const id = (place.id ?? place.name ?? "").replace(/^places\//, "");
-    const reason = simulatorRejectionReason(place, reviews, offerings, true);
-    if (reason && reason !== "MISSING_SIMULATOR_EVIDENCE") {
-      excludedIds.add(reviews.byPlaceId.get(id)?.canonicalPlaceId ?? id);
-    }
-  }
-  const exact = getReviewedPersistedSimulatorCandidates(reviews, offerings).filter(candidate => {
-    if (excludedIds.has(candidate.googlePlaceId)) return false;
-    const name = words(candidate.name);
-    const identity = new Set([...name, ...words(candidate.address ?? "")]);
-    // The legal suffix is often missing from a golfer's name-and-town query.
-    const required = name.length > 1 && /^(llc|inc|ltd)$/u.test(name.at(-1)!) ? name.slice(0, -1) : name;
-    return required.length > 0 && required.every(word => query.has(word)) && [...query].every(word => identity.has(word));
-  });
+  const saved = matchSimulatorOfferings(eligibleSavedVenues(places, reviews, offerings), input.query);
   const live = mergeSimulatorCandidates(mapSimulatorPlaces(ordinary, reviews, offerings), recovered);
-  const matches = exact.map(row => live.find(candidate => candidate.googlePlaceId === row.googlePlaceId) ?? row);
+  const matches = saved.map(row => live.find(candidate => candidate.googlePlaceId === row.googlePlaceId) ?? row);
   return mergeSimulatorCandidates(matches, live).slice(0, 8).map((candidate) => hasLocation ? {
     ...candidate, distanceMeters: simulatorDistanceMeters({ latitude: input.latitude as number, longitude: input.longitude as number }, candidate)
   } : candidate);

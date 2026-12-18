@@ -5,7 +5,7 @@ import { cacheCourseCandidatePhotos } from "@/lib/places/course-photo-metadata";
 import { getCourseDiscoveryCacheKey, getCourseLookupCacheKey, readCourseRuntimeCache, writeCourseRuntimeCache } from "@/lib/places/course-runtime-cache";
 import type { CourseCandidate, CourseNameSearchInput, NearbyCourseSearchInput } from "@/lib/places/google";
 import { loadActiveGooglePlaceReviewIndex } from "@/lib/places/google-place-reviews";
-import { filterReviewedSimulatorCandidates, getReviewedPersistedSimulatorCandidates, searchNearbySimulatorVenues, searchSimulatorVenuesByName, simulatorDistanceMeters, SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION } from "@/lib/places/simulator-google";
+import { filterReviewedSimulatorCandidates, getReviewedPersistedSimulatorCandidates, matchSimulatorOfferings, searchNearbySimulatorVenues, searchSimulatorVenuesByName, simulatorDistanceMeters, SIMULATOR_DISCOVERY_CLASSIFICATION_VERSION } from "@/lib/places/simulator-google";
 import { loadSimulatorOfferingIndex, mapSimulatorCandidate } from "@/lib/places/simulator-offerings";
 
 export async function simulatorDiscoveryResponse(input: NearbyCourseSearchInput & { radiusMeters: number }) {
@@ -40,9 +40,7 @@ async function simulatorResponse(input: { discovery: NearbyCourseSearchInput & {
             .filter((course) => (course.distanceMeters ?? Infinity) <= origin.radiusMeters)
             .sort((left, right) => (left.distanceMeters ?? Infinity) - (right.distanceMeters ?? Infinity));
         } else {
-          const tokens = input.lookup.query.toLowerCase().split(/\s+/).filter(Boolean);
-          courses = courses.filter((course) => tokens.every((token) =>
-            `${course.name} ${course.address ?? ""}`.toLowerCase().includes(token))).slice(0, 8);
+          courses = matchSimulatorOfferings(courses, input.lookup.query).slice(0, 8);
         }
         if (!courses.length) throw error;
       }
