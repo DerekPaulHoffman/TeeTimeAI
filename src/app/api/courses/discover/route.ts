@@ -76,6 +76,7 @@ export async function GET(request: NextRequest) {
   });
 
   let observedIds: ReadonlySet<string> | undefined;
+  let missingDetails: ReadonlySet<string> | undefined;
   async function recoverOutdoorCourses(live: CourseCandidate[]) {
     const stored = await findPersistedNearbyCourseCandidates({ latitude, longitude, radiusMeters }, reviewIndex,
       { publicOutdoorOnly: true });
@@ -84,6 +85,7 @@ export async function GET(request: NextRequest) {
     const combined = [...live];
     for (const source of eligible) {
       const review = reviewIndex.byPlaceId.get(source.googlePlaceId);
+      if (missingDetails && (!missingDetails.has(source.googlePlaceId) || review?.accessOverride !== "VERIFIED_PUBLIC")) continue;
       const id = review?.canonicalPlaceId ?? source.googlePlaceId;
       if (observedIds?.has(source.googlePlaceId) || observedIds?.has(id)) continue;
       const alias = id !== source.googlePlaceId;
@@ -121,7 +123,7 @@ export async function GET(request: NextRequest) {
         signal: request.signal
       },
       reviewIndex,
-      ids => { observedIds = ids; }
+      (ids, missing) => { observedIds = ids; missingDetails = missing; }
     );
     const candidates = observedIds ? await recoverOutdoorCourses(courses).catch(() => courses) : courses;
     const outdoorCourses = excludeSimulatorOnlyOutdoorCandidates(candidates, simulatorOnlyPlaceIds, reviewIndex);

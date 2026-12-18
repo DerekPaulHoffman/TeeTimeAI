@@ -165,7 +165,7 @@ async function readJsonResponse<T>(response: Response, signal: AbortSignal) {
   return JSON.parse(text) as T;
 }
 
-function isTransientGooglePlacesStatus(status: number) {
+export function isTransientGooglePlacesStatus(status: number) {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
