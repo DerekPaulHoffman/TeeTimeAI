@@ -13,6 +13,8 @@ export const YOUCANBOOK_PUBLIC_CLIENT_SHA256 = "f6cee1d801ec86d2d1b8fadea0b40dbe
 export const YOUCANBOOK_DECEMBER_CLIENT_SHA256 = "072f331ad521dc0a98e1ab3c94f492ac1f8c0f7e81f1f43c5c20dd55321e5ff2";
 // Dec 17, index-B2ell0F1.js still uses the two public v1 GETs for non-v2 calendars.
 export const YOUCANBOOK_DEC17_CLIENT_SHA256 = "2720861598cdb0a58d128b1263484c5299bec5979582a5c5cf414721b24551e9";
+// The Dec 18 client (index-CQXBrn3l.js) still uses the dated v1 key and slots reads for both rooms.
+export const YOUCANBOOK_DEC18_CLIENT_SHA256 = "cab687b89002500fa0438e0a4be4923f743abd9377e358682907b91ed6d044d0";
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function fail(code: string): never { throw Error(code); }
 const safeUrl = (value: string) => {

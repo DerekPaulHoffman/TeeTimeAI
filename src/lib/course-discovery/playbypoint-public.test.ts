@@ -5,6 +5,10 @@ import { playbyPointRouteAllowed, playbyPointFailureCode } from "./playbypoint-r
 
 it("pairs each public script with its own digest and rejects lookalikes", () => {
   const current = "https://greenfield.playbypoint.com/assets/index-FmmQMkcG.js";
+  const december18 = "https://greenfield.playbypoint.com/assets/index-DmZuyqYM.js";
+  expect(playbyPointClientHash(december18)).toBe("858d13a9d3b761c5b9ad1a5ba85dc110adf17de464ce5c78e36df9e3cee481e8");
+  expect(playbyPointClientHash(december18 + "?other")).toBeNull();
+  expect(playbyPointClientHash(december18.replace("greenfield", "other"))).toBeNull();
   expect(playbyPointClientHash(PLAYBYPOINT_CLIENT_URL)).toBe(PLAYBYPOINT_CLIENT_HASH);
   expect(playbyPointClientHash(current)).toMatch(/^[a-f0-9]{64}$/u);
   expect(playbyPointClientHash(current)).not.toBe(PLAYBYPOINT_CLIENT_HASH);

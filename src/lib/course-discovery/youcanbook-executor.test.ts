@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 vi.mock("./youcanbook-public",async original=>({...(await original<typeof import("./youcanbook-public")>()),
+  YOUCANBOOK_DEC18_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("dec18 reviewed public client").digest("hex"),
   YOUCANBOOK_DEC17_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("dec17 reviewed public client").digest("hex"),
   YOUCANBOOK_DECEMBER_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("updated reviewed public client").digest("hex"),
   YOUCANBOOK_PUBLIC_CLIENT_SHA256:(await import("node:crypto")).createHash("sha256").update("synthetic reviewed public client").digest("hex")}));
@@ -62,7 +63,7 @@ describe("saved anonymous public rental reader",()=>{
     expect(f.maxActive()).toBe(1);expect(f.reads.every(r=>r.method==="GET")).toBe(true);
     expect(f.reads.filter(r=>r.url.includes("startSearchAt=2030-01-02"))).toHaveLength(2);
   });
-  it.each(["updated reviewed public client", "dec17 reviewed public client"])("replays both saved rooms with %s",async client=>{
+  it.each(["updated reviewed public client", "dec17 reviewed public client", "dec18 reviewed public client"])("replays both saved rooms with %s",async client=>{
     const saved=await inspectYouCanBook(source,fixture().deps);
     const fresh=fixture((url,text)=>url.pathname.startsWith("/assets/")?client:text);
     expect(await executeYouCanBook(source,saved,input,fresh.deps)).toHaveLength(2);
