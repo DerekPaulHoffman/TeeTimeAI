@@ -175,7 +175,15 @@ try {
     $phase='VERIFY_INSTALLED_READER'
     AssertInstalledReader (Join-Path $sourceRoot 'tools\local-chrome-reader') 'C:\dev\TeeTimeAI\tools\local-chrome-reader' $InstalledReaderVersion $readerChanges
   }
-  if(@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/)'}).Count){
+  $packageChanges=@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/)'})
+  if($packageChanges.Count -eq 1 -and $packageChanges[0] -ceq 'package.json'){
+    $phase='VERIFY_ADDED_COMMANDS'
+    Push-Location -LiteralPath $sourceRoot
+    try {
+      $verified=NativeText $node @((Join-Path $PSScriptRoot 'verify-discovery-runtime-schema.mjs'),$oldHead,$RuntimeVersion,'--commands-only')
+      if($verified -cne 'COMMANDS_VERIFIED'){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+    } finally { Pop-Location }
+  } elseif($packageChanges.Count){
     if(-not $ProductionSchemaEnvFile){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
     $phase='VERIFY_APPLIED_SCHEMA'
     $prismaCli=Join-Path $runtimeRoot 'node_modules\prisma\build\index.js'
