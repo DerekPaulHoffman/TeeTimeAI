@@ -19,7 +19,19 @@ export async function POST(
     return NextResponse.json({ error: "Local reader jobs are unavailable." }, { status: 503 });
   }
   const { id } = await context.params;
-  const result = localReaderResultSchema.or(officialSourceResultSchema).parse(JSON.parse(body));
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+  const parsed = localReaderResultSchema.or(officialSourceResultSchema).safeParse(payload);
+  if (!parsed.success) {
+    // A retry of the same signed payload cannot repair invalid evidence.
+    // Do not expose the submitted URL or treat it as a completed observation.
+    return NextResponse.json({ code: "INVALID_READER_RESULT" }, { status: 422 });
+  }
+  const result = parsed.data;
   if (result.jobId !== id) {
     return NextResponse.json({ error: "Job mismatch" }, { status: 409 });
   }

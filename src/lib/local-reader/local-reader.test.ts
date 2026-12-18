@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.15");
+    expect(manifest.version).toBe("1.13.16");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -698,6 +698,23 @@ describe("local Chrome reader contract", () => {
     }
     document.querySelector(".dateFormat")!.textContent="Sat, Aug 29, 2026";
     expect(reader.readSnapshot(document,bookingUrl,job).status).toBe("PAGE_MISMATCH");
+  });
+
+  it.each([422, 503])("drops only permanently rejected results (%s)", async status => {
+    const pending = { job: { id: "bad-job", leaseToken: "lease" }, result: { status: "PAGE_MISMATCH" } };
+    const sibling = { job: { id: "other-job", leaseToken: "other" } };
+    const harness = loadBackgroundHarness({ 1: pending, 2: sibling });
+    harness.context.fetch = async () => ({
+      ok: false, status, json: async () => ({ code: "INVALID_READER_RESULT" })
+    });
+    const submit = harness.context.submitPendingResult as (id: number, entry: typeof pending) => Promise<boolean>;
+    if (status === 422) {
+      await expect(submit(1, pending)).resolves.toBe(true);
+      expect(harness.getPendingJobs()).toEqual({ 2: sibling });
+    } else {
+      await expect(submit(1, pending)).rejects.toThrow("503");
+      expect(harness.getPendingJobs()).toEqual({ 1: pending, 2: sibling });
+    }
   });
 
   it("parses signed-out MemberSports cards for the exact course and player count", () => {

@@ -636,16 +636,23 @@ async function submitPendingResult(tabId, pending) {
       body,
       leaseToken: pending.job.leaseToken
     });
-    if (!response.ok) {
+    const invalid = response.status === 422 &&
+      (await response.json().catch(() => null))?.code === "INVALID_READER_RESULT";
+    if (!response.ok && !invalid) {
       throw new Error(`Result API returned ${response.status}`);
     }
     await mutatePendingJobs((jobs) => {
-      if (jobs[String(tabId)]?.job?.id !== jobId) {
+      const current = jobs[String(tabId)]?.job;
+      if (current?.id !== jobId || current.leaseToken !== pending.job.leaseToken) {
         return { changed: false, value: false };
       }
       delete jobs[String(tabId)];
       return { changed: true, value: true };
     });
+    if (invalid) {
+      await setLastStatus("RESULT_REJECTED", "Invalid calendar evidence. No times were recorded.");
+      return true;
+    }
     const sourceResult = result.purpose === "OFFICIAL_SOURCE_DISCOVERY";
     const resultDetail = sourceResult ? "Official course source observation submitted." :
       result.status === "AVAILABLE" || result.status === "NO_AVAILABILITY"

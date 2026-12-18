@@ -62,6 +62,18 @@ describe("local reader result route", () => {
     });
   });
 
+  it("rejects a redirected calendar without storing evidence or starting a search", async () => {
+    const input = request();
+    const response = await POST(new NextRequest(input.url, {
+      method: "POST", headers: input.headers,
+      body: JSON.stringify({ ...result, pageUrl: "https://grassyhill.cps.golf/challenge" })
+    }), { params: Promise.resolve({ id: "job-1" }) });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ code: "INVALID_READER_RESULT" });
+    expect(mocks.completeLocalReaderJob).not.toHaveBeenCalled();
+    expect(mocks.consumeSearchScheduleQueueMessage).not.toHaveBeenCalled();
+  });
+
   it("acknowledges only after result completion durably queues the owning search", async () => {
     const response = await POST(request(), {
       params: Promise.resolve({ id: "job-1" })
