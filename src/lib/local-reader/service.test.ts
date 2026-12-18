@@ -661,6 +661,36 @@ describe("local reader job service", () => {
     });
   });
 
+  it("expires dated booking pauses without preserving them as terminal reader failures", async () => {
+    const now = new Date("2026-07-24T16:01:30.000Z");
+    vi.setSystemTime(now);
+    const courseKey = "tenfore:public-course";
+    const paused = {
+      id: "job-pause", scheduleVersion: 2, resumeFromScheduleVersion: 2, resumeScheduleVersion: 3,
+      status: "COMPLETED", courseKey, requiredCapabilityKey: "TENFORE_RENDERED", requiredParserVersion: 2,
+      createdAt: new Date("2026-07-24T16:00:00.000Z"), claimedAt: new Date("2026-07-24T16:00:30.000Z"),
+      completedAt: new Date("2026-07-24T16:01:00.000Z"), updatedAt: now, leaseToken: null, leaseExpiresAt: null,
+      jobExpiresAt: new Date("2026-07-24T16:05:00.000Z"), resultExpiresAt: new Date("2026-07-24T16:11:00.000Z"),
+      result: {
+        jobId: "job-pause", courseKey, status: "BOOKING_PAUSED", evidenceAnchor: "SERVER_CLAIM",
+        observedAt: "2026-07-24T16:00:30.000Z", pageUrl: "https://fox.tenfore.golf/public-course?date=2026-07-25",
+        pageTitle: "Tee times", slots: [], readerVersion: "tenfore-rendered-v5",
+      },
+    };
+    const input = { searchId: "search-1", courseId: "course-1", scheduleVersion: 3,
+      targetDate: "2026-07-25", players: 2, bookingUrl: "https://fox.tenfore.golf/public-course",
+      notBefore: new Date("2026-07-24T15:55:00.000Z") };
+    prismaMocks.localReaderJob.findFirst.mockResolvedValueOnce(paused);
+    await expect(queueLocalReaderJob(input)).resolves.toMatchObject({
+      queueDisposition: "PAUSED", readerResultStatus: "BOOKING_PAUSED", failureObservedAt: null,
+    });
+    vi.setSystemTime(new Date("2026-07-24T16:12:00.000Z"));
+    prismaMocks.localReaderJob.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(paused);
+    prismaMocks.localReaderJob.findUnique.mockResolvedValue(null);
+    prismaMocks.localReaderJob.upsert.mockResolvedValue({ id: "new-job", status: "PENDING" });
+    await expect(queueLocalReaderJob(input)).resolves.toMatchObject({ queueDisposition: "ACTIVE" });
+  });
+
   it("preserves a completed terminal result after five minutes within the same playbook cycle", async () => {
     vi.setSystemTime(new Date("2026-07-24T16:06:00.000Z"));
     const terminalJob = {

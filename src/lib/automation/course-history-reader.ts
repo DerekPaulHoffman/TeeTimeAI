@@ -132,7 +132,7 @@ export async function finishHistoryReader(tx: Prisma.TransactionClient, job: Loc
   await tx.courseAvailabilityDay.updateMany({ where, data: {
     lastAttemptAt: observedAt, nextCheckAt, cooldownUntil,
     outcome: success ? "CHECKED" : result.status,
-    failures: success ? 0 : { increment: 1 },
+    failures: success ? 0 : result.status === "BOOKING_PAUSED" ? undefined : { increment: 1 },
     ...(success ? {
       successfulReads: { increment: 1 },
       observations: updateOpenings(observations.parse(row.observations), result.slots.map(slot => ({

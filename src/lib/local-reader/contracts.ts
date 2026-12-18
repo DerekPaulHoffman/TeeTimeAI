@@ -170,6 +170,7 @@ export const localReaderResultSchema = z
     status: z.enum([
       "AVAILABLE",
       "NO_AVAILABILITY",
+      "BOOKING_PAUSED",
       "ACCESS_CHALLENGE",
       "PAGE_MISMATCH",
       "READER_ERROR"
@@ -188,6 +189,14 @@ export const localReaderResultSchema = z
         code: "custom",
         message: "The result URL is not allowlisted for this course",
         path: ["pageUrl"]
+      });
+    }
+    if (result.status === "BOOKING_PAUSED" &&
+        (!result.courseKey.startsWith("tenfore:") || result.readerVersion !== "tenfore-rendered-v5")) {
+      context.addIssue({
+        code: "custom",
+        message: "A booking pause requires a verified TenFore notice reader",
+        path: ["status"]
       });
     }
     if (result.status === "AVAILABLE" && result.slots.length === 0) {
@@ -217,6 +226,10 @@ export function validateLocalReaderResultForJob(
   const result = localReaderResultSchema.parse(resultValue);
   if (result.jobId !== job.id || result.courseKey !== job.courseKey) {
     throw new Error("The result does not belong to the leased job");
+  }
+  if (result.status === "BOOKING_PAUSED" &&
+      new URL(result.pageUrl).searchParams.get("date") !== job.targetDate) {
+    throw new Error("The booking pause is outside the requested local date");
   }
   const observedAt = Date.parse(result.observedAt);
   if (observedAt < Date.parse(job.requestedAt) || observedAt > Date.parse(job.expiresAt)) {

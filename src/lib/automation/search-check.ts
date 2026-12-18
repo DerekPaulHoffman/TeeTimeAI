@@ -1733,6 +1733,10 @@ async function checkSearch(
             : null;
         const localReaderObservation =
           freshLocalReaderObservation ?? expiredLocalReaderResumeObservation;
+        if (freshLocalReaderObservation?.status === "BOOKING_PAUSED") {
+          courseResults.push(buildPlaybookPendingCourseReport(course, ONLINE_BOOKING_PAUSED));
+          return;
+        }
         const localReaderResumeOnly = Boolean(
           expiredLocalReaderResumeObservation,
         );
@@ -2551,6 +2555,10 @@ async function checkSearch(
           localReaderQueueDisposition === "RETRYING_AFTER_TERMINAL_FAILURE" ||
           localReaderTerminalObservation;
         if (localReaderJob) {
+          if (localReaderQueueDisposition === "PAUSED") {
+            courseResults.push(buildPlaybookPendingCourseReport(course, ONLINE_BOOKING_PAUSED));
+            return;
+          }
           if (localReaderQueueDisposition === "SUCCESS") {
             monitoringRetryCourseIds.add(course.id);
             courseResults.push(

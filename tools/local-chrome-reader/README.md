@@ -1,5 +1,9 @@
 # Local Chrome tee-time reader
 
+Version 1.13.12 recognizes TenFore's date-specific notice asking golfers to
+call the pro shop. A pause supplies no tee times and leaves the alert on its
+normal schedule. Deploy the server that accepts BOOKING_PAUSED before reloading.
+
 Version 1.13.11 recognizes a WebTrac empty result when the search filters are
 collapsed. The date, player count and start time must all match the requested
 search. A missing or conflicting filter leaves the result unconfirmed.
