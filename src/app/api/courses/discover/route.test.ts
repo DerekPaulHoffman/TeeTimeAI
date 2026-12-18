@@ -352,6 +352,26 @@ describe("GET /api/courses/discover provider configuration", () => {
       "course-discovery", { ttlSeconds: 900 });
   });
 
+  it("fills a missing verified detail without restoring unrelated, closed or simulator-only rows", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const course = (googlePlaceId: string) => ({ googlePlaceId, name: googlePlaceId + " Golf Club" });
+    const ids = ["missing", "closed", "alias"];
+    mocks.loadActiveGooglePlaceReviewIndex.mockResolvedValue({
+      ...testReviewIndex, byPlaceId: new Map(ids.map(id => [id, { accessOverride: "VERIFIED_PUBLIC",
+        ...(id === "alias" ? { canonicalPlaceId: "closed", retainWhenCanonicalAbsent: true } : {}) }])),
+    });
+    // A venue with separate verified outdoor access can also have simulators.
+    mocks.loadSimulatorOnlyPlaceIds.mockResolvedValue(new Set(["indoor", "missing"]));
+    mocks.searchNearbyGolfCourses.mockImplementationOnce(async (_input, _reviews, recordMissing) => {
+      recordMissing(new Set(["closed"]), new Set([...ids, "unreviewed", "indoor"]));
+      return [];
+    });
+    mocks.findPersistedNearbyCourseCandidates.mockResolvedValue([...ids, "other", "unreviewed", "indoor"].map(course));
+    expect((await (await GET(request())).json()).courses).toEqual([course("missing")]);
+    expect(mocks.writeCourseRuntimeCache).toHaveBeenCalledWith("discover-key", expect.any(Array),
+      "course-discovery", { ttlSeconds: 900 });
+  });
+
   it("recovers a retained alias with the reviewed identity and without its stale course id", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     mocks.loadActiveGooglePlaceReviewIndex.mockResolvedValue({

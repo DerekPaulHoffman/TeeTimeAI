@@ -23,7 +23,7 @@ import {
   type CoursePhotoAttribution,
   type GooglePlacePhoto
 } from "@/lib/places/course-photo-metadata";
-import { fetchGooglePlacesJsonWithRetry } from "@/lib/places/google-places-request";
+import { fetchGooglePlacesJsonWithRetry, isTransientGooglePlacesStatus } from "@/lib/places/google-places-request";
 import { createCoursePhotoLookup } from "@/lib/places/course-photo-lookup";
 import { getTimeZoneForCoordinates } from "@/lib/timezones";
 
@@ -445,17 +445,18 @@ export async function lookupOutdoorCourseById(placeId: string, reviews: GooglePl
 export async function searchNearbyGolfCourses(
   input: NearbyCourseSearchInput,
   reviewIndex?: GooglePlaceReviewIndex,
-  onIncompleteRankings?: (observedIds: ReadonlySet<string>) => void
+  onIncompleteRankings?: (observedIds: ReadonlySet<string>, missingDetails?: ReadonlySet<string>) => void
 ) {
   const activeReviewIndex = reviewIndex ?? await loadActiveGooglePlaceReviewIndex();
   const placesById = new Map<string, GooglePlace>();
+  const missingDetails = new Set<string>();
   const [rankedSearches, publicCoursePlaces, verifiedPublicCoursePlaces] = await Promise.all([
     Promise.allSettled([
       searchNearbyGolfCoursePlaces(input, "POPULARITY"),
       searchNearbyGolfCoursePlaces(input, "DISTANCE")
     ]),
     searchPublicGolfCoursePlaces(input),
-    searchVerifiedPublicCoursePlaces(input, activeReviewIndex)
+    searchVerifiedPublicCoursePlaces(input, activeReviewIndex, missingDetails)
   ]);
   throwIfSearchAborted(input.signal);
   const rankedSearchFailure = rankedSearches.find(
@@ -520,7 +521,7 @@ export async function searchNearbyGolfCourses(
     .filter((course) => (course.distanceMeters ?? Number.MAX_SAFE_INTEGER) <= getSearchRadius(input))
     .sort((a, b) => (a.distanceMeters ?? Number.MAX_SAFE_INTEGER) - (b.distanceMeters ?? Number.MAX_SAFE_INTEGER));
 
-  if (rankedSearchFailure) {
+  if (rankedSearchFailure || missingDetails.size) {
     // A text-only result can miss the closest courses. Exclude every place
     // actually seen, even a closed or otherwise rejected listing, from recovery.
     const observed = new Set(placesById.keys());
@@ -528,8 +529,15 @@ export async function searchNearbyGolfCourses(
       const canonical = activeReviewIndex.byPlaceId.get(id)?.canonicalPlaceId;
       if (canonical) observed.add(canonical);
     }
-    onIncompleteRankings?.(observed);
-    if (!courses.length) throw rankedSearchFailure.reason;
+    if (rankedSearchFailure) {
+      onIncompleteRankings?.(observed);
+      if (!courses.length) throw rankedSearchFailure.reason;
+    } else {
+      // A large radius may exhaust the details quota even when both rankings
+      // succeed. Only recover the exact missing reviews, never live exclusions.
+      for (const id of observed) missingDetails.delete(id);
+      if (missingDetails.size) onIncompleteRankings?.(observed, missingDetails);
+    }
   }
 
   return courses;
@@ -826,7 +834,8 @@ async function searchPublicGolfCoursePlaces(input: NearbyCourseSearchInput) {
 
 async function searchVerifiedPublicCoursePlaces(
   input: NearbyCourseSearchInput,
-  reviewIndex: GooglePlaceReviewIndex
+  reviewIndex: GooglePlaceReviewIndex,
+  missingDetails: Set<string>
 ) {
   const apiKey = getGooglePlacesApiKey();
   if (!apiKey) {
@@ -860,6 +869,7 @@ async function searchVerifiedPublicCoursePlaces(
           );
 
           if (!response.ok) {
+            if (isTransientGooglePlacesStatus(response.status)) missingDetails.add(course.googlePlaceId);
             return null;
           }
 
