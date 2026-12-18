@@ -214,6 +214,14 @@ describe("course support checkout refresh planning", () => {
 });
 
 describe("course support preflight process launch", () => {
+  it("forwards the alert-first outdoor scope without broadening it to all providers", () => {
+    expect(responderInvocation("win32", "cmd.exe", true, true, false, true).args.at(-1))
+      .toContain("plan --scheduled-cycle --outdoor-alerts");
+    expect(responderInvocation("linux", undefined, true, true, false, true).args.slice(-3))
+      .toEqual(["plan", "--scheduled-cycle", "--outdoor-alerts"]);
+    expect(() => responderInvocation("win32", "cmd.exe", true, true, true, true)).toThrow();
+    expect(() => responderInvocation("win32", "cmd.exe", false, true, false, true)).toThrow();
+  });
   it("passes the outdoor-only restriction through Windows preflight", () => {
     expect(responderInvocation("win32", "cmd.exe", true, true, true).args.at(-1))
       .toContain("plan --scheduled-cycle --outdoor-background");
