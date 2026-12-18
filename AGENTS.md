@@ -495,7 +495,7 @@ Adapter behavior:
 
 Do not assume every `DetectedPlatform` enum has a runnable adapter.
 
-- Runnable families: `FOREUP`, `TEEITUP`, `CHRONOGOLF`, `CPS`, `CHELSEA`, `TEESNAP`, `GOLFBACK`, `GOLF_GEEK`, `GOLF_WITH_ACCESS`, `WEBTRAC`, `GOLFNOW`, `AGILYSYS`, `CLUB_CADDIE`, `WHOOSH`, `SUPREME_GOLF`, and `QUICK18`, each only when the registry validates its required metadata and the current course/provider shape meets that family's safety checks. Quick18 reads only a signed-out public search matrix and never selects a booking or member rate.
+- Runnable families: `FOREUP`, `TEEITUP`, `CHRONOGOLF`, `CPS`, `CHELSEA`, `TEESNAP`, `TEEQUEST`, `GOLFBACK`, `GOLF_GEEK`, `GOLF_WITH_ACCESS`, `WEBTRAC`, `GOLFNOW`, `AGILYSYS`, `CLUB_CADDIE`, `WHOOSH`, `SUPREME_GOLF`, and `QUICK18`, each only when the registry validates its required metadata and the current course/provider shape meets that family's safety checks. Quick18 reads only a signed-out public search matrix and never selects a booking or member rate. TeeQuest requires a matching public course, date, hole count and party size. Ignore secondary sheets and member inventory.
 - Recognized but not runnable through the server dispatcher today: `EZLINKS`, `MEMBERSPORTS`, `TENFORE`, `YOUCANBOOKME`, and `SIMPLY_SCHEDULE_APPOINTMENTS`. A separately verified learned recipe or compatible allowlisted local-reader route may cover a narrow public shape, but recognition or reader eligibility is not server-adapter coverage.
 - `UNKNOWN` means provider discovery is still needed, not that the course is unsupported forever.
 
