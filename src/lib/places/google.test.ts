@@ -2241,6 +2241,24 @@ describe("Google Places mapping", () => {
     expect(report).toHaveBeenCalledWith(new Set(["public", "alias", "canonical"]));
   });
 
+  it("recovers only reviewed details lost to a transient error after successful rankings", async () => {
+    process.env.GOOGLE_PLACES_API_KEY = "test-key";
+    const center = { latitude: 41.88, longitude: -71.96 };
+    const reviews = buildGooglePlaceReviewIndex(["limited", "down", "closed", "gone"].map(id =>
+      testReview({ googlePlaceId: id, name: id + " Golf Club", accessOverride: "VERIFIED_PUBLIC", ...center })));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "POST") return Response.json({ places: [{
+        id: "places/closed", displayName: { text: "Closed Golf Club" }, location: center, primaryType: "golf_course",
+        types: ["golf_course"], businessStatus: "CLOSED_TEMPORARILY"
+      }] });
+      const status = String(url).endsWith("/gone") ? 404 : String(url).endsWith("/down") ? 503 : 429;
+      return new Response("", { status, headers: { "Retry-After": "60" } });
+    });
+    const report = vi.fn();
+    expect(await searchNearbyGolfCoursesWithReviews({ ...center, radiusMeters: 48280 }, reviews, report)).toEqual([]);
+    expect(report).toHaveBeenCalledWith(new Set(["closed"]), new Set(["limited", "down"]));
+  });
+
   it("keeps successful nearby results after the other ranking pass exhausts its retry", async () => {
     process.env.GOOGLE_PLACES_API_KEY = "test-key";
     const fetchMock = vi
