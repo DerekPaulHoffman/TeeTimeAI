@@ -579,7 +579,8 @@
         await reader.prepareRenderedResults(document, window);
       }
       const snapshot = await readSettledSnapshot(reader, pending.job, snapshotDeadline);
-      if (reader.isTargetDateVisible &&
+      // Preserve an explicit date rejection instead of replacing it with a generic error.
+      if (snapshot.status !== "PAGE_MISMATCH" && reader.isTargetDateVisible &&
           !reader.isTargetDateVisible(document, location.href, pending.job.targetDate)) {
         throw new Error("The public calendar date changed while reading.");
       }

@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 type Snapshot = {
-  status: "AVAILABLE" | "NO_AVAILABILITY" | "ACCESS_CHALLENGE" | "PAGE_MISMATCH" | "READER_ERROR";
+  status: "AVAILABLE" | "NO_AVAILABILITY" | "ACCESS_CHALLENGE" | "PAGE_MISMATCH" | "READER_ERROR" | "BOOKING_PAUSED";
   slots: unknown[];
 };
 
@@ -202,6 +202,15 @@ describe("rendered reader snapshot settlement", () => {
       });
     });
   }
+
+  it("submits a dated pause after the notice settles without waiting for tee time cards", async () => {
+    const result = await runContent({
+      cards: "",
+      emptyText: "<div><h2>Call For Tee Time Availability</h2> <p>No online bookings available for this date. Call the pro shop for more information.</p></div>"
+    });
+    expect(result.snapshot).toMatchObject({ status: "BOOKING_PAUSED", slots: [] });
+    expect(result.submittedAtMs).toBe(5_000);
+  });
 
   it("uses only the exact date filter and replaces yesterday's inventory before reading the new grid", async () => {
     const result = await runContent({ cards: grid("1:15 PM"), calendar: doc => calendar(doc, "fresh"),

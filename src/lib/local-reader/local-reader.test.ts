@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.13");
+    expect(manifest.version).toBe("1.13.14");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -1567,38 +1567,6 @@ describe("local Chrome reader contract", () => {
         }
       ]
     });
-  });
-
-  it("finishes a TenFore job on a stable dated pause instead of waiting for tee time cards", async () => {
-    const job = dynamicTenForeJob();
-    const source = readFileSync(resolve(process.cwd(), "tools/local-chrome-reader/content.js"), "utf8");
-    document.body.innerHTML =
-      '<div class="filter-section" data-filter-key="selectedDate"><div class="filter-value">Jul 29, 2026</div></div>' +
-      '<div><h2>Call For Tee Time Availability</h2> <p>No online bookings available for this date. Call the pro shop for more information.</p></div>';
-    const results: unknown[] = [];
-    let elapsed = 0;
-    runInNewContext(source, {
-      document, location: new URL(job.bookingUrl), TeeTimeSpotTenForeReader: loadTenForeReader(),
-      Date: class extends Date { static now() { return elapsed; } },
-      setTimeout(callback: () => void, ms: number) {
-        elapsed += ms;
-        queueMicrotask(callback);
-      },
-      chrome: {
-        storage: { local: { get: async () => ({ pendingJobs: { 1: { job } } }) } },
-        runtime: {
-          onMessage: { addListener: vi.fn() },
-          async sendMessage(message: {type: string; result?: unknown}) {
-            if (message.type === "LOCAL_READER_IDENTIFY_TAB") return { tabId: 1 };
-            if (message.type === "LOCAL_READER_RESULT") results.push(message.result);
-          }
-        }
-      }
-    });
-    await vi.waitFor(() => expect(results).toHaveLength(1));
-    expect(results[0]).toMatchObject({ courseKey: job.courseKey, status: "BOOKING_PAUSED", slots: [] });
-    expect(elapsed).toBeGreaterThanOrEqual(5_000);
-    expect(elapsed).toBeLessThan(25_000);
   });
 
   it("accepts only a dated TenFore call notice without inventory or conflicting evidence", () => {

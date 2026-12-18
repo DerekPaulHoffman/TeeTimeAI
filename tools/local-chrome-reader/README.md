@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.14 preserves the explicit mismatch result when a page changes
+dates while the reader waits for the last tee time details.
+
 Version 1.13.13 waits for the selected TenFore day and a stable notice before
 reporting a pause. Blank and incomplete calendars still require a retry.
 
