@@ -1,5 +1,8 @@
 # Local Chrome tee-time reader
 
+Version 1.13.16 stops when a visible verification prompt covers the TenFore
+calendar. A hidden frame or corner badge alone does not indicate a prompt.
+
 Version 1.13.15 reads dated MemberSports group calendars. Both the page date
 and course label must agree with the job. Other courses alone cannot prove a
 sold-out day. Deploy the server before reloading the installed extension.
