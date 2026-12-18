@@ -1,7 +1,7 @@
 (function initializeTenForeReader(root) {
   "use strict";
 
-  const READER_VERSION = "tenfore-rendered-v4";
+  const READER_VERSION = "tenfore-rendered-v5";
   const SKIP_PLAYER_SELECTION = true;
   const SKIP_DATE_SELECTION = true;
   const TENANT_PATH = /^\/([a-z0-9][a-z0-9-]{0,127})\/?$/;
@@ -285,6 +285,17 @@
     }
   }
 
+  function hasBookingPause(documentRoot) {
+    const headings = Array.from(documentRoot.querySelectorAll("h2")).filter(
+      (heading) => isRendered(heading) &&
+        normalizeText(heading.textContent) === "Call For Tee Time Availability",
+    );
+    if (headings.length !== 1) return false;
+    const notice = headings[0].parentElement;
+    return normalizeText(notice.innerText ?? notice.textContent) ===
+      "Call For Tee Time Availability No online bookings available for this date. Call the pro shop for more information.";
+  }
+
   function readSnapshot(documentRoot, pageUrl, job) {
     const pageTitle = normalizeText(documentRoot.title);
     const courseKey = normalizeText(job?.courseKey) || "unknown";
@@ -313,8 +324,17 @@
     // entire wait. Never treat a loading error or a blank grid as a sellout.
     const visible = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
     if (/\b(?:couldn['’]t load tee times|unable to load tee times|please try again|verification check|loading tee times)\b/i.test(visible) ||
-        documentRoot.querySelector(".empty-outside-window, .search-error") ||
-        (!timeElements.length && !/\b(?:no tee times|no availability|no results)\b/i.test(visible))) {
+        documentRoot.querySelector(".empty-outside-window, .search-error")) {
+      return result(courseKey, "READER_ERROR", pageUrl, pageTitle, []);
+    }
+    // A dated call-the-shop notice gives no inventory evidence, even if the
+    // page also contains a generic empty label. Conflicting cards must settle.
+    if (hasBookingPause(documentRoot)) {
+      const conflict = timeElements.length || Array.from(documentRoot.querySelectorAll(CARD_SELECTOR)).some(isRendered) ||
+        /\b(?:no tee times|no availability|no results)\b/i.test(visible);
+      return result(courseKey, conflict ? "READER_ERROR" : "BOOKING_PAUSED", pageUrl, pageTitle, []);
+    }
+    if (!timeElements.length && !/\b(?:no tee times|no availability|no results)\b/i.test(visible)) {
       return result(courseKey, "READER_ERROR", pageUrl, pageTitle, []);
     }
     // Collect known cards before parsing: an unfinished time or capacity field
