@@ -84,7 +84,10 @@ export async function fetchDirectBayHours(input: SimulatorAvailabilityInput, fet
   if (offering.providerFamilyKey !== "BUP_DIRECT" || offering.bookingUrl !== "https://beunderparllc.com/book-a-bay/" ||
       input.timeZone !== "America/New_York" || offering.maxPartySize !== null ||
       !z.object({ hours: z.literal(1) }).strict().safeParse(offering.providerMetadata).success) return source();
-  const result = await read(fetchImpl, "https://beunderparllc.com/wp-json/bup-direct/v1/times?day=" + input.date + "&hours=1", publicHours);
+  // This single dated request covers both bays. Let a slow response finish
+  // within the normal provider limit instead of starting another request.
+  const result = await read(fetchImpl, "https://beunderparllc.com/wp-json/bup-direct/v1/times?day=" + input.date + "&hours=1",
+    publicHours, undefined, { useFullTimeout: true });
   // No date echo on a completely empty response. Do not declare a sold-out
   // day without a dated observation, or accept stale or partial calendars.
   const age = Date.now() - Date.parse(result.checked);

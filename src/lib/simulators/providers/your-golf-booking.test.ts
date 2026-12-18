@@ -342,6 +342,20 @@ describe("YourGolfBooking public simulator calendar", () => {
   it("rejects unrecognized occupancy instead of claiming free space", () => {
     expect(() => buildSlots(input, ["9224"], 21451, 1397, 1357, 4, [[960, 1320]], [{ ...booking(9224, "2026-10-10T21:00:00Z", "2026-10-10T22:00:00Z"), status: "mystery" }])).toThrow();
   });
+  it("blocks only overlapping starts on the bay with a tentative reservation", async () => {
+    const hold = { ...booking(9224, "2026-10-10T21:00:00Z", "2026-10-10T22:00:00Z"), status: "tentative" };
+    const result = await fetchYourGolfBookingAvailability(input, responses([hold]));
+    expect(result.complete).toBe(true);
+    const available = (bay: string, hhmm: string) => result.slots.some(slot =>
+      slot.resourceId === bay && slot.startsAt.toISOString() === "2026-10-10T" + hhmm + ":00.000Z");
+    expect(available("9224", "20:00")).toBe(true);
+    expect(available("9224", "20:30")).toBe(false);
+    expect(available("9224", "21:00")).toBe(false);
+    expect(available("9224", "21:30")).toBe(false);
+    expect(available("9224", "22:00")).toBe(true);
+    expect(available("9225", "21:00")).toBe(true);
+    expect(() => buildSlots(input, ["9224"], 21451, 1397, 1357, 4, [[960, 1320]], [{ ...hold, bayId: 9999 }])).toThrow();
+  });
   it("keeps attended sessions occupied without rejecting the rest of the day", () => {
     const attended = { ...booking(9224, "2026-10-10T20:00:00Z", "2026-10-10T21:00:00Z"), status: "attended" };
     const slots = buildSlots(input, ["9224"], 21451, 1397, 1357, 4, [[960, 1080]], [attended]);

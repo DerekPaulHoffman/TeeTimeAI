@@ -44,7 +44,30 @@ const starts = { ready: true, checked: "2026-12-18T14:00:00Z", status: { gc: "li
 
 describe("published simulator hours", () => {
   beforeEach(() => { vi.useFakeTimers().setSystemTime(new Date(starts.checked)); });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it("allows the single public bay read to finish after eight seconds without sending another request", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const fetch = vi.fn(async (_url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+      await new Promise(resolve => setTimeout(resolve, 10_000));
+      init?.signal?.throwIfAborted();
+      return Response.json(starts);
+    });
+    const check = expect(fetchSimulatorAvailability(input(false), fetch)).resolves.toMatchObject({ complete: true });
+    await Promise.all([check, vi.advanceTimersByTimeAsync(10_000)]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(15_000);
+  });
+
+  it("respects a calendar cooldown without retrying the public request", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 429, headers: { "retry-after": "300" } }));
+    await expect(fetchSimulatorAvailability(input(false), fetch)).rejects.toMatchObject({ httpStatus: 429, retryAfter: "300" });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 
   it("reads only the public hour view and keeps the two bays separate across UTC midnight", async () => {
     const fetch = vi.fn(async () => Response.json(starts));

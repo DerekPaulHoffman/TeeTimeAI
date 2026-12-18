@@ -1,7 +1,7 @@
 import { parseFragment } from "parse5";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { z } from "zod";
-import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import { fetchWithProviderTimeout, PROVIDER_REQUEST_TIMEOUT_MS } from "@/lib/adapters/fetch-with-timeout";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput, type SimulatorAvailabilityResult,
   type SimulatorAvailabilitySlot } from "./types";
 
@@ -14,14 +14,14 @@ export function source(): never {
 }
 
 export async function read<T extends z.ZodType>(fetchImpl: typeof fetch, url: string, schema: T, body?: string,
-  options: { jsonp?: boolean; alias?: string; square?: boolean } = {}): Promise<z.output<T>> {
+  options: { jsonp?: boolean; alias?: string; square?: boolean; useFullTimeout?: boolean } = {}): Promise<z.output<T>> {
   try {
     const response = await fetchWithProviderTimeout(url, {
       method: body ? "POST" : "GET", body, cache: "no-store", credentials: "omit", redirect: "manual",
       headers: { Accept: "application/json", ...(body && { "Content-Type": "application/json" }),
         ...(options.alias && { "x-be-alias": options.alias }),
         ...(options.square && { origin: "https://book.squareup.com", referer: "https://book.squareup.com/" }) }
-    }, fetchImpl, 8000);
+    }, fetchImpl, options.useFullTimeout ? PROVIDER_REQUEST_TIMEOUT_MS : 8000);
     if (response.status !== 200) {
       await response.body?.cancel();
       throw new SimulatorAvailabilityError("HTTP_ERROR", "The public simulator calendar could not be read",
