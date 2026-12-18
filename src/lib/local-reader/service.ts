@@ -140,7 +140,7 @@ export async function expireOverdueLocalReaderJobs(now = new Date()) {
 }
 
 export type LocalReaderQueueDisposition =
-  "ACTIVE" | "SUCCESS" | "TERMINAL" | "RETRYING_AFTER_TERMINAL_FAILURE";
+  "ACTIVE" | "SUCCESS" | "PAUSED" | "TERMINAL" | "RETRYING_AFTER_TERMINAL_FAILURE";
 
 const EXPIRED_READER_RESULT_STATUS = "EXPIRED" as const;
 
@@ -216,6 +216,9 @@ function getReusableReaderDisposition(
       providerObservedAt: null,
       failureObservedAt: null,
     };
+  }
+  if (readerResultStatus === "BOOKING_PAUSED") {
+    return { queueDisposition: "PAUSED" as const, readerResultStatus, providerObservedAt, failureObservedAt: null };
   }
   return {
     queueDisposition:
@@ -340,7 +343,9 @@ function isCurrentCycleTerminalReaderJob(input: {
   }
   const resultStatus =
     readAnchoredStoredReaderResult(input.job)?.status ?? null;
-  return Boolean(resultStatus && !SUCCESSFUL_READER_RESULTS.has(resultStatus));
+  // A date-specific pause expires with its normal TTL. Do not carry it into
+  // later checks as a terminal failure for the entire investigation cycle.
+  return Boolean(resultStatus && resultStatus !== "BOOKING_PAUSED" && !SUCCESSFUL_READER_RESULTS.has(resultStatus));
 }
 
 async function resolveRequiredCapability(

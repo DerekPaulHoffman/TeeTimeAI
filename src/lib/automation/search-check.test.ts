@@ -5080,6 +5080,39 @@ describe("runSearchCheck email cadence", () => {
     );
   });
 
+  it.each(["fresh", "queued"])("keeps a %s browser booking pause pending without inventing inventory or a repair", async (path) => {
+    const playbook = installPlaybookPersistence(buildPlaybookThroughBrowserRetry());
+    dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+      ...search, statusEmailSentAt: new Date("2026-07-11T12:00:00.000Z"),
+      preferences: [{ rank: 1, course: {
+        ...search.preferences[0].course, isPublic: true, detectedPlatform: "CUSTOM",
+        providerFamilyKey: "TENFORE", detectedBookingUrl: "https://fox.tenfore.golf/public-course",
+        automationEligibility: "BLOCKED", automationReason: "CAPTCHA_OR_QUEUE",
+        monitoringMode: "LOCAL_READER_ONLY", supportIncident: playbook.context(), bookingMetadata: null,
+      } }],
+    });
+    const observedAt = new Date("2026-07-11T12:09:00.000Z");
+    localReaderMocks.getLocalReaderCourseKey.mockReturnValue("tenfore:public-course");
+    localReaderMocks.getFreshLocalReaderObservation.mockResolvedValue(path === "fresh" ? {
+      status: "BOOKING_PAUSED", observedAt, readerVersion: "tenfore-rendered-v5", teeSheet: null,
+    } : null);
+    localReaderMocks.queueLocalReaderJob.mockResolvedValue({
+      id: "local-paused", status: "COMPLETED", queueDisposition: "PAUSED",
+      readerResultStatus: "BOOKING_PAUSED", providerObservedAt: observedAt, failureObservedAt: null,
+    });
+    dbMocks.listPendingMatchAlerts.mockResolvedValue([]);
+    dbMocks.listAvailableMatchAlerts.mockResolvedValue([]);
+    const result = await runSearchCheck("search-1", "test");
+    expect(result.courseResults[0]).toMatchObject({
+      outcome: "CHECK_PENDING", availableMatches: 0, message: ONLINE_BOOKING_PAUSED,
+    });
+    expect(localReaderMocks.queueLocalReaderJob).toHaveBeenCalledTimes(path === "fresh" ? 0 : 1);
+    expect(result.supportRetryNeeded).toBeFalsy();
+    expect(supportIncidentMocks.reportCourseSupportIssue).not.toHaveBeenCalled();
+    expect(dbMocks.recordCourseProbe).not.toHaveBeenCalled();
+    expect(emailMocks.sendTeeTimeAlert).not.toHaveBeenCalled();
+  });
+
   it("does not reopen a reader-only job after its cycle advances to independent confirmation", async () => {
     const bookingUrl =
       "https://grassyhill.cps.golf/onlineresweb/search-teetime";
