@@ -103,7 +103,9 @@ export async function fetchWixSimulators(input: SimulatorAvailabilityInput, fetc
       if (!row.bookable) continue;
       if (row.remainingCapacity !== 1 || Object.values(row.bookingPolicyViolations).some(Boolean)) return changed();
       slots.push({ offeringId: offering.id, productId: s.id, resourceId: s.scheduleId, startsAt, endsAt, maxPartySize: 1,
-        bookingUrl: origin + "/booking-calendar/" + s.slug,
+        // The public search and alert validators bind every slot to the reviewed
+        // offering link. Its catalog lets the golfer choose either session.
+        bookingUrl: offering.bookingUrl,
         sourceId: ["WIX_SIMULATORS", offering.id, s.id, startsAt.toISOString(), 60].join(":") });
     }
     return slots;

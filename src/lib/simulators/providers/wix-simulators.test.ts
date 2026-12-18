@@ -53,12 +53,12 @@ function setup(weekend = true) {
 }
 
 describe("signed-out simulator appointments", () => {
-  it.each([false, true])("checks both appropriate services and preserves their public links, weekend %s", async weekend => {
+  it.each([false, true])("checks both services under the verified public booking link, weekend %s", async weekend => {
     const { input, read } = setup(weekend);
     const result = await fetchSimulatorAvailability(input, read);
     expect(read).toHaveBeenCalledTimes(4);
-    expect(result.slots.map(s => s.bookingUrl)).toEqual(["skytracks", weekend ? "simulators-sat-sun" : "simulators-m-f"]
-      .map(slug => origin+"/booking-calendar/"+slug));
+    expect(result.slots.map(s => s.productId)).toEqual([services[0].id, services[weekend ? 2 : 1].id]);
+    expect(result.slots.every(s => s.bookingUrl === input.offering.bookingUrl)).toBe(true);
     expect(new Set(result.slots.map(s => s.sourceId)).size).toBe(2);
     expect(JSON.stringify(result)).not.toContain("ephemeral-visitor");
   });
