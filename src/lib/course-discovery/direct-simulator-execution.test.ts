@@ -5,6 +5,7 @@ import { canReadSimulatorDirectly, getOrQueueRecipeExecution } from "./runtime";
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), active: vi.fn(), current: vi.fn(), db: {
   $queryRaw: vi.fn(), $transaction: vi.fn(), teeSearch: { findUnique: vi.fn() }, coursePreference: { findFirst: vi.fn() },
   courseDiscoveryJob: { findFirst: vi.fn() }, courseOffering: { findUnique: vi.fn() },
+  course: { findFirst: vi.fn(), findUnique: vi.fn() },
   courseAccessRecipe: { findUniqueOrThrow: vi.fn() }, localReaderJob: { upsert: vi.fn(), findUnique: vi.fn(),
     findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
 } }));
@@ -40,6 +41,53 @@ beforeEach(() => {
     return row;
   });
   mocks.execute.mockImplementation(result);
+});
+
+describe("signed-out outdoor calendar checks", () => {
+  const outdoor = { kind: "OUTDOOR" as const, courseId: "course" };
+  const read = { target: outdoor, searchId: "search", input: { ...input, durationMinutes: undefined } };
+  const calendar = { ...recipe, target: outdoor, adapter: { family: "CHELSEA", protocol: "PUBLIC_BOOKING_ADMIN_V1" } };
+  beforeEach(() => {
+    mocks.active.mockResolvedValue({ recipe: calendar, record: { id: "recipe", hash } });
+    mocks.db.courseAccessRecipe.findUniqueOrThrow.mockResolvedValue({ payload: calendar });
+    mocks.db.course.findFirst.mockResolvedValue({ id: "course" });
+    mocks.db.course.findUnique.mockResolvedValue({ activeAccessRecipeId: "recipe" });
+    mocks.db.teeSearch.findUnique.mockResolvedValue({ ...read.input, date: new Date(input.date), id: "search", status: "ACTIVE",
+      mode: "OUTDOOR", preferences: [outdoor], scheduleVersion: 2, alertGeneration: 1, userTimeZone: input.timeZone });
+  });
+  it("reads the verified calendar immediately with the regular completion checks", async () => {
+    expect(await getOrQueueRecipeExecution(read)).toMatchObject({ state: "ready", jobId: "job", result: { status: "EMPTY" } });
+    expect(mocks.db.course.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: "course", activeAccessRecipeId: "recipe", isPublic: true, monitoringMode: "AUTOMATIC",
+      automationEligibility: "ALLOWED", bookingMethod: "PUBLIC_ONLINE", bookingAccessMode: "PUBLIC_SIGNED_OUT",
+    } }));
+    expect(mocks.current).toHaveBeenCalledOnce();
+    expect(jobs.update.mock.calls[0][0].data.status).toBe("COMPLETED");
+  });
+  it.each(["course changed", "other provider", "different course", "first execution"])("leaves %s on the worker", async reason => {
+    if (reason === "course changed") mocks.db.course.findFirst.mockResolvedValue(null);
+    if (reason === "other provider") mocks.active.mockResolvedValue({ recipe: { ...calendar, adapter: { family: "CPS" } }, record: { id: "recipe", hash } });
+    if (reason === "different course") mocks.active.mockResolvedValue({ recipe: { ...calendar, target: { ...outdoor, courseId: "different" } }, record: { id: "recipe", hash } });
+    if (reason === "first execution") mocks.db.courseDiscoveryJob.findFirst.mockResolvedValue({
+      id: "job", firstPickedUpAt: new Date(), deadlineAt: new Date(Date.now() + 60_000),
+    });
+    expect(await getOrQueueRecipeExecution(read)).toEqual({ state: "pending" });
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+  it("releases the original job to the worker on a transient failure", async () => {
+    mocks.execute.mockRejectedValueOnce(new Error("Timeout"));
+    expect(await getOrQueueRecipeExecution(read)).toEqual({ state: "pending" });
+    expect(jobs.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "job", deviceId: "workflow-http", leaseToken: expect.any(String) }),
+      data: expect.objectContaining({ status: "PENDING", leaseToken: null }),
+    }));
+  });
+  it.each(["ACCESS_REQUIRED", "PROVIDER_THROTTLED"])("stops on %s", async reason => {
+    mocks.execute.mockImplementation(() => ({ ...result(), complete: false, status: reason === "ACCESS_REQUIRED" ? reason : "FAILED",
+      evidence: { ...result().evidence, reason, completeVerified: false } }));
+    expect(await getOrQueueRecipeExecution(read)).toMatchObject({ state: "ready", result: { complete: false } });
+    expect(jobs.updateMany).not.toHaveBeenCalled();
+  });
 });
 
 describe("public simulator HTTP checks", () => {

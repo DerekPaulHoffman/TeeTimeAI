@@ -137,8 +137,23 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
       result: Prisma.DbNull, resultExpiresAt: null, claimedAt: null, completedAt: null, resumeScheduleVersion: null };
     // Claim before leaving the transaction. If the function dies the ordinary
     // worker can reclaim this same job after the short lease, within its TTL.
-    const direct = input.allowDirectSimulatorRead && input.target.kind === "SIMULATOR" &&
-      search.mode === "SIMULATOR" && !coldStart?.initialExecution && canReadSimulatorDirectly(active.recipe) &&
+    const directSimulator = input.allowDirectSimulatorRead && input.target.kind === "SIMULATOR" &&
+      search.mode === "SIMULATOR" && canReadSimulatorDirectly(active.recipe);
+    // A verified public Chelsea calendar only needs signed-out date filters.
+    // Check the current course controls before claiming the same bounded job
+    // that the worker would otherwise pick up. Keep first discovery on its worker.
+    const directOutdoor = search.mode === "OUTDOOR" && input.target.kind === "OUTDOOR" &&
+      !input.target.offeringId && !coldStart?.initialExecution &&
+      active.recipe.target.kind === "OUTDOOR" && active.recipe.target.courseId === input.target.courseId &&
+      active.recipe.engine === "EXISTING_ADAPTER" && active.recipe.adapter.family === "CHELSEA" &&
+      active.recipe.adapter.protocol === "PUBLIC_BOOKING_ADMIN_V1" &&
+      Boolean(await tx.course.findFirst({
+        where: { id: input.target.courseId, activeAccessRecipeId: active.record.id, isPublic: true,
+          monitoringMode: "AUTOMATIC", automationEligibility: "ALLOWED",
+          bookingMethod: "PUBLIC_ONLINE", bookingAccessMode: "PUBLIC_SIGNED_OUT" },
+        select: { id: true },
+      }));
+    const direct = (directSimulator || directOutdoor) && !coldStart?.initialExecution &&
       isSearchWindowActive({ date: search.date, endTime: search.endTime, courseTimeZones: [parameters.timeZone],
         fallbackTimeZone: search.userTimeZone, now });
     const leaseToken = direct ? randomUUID() : null;
