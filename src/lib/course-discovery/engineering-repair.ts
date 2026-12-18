@@ -398,11 +398,14 @@ export async function discoveryEngineeringContext(reader: Reader, target: { cour
 /** Existing scheduled coding dispatch is the sole consumer. A restart or a
  * failed queue write retries this idempotent link without retrying discovery,
  * resetting an incident cooldown, sending email or changing customer intent. */
-export async function reconcileDiscoveryEngineeringHandoffs(now = new Date()) {
+export async function reconcileDiscoveryEngineeringHandoffs(now = new Date(), scope: "ALL" | "OUTDOOR" = "ALL") {
   if (!isCourseDiscoveryEnabled() || !isGeneralDiscoveryEnabled()) return { examined: 0, queued: 0 };
   const candidates = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT j.id FROM "CourseDiscoveryJob" j JOIN "TeeSearch" s ON s.id=j.request->'demand'->>'searchId'
     WHERE j.status IN ('FAILED','TIMED_OUT') AND j.outcome IN ('TOOL_FAILURE','UNSUPPORTED','DEADLINE')
+      ${scope === "OUTDOOR" ? Prisma.sql`AND j."offeringId" IS NULL AND s.mode='OUTDOOR'
+        AND j.request->'target'->>'kind'='OUTDOOR' AND s."trafficClass" NOT IN ('TEST','AUTOMATION')
+        AND s."syntheticMultiCycle"=false` : Prisma.empty}
       AND j."firstPickedUpAt" IS NOT NULL AND j."completedAt" <= ${now} AND s.status='ACTIVE'
       AND j.request->'demand'->>'alertGeneration'=s."alertGeneration"::text
       AND s.date >= (${now}::timestamptz - interval '1 day')::date
