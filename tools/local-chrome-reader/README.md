@@ -1,5 +1,9 @@
 # Local Chrome tee-time reader
 
+Version 1.13.11 recognizes a WebTrac empty result when the search filters are
+collapsed. The date, player count and start time must all match the requested
+search. A missing or conflicting filter leaves the result unconfirmed.
+
 Version 1.13.10 reads the updated TenFore time cards and their capacity labels.
 When the public calendar opens on the wrong day, it selects only the requested
 calendar date and requires refreshed results before reading any times.

@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.10");
+    expect(manifest.version).toBe("1.13.11");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -1084,7 +1084,7 @@ describe("local Chrome reader contract", () => {
 
     expect(snapshot).toMatchObject({
       status: "AVAILABLE",
-      readerVersion: "webtrac-rendered-v1",
+      readerVersion: "webtrac-rendered-v2",
       slots: [
         {
           startsAtLocal: "2026-07-31T16:20:00",
@@ -1097,6 +1097,37 @@ describe("local Chrome reader contract", () => {
         }
       ]
     });
+  });
+
+  it("confirms collapsed WebTrac filters only for the exact completed empty search", () => {
+    const reader = loadWebTracReader();
+    const job = dynamicWebTracJob();
+    const markup = `
+      <div hidden>
+        <button id="numberofplayers_vm_1_button">2</button>
+        <button id="begindate_vm_3_button">07/31/2026</button>
+        <input id="begintime_vm_4_input" value="12:00 am">
+      </div>
+      <div id="grwebsearch_nextgenfilterresultsgroup">Your search did not return any matching results.</div>`;
+    const check = (html: string) => {
+      document.body.innerHTML = html;
+      // Only the results notice is visible with search criteria collapsed.
+      Object.defineProperty(document.body, "innerText", { configurable: true,
+        value: document.querySelector("#grwebsearch_nextgenfilterresultsgroup")?.textContent ?? "" });
+      try {
+        return reader.readSnapshot(document, job.bookingUrl, job).status;
+      } finally {
+        Reflect.deleteProperty(document.body, "innerText");
+      }
+    };
+    expect(check(markup)).toBe("NO_AVAILABILITY");
+    for (const invalid of [
+      markup.replace("07/31", "07/30"), markup.replace(">2<", ">4<"),
+      markup.replace("12:00 am", "12:00 pm"), markup.replace("begindate", "otherdate"),
+      markup.replace("Your search did not return any matching results.", "Loading…"),
+      markup + '<button id="begindate_vm_9_button">07/31/2026</button>',
+      markup + '<table><tr><td data-title="Date">08/01/2026</td></tr></table>'
+    ]) expect(check(invalid)).toBe("PAGE_MISMATCH");
   });
 
   it("fails WebTrac closed on a challenge, unsafe route, or changed row shape", () => {

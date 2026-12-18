@@ -1,7 +1,7 @@
 (function initializeWebTracReader(root) {
   "use strict";
 
-  const READER_VERSION = "webtrac-rendered-v1";
+  const READER_VERSION = "webtrac-rendered-v2";
   const TENANT_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myvscloud\.com$/;
   const SEARCH_PATH = /^\/webtrac\/web\/search\.html\/?$/;
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -169,7 +169,30 @@
     if (rows.length > 0 && parsed.every((slot) => slot === null)) {
       return result("READER_ERROR", []);
     }
-    if (bodyText.includes(expectedDateLabel(job.targetDate)) || rows.length > 0) {
+    if (rows.length > 0) {
+      return result("NO_AVAILABILITY", []);
+    }
+    // WebTrac can collapse the applied filters into a dialog. The URL alone
+    // doesn't prove which search finished, and the date may be in the dialog.
+    const empty = "Your search did not return any matching results.";
+    const filterResults = documentRoot.getElementById("grwebsearch_nextgenfilterresultsgroup");
+    if (filterResults || bodyText.includes(empty)) {
+      const single = selector => {
+        const fields = documentRoot.querySelectorAll(selector);
+        return fields.length === 1 ? fields[0] : null;
+      };
+      const date = single('button[id^="begindate_vm_"][id$="_button"]');
+      const players = single('button[id^="numberofplayers_vm_"][id$="_button"]');
+      const time = single('input[id^="begintime_vm_"][id$="_input"]');
+      const confirmed = bodyText.includes(empty) &&
+        normalizeText(filterResults?.textContent).includes(empty) &&
+        normalizeText(date?.textContent) === expectedDateLabel(job.targetDate) &&
+        normalizeText(players?.textContent) === String(job.players) &&
+        normalizeText(time?.value).toLowerCase() === "12:00 am" &&
+        !documentRoot.querySelector('td[data-title="Date"]');
+      return result(confirmed ? "NO_AVAILABILITY" : "PAGE_MISMATCH", []);
+    }
+    if (bodyText.includes(expectedDateLabel(job.targetDate))) {
       return result("NO_AVAILABILITY", []);
     }
     return result("PAGE_MISMATCH", []);
