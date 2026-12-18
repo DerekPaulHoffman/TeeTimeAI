@@ -32,7 +32,8 @@ function setup(weekend = true) {
     }]
   }));
   const visitor = { metaSiteId: siteId, apps: { [appId]: { instance: "ephemeral-visitor" } } };
-  const read = vi.fn<typeof fetch>(async (url, init) => {
+  let dayIndex = 0;
+  const read = vi.fn<typeof fetch>(async (url, init): Promise<Response> => {
     expect(init?.redirect).toBe("manual");
     expect(init?.credentials).toBe("omit");
     if (url === origin+"/_api/v1/access-tokens") {
@@ -46,8 +47,8 @@ function setup(weekend = true) {
     const body = JSON.parse(String(init?.body));
     expect(body.fromLocalDate).toBe(date+"T00:00:00");
     expect(body.toLocalDate).toBe(date+"T23:59:59");
-    expect(body.serviceId).toBe(services[read.mock.calls.length === 3 ? 0 : weekend ? 2 : 1].id);
-    return Response.json(days[read.mock.calls.length - 3]);
+    expect(body.serviceId).toBe(services[dayIndex === 0 ? 0 : weekend ? 2 : 1].id);
+    return Response.json(days[dayIndex++]);
   });
   return { input, read, days, list, visitor, row: days[0].timeSlots[0] };
 }
