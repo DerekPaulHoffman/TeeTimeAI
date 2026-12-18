@@ -504,6 +504,7 @@ async function readSportsHausRetry(tx: Prisma.TransactionClient, assignmentRef: 
 
 export async function planCourseSupportCourseDispatch(input: {
   outdoorBackground?: boolean;
+  outdoorAlerts?: boolean;
   ownerThreadId: string;
   baseSha: string;
   now?: Date;
@@ -518,9 +519,11 @@ export async function planCourseSupportCourseDispatch(input: {
   // Terminal learning failures enter the existing code-capable responder before
   // its ordinary bounded selection. This does not reopen a discovery attempt.
   const { reconcileDiscoveryEngineeringHandoffs } = await import("@/lib/course-discovery/engineering-repair");
-  const outdoorOnly = input.outdoorBackground === true;
-  if (outdoorOnly && input.controlledRetryOf) throw new Error("Outdoor background cannot retry simulator work.");
-  if (!input.controlledRetryOf && !outdoorOnly) await reconcileDiscoveryEngineeringHandoffs(input.now);
+  if (input.outdoorBackground && input.outdoorAlerts) throw new Error("Choose one outdoor scope.");
+  const outdoorOnly = input.outdoorBackground === true || input.outdoorAlerts === true;
+  if (outdoorOnly && input.controlledRetryOf) throw new Error("Outdoor dispatch cannot retry simulator work.");
+  const handoffs = input.controlledRetryOf || input.outdoorBackground ? undefined :
+    await reconcileDiscoveryEngineeringHandoffs(input.now, input.outdoorAlerts ? "OUTDOOR" : "ALL");
   return runWithCourseSupportWriterTransitionLease(async () => transaction(async (tx) => {
     const now = input.now ?? await getCourseDispatchDatabaseNow(tx);
     const runs = await readRuns(tx, new Date(Math.floor(now.getTime() / TICK_MS) * TICK_MS));
@@ -650,8 +653,11 @@ export async function planCourseSupportCourseDispatch(input: {
         })) continue;
         refsByCourse.set(preference.courseId, [...(refsByCourse.get(preference.courseId) ?? []), preference]);
       }
+      // Only live customer demand can use the new alert lane. Retain the
+      // complete reference list below to keep active test courses out of
+      // detached background work as well.
       const sourceSearchesByCourse = new Map([...refsByCourse].map(([courseId, refs]) =>
-        [courseId, refs.map((ref) => ({
+        [courseId, refs.filter(ref => !input.outdoorAlerts || ref.teeSearch.trafficClass !== "TEST").map((ref) => ({
           id: ref.teeSearch.id,
           scheduleVersion: ref.teeSearch.scheduleVersion,
           alertGeneration: ref.teeSearch.alertGeneration,
@@ -689,8 +695,11 @@ export async function planCourseSupportCourseDispatch(input: {
         now,
       });
       const selection = selectCourseDispatchTargets({
-        candidates: outdoorOnly ? candidates.filter(c => c.activeRealSearchCount === 0 &&
-          !sourceSearchesByCourse.get(c.courseId)?.length) : candidates,
+        candidates: candidates.filter(c => {
+          if (input.outdoorBackground) return c.activeRealSearchCount === 0 && !refsByCourse.has(c.courseId);
+          if (input.outdoorAlerts && refsByCourse.has(c.courseId)) return Boolean(sourceSearchesByCourse.get(c.courseId)?.length);
+          return true;
+        }),
         sourceSearchesByCourse,
         occupiedCourses: ownedCourses,
         ...priorUsage,
@@ -758,7 +767,7 @@ export async function planCourseSupportCourseDispatch(input: {
       }
     }
     const continuation = outdoorOnly || retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
-    const fullRepairContinuationItems = outdoorOnly || retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
+    const fullRepairContinuationItems = input.outdoorBackground || retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
     return {
       tickRef: tick,
       activeCount: capacityBatches.length,
@@ -775,6 +784,7 @@ export async function planCourseSupportCourseDispatch(input: {
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
       eligibleCount,
+      ...(input.outdoorAlerts ? { outdoorAlertHandoffs: handoffs } : {}),
       continuationItems: continuation.continuationItems,
       continuationAttentionCount: continuation.attentionCount,
       continuationEligibleCount: continuation.continuationItems.length,
@@ -783,7 +793,7 @@ export async function planCourseSupportCourseDispatch(input: {
       // Count all owners against the tick budget and keep in-progress work
       // visible. Only the reserving parent can receive a new launch.
       launchItems: runs.filter((run) => run.parsed?.tickRef === tick &&
-        (!outdoorOnly || (run.parsed.target.mode !== "SIMULATOR" && !run.parsed.target.searchRefs.length &&
+        (!outdoorOnly || (run.parsed.target.mode !== "SIMULATOR" && (!input.outdoorBackground || !run.parsed.target.searchRefs.length) &&
           run.parsed.ownerThreadId === input.ownerThreadId)) &&
         (run.parsed.state !== "RESERVED" || run.parsed.ownerThreadId === input.ownerThreadId) &&
         (retryOf ? run.parsed.controlledRetryOf === retryOf && run.parsed.ownerThreadId === input.ownerThreadId &&

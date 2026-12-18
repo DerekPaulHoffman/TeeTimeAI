@@ -662,6 +662,48 @@ describe.skipIf(!url)("engineering handoff in isolated Postgres", () => {
       .toMatchObject({ status: "FAILED", attempts: f.job.attempts, firstPickedUpAt: f.job.firstPickedUpAt, deadlineAt: f.job.deadlineAt });
   });
 
+  it("routes a new outdoor learner failure to one worker on a scheduled tick without touching simulator demand", async () => {
+    const dispatcher = await import("@/lib/automation/course-support-course-dispatch");
+    const simulator = await failed(true);
+    const outdoor = await failed();
+    const parent = randomUUID(), other = randomUUID(), baseSha = "a".repeat(40);
+    batchOwners.push(parent, other);
+    const plan = (ownerThreadId: string, now: Date, background = false) => dispatcher.planCourseSupportCourseDispatch({
+      ownerThreadId, baseSha, now, ...(background ? { outdoorBackground: true } : { outdoorAlerts: true }),
+    });
+    const now = new Date();
+    expect(await plan(parent, now, true)).toMatchObject({ acquired: true, value: { launchItems: [] } });
+    expect(await client.courseSupportIncident.count({ where: { courseId: outdoor.course.id } })).toBe(0);
+    // The incident is recorded right away. Respect the first-failure delay
+    // and let the next scheduled tick reserve work without changing any row.
+    expect(await plan(parent, now)).toMatchObject({ acquired: true, value: {
+      outdoorAlertHandoffs: { examined: 1, queued: 1 }, launchItems: [],
+    } });
+    const incident = await client.courseSupportIncident.findUniqueOrThrow({ where: { courseId: outdoor.course.id } });
+    expect(incident.status).toBe("AUTO_INVESTIGATING");
+    const next = new Date(now.getTime() + 10 * 60_000);
+    expect(incident.nextAttemptAt!.getTime()).toBeLessThanOrEqual(next.getTime());
+    const result = await plan(parent, next);
+    expect(result).toMatchObject({ acquired: true, value: {
+      outdoorAlertHandoffs: { examined: 0, queued: 0 },
+      launchItems: [{ assignmentRef: expect.any(String), state: "RESERVED" }], continuationItems: [],
+    } });
+    const job = await client.courseDiscoveryJob.findUniqueOrThrow({ where: { id: outdoor.job.id } });
+    const receipt = engineering.discoveryEngineeringReceipt(job.result)!;
+    expect(job).toMatchObject({ status: "FAILED", attempts: 2, completedAt: outdoor.job.completedAt, deadlineAt: outdoor.job.deadlineAt });
+    expect(receipt).toMatchObject({ state: "QUEUED", sourceFingerprint: outdoor.job.sourceFingerprint });
+    const run = await client.automationRun.findFirstOrThrow({ where: { ownerThreadId: parent, status: "RUNNING" } });
+    expect(dispatcher.parseCourseDispatchAudit(run.audit)?.target).toMatchObject({
+      courseId: outdoor.course.id, incidentId: receipt.incidentId, trafficClass: "REAL",
+      searchRefs: [{ id: outdoor.search.id, alertGeneration: outdoor.search.alertGeneration }],
+    });
+    expect(await plan(other, next)).toMatchObject({ acquired: true, value: { launchItems: [], occupiedCourseCount: 1 } });
+    expect(await client.courseSupportIncident.count({ where: { courseId: outdoor.course.id } })).toBe(1);
+    expect(await client.courseDiscoveryJob.findUnique({ where: { id: simulator.job.id } })).toEqual(simulator.job);
+    expect(await client.simulatorSupportIncident.count({ where: { offeringId: simulator.offering!.id } })).toBe(0);
+    expect(await client.searchEmailDelivery.count({ where: { teeSearchId: outdoor.search.id } })).toBe(0);
+  }, 30_000);
+
   it("durably admits code repair once while preserving the failed attempts and deadline", async () => {
     const f = await failed();
     expect(await engineering.reconcileDiscoveryEngineeringHandoffs()).toEqual({ examined: 1, queued: 1 });
@@ -898,7 +940,7 @@ describe.skipIf(!url)("engineering handoff in isolated Postgres", () => {
       expect(await client.courseSupportBatch.findUniqueOrThrow({ where: { id: batch.id } })).toEqual(originalCandidate);
     }
     const nextParent = randomUUID(); batchOwners.push(nextParent);
-    const next = await dispatcher.planCourseSupportCourseDispatch({ ownerThreadId: nextParent, baseSha, maxStarts: 1 });
+    const next = await dispatcher.planCourseSupportCourseDispatch({ ownerThreadId: nextParent, baseSha, maxStarts: 1, outdoorAlerts: true });
     expect(next).toMatchObject({ acquired: true, value: { fullRepairContinuationItems: ["unpublished-code", "pending-no-checkpoint"].includes(scenario) ? [] : [{ threadId: owner,
       assignmentRef, batchReference: batch.reference, kind: "OWNED_OUTDOOR_FULL_REPAIR",
       continuationMode: registered ? "REGISTERED_IMPLEMENTATION" : claimed ? "CLAIMED_IMPLEMENTATION" : code ? "PUBLISHED_IMPLEMENTATION" : "DATA_ONLY",

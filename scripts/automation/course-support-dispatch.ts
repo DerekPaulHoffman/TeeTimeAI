@@ -27,6 +27,7 @@ import {
   startAutomationWorker,
 } from "@/lib/automation/worker-state";
 import { prisma } from "@/lib/prisma";
+import { isGeneralDiscoveryEnabled } from "@/lib/course-discovery/config";
 import { resolveCodexOwnerThreadId } from "./git-output";
 
 export function readDispatchOption(args: readonly string[], name: string) {
@@ -43,10 +44,12 @@ export function readDispatchArguments(args: readonly string[]) {
   const commands = new Set(["plan", "start", "bind", "cancel", "assignment", "continue", "continued"]);
   if (!command || !commands.has(command)) throw new Error("Use plan, start, bind, cancel, assignment, continue, or continued.");
   const allowedValues = new Set(["--assignment-ref", "--child-thread", "--max-starts", "--receipt-file", "--launcher-receipt", "--retry-sports-haus-once"]);
-  const allowedFlags = new Set(["--scheduled-cycle", "--confirmed-not-started", "--outdoor-background"]);
+  const allowedFlags = new Set(["--scheduled-cycle", "--confirmed-not-started", "--outdoor-background", "--outdoor-alerts"]);
   const outdoorBackground = options.includes("--outdoor-background");
-  if (outdoorBackground && (command !== "plan" || !options.includes("--scheduled-cycle"))) {
-    throw new Error("Outdoor background requires scheduled dispatch.");
+  const outdoorAlerts = options.includes("--outdoor-alerts");
+  if (outdoorBackground && outdoorAlerts) throw new Error("Choose one outdoor scope.");
+  if ((outdoorBackground || outdoorAlerts) && (command !== "plan" || !options.includes("--scheduled-cycle"))) {
+    throw new Error("Outdoor scope requires scheduled dispatch.");
   }
   for (let index = 0; index < options.length; index += 1) {
     const option = options[index];
@@ -87,7 +90,9 @@ export function readDispatchArguments(args: readonly string[]) {
   if (command === "cancel" && !options.includes("--confirmed-not-started")) {
     throw new Error("Cancellation requires proof that no native worker was started.");
   }
-  return { command, assignmentRef, childThreadId, launcherReceiptPath, maxStarts, ...(controlledRetryOf ? { controlledRetryOf } : {}), receiptFile, scheduledCycle: options.includes("--scheduled-cycle"), ...(outdoorBackground ? { outdoorBackground } : {}) };
+  return { command, assignmentRef, childThreadId, launcherReceiptPath, maxStarts, ...(controlledRetryOf ? { controlledRetryOf } : {}),
+    receiptFile, scheduledCycle: options.includes("--scheduled-cycle"), ...(outdoorBackground ? { outdoorBackground } : {}),
+    ...(outdoorAlerts ? { outdoorAlerts } : {}) };
 }
 
 export function readDispatchGitState(requireCurrentMain = true) {
@@ -148,18 +153,23 @@ export function selectCourseDispatchLegacyHandoff(inspection: LegacyInspection) 
 }
 
 export async function planCourseDispatchCycle(
-  input: { ownerThreadId: string; baseSha: string; maxStarts?: number; scheduledCycle: boolean; controlledRetryOf?: string; outdoorBackground?: boolean },
+  input: { ownerThreadId: string; baseSha: string; maxStarts?: number; scheduledCycle: boolean; controlledRetryOf?: string; outdoorBackground?: boolean; outdoorAlerts?: boolean },
   dependencies = {
     plan: planCourseSupportCourseDispatch,
     refresh: refreshPendingCustomerRecoveries,
     inspect: inspectCourseSupportQueue,
   },
 ) {
+  if (input.outdoorAlerts && !input.scheduledCycle) throw new Error("Outdoor alerts require scheduled dispatch.");
+  if (input.outdoorAlerts && !isGeneralDiscoveryEnabled()) {
+    throw new Error("Outdoor alert repair requires general course discovery.");
+  }
   const plan = await dependencies.plan({
     ...(input.outdoorBackground ? { outdoorBackground: true } : {}),
+    ...(input.outdoorAlerts ? { outdoorAlerts: true } : {}),
     ownerThreadId: input.ownerThreadId, baseSha: input.baseSha, maxStarts: input.maxStarts, ...(input.controlledRetryOf ? { controlledRetryOf: input.controlledRetryOf } : {}),
   });
-  if (input.outdoorBackground || input.controlledRetryOf || !plan.acquired || !courseDispatchMayInspectLegacy(plan)) return plan;
+  if (input.outdoorBackground || input.outdoorAlerts || input.controlledRetryOf || !plan.acquired || !courseDispatchMayInspectLegacy(plan)) return plan;
   // The plan's writer transition has committed before this legacy read.
   // Native reservations and pending active-future courses fence fallback.
   const customerRecovery = await dependencies.refresh();
@@ -230,6 +240,7 @@ async function main() {
       result = await planCourseDispatchCycle({
         ownerThreadId, baseSha, maxStarts: input.maxStarts, controlledRetryOf: input.controlledRetryOf, scheduledCycle: input.scheduledCycle,
         outdoorBackground: input.outdoorBackground,
+        outdoorAlerts: input.outdoorAlerts,
       });
     } else if (input.command === "start") {
       result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef! });
@@ -247,7 +258,8 @@ async function main() {
     } else {
       result = await getCourseSupportCourseDispatchAssignment({ assignmentRef: input.assignmentRef!, childThreadId: ownerThreadId });
     }
-    if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, "course_dispatch_complete");
+    if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
+      input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, "course_dispatch_failed").catch(() => {});
