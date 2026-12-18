@@ -138,7 +138,7 @@ async function commitObservation(input: {
     await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "Course" WHERE "id" = ${input.offering.courseId} FOR UPDATE`);
     await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "CourseOffering" WHERE "id" = ${input.offering.id} FOR UPDATE`);
     const offering = await transaction.courseOffering.findUniqueOrThrow({ where: { id: input.offering.id } });
-    let recipe;
+    let recipe: Awaited<ReturnType<typeof getCurrentObservationRecipe>> | undefined;
     for (const observation of input.accessRecipeObservations ?? []) {
       recipe = await getCurrentObservationRecipe(transaction, observation);
     }
@@ -161,17 +161,39 @@ async function commitObservation(input: {
       const matches = await continueGenericRecipeMatchSources(transaction, {
         searchId: input.search.id, courseId: offering.courseId, offeringId: offering.id,
       }, current);
-      for (const { slot, sourceId } of matches) {
-        const where = { teeSearchId_courseId_sourceId_startsAt: { teeSearchId: input.search.id, courseId: offering.courseId, sourceId, startsAt: slot.startsAt } };
-        const previous = await transaction.teeTimeMatch.findUnique({ where });
-        const data = { offeringId: offering.id, offeringSourceFingerprint: simulatorMatchFingerprint(offering, slot, recipe), endsAt: slot.endsAt, resourceId: slot.resourceId, productId: slot.productId,
-          capacity: slot.maxPartySize, availableSpots: 1, bookingUrl: slot.bookingUrl, evidenceUrl: input.evidenceUrl,
-          lastSeenAt: input.observedAt, lastConfirmedAt: input.observedAt, availabilityStatus: "AVAILABLE" as const, unavailableAt: null };
-        const match = await transaction.teeTimeMatch.upsert({ where,
-          create: { ...where.teeSearchId_courseId_sourceId_startsAt, ...data },
-          update: { ...data, ...(previous?.availabilityStatus === "GONE" ? { availabilityCycle: { increment: 1 }, alertStatus: "PENDING", sentAt: null } : {}) }
-        });
-        retained.push(match.id);
+      // A busy venue can return hundreds of bay and duration combinations.
+      // Keep the search and offering locks, but avoid two round trips per slot.
+      // A single INSERT may only update each conflict key once. As in the
+      // sequential writes, the last observation of a duplicate key wins.
+      const unique = new Map(matches.map(({ slot, sourceId }) => [
+        JSON.stringify([sourceId, slot.startsAt]), { slot, sourceId, fingerprint: simulatorMatchFingerprint(offering, slot, recipe) },
+      ]));
+      const rows = Array.from(unique.values());
+      const observed = input.observedAt.toISOString();
+      for (let start = 0; start < rows.length; start += 200) {
+        const values = rows.slice(start, start + 200).map(({ slot, sourceId, fingerprint }) => Prisma.sql`(
+          ${randomUUID()}, ${input.search.id}, ${offering.courseId}, ${sourceId}, ${slot.startsAt.toISOString()}::timestamp,
+          ${offering.id}, ${fingerprint}, ${slot.endsAt.toISOString()}::timestamp, ${slot.resourceId}, ${slot.productId},
+          ${slot.maxPartySize}::int, 1, ${slot.bookingUrl}, ${input.evidenceUrl}, ${observed}::timestamp, ${observed}::timestamp
+        )`);
+        const saved = await transaction.$queryRaw<{ id: string }[]>(Prisma.sql`
+          INSERT INTO "TeeTimeMatch" AS prior (
+            "id", "teeSearchId", "courseId", "sourceId", "startsAt", "offeringId", "offeringSourceFingerprint",
+            "endsAt", "resourceId", "productId", "capacity", "availableSpots", "bookingUrl", "evidenceUrl", "lastSeenAt", "lastConfirmedAt"
+          ) VALUES ${Prisma.join(values)}
+          ON CONFLICT ("teeSearchId", "courseId", "sourceId", "startsAt") DO UPDATE SET
+            "offeringId" = EXCLUDED."offeringId", "offeringSourceFingerprint" = EXCLUDED."offeringSourceFingerprint",
+            "endsAt" = EXCLUDED."endsAt", "resourceId" = EXCLUDED."resourceId", "productId" = EXCLUDED."productId",
+            "capacity" = EXCLUDED."capacity", "availableSpots" = EXCLUDED."availableSpots",
+            "bookingUrl" = EXCLUDED."bookingUrl", "evidenceUrl" = EXCLUDED."evidenceUrl",
+            "lastSeenAt" = EXCLUDED."lastSeenAt", "lastConfirmedAt" = EXCLUDED."lastConfirmedAt",
+            "availabilityStatus" = 'AVAILABLE', "unavailableAt" = NULL,
+            "availabilityCycle" = prior."availabilityCycle" + CASE WHEN prior."availabilityStatus" = 'GONE' THEN 1 ELSE 0 END,
+            "alertStatus" = CASE WHEN prior."availabilityStatus" = 'GONE' THEN 'PENDING' ELSE prior."alertStatus" END,
+            "sentAt" = CASE WHEN prior."availabilityStatus" = 'GONE' THEN NULL ELSE prior."sentAt" END
+          RETURNING "id"
+        `);
+        retained.push(...saved.map(row => row.id));
       }
       await transaction.teeTimeMatch.updateMany({
         where: { teeSearchId: input.search.id, offeringId: offering.id, availabilityStatus: "AVAILABLE", ...(retained.length ? { id: { notIn: retained } } : {}) },

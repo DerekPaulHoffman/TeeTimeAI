@@ -448,6 +448,40 @@ describe.skipIf(!databaseUrl)("simulator check against isolated Postgres", () =>
     expect(mocks.sendMatch).not.toHaveBeenCalled();
   });
 
+  it("keeps the same matches across a full bay calendar and alerts again only for a reopened session", async () => {
+    const { search, active, venues: [{ offering }], run, lease } = await fixture(1);
+    const base = providerSlot(offering.id, offering.bookingUrl!, search.date);
+    const sessions = Array.from({ length: 768 }, (_, i) => {
+      const offset = (i % 12) * 15 * 60_000;
+      return { ...base, resourceId: "bay-" + Math.floor(i / 12), sourceId: "session-" + i,
+        startsAt: new Date(+base.startsAt + offset), endsAt: new Date(+base.endsAt + offset) };
+    });
+    let visible = sessions;
+    mocks.fetch.mockImplementation(async () => ({
+      complete: true, observedAt: new Date(), evidenceUrl: offering.evidenceUrl, slots: visible,
+    }));
+    const first = await runCheck(active, run.id, lease);
+    expect(first.courseResults[0].outcome).toBe("MATCH_FOUND");
+    const where = { teeSearchId: search.id, offeringId: offering.id };
+    const rows = await client.teeTimeMatch.findMany({ where });
+    expect(rows).toHaveLength(sessions.length);
+    const opening = rows.find(row => row.resourceId === sessions[0].resourceId && +row.startsAt === +base.startsAt)!;
+    expect(opening.alertStatus).toBe("SENT");
+    visible = sessions.slice(1);
+    await runCheck((await getSearch(search.id))!, run.id, lease);
+    expect(await client.teeTimeMatch.findUniqueOrThrow({ where: { id: opening.id } }))
+      .toMatchObject({ availabilityStatus: "GONE", availabilityCycle: 0 });
+    expect(mocks.sendMatch).toHaveBeenCalledOnce();
+    visible = [...sessions, sessions[0]];
+    await runCheck((await getSearch(search.id))!, run.id, lease);
+    const after = await client.teeTimeMatch.findMany({ where });
+    expect(after.map(row => row.id).sort()).toEqual(rows.map(row => row.id).sort());
+    expect(after.filter(row => row.availabilityCycle !== 0)).toMatchObject([
+      { id: opening.id, availabilityStatus: "AVAILABLE", availabilityCycle: 1, alertStatus: "SENT" },
+    ]);
+    expect(mocks.sendMatch).toHaveBeenCalledTimes(2);
+  }, 30_000);
+
   it("persists one whole same-bay session and keeps outdoor monitoring untouched", async () => {
     const { search, active, venues, run, lease } = await fixture(1);
     const venue = venues[0];
