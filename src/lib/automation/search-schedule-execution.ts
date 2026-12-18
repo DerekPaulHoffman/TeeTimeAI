@@ -149,6 +149,18 @@ export async function executeScheduledSearchCheck(searchId: string, scheduleVers
                 // Only accepted browser observations contribute to this clock.
                 // A pending course must not postpone another calendar's refresh.
                 oldestReaderObservation: result.outcome === "success" ? result.oldestReaderObservation : undefined,
+                // Only accelerate a complete set of newly committed direct reads.
+                // Reused results, worker fallbacks and mixed alerts keep their regular cadence.
+                freshDirectOnly: result.outcome === "success" && !result.supportRetryNeeded &&
+                  Boolean(refreshedTiming) && schedulingCourses.length > 0 &&
+                  schedulingCourses.length === result.courseResults.length &&
+                  schedulingCourses.every(c => c.monitoringMode === "AUTOMATIC" &&
+                    c.monitoringStatus?.state === "HEALTHY" && !c.monitoringStatus.revalidationRequestedAt &&
+                    !c.monitoringStatus.nextAutomaticAttemptAt && (!c.supportIncident || c.supportIncident.status === "RESOLVED") &&
+                    c.activeAccessRecipeId && result.freshDirectRecipes?.some(feed =>
+                      feed.courseId === c.id && feed.recipeId === c.activeAccessRecipeId) &&
+                    result.courseResults.some(r => r.courseId === c.id &&
+                      (r.outcome === "MATCH_FOUND" || r.outcome === "NO_MATCH"))),
                 extendedDirect: Boolean(extendedDirect),
                 // A wake checks every ready course. Pilot rapid polling only
                 // when the whole check succeeded on proven public readers.
@@ -363,6 +375,7 @@ export function calculateNextCheckAt(
     priorityStartTime?: string;
     oldestReaderObservation?: Date;
     extendedDirect?: boolean;
+    freshDirectOnly?: boolean;
   }
 ) {
   if (now >= searchExpiresAt) {
@@ -433,6 +446,9 @@ export function calculateNextCheckAt(
   }
   const observed = options?.oldestReaderObservation;
   if (cadenceMinutes === 5 && observed && observed <= now) {
+    // Completed recipes are reusable for 90 seconds. Leave time for a new
+    // fetch before two minutes without waking for that same cached result.
+    if (options?.freshDirectOnly) cadenceWakeAt = Math.min(cadenceWakeAt, now.getTime() + 100_000);
     cadenceWakeAt = Math.min(cadenceWakeAt, Math.max(
       now.getTime() + 30_000,
       observed.getTime() + readerRefreshAfterMs(cadenceMinutes)

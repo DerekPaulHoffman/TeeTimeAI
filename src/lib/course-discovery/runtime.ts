@@ -173,7 +173,8 @@ export async function getOrQueueRecipeExecution(input: { searchId: string; targe
     // another transport or convert an incomplete read to an empty calendar.
     if (recipeResultIsSuccessful(result) || result.status === "ACCESS_REQUIRED" || result.evidence.reason === "PROVIDER_THROTTLED") {
       await completeRecipeExecution(id, leaseToken, result);
-      return { state: "ready" as const, jobId: id, recipeId: active.record.id, recipeHash: active.record.hash, result };
+      return { state: "ready" as const, jobId: id, recipeId: active.record.id, recipeHash: active.record.hash, result,
+        ...(input.target.kind === "OUTDOOR" && recipeResultIsSuccessful(result) ? { freshDirectRead: true } : {}) };
     }
   } catch {
     // A failed validation or expired lease cannot supply an observation.

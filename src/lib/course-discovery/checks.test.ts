@@ -275,10 +275,10 @@ describe("failed established public-method learning", () => {
     expect(mocked.refresh).not.toHaveBeenCalled();
     expect(mocked.execution).not.toHaveBeenCalled();
   });
-  it("records a verified saved method's empty tee sheet as typed provider proof", async () => {
+  it.each([false, true])("records accepted empty tee sheets and identifies new direct checks (%s)", async freshDirectRead => {
     const observedAt = new Date();
     mocked.activeRecipe.mockResolvedValue({ record: { id: "recipe-1" } });
-    mocked.execution.mockResolvedValue({ state: "ready", jobId: "execution-1", recipeId: "recipe-1",
+    mocked.execution.mockResolvedValue({ state: "ready", jobId: "execution-1", recipeId: "recipe-1", freshDirectRead,
       result: { status: "EMPTY", complete: true, slots: [], observedAt: observedAt.toISOString(),
         sourceUrl: "https://example.org/times", evidence: { recipeHash: "hash-1" } } });
     mocked.success.mockReturnValue(true);
@@ -288,7 +288,8 @@ describe("failed established public-method learning", () => {
 
     const accepted = vi.fn();
     expect(await checkLearnedOutdoor(search, search.preferences[0], "run-1", lease, accepted)).toMatchObject({ outcome: "NO_MATCH" });
-    expect(accepted).toHaveBeenCalledWith(observedAt);
+    if (freshDirectRead) expect(accepted).toHaveBeenCalledWith(observedAt, "recipe-1");
+    else expect(accepted).toHaveBeenCalledWith(observedAt);
     mocked.commitMatches.mockResolvedValueOnce({ sourceEvidenceAccepted: false });
     expect(await checkLearnedOutdoor(search, search.preferences[0], "run-2", lease, accepted)).toMatchObject({ outcome: "CHECK_PENDING" });
     expect(accepted).toHaveBeenCalledOnce();

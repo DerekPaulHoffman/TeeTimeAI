@@ -146,6 +146,26 @@ describe("priority outdoor monitoring", () => {
     expect(result.nextCheckAt).toBe(new Date(Date.now() + seconds * 1000).toISOString());
   });
 
+  it.each([
+    ["fresh", 100], ["cached or browser", 195], ["changed", 195], ["mixed", 195],
+    ["degraded", 195], ["failed", 195], ["explicit slower cadence", 900]
+  ] as const)("bounds fresh outdoor recipe refreshes without speeding up unrelated checks (%s)", async (scenario, seconds) => {
+    vi.setSystemTime(new Date("2026-07-19T16:00:00Z"));
+    const first = { ...course, id: "course", providerFamilyKey: "SOURCE_MISSING",
+      activeAccessRecipeId: scenario === "changed" ? "replacement" : "recipe",
+      monitoringStatus: { state: scenario === "degraded" ? "DEGRADED_RETRYING" : "HEALTHY" } };
+    const preferences = [{ course: first }];
+    if (scenario === "mixed") preferences.push({ course: { ...first, id: "other" } });
+    dbMocks.getSearchScheduleTiming.mockResolvedValue({ date, startTime: "08:00", endTime: "13:00",
+      userTimeZone: course.timeZone, cadenceMinutes: scenario === "explicit slower cadence" ? 15 : 5,
+      trafficClass: "PUBLIC", preferences });
+    runSearchCheck.mockResolvedValue({ outcome: "success", oldestReaderObservation: new Date(),
+      courseResults: preferences.map(p => ({ courseId: p.course.id, outcome: scenario === "failed" ? "FETCH_FAILED" : "NO_MATCH" })),
+      freshDirectRecipes: scenario === "cached or browser" ? [] : [{ courseId: "course", recipeId: "recipe" }],
+      availableMatches: 0, newlyAlertedMatches: 0 });
+    const result = await executeScheduledSearchCheck("search-1", 3);
+    expect(result.nextCheckAt).toBe(new Date(Date.now() + seconds * 1000).toISOString());
+  });
   it("keeps at least 30 seconds of rest after a slow priority check", () => {
     const started = new Date("2026-07-20T14:00:00Z");
     const now = new Date(started.getTime() + 46_000);

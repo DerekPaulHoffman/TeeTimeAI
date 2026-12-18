@@ -271,6 +271,7 @@ export type SearchCheckResult = {
   supportRetryAt: Date | null;
   oldestReaderObservation?: Date;
   verifiedDirectFeeds?: { courseId: string; recipeId: string }[];
+  freshDirectRecipes?: { courseId: string; recipeId: string }[];
   statusEmailOutcome?:
     "sent" | "dry_run" | "skipped" | "covered_by_match_alert" | "failed";
 };
@@ -708,6 +709,7 @@ async function checkSearch(
   const courseResults: SearchCheckCourseResult[] = [];
   const readerObservations: number[] = [];
   const verifiedDirectFeeds: { courseId: string; recipeId: string }[] = [];
+  const freshDirectRecipes: { courseId: string; recipeId: string }[] = [];
   const observedBookingFactsByCourse = new Map<
     string,
     {
@@ -803,7 +805,10 @@ async function checkSearch(
           course = { ...course, bookingMetadata: profile };
         }
         learned = profile ? null : await checkLearnedOutdoor(search, preference, automationRunId, lease,
-          observedAt => readerObservations.push(observedAt.getTime()));
+          (observedAt, recipeId) => {
+            readerObservations.push(observedAt.getTime());
+            if (recipeId) freshDirectRecipes.push({ courseId, recipeId });
+          });
       }
       catch {
         courseResults.push({ courseId: course.id, courseName: course.name, timeZone: course.timeZone, rank: preference.rank,
@@ -3316,6 +3321,7 @@ async function checkSearch(
     supportRetryAt,
     ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
     ...(verifiedDirectFeeds.length ? { verifiedDirectFeeds } : {}),
+    ...(freshDirectRecipes.length ? { freshDirectRecipes } : {}),
     statusEmailOutcome,
   };
 }

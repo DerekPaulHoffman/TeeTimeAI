@@ -56,7 +56,8 @@ describe("signed-out outdoor calendar checks", () => {
       mode: "OUTDOOR", preferences: [outdoor], scheduleVersion: 2, alertGeneration: 1, userTimeZone: input.timeZone });
   });
   it("reads the verified calendar immediately with the regular completion checks", async () => {
-    expect(await getOrQueueRecipeExecution(read)).toMatchObject({ state: "ready", jobId: "job", result: { status: "EMPTY" } });
+    expect(await getOrQueueRecipeExecution(read)).toMatchObject({ state: "ready", jobId: "job",
+      freshDirectRead: true, result: { status: "EMPTY" } });
     expect(mocks.db.course.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
       id: "course", activeAccessRecipeId: "recipe", isPublic: true, monitoringMode: "AUTOMATIC",
       automationEligibility: "ALLOWED", bookingMethod: "PUBLIC_ONLINE", bookingAccessMode: "PUBLIC_SIGNED_OUT",
