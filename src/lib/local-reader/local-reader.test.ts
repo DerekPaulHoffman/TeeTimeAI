@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.11");
+    expect(manifest.version).toBe("1.13.12");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -1556,7 +1556,7 @@ describe("local Chrome reader contract", () => {
     expect(reader.countRenderedSlots(document)).toBe(2);
     expect(reader.readSnapshot(document, job.bookingUrl, job)).toMatchObject({
       status: "AVAILABLE",
-      readerVersion: "tenfore-rendered-v4",
+      readerVersion: "tenfore-rendered-v5",
       slots: [
         {
           startsAtLocal: "2026-07-29T13:20:00",
@@ -1567,6 +1567,36 @@ describe("local Chrome reader contract", () => {
         }
       ]
     });
+  });
+
+  it("accepts only a dated TenFore call notice without inventory or conflicting evidence", () => {
+    const job = dynamicTenForeJob();
+    const reader = loadTenForeReader();
+    const date = '<div class="filter-section" data-filter-key="selectedDate"><div class="filter-value">Jul 29, 2026</div></div>';
+    const notice = '<div><h2>Call For Tee Time Availability</h2> <p>No online bookings available for this date. Call the pro shop for more information.</p></div>';
+    const read = (html: string) => {
+      document.body.innerHTML = html;
+      return reader.readSnapshot(document, job.bookingUrl, job);
+    };
+    const snapshot = read(date + notice);
+    expect(snapshot).toMatchObject({ status: "BOOKING_PAUSED", slots: [] });
+    const result = localReaderResultSchema.parse({
+      ...snapshot, jobId: job.id, observedAt: "2026-07-28T12:01:00.000Z"
+    });
+    expect(() => validateLocalReaderResultForJob(job, result)).not.toThrow();
+    expect(() => validateLocalReaderResultForJob(job, {
+      ...result, pageUrl: result.pageUrl.replace("07-29", "07-30")
+    })).toThrow();
+    expect(localReaderResultSchema.safeParse({ ...result, readerVersion: "tenfore-rendered-v4" }).success).toBe(false);
+    expect(read(date.replace("29", "30") + notice).status).toBe("PAGE_MISMATCH");
+    expect(read(date + notice + "Verify you are human").status).toBe("ACCESS_CHALLENGE");
+    for (const html of [
+      '<div style="display:none">' + notice + '</div>', notice + notice,
+      notice.replace("for this date", "right now"), notice + "No tee times found",
+      notice + "Loading tee times", notice + '<div class="results-grid"><div class="tee-time-card"></div></div>'
+    ]) {
+      expect(read(date + html).status).toBe("READER_ERROR");
+    }
   });
 
   it("fails TenFore closed on a challenge, wrong date, or changed card shape", () => {
