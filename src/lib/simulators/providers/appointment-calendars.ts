@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { zonedDateTimeToDate } from "@/lib/timezones";
 import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
+import {
+  lightspeedCatalogSchema, lightspeedDocumentText, lightspeedProps, parseLightspeedSource, verifyLightspeedDocumentUrl
+} from "@/lib/course-discovery/lightspeed-source";
 import { changed, complete, read, source } from "./public-bay-calendars";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput, type SimulatorAvailabilitySlot } from "./types";
 
@@ -33,7 +36,7 @@ function slot(input: SimulatorAvailabilityInput, start: string, productId: strin
     sourceId: [offering.providerFamilyKey, offering.id, productId, resourceId, startsAt.toISOString()].join(":") };
 }
 
-// Only the two reviewed public page origins support the HTML reads below.
+// Only reviewed public page origins support the HTML reads below.
 // The calendar URL is never accepted from a form, redirect or visitor input.
 async function html(url: string, fetchImpl: typeof fetch, body?: URLSearchParams) {
   const response = await fetchWithProviderTimeout(url, {
@@ -55,6 +58,100 @@ async function html(url: string, fetchImpl: typeof fetch, body?: URLSearchParams
     content += decoder.decode(value, { stream: true });
   }
   return content + decoder.decode();
+}
+
+function hourSlot(input: SimulatorAvailabilityInput, stamp: string, product: string, resource: string) {
+  const at = new Date(stamp);
+  const label = local(at, input.timeZone);
+  if (!label.startsWith(input.date + " ")) return changed();
+  const result = slot(input, label.slice(11), product, resource);
+  if (+result.startsAt !== +at || !local(result.endsAt, input.timeZone).startsWith(input.date + " ")) return changed();
+  return result;
+}
+
+const publicHours = z.object({
+  ready: z.literal(true), checked: z.iso.datetime({ offset: true }),
+  status: z.object({ gc: z.literal("live"), sq1: z.literal("live") }).strict(),
+  gc: z.array(z.iso.datetime({ offset: true })).max(96),
+  sq1: z.array(z.iso.datetime({ offset: true })).max(96)
+});
+
+// The public one-hour view offers GCQuad and Uneekor independently. The
+// separate member sheet, checkout and longer-session offers are never read.
+export async function fetchDirectBayHours(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
+  validate(input, 60, 30);
+  const { offering } = input;
+  if (offering.providerFamilyKey !== "BUP_DIRECT" || offering.bookingUrl !== "https://beunderparllc.com/book-a-bay/" ||
+      input.timeZone !== "America/New_York" || offering.maxPartySize !== null ||
+      !z.object({ hours: z.literal(1) }).strict().safeParse(offering.providerMetadata).success) return source();
+  const result = await read(fetchImpl, "https://beunderparllc.com/wp-json/bup-direct/v1/times?day=" + input.date + "&hours=1", publicHours);
+  // No date echo on a completely empty response. Do not declare a sold-out
+  // day without a dated observation, or accept stale or partial calendars.
+  const age = Date.now() - Date.parse(result.checked);
+  if (age < -30_000 || age > 120_000 || !(result.gc.length || result.sq1.length)) return changed();
+  return complete(input, (["gc", "sq1"] as const).flatMap(bay =>
+    result[bay].map(time => hourSlot(input, time, "hour", bay))));
+}
+
+const roomSource = z.object({
+  companyId: z.uuid(), facilityId: z.uuid(), locationId: z.uuid(), employmentId: z.uuid(),
+  weekday: z.uuid(), weekend: z.uuid()
+}).strict();
+const roomService = lightspeedCatalogSchema.shape.services.element.extend({
+  bookingWindowMaxInDays: z.literal(14), maxCustomers: z.literal(1)
+});
+const roomTimes = z.object({
+  companyId: z.uuid(), variationId: z.uuid(), duration: z.literal("60"), hasSession: z.literal(false),
+  service: roomService, timeZone: z.literal("America/New_York"),
+  slots: z.array(z.object({
+    time: z.iso.datetime({ offset: true }), employmentIds: z.tuple([z.uuid()]), locationIds: z.tuple([z.uuid()])
+  })).max(144)
+});
+
+// One shared room has separate public weekday and Friday–Sunday products.
+// Bind the current catalog and dated page to the same resource and staff.
+export async function fetchLightspeedRoom(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
+  validate(input, 60, 14);
+  const { offering, date } = input;
+  const origin = parseLightspeedSource(offering.bookingUrl);
+  const parsed = roomSource.safeParse(offering.providerMetadata);
+  if (!origin || !parsed.success || offering.providerFamilyKey !== "LIGHTSPEED_ROOM" ||
+      input.timeZone !== "America/New_York" || offering.maxPartySize !== null ||
+      origin.companyId !== parsed.data.companyId || parsed.data.weekday === parsed.data.weekend) return source();
+  const meta = parsed.data;
+  const weekend = [0, 5, 6].includes(new Date(date + "T12:00:00Z").getUTCDay());
+  const serviceId = weekend ? meta.weekend : meta.weekday;
+  const hour = (service: z.infer<typeof roomService>) => {
+    const variations = service.variations.filter(v => v.duration === 60);
+    const item = variations[0];
+    if (!service.bookable || !service.acceptsOnlineBooking || service.companyId !== meta.companyId ||
+        service.name !== (weekend ? "Trackman Simulator Room (Fri-Sun)" : "Trackman Simulator Room (Mon-Thurs)") ||
+        service.id !== serviceId || service.locationIds.length !== 1 || service.locationIds[0] !== meta.locationId ||
+        service.employmentIds.length !== 1 || service.employmentIds[0] !== meta.employmentId ||
+        !service.availableDurations.includes(60) || variations.length !== 1 || item.parentId !== serviceId ||
+        item.companyId !== meta.companyId || !item.acceptsOnlineBooking || item.employmentId || item.locationId) return changed();
+    return item.id;
+  };
+  const page = await html(origin.url, fetchImpl);
+  verifyLightspeedDocumentUrl(page, origin.url);
+  const catalog = lightspeedCatalogSchema.extend({ services: z.array(roomService).length(2) })
+    .safeParse(lightspeedProps(page, ["companyId", "facilityId", "services"]));
+  if (!catalog.success || catalog.data.companyId !== meta.companyId || catalog.data.facilityId !== meta.facilityId ||
+      ![meta.weekday, meta.weekend].every(id => catalog.data.services.some(service => service.id === id))) return changed();
+  const variationId = hour(catalog.data.services.find(service => service.id === serviceId)!);
+  const query = new URLSearchParams({ facilityId: meta.facilityId, serviceId, duration: "60", variationId,
+    locationId: meta.locationId, date });
+  const url = origin.url + "/time?" + query;
+  const sheet = await html(url, fetchImpl);
+  verifyLightspeedDocumentUrl(sheet, url);
+  const result = roomTimes.safeParse(lightspeedProps(sheet, ["companyId", "variationId", "duration", "slots", "service", "timeZone"]));
+  if (!result.success || result.data.companyId !== meta.companyId || result.data.variationId !== variationId ||
+      hour(result.data.service) !== variationId ||
+      (!result.data.slots.length && !/There are no available time slots/iu.test(lightspeedDocumentText(sheet)))) return changed();
+  return complete(input, result.data.slots.map(row => {
+    if (row.employmentIds[0] !== meta.employmentId || row.locationIds[0] !== meta.locationId) return changed();
+    return hourSlot(input, row.time, serviceId, meta.locationId);
+  }));
 }
 
 const listings = z.object({
