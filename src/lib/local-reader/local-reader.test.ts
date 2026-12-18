@@ -1501,10 +1501,10 @@ describe("local Chrome reader contract", () => {
     });
   });
 
-  it("accepts Simsbury's visible week label when its public empty sheet omits the date input", () => {
+  it("requires Simsbury's selected day when its public empty sheet omits the date input", () => {
     document.title = "Simsbury Farms Golf Course";
     document.body.innerHTML = `
-      <table><tr><td>Thursday July 30</td><td>Friday July 31</td></tr></table>
+      <table><tr><td aria-selected="true">Thursday July 30</td><td>Friday July 31</td></tr></table>
       <div>No tee times available, please try different criteria.</div>
     `;
     const baseJob = jobFor("simsbury-farms");
@@ -1521,6 +1521,8 @@ describe("local Chrome reader contract", () => {
       slots: []
     });
 
+    document.querySelector("td")!.removeAttribute("aria-selected");
+    expect(loadProphetReader().readSnapshot(document, pageUrl, job).status).toBe("PAGE_MISMATCH");
     document.body.innerHTML = `
       <table><tr><td>Friday July 31</td></tr></table>
       <div>No tee times available, please try different criteria.</div>

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
+import { getLocalReaderCourseRules, getLocalReaderJobUrl } from "./course-key";
 
 type Snapshot = {
   status: "AVAILABLE" | "NO_AVAILABILITY" | "ACCESS_CHALLENGE" | "PAGE_MISMATCH" | "READER_ERROR" | "BOOKING_PAUSED";
@@ -54,6 +55,7 @@ async function runContent(options: {
   calendar?: (doc: Document) => void;
   expectedClicks?: string[];
   cps?: boolean;
+  prophet?: boolean;
   emptyText?: string;
   changeAtMs?: number;
   change?: (control: FixtureControl) => void;
@@ -76,7 +78,13 @@ async function runContent(options: {
       return this.textContent;
     }
   });
-  const activeJob = options.cps ? { ...job, courseKey: "cps:offline-fixture.cps.golf", bookingUrl: "https://offline-fixture.cps.golf/onlineresweb/search-teetime" } : job;
+  const activeJob = options.prophet ? {
+    ...job,
+    courseName: "Simsbury Farms Golf Course",
+    courseKey: "simsbury-farms",
+    courseRules: getLocalReaderCourseRules("simsbury-farms"),
+    bookingUrl: getLocalReaderJobUrl("simsbury-farms", job.targetDate, job.players)
+  } : options.cps ? { ...job, courseKey: "cps:offline-fixture.cps.golf", bookingUrl: "https://offline-fixture.cps.golf/onlineresweb/search-teetime" } : job;
   const location = new URL(activeJob.bookingUrl);
   const control = { document, location };
   let clockMs = 0;
@@ -151,8 +159,10 @@ async function runContent(options: {
     }
   };
   context.globalThis = context;
-  runInNewContext(options.cps ? readFileSync(resolve(process.cwd(), "tools/local-chrome-reader/cps-reader.js"), "utf8") : readerSource, context);
-  const reader = (options.cps ? context.TeeTimeSpotCpsReader : context.TeeTimeSpotTenForeReader) as Reader;
+  const provider = options.prophet ? "prophet" : options.cps ? "cps" : null;
+  runInNewContext(provider ? readFileSync(resolve(process.cwd(), `tools/local-chrome-reader/${provider}-reader.js`), "utf8") : readerSource, context);
+  const reader = (options.prophet ? context.TeeTimeSpotProphetReader :
+    options.cps ? context.TeeTimeSpotCpsReader : context.TeeTimeSpotTenForeReader) as Reader;
   const readSnapshot = reader.readSnapshot;
   reader.readSnapshot = (...args) => {
     events.push({ event: "snapshot", atMs: clockMs });
@@ -181,6 +191,32 @@ async function runContent(options: {
 }
 
 describe("rendered reader snapshot settlement", () => {
+  it.each(["correct", "neighbor", "unselected", "loading"])(
+    "requires the selected Prophet day and visible empty notice (%s)", async (state) => {
+      const { snapshot, submittedAtMs } = await runContent({
+        prophet: true,
+        cards: "",
+        calendar(doc) {
+          const dates = ["Monday July 27", "Tuesday July 28", "Wednesday July 29", "Thursday July 30"];
+          const selected = state === "neighbor" ? 1 : state === "unselected" ? -1 : 2;
+          doc.body.innerHTML = `
+            <table><tr>${dates.map((label, i) =>
+              `<td style="background-color:${i === selected ? "#337ab7" : "#999"}">${label}</td>`
+            ).join("")}</tr></table>
+            <div hidden><a class="teetime">8:20 AM 1-4 players 18 holes $40.00</a></div>
+            <div>${state === "loading" ? "Loading" : "No tee times available, please try different criteria."}</div>
+          `;
+        }
+      });
+      if (state === "correct") {
+        expect(snapshot).toMatchObject({ status: "NO_AVAILABILITY", slots: [] });
+        expect(submittedAtMs).toBeGreaterThanOrEqual(5_000);
+        expect(submittedAtMs).toBeLessThan(8_000);
+      } else {
+        expect(["PAGE_MISMATCH", "READER_ERROR"]).toContain(snapshot.status);
+      }
+    }
+  );
   const grid = (time: string, spots = 4) => `<div class="results-grid">
     <div class="tee-time-card" role="button"><div class="tt-time">${time}</div>
       <span class="slots-icons" title="${spots} of 4 spots available"></span>

@@ -7,6 +7,10 @@ round lengths. Chrome accepts only the packaged rule types and checks the
 requested course and date before reading. New hosts and new browser actions
 still need a reader release. No permissions were added.
 
+The reader now waits for the same calendar evidence it uses when reading.
+On a Prophet week without a date input, only the selected day counts.
+Hidden card templates cannot report openings.
+
 This version also stops when a visible verification prompt covers the TenFore
 calendar. A hidden frame or corner badge alone does not indicate a prompt.
 

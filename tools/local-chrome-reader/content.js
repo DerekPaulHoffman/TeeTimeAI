@@ -426,7 +426,8 @@
       /\bno tee times available\b/i.test(document.body?.innerText || document.body?.textContent || "");
   }
 
-  async function waitForTargetPage(targetDate, reader, deadline) {
+  async function waitForTargetPage(job, reader, deadline) {
+    const { targetDate } = job;
     const expectedLabel = targetDateLabel(targetDate);
     let slotCount = 0;
     let slotsStableSince = null;
@@ -443,11 +444,11 @@
       const emptyCpsDay = cpsGrid && confirmsEmptyCpsDay(targetDate);
       const targetDateVisible =
         typeof reader?.isTargetDateVisible === "function"
-          ? reader.isTargetDateVisible(document, location.href, targetDate)
+          ? reader.isTargetDateVisible(document, location.href, targetDate, job)
           : cpsGrid ? emptyCpsDay : body.includes(expectedLabel) || getDisplayedDate() === targetDate;
       const currentSlotCount =
         typeof reader?.countRenderedSlots === "function"
-          ? reader.countRenderedSlots(document, targetDate)
+          ? reader.countRenderedSlots(document, targetDate, job)
           : document.querySelectorAll(
               `time[datetime^="${CSS.escape(targetDate)}T"], [data-testid='teeTimeCard'][role='button']`,
             ).length;
@@ -575,14 +576,14 @@
       if (reader.selectCalendarDate) {
         await reader.selectCalendarDate(document, pending.job, () => location.href, snapshotDeadline, delay);
       }
-      await waitForTargetPage(pending.job.targetDate, reader, snapshotDeadline);
+      await waitForTargetPage(pending.job, reader, snapshotDeadline);
       if (typeof reader.prepareRenderedResults === "function") {
         await reader.prepareRenderedResults(document, window);
       }
       const snapshot = await readSettledSnapshot(reader, pending.job, snapshotDeadline);
       // Preserve an explicit date rejection instead of replacing it with a generic error.
       if (snapshot.status !== "PAGE_MISMATCH" && snapshot.status !== "ACCESS_CHALLENGE" && reader.isTargetDateVisible &&
-          !reader.isTargetDateVisible(document, location.href, pending.job.targetDate)) {
+          !reader.isTargetDateVisible(document, location.href, pending.job.targetDate, pending.job)) {
         throw new Error("The public calendar date changed while reading.");
       }
       await chrome.runtime.sendMessage({

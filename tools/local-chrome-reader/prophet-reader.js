@@ -107,6 +107,18 @@
     return match ? `${match[3]}-${match[1]}-${match[2]}` : null;
   }
 
+  function isRendered(element) {
+    if (element.closest("[hidden], [aria-hidden=true]")) return false;
+    if (element.checkVisibility) {
+      return element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    }
+    return true;
+  }
+
+  function visibleCards(documentRoot) {
+    return Array.from(documentRoot.querySelectorAll(".teeSheet a.teetime, a.teetime")).filter(isRendered);
+  }
+
   function isTargetDateDisplayed(documentRoot, job) {
     const inputDate = displayedDate(documentRoot);
     if (inputDate) return inputDate === job.targetDate;
@@ -122,12 +134,24 @@
       month: "long",
       timeZone: "UTC"
     }).format(targetDate);
-    const visibleText = normalizeText(
-      Array.from(documentRoot.querySelectorAll("td"))
-        .map((cell) => cell.innerText || cell.textContent)
-        .join(" ")
+    const label = (cell) => normalizeText(cell.innerText || cell.textContent);
+    const dateCells = Array.from(documentRoot.querySelectorAll("td")).filter((cell) =>
+      isRendered(cell) && /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) [A-Za-z]+ \d{1,2}$/i.test(label(cell))
     );
-    return new RegExp(`\\b${weekday}\\s+${monthName}\\s+0?${day}\\b`, "i").test(visibleText);
+    const expected = new RegExp(`^${weekday} ${monthName} 0?${day}$`, "i");
+    const matching = dateCells.filter((cell) => expected.test(label(cell)));
+    if (matching.length !== 1) return false;
+    if (dateCells.length === 1) return true;
+    // A seven-day ribbon includes the requested date even when another date is active.
+    const selected = dateCells.filter((cell) =>
+      cell.matches('[aria-selected="true"], [aria-current="date"], .active, .selected')
+    );
+    if (selected.length) return selected.length === 1 && selected[0] === matching[0];
+    const color = (cell) => documentRoot.defaultView.getComputedStyle(cell).backgroundColor;
+    const others = dateCells.filter((cell) => cell !== matching[0]).map(color);
+    const highlight = color(matching[0]);
+    return others.length >= 2 && new Set(others).size === 1 && highlight !== others[0] &&
+      Boolean(highlight) && !["transparent", "rgba(0, 0, 0, 0)"].includes(highlight);
   }
 
   function toLocalDateTime(targetDate, timeLabel) {
@@ -164,9 +188,13 @@
     };
   }
 
-  function countRenderedSlots(documentRoot, targetDate) {
-    if (displayedDate(documentRoot) !== targetDate) return 0;
-    return documentRoot.querySelectorAll(".teeSheet a.teetime, a.teetime").length;
+  function isTargetDateVisible(documentRoot, pageUrl, targetDate, job) {
+    return job?.targetDate === targetDate && isAllowedPageUrl(job, pageUrl) &&
+      isTargetDateDisplayed(documentRoot, job);
+  }
+
+  function countRenderedSlots(documentRoot) {
+    return visibleCards(documentRoot).length;
   }
 
   function readSnapshot(documentRoot, pageUrl, job) {
@@ -183,7 +211,7 @@
       return result("PAGE_MISMATCH", job, pageTitle, []);
     }
 
-    const cards = Array.from(documentRoot.querySelectorAll(".teeSheet a.teetime, a.teetime"));
+    const cards = visibleCards(documentRoot);
     const parsed = cards.map((card) => parseCard(card, job));
     const slots = parsed
       .filter(Boolean)
@@ -201,7 +229,10 @@
               !/\bNo tee times available\b/i.test(bodyText)
             ? "READER_ERROR"
           : "NO_AVAILABILITY";
-    return result(status, job, pageTitle, slots);
+    const detail = status === "READER_ERROR"
+      ? cards.length ? "Unrecognized public tee times" : "Empty calendar not confirmed"
+      : pageTitle;
+    return result(status, job, detail, slots);
   }
 
   function result(status, job, pageTitle, slots) {
@@ -221,6 +252,7 @@
     SKIP_DATE_SELECTION: true,
     SKIP_PLAYER_SELECTION: true,
     countRenderedSlots,
+    isTargetDateVisible,
     isAllowedPageUrl,
     readSnapshot
   };
