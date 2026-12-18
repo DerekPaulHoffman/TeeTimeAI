@@ -304,8 +304,10 @@ function isAllowlistedMemberSportsJob(job) {
     );
     return (
       url.protocol === "https:" &&
-      url.hostname === "app.membersports.com" &&
-      path.test(url.pathname) &&
+      url.host === "app.membersports.com" &&
+      (path.test(url.pathname) ||
+        (/^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) &&
+          url.pathname === `/tee-times/${match[1]}/${match[2]}/0/1/0/${job.targetDate}`)) &&
       url.search === "" &&
       url.hash === "" &&
       url.username === "" &&

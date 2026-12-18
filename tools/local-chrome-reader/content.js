@@ -567,7 +567,8 @@
       if (reader.SKIP_PLAYER_SELECTION !== true) {
         await choosePlayers(pending.job.players);
       }
-      if (reader.SKIP_DATE_SELECTION !== true) {
+      if (reader.SKIP_DATE_SELECTION !== true &&
+          !reader.hasDatedCalendar?.(pending.job, location.href)) {
         await chooseTargetDate(pending.job.targetDate);
       }
       const snapshotDeadline = Date.now() + 25_000;

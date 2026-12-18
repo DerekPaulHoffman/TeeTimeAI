@@ -437,7 +437,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.14");
+    expect(manifest.version).toBe("1.13.15");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
     expect(contentMatches).toContain("https://parks.cityofomaha.org/*");
@@ -667,6 +667,37 @@ describe("local Chrome reader contract", () => {
         "https://app.membersports.com/tee-times/7128/8903/0?token=secret"
       )
     ).toBeNull();
+  });
+
+  it.each([
+    ["3831:4928", "Wellshire Golf Course", "Wellshire"],
+    ["3713:4781", "Harvard Gulch Golf Course", "Harvard Gulch Par 3"],
+    ["3755:4827", "Overland Golf Course", "Overland Park"],
+    ["3833:4932", "Willis Case Golf Course", "Willis Case"]
+  ])("reads only the named course on a dated shared calendar %s", (ids, name, label) => {
+    const courseKey = `membersports:${ids}` as const;
+    const base = "https://app.membersports.com/tee-times/" + ids.replace(":", "/") + "/0/1/0";
+    const bookingUrl = getLocalReaderJobUrl(courseKey, "2026-08-28", 2, base);
+    expect(bookingUrl).toBe(base + "/2026-08-28");
+    const job = localReaderJobSchema.parse({...dynamicMemberSportsJob(), courseKey, bookingUrl,
+      courseName: getLocalReaderCourse(courseKey, name)?.courseName});
+    const reader = loadMemberSportsReader();
+    const card = (text:string) => `<div class="teeTimeCard" role="button">
+      <div class="name">${text}</div><div class="iconCell first"><span>2-4</span></div>
+      <div class="amount">$40.00</div></div>`;
+    document.body.innerHTML = `<div class="dateFormat">Fri, Aug 28, 2026</div>
+      <div class="teeTime"><div class="timeCol">10:20 AM</div>${card(label+" Back Nine")}${card("Sibling")}</div>`;
+    expect(reader.readSnapshot(document,bookingUrl,job).status).toBe("READER_ERROR");
+    document.querySelector(".teeTime")!.insertAdjacentHTML("beforeend",card(label));
+    expect(reader.readSnapshot(document,bookingUrl,job)).toMatchObject({
+      status:"AVAILABLE",slots:[{startsAtLocal:"2026-08-28T10:20:00",holes:ids.startsWith("3713:")?[9]:[9,18]}]
+    });
+    for(const wrong of [base+"/2026-08-29",bookingUrl+"/checkout",bookingUrl+"?token=x",base+"/2026-02-30"]){
+      expect(reader.isAllowedPageUrl(job,wrong)).toBe(false);
+      expect(localReaderJobSchema.safeParse({...job,bookingUrl:wrong}).success).toBe(false);
+    }
+    document.querySelector(".dateFormat")!.textContent="Sat, Aug 29, 2026";
+    expect(reader.readSnapshot(document,bookingUrl,job).status).toBe("PAGE_MISMATCH");
   });
 
   it("parses signed-out MemberSports cards for the exact course and player count", () => {

@@ -118,7 +118,9 @@ export const localReaderJobSchema = z
       });
       return;
     }
-    if (!isAllowedLocalReaderUrl(job.courseKey, job.bookingUrl)) {
+    if (!isAllowedLocalReaderUrl(job.courseKey, job.bookingUrl) ||
+        (job.courseKey.startsWith("membersports:") && /\/\d{4}-\d{2}-\d{2}$/.test(job.bookingUrl)
+          && !job.bookingUrl.endsWith("/" + job.targetDate))) {
       context.addIssue({
         code: "custom",
         message: "The booking URL is not allowlisted for this course",
@@ -224,6 +226,11 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (job.courseKey.startsWith("membersports:") &&
+      (/\/\d{4}-\d{2}-\d{2}$/.test(result.pageUrl) || job.bookingUrl.endsWith("/" + job.targetDate)) &&
+      !result.pageUrl.endsWith("/" + job.targetDate)) {
+    throw new Error("MemberSports calendar date mismatch");
+  }
   if (result.jobId !== job.id || result.courseKey !== job.courseKey) {
     throw new Error("The result does not belong to the leased job");
   }

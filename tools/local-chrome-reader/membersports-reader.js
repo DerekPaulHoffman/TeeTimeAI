@@ -44,10 +44,11 @@
   function readScope(value) {
     try {
       const url = new URL(value);
-      const match = TEE_TIME_PATH.exec(url.pathname);
+      const dated = /^(\/tee-times\/\d+\/\d+\/0\/1\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
+      const match = TEE_TIME_PATH.exec(dated ? dated[1] : url.pathname);
       if (
         url.protocol !== "https:" ||
-        url.hostname !== "app.membersports.com" ||
+        url.host !== "app.membersports.com" ||
         url.username !== "" ||
         url.password !== "" ||
         url.search !== "" ||
@@ -57,7 +58,7 @@
       ) {
         return null;
       }
-      return { clubId: match[1], courseId: match[2] };
+      return { clubId: match[1], courseId: match[2], date: dated?.[2] };
     } catch {
       return null;
     }
@@ -71,6 +72,9 @@
       key &&
       expected &&
       actual &&
+      (!expected.date || expected.date === job.targetDate) &&
+      (!actual.date || actual.date === job.targetDate) &&
+      (!expected.date || actual.date === expected.date) &&
       key[1] === expected.clubId &&
       key[2] === expected.courseId &&
       key[1] === actual.clubId &&
@@ -138,7 +142,7 @@
       timeLabel: normalizeText(
         row.querySelector(".timeCol")?.textContent,
       ).toUpperCase(),
-      holes: [9, 18],
+      holes: job.courseKey === "membersports:3713:4781" ? [9] : [9, 18],
       minimumPlayers: Number(capacity[1]),
       availableSpots: Number(capacity[2]),
       priceCents: Number(price[1]) * 100 + Number(price[2] || 0),
@@ -182,6 +186,10 @@
         normalizedCourseName(card.querySelector(".name")?.textContent) ===
         normalizedCourseName(job.courseName),
     );
+    // A group calendar with only other courses cannot prove an empty day.
+    if (readScope(pageUrl)?.date && !matchingCards.length) {
+      return result(courseKey, "READER_ERROR", pageUrl, pageTitle, []);
+    }
     const parsed = matchingCards.map((card) => parseCard(card, job));
     const seen = new Set();
     const slots = parsed
@@ -212,6 +220,11 @@
     READER_VERSION,
     SKIP_PLAYER_SELECTION,
     countRenderedSlots,
+    hasDatedCalendar: (job, url) =>
+      isAllowedPageUrl(job, url) && readScope(url)?.date === job.targetDate,
+    isTargetDateVisible: (doc, url, targetDate) =>
+      displayedDate(doc) === targetDate &&
+      (!readScope(url)?.date || readScope(url).date === targetDate),
     isAllowedPageUrl,
     readSnapshot,
   };

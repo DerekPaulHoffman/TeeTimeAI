@@ -215,7 +215,7 @@ export function isAllowedLocalReaderUrl(courseKey: LocalReaderCourseKey, value: 
     }
     if (isDynamicMemberSportsCourseKey(courseKey)) {
       const url = new URL(value);
-      const scope = getMemberSportsScope(url);
+      const scope = getMemberSportsScope(url, true);
       return Boolean(
         scope && courseKey === `membersports:${scope.clubId}:${scope.courseId}`
       );
@@ -308,7 +308,11 @@ export function getLocalReaderJobUrl(
   }
   if (isDynamicMemberSportsCourseKey(courseKey)) {
     const [, clubId, courseId] = courseKey.split(":");
-    return `https://app.membersports.com/tee-times/${clubId}/${courseId}/0/8/0`;
+    const base = `https://app.membersports.com/tee-times/${clubId}/${courseId}`;
+    if (sourceBookingUrl === base + "/0/1/0" && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+      return sourceBookingUrl + "/" + targetDate;
+    }
+    return base + "/0/8/0";
   }
   if (isDynamicTeeItUpCourseKey(courseKey)) {
     const [, hostname, courseId] = courseKey.split(":");
@@ -405,7 +409,11 @@ export function getLocalReaderCourse(
     return {
       courseName: isDynamicTeeItUpCourseKey(courseKey)
         ? teeItUpCalendarName(courseKey, normalizedCourseName, address)
-        : normalizedCourseName,
+        : courseKey === "membersports:3713:4781" && normalizedCourseName === "Harvard Gulch Golf Course"
+          ? "Harvard Gulch Par 3"
+          : courseKey === "membersports:3755:4827" && normalizedCourseName === "Overland Golf Course"
+            ? "Overland Park"
+            : normalizedCourseName,
       bookingUrl: isDynamicWebTracCourseKey(courseKey)
         ? `https://${courseKey.slice("webtrac:".length)}/webtrac/web/search.html?module=GR`
         : getLocalReaderJobUrl(courseKey, ""),
@@ -468,10 +476,10 @@ function getChronogolfSlug(url: URL) {
   return /^\/club\/([a-z0-9][a-z0-9-]{0,127})\/?$/u.exec(url.pathname)?.[1] ?? null;
 }
 
-function getMemberSportsScope(url: URL) {
+function getMemberSportsScope(url: URL, allowDated = false) {
   if (
     url.protocol !== "https:" ||
-    url.hostname !== "app.membersports.com" ||
+    url.host !== "app.membersports.com" ||
     url.username !== "" ||
     url.password !== "" ||
     url.search !== "" ||
@@ -479,7 +487,10 @@ function getMemberSportsScope(url: URL) {
   ) {
     return null;
   }
-  const match = MEMBERSPORTS_TEE_TIME_PATH.exec(url.pathname);
+  const dated = allowDated && /^(\/tee-times\/\d+\/\d+\/0\/1\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
+  if (dated && (!Number.isFinite(Date.parse(dated[2])) ||
+    new Date(dated[2]).toISOString().slice(0,10) !== dated[2])) return null;
+  const match = MEMBERSPORTS_TEE_TIME_PATH.exec(dated ? dated[1] : url.pathname);
   if (!match) return null;
   const values = match.slice(1).filter((value): value is string => value !== undefined);
   if (values.some((value) => Number(value) > 2_147_483_647)) return null;
