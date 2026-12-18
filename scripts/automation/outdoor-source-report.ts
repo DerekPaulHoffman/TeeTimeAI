@@ -18,7 +18,7 @@ type Row = {
   failure: string;
 };
 type Result = Omit<Row, "website" | "metadata" | "timeZone"> & {
-  version: 2;
+  version: 3;
   checked: string;
   reason: string;
   urls: string[];
@@ -61,7 +61,7 @@ async function main() {
     const prior: Result[] = JSON.parse(readFileSync(output, "utf8"));
     for (const r of prior)
       if (
-        r.version === 2 &&
+        r.version === 3 &&
         rows.some(
           (c) =>
             c.id === r.id && c.cycle === r.cycle && c.failure === r.failure,
@@ -140,7 +140,7 @@ async function main() {
       stats[hints.reason] = (stats[hints.reason] ?? 0) + 1;
       cache.set(course.id, {
         ...course,
-        version: 2,
+        version: 3,
         ...hints,
         checked: new Date().toISOString(),
       });

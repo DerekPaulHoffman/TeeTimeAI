@@ -15,6 +15,13 @@ function discover(url: string) {
   });
 }
 describe("outdoor source recovery", () => {
+  it("excludes calendar assets and unlabeled requests from course leads", () => {
+    const asset = "https://assets.example.com/public-teetime/manifest.json";
+    expect(outdoorSourceHints({
+      observedUrls: [asset, "https://assets.example.com/tee-times/script"],
+      linkCandidates: [{url:asset,label:"Book tee times"}],
+    }).urls).toEqual([]);
+  });
   it("preserves the WebTrac facility selector while ignoring detail view", () => {
     expect(
       discover(base + "&display=detail&secondarycode=2").apiMetadata,

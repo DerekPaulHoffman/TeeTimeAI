@@ -43,7 +43,7 @@ export function outdoorSourceHints(evidence: {
         u.hostname,
       ) ||
       !/^\/[a-z0-9/_.-]*$/i.test(u.pathname) ||
-      /[a-z0-9_-]{48,}|\.(?:pdf|png|jpg|css|js|svg|gif|ico|webp|woff2?)$/i.test(
+      /[a-z0-9_-]{48,}|\.(?:pdf|png|jpg|css|js|svg|gif|ico|webp|woff2?|json|xml|webmanifest|map)$/i.test(
         u.pathname,
       )
     )
@@ -74,6 +74,9 @@ export function outdoorSourceHints(evidence: {
       ) ||
       (u.hostname === "foreupsoftware.com" &&
         /^\/index\.php\/booking\/\d+/.test(u.pathname));
+    // An unlabeled asset request can also contain "tee time" in its path.
+    // Only retain unlinked observations for recognized booking providers.
+    if (!provider && !evidence.linkCandidates?.some(x => x.url === link.url)) continue;
     if (!tee && !provider && !/\/publicteetime\//i.test(u.pathname)) continue;
     if (u.hash && !/^#\/?teetimes$/i.test(u.hash)) continue;
     if (
