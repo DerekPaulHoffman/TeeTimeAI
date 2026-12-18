@@ -4611,6 +4611,36 @@ describe("course-support claim demand fencing", () => {
     expect(prismaMocks.batchCreate).not.toHaveBeenCalled();
   });
 
+  it.each(["completed batches", "verification requests"] as const)(
+    "keeps unrelated courses dispatchable when %s exceed the per-course limit",
+    async (history) => {
+      const blocked = sourceCompleteFinalizationRecoveryIncident({ status: "AUTO_INVESTIGATING" });
+      const control = sourceCompleteFinalizationRecoveryIncident({ status: "AUTO_INVESTIGATING" });
+      blocked.id = "blocked-incident";
+      blocked.courseId = blocked.course.id = "blocked-course";
+      if (history === "completed batches") {
+        blocked.batchIncidents = Array.from({ length: 129 }, () => blocked.batchIncidents[0]);
+      } else {
+        blocked.batchIncidents[0].verificationRequests = Array.from(
+          { length: 65 }, (_, index) => ({ id: `request-${index}` }),
+        ) as never[];
+      }
+      prismaMocks.supportIncidentFindMany.mockResolvedValue([blocked, control]);
+
+      const candidates = await listCourseSupportDispatchCandidates(now);
+      expect(candidates.map(candidate => candidate.courseId)).toEqual([control.courseId]);
+      expect(prismaMocks.batchCreate).not.toHaveBeenCalled();
+      await expect(claimCourseSupportBatch({
+        ownerThreadId: "source-complete-owner",
+        branch: "automation/course-support-source-complete",
+        baseSha,
+        now,
+      })).resolves.toMatchObject({ outcome: "ready", incidentCount: 1, candidateHistoryBlockedCount: 1 });
+      const created = prismaMocks.batchIncidentCreateMany.mock.calls.flatMap(([input]) => input.data);
+      expect(created.map(entry => entry.courseId)).toEqual([control.courseId]);
+    },
+  );
+
   it("keeps an overflowing incident fenced while claiming an independently proven control", async () => {
     const overflowing = sourceCompleteFinalizationRecoveryIncident({
       status: "AUTO_INVESTIGATING",
@@ -21125,6 +21155,21 @@ describe("course-support inspection history parity", () => {
     expect(prismaMocks.monitoringEventFindMany).toHaveBeenCalledTimes(3);
     expect(prismaMocks.monitoringEventFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 21 }));
     expect(prismaMocks.automationRunCreate).toHaveBeenCalledTimes(3);
+    expectNoCourseAttempts();
+  });
+
+  it.each([0, 21])("excludes 129 completed batches once with %i events and keeps the exact limit eligible", async (events) => {
+    const blocked = dueIncident("blocked", true);
+    const control = dueIncident("control", true);
+    blocked.batchIncidents = Array(129).fill({ verificationRequests: [] }) as never[];
+    control.batchIncidents = Array(128).fill({ verificationRequests: [] }) as never[];
+    queue([blocked, control]);
+    prismaMocks.monitoringEventFindMany.mockResolvedValue(history(blocked, events));
+    expect(await inspectCourseSupportQueue({ now })).toMatchObject({
+      outcome: "ready", candidateHistoryBlockedCount: 1, candidateHistoryEvidenceStatus: "PER_INCIDENT_BOUND_EXCEEDED",
+      dueIncidentCount: 1, dueRealCount: 1,
+      readOnlyDispatchPlan: { groups: [{ providerFamilyKey: control.providerFamilyKey, courseCount: 1 }] },
+    });
     expectNoCourseAttempts();
   });
 

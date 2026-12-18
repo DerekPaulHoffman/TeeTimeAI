@@ -19533,7 +19533,17 @@ type CourseSupportCandidateHistoryEvidenceStatus =
 
 type CourseSupportCandidateHistoryIdentity = Pick<
   CourseSupportCandidateIncident, "id" | "cycle" | "confirmedAt" | "firstSeenAt"
->;
+> & {
+  batchIncidents?: readonly { verificationRequests?: readonly unknown[] }[];
+};
+
+function exceedsCandidateBatchHistory(incident: CourseSupportCandidateHistoryIdentity) {
+  const batches = incident.batchIncidents ?? [];
+  return batches.length > COURSE_SUPPORT_CANDIDATE_BATCH_HISTORY_READ_LIMIT ||
+    batches.some(entry =>
+      (entry.verificationRequests?.length ?? 0) > COURSE_SUPPORT_CANDIDATE_REQUEST_HISTORY_READ_LIMIT,
+    );
+}
 
 async function retainBoundedCourseSupportCandidates<T extends CourseSupportCandidateHistoryIdentity>(
   client: Pick<Prisma.TransactionClient, "courseMonitoringEvent">,
@@ -19586,7 +19596,11 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
     incidents.map((incident) => [incident.id, incident]),
   );
   const eventCountByIncidentId = new Map<string, number>();
-  const overflowingIncidentIds = new Set<string>();
+  // Validate the entire event read first. A truncated aggregate must still
+  // block everyone. Nested reads have independent limits for each incident.
+  const overflowingIncidentIds = new Set(
+    incidents.filter(exceedsCandidateBatchHistory).map(incident => incident.id),
+  );
   for (const event of events) {
     const incident = event.incidentId
       ? incidentById.get(event.incidentId)
@@ -19621,18 +19635,7 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
 function assertBoundedCourseSupportCandidateHistory(
   incidents: readonly CourseSupportCandidateIncident[],
 ) {
-  if (
-    incidents.some(
-      (incident) =>
-        (incident.batchIncidents?.length ?? 0) >
-          COURSE_SUPPORT_CANDIDATE_BATCH_HISTORY_READ_LIMIT ||
-        (incident.batchIncidents ?? []).some(
-          (entry) =>
-            (entry.verificationRequests?.length ?? 0) >
-            COURSE_SUPPORT_CANDIDATE_REQUEST_HISTORY_READ_LIMIT,
-        ),
-    )
-  ) {
+  if (incidents.some(exceedsCandidateBatchHistory)) {
     throw new Error(
       "Course-support candidate history exceeds the bounded read limit.",
     );
