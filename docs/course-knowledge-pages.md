@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Jupiter, Boise and Sagaponack guides, December 19, 2026
+
+Published three public guides and verified their physical layouts.
+[Golf Club of Jupiter](https://golfclubofjupiter.com/) covers water and
+sand on an 18-hole course. [Quail Hollow](https://www.quailhollowboise.com/course/)
+explains how elevation and sloped greens affect approaches on Boise’s
+18-hole municipal layout. [Poxabogue](https://www.poxgolf.com/) pairs
+nine holes with range practice and explains resident discounts.
+
+Published profiles rose from 271 to 274 and visible guides from 290 to 293.
+Actionable entries fell from 20 to 17. Stale profiles held at 19, missing
+profiles at 36 and location entries at six. All three profiles and their
+source records matched the drafts. Desktop and mobile checks confirmed
+guide text, metadata, canonical URLs, structured data, directory links
+and sitemap inclusion.
+
 ## Southern California guides, December 18, 2026
 
 Published three 18-hole guides. [Mile Square](https://milesquaregolfcourse.com/)
