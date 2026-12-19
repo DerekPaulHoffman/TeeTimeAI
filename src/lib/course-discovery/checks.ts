@@ -89,6 +89,18 @@ function needsEstablishedMethodRecovery(course: Preference["course"]) {
     monitoring?.lastFailureAt !== null && monitoring?.lastFailureAt !== undefined &&
     (!monitoring.lastSuccessfulAt || monitoring.lastFailureAt > monitoring.lastSuccessfulAt);
 }
+
+function lastRetryableAdapterSuccess(course: Preference["course"]) {
+  const status = course.monitoringStatus;
+  const incident = course.supportIncident;
+  if (course.activeAccessRecipeId || course.automationEligibility !== "ALLOWED" ||
+      course.bookingMethod !== "PUBLIC_ONLINE" || course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" ||
+      incident?.status !== "AUTO_INVESTIGATING" || incident.kind !== "FETCH_FAILED" || incident.activeBatchId ||
+      status?.state !== "DEGRADED_RETRYING" || status.revalidationRequestedAt || !status.lastSuccessfulAt ||
+      (course.intelligenceVerifiedAt && course.intelligenceVerifiedAt > status.lastSuccessfulAt)) return null;
+  return status.lastSuccessfulAt;
+}
+
 export function recipeRequestInput(search: ActiveAutomationSearch, preference: Preference) {
   return { date: search.date.toISOString().slice(0, 10), timeZone: preference.course.timeZone, players: search.players,
     startTime: search.startTime, endTime: search.endTime,
@@ -121,10 +133,12 @@ export async function getLearnedAvailability(search: ActiveAutomationSearch, pre
     // unconfigured dynamic sources must learn from the current official site.
     const readerKey = getLocalReaderCourseKey(preference.course.detectedBookingUrl ?? preference.course.website);
     const establishedStaticReader = LOCAL_READER_COURSE_KEYS.some(key => key === readerKey);
-    if (search.mode === "OUTDOOR" && (resolveProviderCapability(preference.course).isRunnable ||
-        establishedStaticReader)) {
+    const runnableAdapter = search.mode === "OUTDOOR" && resolveProviderCapability(preference.course).isRunnable;
+    let adapterSuccess: Date | null = null;
+    if (search.mode === "OUTDOOR" && (runnableAdapter || establishedStaticReader)) {
       const admitted = await prisma.courseDiscoveryJob.findUnique({ where: { activeTargetKey: `course:${preference.courseId}` }, select: { id: true } });
       if (!admitted && !needsEstablishedMethodRecovery(preference.course)) return null;
+      if (!admitted && runnableAdapter) adapterSuccess = lastRetryableAdapterSuccess(preference.course);
     }
     const offering = preference.offering;
     if (search.mode === "SIMULATOR" && offering?.kind === "SIMULATOR" && offering.active &&
@@ -138,6 +152,10 @@ export async function getLearnedAvailability(search: ActiveAutomationSearch, pre
       await refreshMissingDiscoverySource(preference.courseId).catch(() => undefined);
     }
     const job = await ensureDiscoveryJob({ ...target, searchId: search.id });
+    // A successful read supersedes a setup timeout that never reached a worker.
+    // Leave the job closed and let the normal adapter revalidate the public source.
+    if (adapterSuccess && job?.status === "TIMED_OUT" && job.outcome === "QUEUE_DEADLINE" &&
+        job.firstPickedUpAt === null && job.completedAt && job.completedAt < adapterSuccess) return null;
     if (job && ["FAILED", "TIMED_OUT", "CANCELLED"].includes(job.status)) return { state: "failed" as const, target, outcome: job.outcome };
     return { state: "pending" as const, target };
   }

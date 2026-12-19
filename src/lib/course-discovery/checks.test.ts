@@ -15,7 +15,8 @@ vi.mock("@/lib/prisma", () => ({ prisma: { courseDiscoveryJob: { findUnique: moc
   googlePlaceReview: { findUnique: mocked.review } } }));
 vi.mock("@/lib/automation/provider-capabilities", () => ({ resolveProviderCapability: mocked.runnable }));
 vi.mock("@/lib/local-reader/service", () => ({ getLocalReaderCourseKey: mocked.readerKey }));
-vi.mock("./runtime", () => ({ getOrQueueRecipeExecution: mocked.execution, recipeResultIsSuccessful: mocked.success, recipeExecutionNeedsRepair: mocked.needsRepair, assertRecipeObservationCurrent: vi.fn() }));
+vi.mock("./runtime", () => ({ getOrQueueRecipeExecution: mocked.execution, recipeResultIsSuccessful: mocked.success,
+  recipeExecutionNeedsRepair: mocked.needsRepair, recipeFailureIsRetryable: () => false, assertRecipeObservationCurrent: vi.fn() }));
 vi.mock("@/lib/automation/db-service", () => ({ commitCurrentCourseTeeTimeMatches: mocked.commitMatches, recordCourseProbe: mocked.recordProbe }));
 vi.mock("@/lib/automation/course-monitoring", () => ({ recordCourseMonitoringSuccess: mocked.recordMonitoringSuccess }));
 vi.mock("@/lib/automation/runtime-version", () => ({ getAutomationRuntimeVersion: () => "test" }));
@@ -184,6 +185,47 @@ describe("failed established public-method learning", () => {
     mocked.readerKey.mockReturnValue("chronogolf:public-course");
     expect(await getLearnedAvailability(search, preference)).toMatchObject({ state: "pending" });
     expect(mocked.ensure).toHaveBeenCalledWith({ courseId: "course-1", kind: "OUTDOOR", searchId: "search-1" });
+  });
+  describe("scheduled retries after a public adapter failure", () => {
+    const expired = { ...search, createdAt: new Date(Date.now() - 60 * 60_000) };
+    const timeout = { status: "TIMED_OUT", outcome: "QUEUE_DEADLINE", firstPickedUpAt: null,
+      completedAt: new Date("2030-01-01T09:00:00Z") };
+    const retry = () => {
+      const preference = failedPreference();
+      Object.assign(preference.course, { automationEligibility: "ALLOWED", bookingMethod: "PUBLIC_ONLINE",
+        bookingAccessMode: "PUBLIC_SIGNED_OUT", activeAccessRecipeId: null });
+      Object.assign(preference.course.supportIncident!, { kind: "FETCH_FAILED", activeBatchId: null });
+      Object.assign(preference.course.monitoringStatus!, { state: "DEGRADED_RETRYING", revalidationRequestedAt: null });
+      return preference;
+    };
+    beforeEach(() => { mocked.ensure.mockResolvedValue(timeout); });
+    it("lets the normal check revalidate a working adapter after an older setup timeout", async () => {
+      const lease = { token: "lease-1", searchId: search.id, scheduleVersion: 0, expiresAt: new Date(Date.now() + 60_000) };
+      expect(await checkLearnedOutdoor(expired, retry(), "run-1", lease)).toBeNull();
+      expect(mocked.recordProbe).not.toHaveBeenCalled();
+      expect(mocked.commitMatches).not.toHaveBeenCalled();
+      expect(mocked.refresh).not.toHaveBeenCalled();
+      expect(mocked.execution).not.toHaveBeenCalled();
+    });
+    it.each(["never worked", "new source", "human review", "owned repair", "reader", "blocked", "new timeout"] as const)(
+      "keeps the terminal result for %s", async reason => {
+        const preference = retry();
+        const { course } = preference;
+        if (reason === "never worked") course.monitoringStatus!.lastSuccessfulAt = null;
+        if (reason === "new source") course.intelligenceVerifiedAt = new Date("2030-01-01T10:30:00Z");
+        if (reason === "human review") course.supportIncident!.status = "NEEDS_HUMAN";
+        if (reason === "owned repair") course.supportIncident!.activeBatchId = "batch-1";
+        if (reason === "reader") course.supportIncident!.kind = "READER_CANDIDATE";
+        if (reason === "blocked") course.automationEligibility = "BLOCKED";
+        if (reason === "new timeout") mocked.ensure.mockResolvedValue({ ...timeout, completedAt: new Date("2030-01-01T11:00:00Z") });
+        expect(await getLearnedAvailability(expired, preference)).toMatchObject({ state: "failed", outcome: "QUEUE_DEADLINE" });
+      });
+    it("continues to wait for an active repair and respects a completed investigation", async () => {
+      mocked.activeJob.mockResolvedValueOnce({ id: "job-1" });
+      mocked.ensure.mockResolvedValueOnce({ status: "RUNNING" }).mockResolvedValueOnce({ status: "FAILED", outcome: "TOOL_FAILURE" });
+      expect(await getLearnedAvailability(expired, retry())).toMatchObject({ state: "pending" });
+      expect(await getLearnedAvailability(expired, retry())).toMatchObject({ state: "failed", outcome: "TOOL_FAILURE" });
+    });
   });
   it.each(["recovered", "engineering", "resolved"])("preserves a supported %s source", async condition => {
     const preference = failedPreference();
