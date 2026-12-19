@@ -1,5 +1,22 @@
 # Course knowledge page operations
 
+## Southern California guides, December 18, 2026
+
+Published three 18-hole guides. [Mile Square](https://milesquaregolfcourse.com/)
+covers David Rainville’s design in Fountain Valley. [Anaheim Hills](https://anaheimhillsgc.com/course-information/)
+describes the third-hole dogleg on the par-71 course and the club’s
+[visitor amenities](https://www.anaheimhillsgc.com/). [El Dorado Park](https://www.eldoradoparkgc.com/)
+covers the par-72 Long Beach layout and daylight practice options.
+
+Mile Square passed on retry after a concurrent observation. Anaheim Hills
+passed with club sources alone after the initial source check failed.
+Published profiles rose from 268 to 271 and visible guides from 287 to 290.
+Actionable entries fell from 23 to 20. Stale profiles held at 19, missing
+profiles at 36 and location entries at six. All three profiles and four
+source records matched the drafts. Mobile and desktop checks confirmed
+guide text, metadata, canonical URLs, structured data, directory links
+and sitemap inclusion.
+
 ## Tucson municipal guides, December 18, 2026
 
 Published three new guides using Tucson City Golf’s [visitor FAQ](https://www.tucsoncitygolf.com/faq/)
