@@ -198,6 +198,38 @@ describe("websiteEventInputSchema", () => {
     ).toThrow(/unrecognized/i);
   });
 
+  it.each([
+    { name: "course_discovery_completed", details: { resultCount: 1, demo: false } },
+    { name: "course_discovery_failed", details: { stage: "GEOCODE", responseStatus: 404 } },
+    { name: "course_discovery_failed", details: { stage: "DISCOVERY", responseStatus: 503 } }
+  ])("validates $name against the radius for the search mode", ({ name, details }) => {
+    const accepts = (radiusMiles: number, mode?: string) =>
+      websiteEventInputSchema.safeParse({
+        name, metadata: { ...details, radiusMiles, ...(mode ? { mode } : {}) }
+      }).success;
+    expect(accepts(50, "SIMULATOR")).toBe(true);
+    expect(accepts(51, "SIMULATOR")).toBe(false);
+    expect(accepts(4, "SIMULATOR")).toBe(false);
+    expect(accepts(30.5, "SIMULATOR")).toBe(false);
+    expect(accepts(30, "OUTDOOR")).toBe(true);
+    expect(accepts(31, "OUTDOOR")).toBe(false);
+    expect(accepts(30)).toBe(true);
+    expect(accepts(31)).toBe(false);
+  });
+
+  it("records the full count after merging provider and saved results without storing locations", async () => {
+    const metadata = { mode: "SIMULATOR", radiusMiles: 50, resultCount: 61, demo: false };
+    const event = { name: "course_discovery_completed", trafficClass: "AUTOMATION", metadata };
+    await createWebsiteEvent(event);
+    expect(mockedPrisma.websiteEvent.create.mock.calls.at(-1)?.[0].data).toMatchObject(event);
+    for (const resultCount of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(websiteEventInputSchema.safeParse({ ...event, metadata: { ...metadata, resultCount } }).success)
+        .toBe(false);
+    }
+    expect(websiteEventInputSchema.safeParse({ ...event, metadata: { ...metadata, location: "90210" } }).success)
+      .toBe(false);
+  });
+
   it("rejects metadata fields that are not allowlisted for the event", () => {
     expect(() =>
       websiteEventInputSchema.parse({

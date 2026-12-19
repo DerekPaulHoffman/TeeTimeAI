@@ -5,6 +5,11 @@ import { Prisma } from "@prisma/client";
 import { sanitizePagePath } from "@/lib/engagement/page-path";
 import { discoverySources } from "@/lib/engagement/discovery-source";
 import { websiteTrafficClasses } from "@/lib/engagement/traffic-class";
+import {
+  MAX_COURSE_SEARCH_RADIUS_MILES,
+  MAX_SIMULATOR_SEARCH_RADIUS_MILES,
+  MIN_COURSE_SEARCH_RADIUS_MILES
+} from "@/lib/places/radius";
 import { prisma } from "@/lib/prisma";
 import { SEARCH_MODES } from "@/lib/searches/search-mode";
 
@@ -57,10 +62,16 @@ const searchMetadataSchema = z
   .strict();
 const courseDiscoveryMetadataSchema = z
   .object({
-    radiusMiles: z.number().int().min(5).max(30),
+    radiusMiles: z.number().int().min(MIN_COURSE_SEARCH_RADIUS_MILES),
     mode: modeSchema
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ mode, radiusMiles }) => radiusMiles <= (
+      mode === "SIMULATOR" ? MAX_SIMULATOR_SEARCH_RADIUS_MILES : MAX_COURSE_SEARCH_RADIUS_MILES
+    ),
+    { path: ["radiusMiles"], message: "Radius exceeds the limit for this search mode." }
+  );
 
 const eventBase = {
   visit: z.object({ id: z.uuidv4(), seq: z.number().int().min(1).max(100000) }).strict().optional(),
@@ -101,8 +112,9 @@ export const websiteEventInputSchema = z.discriminatedUnion("name", [
     .object({
       name: z.literal("course_discovery_completed"),
       ...eventBase,
-      metadata: courseDiscoveryMetadataSchema.extend({
-        resultCount: z.number().int().min(0).max(60),
+      metadata: courseDiscoveryMetadataSchema.safeExtend({
+        // Saved courses and venues can extend the result set beyond the provider page limits.
+        resultCount: z.number().int().nonnegative(),
         demo: z.boolean()
       })
     })
@@ -111,7 +123,7 @@ export const websiteEventInputSchema = z.discriminatedUnion("name", [
     .object({
       name: z.literal("course_discovery_failed"),
       ...eventBase,
-      metadata: courseDiscoveryMetadataSchema.extend({
+      metadata: courseDiscoveryMetadataSchema.safeExtend({
         stage: z.enum(["GEOCODE", "DISCOVERY"]),
         responseStatus: z.number().int().min(100).max(599).optional()
       })
