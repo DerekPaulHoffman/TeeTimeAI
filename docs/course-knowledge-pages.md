@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Middletown and Manchester guides, December 19, 2026
+
+[Miner Hills](https://minorhillsgolf.com/) pairs an executive nine with
+range practice. [Manchester Country Club](https://www.mancc.com/course-history-tour/)
+covers bunker placement and the 1935 redesign, with [guest rates](https://www.mancc.com/rates-fees/)
+for residents and visitors. Stonybrook remains unpublished because the
+publisher could not verify the club’s amenities page.
+
+Published profiles rose from 276 to 278 and visible guides from 295 to 297.
+Missing profiles fell from 34 to 32 and actionable entries from 15 to 13.
+Stale profiles held at 19 and location entries at six. Both profiles and
+three saved sources matched the drafts. Desktop and mobile checks confirmed
+guide text, metadata, canonical URLs, structured data, directory links and
+sitemap entries.
+
 ## New Milford and Southington guides, December 19, 2026
 
 Published two Connecticut guides for public 18-hole, par-71 courses.
