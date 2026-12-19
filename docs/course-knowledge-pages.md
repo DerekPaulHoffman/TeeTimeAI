@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## New Milford and Southington guides, December 19, 2026
+
+Published two Connecticut guides for public 18-hole, par-71 courses.
+[Candlewood Valley](https://candlewoodvalleygolf.com/our-location/)
+covers daily fees and the 1,630-yard difference between its shortest
+and longest tees. [Hawk’s Landing](https://hawkslandingcc.com/golf)
+covers the video tour and weekend options for shorter rounds.
+Tunxis remains unpublished because neither source set passed live verification.
+
+Published profiles rose from 274 to 276 and visible guides from 293 to 295.
+Missing profiles fell from 36 to 34 and actionable entries from 17 to 15.
+Stale profiles held at 19 and location entries at six. Both profiles and
+their saved sources matched the drafts. Desktop and mobile checks confirmed
+the text, metadata, canonical URLs, structured data, directory links and
+sitemap entries.
+
 ## Jupiter, Boise and Sagaponack guides, December 19, 2026
 
 Published three public guides and verified their physical layouts.
