@@ -1,3 +1,14 @@
+import {
+  getUnavailableAlertCoverageCopy,
+  resolveBookingAccessMode,
+  type BookingAccessMode,
+  type BookingMethod
+} from "@/lib/courses/intelligence";
+
+export function getCourseGuideTitle(name: string) {
+  return /\bcourse$/i.test(name) ? `${name} Guide` : `${name} Course Guide`;
+}
+
 type BookingWindowCourse = {
   bookingWindowDaysAhead: number | null;
   bookingReleaseTimeLocal: string | null;
@@ -5,6 +16,24 @@ type BookingWindowCourse = {
   detectedBookingUrl: string | null;
   website: string | null;
 };
+
+export function getInPersonOrContactGuidance(
+  course: Parameters<typeof resolveBookingAccessMode>[0] & Pick<BookingWindowCourse, "website" | "detectedBookingUrl">
+) {
+  const mode = resolveBookingAccessMode(course);
+  if (mode !== "WALK_IN" && mode !== "PHONE_ONLY" && mode !== "CONTACT_COURSE") return null;
+
+  const sourceUrl = course.detectedBookingUrl ?? course.website;
+  const source = { sourceUrl, sourceLabel: sourceUrl ? "View official course details" : null };
+  switch (mode) {
+    case "WALK_IN":
+      return { ...source, title: "Walk-in play", copy: "Check in at the course in person. Confirm hours and access requirements before you go." };
+    case "PHONE_ONLY":
+      return { ...source, title: "Call the course", copy: "Call the course to check available times and make a reservation." };
+    case "CONTACT_COURSE":
+      return { ...source, title: "Contact the course", copy: "Contact the course directly to check availability and ask how to arrange your round." };
+  }
+}
 
 export function getBookingWindowPresentation(course: BookingWindowCourse) {
   const officialBookingUrl = course.detectedBookingUrl ?? course.website;
@@ -72,14 +101,12 @@ export function getUnsupportedAlertCopy(
   bookingAccessMode?: BookingAccessMode | string | null,
   bookingMethod?: BookingMethod | null
 ) {
+  if (reason === "TEMPORARILY_UNAVAILABLE") {
+    return "Tee Time Spot cannot check this course right now. Check with the course for current availability.";
+  }
   return getUnavailableAlertCoverageCopy({
     automationReason: reason,
     bookingAccessMode,
     bookingMethod
   });
 }
-import {
-  getUnavailableAlertCoverageCopy,
-  type BookingAccessMode,
-  type BookingMethod
-} from "@/lib/courses/intelligence";

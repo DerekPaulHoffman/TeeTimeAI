@@ -13,7 +13,11 @@ Actionable entries fell from 11 to eight. Stale profiles held at 19, missing
 profiles at 32 and location entries at six. All three profiles and five source
 records matched the drafts. Mobile and desktop checks confirmed the copy,
 canonical URLs, structured data, directory links and sitemap entries.
-The live Cedar Knob title repeats “Course” before “Course Guide”.
+
+Guide-only pages label alerts as unavailable. For walk-in, phone and
+contact-only courses, the guide and its FAQs explain how to arrange a
+round directly. Keep the full course name in the directory and page
+title, adding only “Guide” if the name already ends in “Course”.
 
 ## Kansas City and San Clemente guides, December 19, 2026
 

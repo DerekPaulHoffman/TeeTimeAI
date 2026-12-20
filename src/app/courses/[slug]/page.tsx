@@ -9,7 +9,14 @@ import { CourseHistorySection } from "@/components/course-history";
 import { getCourseHistory } from "@/lib/course-profiles/history";
 import { KnowledgePageTracker } from "@/components/knowledge-page-tracker";
 import { StructuredData } from "@/components/structured-data";
-import { saturdayBookingExample, getBookingWindowPresentation, getPublicFacilityFacts, getUnsupportedAlertCopy } from "@/lib/course-profiles/presentation";
+import {
+  getBookingWindowPresentation,
+  getCourseGuideTitle,
+  getInPersonOrContactGuidance,
+  getPublicFacilityFacts,
+  getUnsupportedAlertCopy,
+  saturdayBookingExample
+} from "@/lib/course-profiles/presentation";
 import { getPublishedCourseProfile, getRelatedSupportedCourses } from "@/lib/course-profiles/service";
 import { LOCATION_HUBS } from "@/lib/course-profiles/locations";
 import { absoluteUrl, buildPageMetadata } from "@/lib/seo";
@@ -34,7 +41,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   return buildPageMetadata({
     title: course.automationEligibility === "ALLOWED"
       ? `${course.name} Tee Time Alerts${place ? ` in ${place}` : ""}`
-      : `${course.name} Course Guide${place ? ` in ${place}` : ""}`,
+      : `${getCourseGuideTitle(course.name)}${place ? ` in ${place}` : ""}`,
     description: course.automationEligibility === "ALLOWED"
       ? `Get free email alerts when public tee times open at ${course.name}${place ? ` in ${place}` : ""}. Choose your time window, then book on the official course site.`
       : overview?.slice(0, 155) ?? `Public-access and tee-time details for ${course.name}.`,
@@ -55,13 +62,19 @@ export default async function CourseProfilePage({ params }: PageProps) {
     getCourseHistory(course)
   ]);
   const supported = course.automationEligibility === "ALLOWED";
+  const heading = supported ? `${course.name} tee time alerts` : getCourseGuideTitle(course.name);
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
   const stateHub = Object.values(LOCATION_HUBS).find(
     hub => hub.stateCode === course.stateCode && !hub.slug.includes("/")
   );
   const verifiedLabel = formatDate(profile.profileVerifiedAt);
-  const bookingWindow = getBookingWindowPresentation(course);
+  const directVisit = getInPersonOrContactGuidance(course);
+  const bookingWindow = directVisit ?? getBookingWindowPresentation(course);
+  const bookingUrl = directVisit ? null : course.detectedBookingUrl;
+  const unavailableCopy = supported ? null : getUnsupportedAlertCopy(
+    course.automationReason, course.bookingAccessMode, course.bookingMethod
+  );
   const courseType = formatCourseType(profile.courseType);
   const publicNotableFacts = getPublicFacilityFacts(profile.notableFacts);
   const saturday = saturdayBookingExample(course);
@@ -71,16 +84,23 @@ export default async function CourseProfilePage({ params }: PageProps) {
       answer: profile.accessSummary
     }] : []),
     {
-      question: `How do tee time alerts for ${course.name} work?`,
+      question: supported
+        ? `How do tee time alerts for ${course.name} work?`
+        : `Can I get tee time alerts for ${course.name}?`,
       answer: supported
         ? `Choose ${course.name}, a future date, your preferred time window, and group size. Tee Time Spot checks public, signed-out availability and emails you when a matching opening appears.`
-        : getUnsupportedAlertCopy(course.automationReason, course.bookingAccessMode, course.bookingMethod)
+        : `No. ${unavailableCopy}`
     },
     {
       question: `Does Tee Time Spot book ${course.name} for me?`,
-      answer: "No. Tee Time Spot sends an alert with the official booking link. You confirm current availability and complete the booking directly with the course."
+      answer: supported
+        ? "No. Tee Time Spot sends an alert with the official booking link. You confirm current availability and complete the booking directly with the course."
+        : "No. Tee Time Spot does not book or hold tee times. You arrange your round directly with the course."
     },
-    {
+    directVisit ? {
+      question: `How can I play at ${course.name}?`,
+      answer: directVisit.copy
+    } : {
       question: `When can I book a tee time at ${course.name}?`,
       answer: saturday
         ? saturday
@@ -111,7 +131,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
   const officialLinks = [...new Map(
     [
       course.website ? { href: course.website, label: "Official course website" } : null,
-      course.detectedBookingUrl ? { href: course.detectedBookingUrl, label: "Official booking page" } : null
+      bookingUrl ? { href: bookingUrl, label: "Official booking page" } : null
     ]
       .filter((link): link is { href: string; label: string } => Boolean(link))
       .map((link) => [link.href, link])
@@ -172,7 +192,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
         "@type": "WebPage",
         "@id": `${absoluteUrl(path)}#webpage`,
         url: absoluteUrl(path),
-        name: supported ? `${course.name} tee time alerts` : `${course.name} Course Guide`,
+        name: heading,
         description: profile.overview,
         datePublished: profile.publishedAt?.toISOString(),
         dateModified: profile.updatedAt.toISOString(),
@@ -214,14 +234,14 @@ export default async function CourseProfilePage({ params }: PageProps) {
             <Link href="/">Home</Link><span>/</span><Link href="/courses">Public courses</Link><span>/</span>{stateHub ? <><Link href={stateHub.path}>{stateHub.name}</Link><span>/</span></> : null}<span>{course.name}</span>
           </nav>
           <div className="knowledge-hero-copy">
-            <p className="eyebrow">{supported ? "Public golf tee time alerts" : "Public golf Course Guide"}</p>
-            <h1>{supported ? `${course.name} tee time alerts` : `${course.name} Course Guide`}</h1>
+            <p className="eyebrow">{supported ? "Public golf tee time alerts" : "Course guide only · Alerts unavailable"}</p>
+            <h1>{heading}</h1>
             <p className="knowledge-location"><MapPin aria-hidden="true" size={17} />{location}</p>
             <p className="knowledge-lede">{supported
               ? `Get a free email when a public tee time matches your date, time window, and group size. You book directly with ${course.name}.`
               : profile.accessSummary}</p>
             <div className="knowledge-pills">
-              <span>{courseType}</span>
+              {profile.courseType && profile.courseType !== "OTHER_PUBLIC" ? <span>{courseType}</span> : null}
               <span>{course.isPublic ? "Public" : "Access restricted"}</span>
               {typeof course.rating === "number" ? (
                 <span title={`Rating last observed ${formatDate(course.ratingObservedAt)}`}>
@@ -247,7 +267,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
                 </span>
               ) : null}
             </div>
-            <CourseProfileActions slug={profile.canonicalSlug} supported={supported} selectedCourse={selectedCourse} website={course.website} bookingUrl={course.detectedBookingUrl} showAlert={false} />
+            <CourseProfileActions slug={profile.canonicalSlug} supported={supported} selectedCourse={selectedCourse} website={course.website} bookingUrl={bookingUrl} showAlert={false} />
           </div>
         </div>
       </section>
@@ -270,8 +290,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
           </section> : null}
 
           <section>
-            <p className="knowledge-kicker">Tee time booking</p>
-            <h2>Booking at {course.name}</h2>
+            <p className="knowledge-kicker">{directVisit ? "Plan your visit" : "Tee time booking"}</p>
+            <h2>{directVisit ? "Playing" : "Booking"} at {course.name}</h2>
             <div className="knowledge-callout"><CalendarClock aria-hidden="true" size={24} /><div><strong>{bookingWindow.title}</strong><p>{bookingWindow.copy}</p>{bookingWindow.sourceUrl && bookingWindow.sourceLabel ? <a href={bookingWindow.sourceUrl} rel="noreferrer" target="_blank">{bookingWindow.sourceLabel} <ExternalLink aria-hidden="true" size={14} /></a> : null}</div></div>
             {course.bookingWindowCheckedAt || course.bookingWindowObservedAt ? (
               <p className="knowledge-date">Booking details reviewed {formatDate(course.bookingWindowCheckedAt ?? course.bookingWindowObservedAt)}.</p>
@@ -281,20 +301,22 @@ export default async function CourseProfilePage({ params }: PageProps) {
           <section>
             <p className="knowledge-kicker">Tee Time Spot alerts</p>
             <h2>Tee time alerts for {course.name}</h2>
-            <p>{supported ? "Get notified when a public tee time matches your date, time, group size, and course preference." : getUnsupportedAlertCopy(course.automationReason, course.bookingAccessMode, course.bookingMethod)}</p>
+            <p>{supported ? "Get notified when a public tee time matches your date, time, group size, and course preference." : unavailableCopy}</p>
             <p className="knowledge-date">Alert coverage reviewed {formatDate(course.intelligenceVerifiedAt ?? profile.profileVerifiedAt)}.</p>
             {supported ? <CourseProfileActions slug={profile.canonicalSlug} supported selectedCourse={selectedCourse} website={null} bookingUrl={null} /> : <Link className="button button-primary knowledge-inline-action" href="/search">Browse courses with alerts <ArrowRight size={16} /></Link>}
-            <div className="knowledge-boundary">
-              <Bell aria-hidden="true" size={22} />
-              <div><strong>You book directly with the course.</strong><p>Tee Time Spot sends you to the official booking page; it does not reserve or book the tee time.</p></div>
-            </div>
+            {supported ? (
+              <div className="knowledge-boundary">
+                <Bell aria-hidden="true" size={22} />
+                <div><strong>You book directly with the course.</strong><p>Tee Time Spot sends you to the official booking page. It does not reserve or book the tee time.</p></div>
+              </div>
+            ) : null}
           </section>
 
-          <CourseHistorySection history={history} />
+          {!directVisit || history.status === "ready" ? <CourseHistorySection history={history} /> : null}
 
           <section>
             <p className="knowledge-kicker">Common questions</p>
-            <h2>{course.name} tee time alert FAQs</h2>
+            <h2>{course.name} {supported ? "tee time alert FAQs" : "FAQs"}</h2>
             <div className="knowledge-faq-list">
               {alertFaqs.map((faq) => (
                 <div key={faq.question}>

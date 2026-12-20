@@ -4,6 +4,7 @@ import { ArrowRight, Bell, BookOpen } from "lucide-react";
 
 import "../knowledge.css";
 import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES, matchesLocation } from "@/lib/course-profiles/locations";
+import { getCourseGuideTitle } from "@/lib/course-profiles/presentation";
 import { StructuredData } from "@/components/structured-data";
 import {
   listPublishedCourseAlertProfiles,
@@ -51,7 +52,7 @@ export default async function CourseAlertsPage() {
           position: index + 1,
           name: supportsAlerts
             ? `${profile.course.name} tee time alerts`
-            : `${profile.course.name} Course Guide`,
+            : getCourseGuideTitle(profile.course.name),
           url: absoluteUrl(`/courses/${profile.canonicalSlug}`)
         }))
       },
@@ -148,7 +149,7 @@ export default async function CourseAlertsPage() {
                 <span className="location-course-number">{String(index + 1).padStart(2, "0")}</span>
                 <span>
                   <small>{[profile.course.city, profile.course.stateCode].filter(Boolean).join(", ")}</small>
-                  <strong>{profile.course.name} Course Guide</strong>
+                  <strong>{getCourseGuideTitle(profile.course.name)}</strong>
                   <p>{profile.accessSummary}</p>
                 </span>
                 <span className="location-course-status"><BookOpen aria-hidden="true" size={13} /> Guide only</span>

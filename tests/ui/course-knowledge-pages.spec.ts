@@ -12,8 +12,9 @@ const locationPaths = [
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    window.sessionStorage.setItem("tee-time-spot:traffic-class", "TEST");
+    window.sessionStorage.setItem("tee-time-spot:traffic-class", "AUTOMATION");
   });
+  await page.route("**/api/analytics/events", (route) => route.fulfill({ status: 201, json: {} }));
 });
 
 test("renders a facility-first supported course guide without browser errors", async ({ page }, testInfo) => {
@@ -63,7 +64,7 @@ test("renders the public course alert directory with indexable course links", as
   await expect(page.getByRole("link", { name: /Tashua Knolls Golf Course tee time alerts/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Explore public courses without alerts" })).toBeVisible();
   await expect(page.getByText("These public courses do not currently offer Tee Time Spot alerts.")).toBeVisible();
-  await expect(page.getByRole("link", { name: /Goose Run Golf Course Course Guide/ })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: /Goose Run Golf Course Guide/ })).toHaveAttribute(
     "href",
     directCoursePath
   );
@@ -78,9 +79,14 @@ test("labels a direct-only public course as a Course Guide without promising ale
   const response = await page.goto(directCoursePath, { waitUntil: "networkidle" });
 
   expect(response?.status()).toBe(200);
-  await expect(page).toHaveTitle(/Goose Run Golf Course Course Guide in Groton, CT/);
-  await expect(page.getByRole("heading", { level: 1, name: "Goose Run Golf Course Course Guide" })).toBeVisible();
-  await expect(page.getByText("Public golf Course Guide", { exact: true })).toBeVisible();
+  await expect(page).toHaveTitle(/Goose Run Golf Course Guide in Groton, CT/);
+  await expect(page.getByRole("heading", { level: 1, name: "Goose Run Golf Course Guide" })).toBeVisible();
+  await expect(page.getByText("Course guide only · Alerts unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByText("Walk-in play", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "View official course details" })).toHaveAttribute("href", /^https?:\/\//);
+  const guide = await page.locator("main").textContent();
+  expect(guide).not.toMatch(/Course Course Guide|official booking page|sends an alert|releases public tee times/i);
+  expect(guide).toContain("Can I get tee time alerts for Goose Run Golf Course?");
   await expect(page.getByRole("button", { name: "Create an alert here" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Browse courses with alerts" }).first()).toBeVisible();
   expect(await structuredDataTypes(page)).toEqual(expect.arrayContaining(["GolfCourse", "WebPage", "BreadcrumbList", "FAQPage"]));
