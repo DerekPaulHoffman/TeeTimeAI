@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Kansas City and San Clemente guides, December 19, 2026
+
+[Heart of America](https://www.hoagolfcourse.com/) compares the River nine
+with the Rock par threes and covers short-game practice.
+[San Clemente](https://www.sanclemente.gov/208/Course-Information) traces
+the municipal course’s expansion to 18 holes and compares tee distances
+from the [city scorecard](https://www.sanclemente.gov/191/Golf).
+Hotchkiss remains pending because the school page returned HTTP 403
+during research and failed the publication check.
+
+Published profiles rose from 278 to 280 and visible guides from 297 to 299.
+Actionable entries fell from 13 to 11. Stale profiles held at 19, missing
+profiles at 32 and location entries at six. Both profiles and three saved
+sources matched the drafts. Desktop and mobile checks confirmed guide text,
+metadata, canonical URLs, structured data, directory links and sitemap entries.
+
 ## Middletown and Manchester guides, December 19, 2026
 
 [Miner Hills](https://minorhillsgolf.com/) pairs an executive nine with
