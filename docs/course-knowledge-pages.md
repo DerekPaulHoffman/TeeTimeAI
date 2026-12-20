@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Somers, Oklahoma City and Kansas City guides, December 20, 2026
+
+Published three 18-hole guides. [Cedar Knob](https://cedarknobgolfcourse.com/)
+covers water carries on the 10th and 18th. [Trosper](https://www.okc.gov/Community-Recreation/OKC-Golf/Trosper-Golf-Club)
+explains the bunker redesign and [municipal access](https://www.okc.gov/Community-Recreation/Recreation-Activities/Public-Golf-Courses).
+[Swope Memorial](https://www.swopememorialgolfcourse.com/About) covers the
+restored par-71 layout and [visitor options](https://www.swopememorialgolfcourse.com/).
+
+Published profiles rose from 280 to 283 and visible guides from 299 to 302.
+Actionable entries fell from 11 to eight. Stale profiles held at 19, missing
+profiles at 32 and location entries at six. All three profiles and five source
+records matched the drafts. Mobile and desktop checks confirmed the copy,
+canonical URLs, structured data, directory links and sitemap entries.
+The live Cedar Knob title repeats “Course” before “Course Guide”.
+
 ## Kansas City and San Clemente guides, December 19, 2026
 
 [Heart of America](https://www.hoagolfcourse.com/) compares the River nine
