@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Mountain Shadows guide, December 20, 2026
+
+Published [The Short Course at Mountain Shadows](https://teetimespot.com/courses/the-short-course-at-mountain-shadows-scottsdale-az).
+The [resort FAQ](https://mountainshadows.com/golf/faqs/) confirms 18 par threes,
+the swale on the fourth green and the water carry on the seventh.
+[Experience Scottsdale](https://www.experiencescottsdale.com/stories/post/out-of-the-shadows/)
+confirms public play. The directory retains Scottsdale while the guide gives
+the resort's Paradise Valley street address.
+
+Published profiles rose from 284 to 285 and visible guides from 303 to 304.
+Missing profiles fell from 31 to 30 and actionable entries from seven to six.
+Stale profiles held at 19 and location entries at six. The saved guide, layout
+and both sources matched the draft. Desktop and mobile checks confirmed the
+copy, title, description, canonical URL, structured data, directory links and
+sitemap entry.
+
 ## Peoria guide, December 20, 2026
 
 Published the [Lakes Course at Westbrook Village](https://westbrookvillagegolf.com/play)
