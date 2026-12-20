@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Peoria guide, December 20, 2026
+
+Published the [Lakes Course at Westbrook Village](https://westbrookvillagegolf.com/play)
+guide covering Ted Robinson’s original 18 and the water carries and choices
+on the final two holes. The [guest booking page](https://westbk.chelseareservations.com/nonmember/)
+lists Lakes for public play. Tunxis remained unpublished because the publisher
+could not verify its sources during the write.
+
+Published profiles rose from 283 to 284 and visible guides from 302 to 303.
+Missing profiles fell from 32 to 31 and actionable entries from eight to seven.
+Stale profiles held at 19 and location entries at six. The saved copy, layout
+and both source records matched the draft. Desktop and mobile checks confirmed
+the guide, title, description, canonical URL, structured data, directory links
+and sitemap entry.
+
 ## Somers, Oklahoma City and Kansas City guides, December 20, 2026
 
 Published three 18-hole guides. [Cedar Knob](https://cedarknobgolfcourse.com/)
