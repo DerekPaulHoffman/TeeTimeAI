@@ -18383,6 +18383,8 @@ export async function listCourseSupportDispatchCandidates(
       failureFingerprint: candidate.failureFingerprint,
       updatedAt: candidate.updatedAt.toISOString(),
       incidentFingerprint: candidate.dispatchIncidentFingerprint,
+      pendingOutdoorProof: ["BROWSER_ADAPTER_RETRY", "LOCAL_READER", "INDEPENDENT_CONFIRMATION"]
+        .includes(candidate.remediationRoute?.attemptSignature?.playbookStage ?? ""),
       activeRealSearchCount: candidate.activeRealSearchCount,
       engineeringOnly: candidate.engineeringOnly,
     }));

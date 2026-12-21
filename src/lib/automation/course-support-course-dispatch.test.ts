@@ -6,6 +6,21 @@ import { createSimulatorSupportIntentDigest, type SimulatorEngineeringAuthority,
 
 const source = (id: string) => [{ id, scheduleVersion: 1, alertGeneration: 1, trafficClass: "PUBLIC" }];
 
+it("finishes one eligible release-bound read beside the oldest course without taking alert capacity", () => {
+  const base = { activeRealSearchCount: 0, engineeringOnly: true, incidentFingerprint: "a".repeat(64) };
+  const candidates = [{...base,courseId:"a"},{...base,courseId:"b"},
+    {...base,courseId:"busy",finishOutdoorProof:true,lastOutdoorAttemptMs:1},
+    {...base,courseId:"later",finishOutdoorProof:true,lastOutdoorAttemptMs:2},
+    {...base,courseId:"ct",connecticut:true,finishOutdoorProof:true,lastOutdoorAttemptMs:3},
+    {...base,courseId:"real",activeRealSearchCount:1}];
+  const select = (maxStarts: number) => selectCourseDispatchTargets({ candidates, maxStarts,
+    occupiedCourses: new Set(["busy"]), priorSearchIds: new Set(),
+    sourceSearchesByCourse: new Map([["real",source("s")]]) }).selected.map(x => x.candidate.courseId);
+  expect(select(3)).toEqual(["real","a","ct"]);
+  expect(select(2)).toEqual(["real","a"]);
+  expect(select(1)).toEqual(["real"]);
+});
+
 it("requires an explicit fingerprinted outdoor synthetic assignment for an empty source list", () => {
   const timestamp = new Date().toISOString();
   const target = { incidentId: "i", courseId: "c", cycle: 1, providerFamilyKey: "FOREUP", failureFingerprint: "f",

@@ -259,6 +259,7 @@ export function selectCourseDispatchTargets<T extends {
   interrupted?: boolean;
   recentlyAssigned?: boolean;
   lastOutdoorAttemptMs?: number;
+  finishOutdoorProof?: boolean;
   outdoorPriority?: number;
   connecticut?: boolean;
   updatedAt?: string;
@@ -308,6 +309,8 @@ export function selectCourseDispatchTargets<T extends {
   // Each new background worker installs a private dependency tree. Leave
   // capacity for active demand and avoid five competing cold installs.
   let backgroundStarts = 0;
+  let continuation: T | undefined;
+  const firstBackground = selected.length;
   for (const candidate of ordered.sort((a,b) =>
     (a.lastOutdoorAttemptMs ?? 0) - (b.lastOutdoorAttemptMs ?? 0) ||
     Number(Boolean(a.recentlyAssigned)) - Number(Boolean(b.recentlyAssigned)) ||
@@ -322,11 +325,18 @@ export function selectCourseDispatchTargets<T extends {
         input.sourceSearchesByCourse.get(candidate.courseId)?.length) continue;
     seen.add(candidate.courseId);
     eligibleCount++;
+    if (candidate.finishOutdoorProof && (!continuation || (candidate.connecticut && !continuation.connecticut)))
+      continuation = candidate;
     if (selected.length < input.maxStarts && backgroundStarts < 2) {
       selected.push({ candidate });
       backgroundStarts++;
     }
   }
+  // Keep the oldest eligible course. Only spend the second background
+  // slot on finishing evidence that would otherwise age across releases.
+  if (backgroundStarts === 2 && continuation &&
+      !selected.slice(firstBackground).some(row => row.candidate.finishOutdoorProof))
+    selected[firstBackground + 1] = { candidate: continuation };
   return { selected, eligibleCount, admittedSearchCount: admitted.size };
 }
 
@@ -598,8 +608,15 @@ export async function planCourseSupportCourseDispatch(input: {
       const latest = new Map<string, string | undefined>();
       const recentAttempts = new Set<string>();
       const lastOutdoorAttempts = new Map<string, number>();
+      const proofStarts = new Map<string, number>();
       for (const run of recent) {
-        const target = parseCourseDispatchAudit(run.audit)?.target;
+        const prior = parseCourseDispatchAudit(run.audit);
+        const target = prior?.target;
+        if (outdoorOnly && target?.detachedOutdoor && prior?.state === "CONSUMED" &&
+            prior.baseSha === input.baseSha && run.outcome === "claimed") {
+          const key = target.incidentId + ":" + target.cycle;
+          proofStarts.set(key, (proofStarts.get(key) ?? 0) + 1);
+        }
         if (outdoorOnly && target?.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
             !lastOutdoorAttempts.has(target.courseId)) {
           lastOutdoorAttempts.set(target.courseId, run.startedAt.getTime());
@@ -619,6 +636,7 @@ export async function planCourseSupportCourseDispatch(input: {
         outdoorPriority: worklist.has(c.courseId) ? 1 : 0,
         connecticut: ct.has(c.courseId),
         lastOutdoorAttemptMs: lastOutdoorAttempts.get(c.courseId),
+        finishOutdoorProof: c.pendingOutdoorProof && proofStarts.get(c.incidentId + ":" + c.cycle) === 1,
         recentlyAssigned: recentAttempts.has(c.incidentId),
         formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
         interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),
