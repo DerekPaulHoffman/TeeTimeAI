@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Hotchkiss guide, December 20, 2026
+
+Published [Hotchkiss School Golf Course](https://teetimespot.com/courses/hotchkiss-school-golf-course-salisbury-ct).
+The [school](https://www.hotchkiss.org/athletics/hotchkiss-golf-course) confirms
+nine holes, par 35, daily fees, weekend priority and a planned April 2027 reopening.
+The first freshness check failed. A fresh HTTP 200 and a successful validated
+retry preceded publication. Shortened the overview to fit the live description.
+
+Production readback matched the final copy, layout, par, source and claims.
+Both 390 and 1366 px checks passed for the page, title, description, canonical,
+GolfCourse markup, directory links and sitemap. All 62 focused tests passed.
+Published guides rose from 285 to 286 and visible guides from 304 to 305.
+Actionable entries fell from six to five. Stale stayed at 19, missing at 30
+and location gaps at six. Held Colonie over a maintenance address and left
+Short Beach stale because the municipal page failed fresh retrieval.
+
 ## Mountain Shadows guide, December 20, 2026
 
 Published [The Short Course at Mountain Shadows](https://teetimespot.com/courses/the-short-course-at-mountain-shadows-scottsdale-az).
