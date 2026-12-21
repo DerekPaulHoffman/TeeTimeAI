@@ -11,6 +11,7 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 async function readPublicPage(options: {
   players?: number; delayed?: boolean; challenge?: boolean; malformed?: boolean;
   nativeButtons?: boolean;
+  suspendedDialog?: "open" | "closed";
   calendar?: "mobile" | "desktop" | "wrong" | "absent";
   empty?: "waiting" | "no-times" | "blank";
 } = {}) {
@@ -61,6 +62,17 @@ async function readPublicPage(options: {
         card.replaceWith(button);
       }
     }
+    if (options.suspendedDialog) {
+      const sheet = document.querySelector("#sheet")!;
+      sheet.setAttribute("role", "dialog");
+      sheet.setAttribute("data-state", options.suspendedDialog);
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      for (const card of sheet.querySelectorAll("button")) {
+        Object.defineProperty(card, "checkVisibility", {
+          value: (flags: CheckVisibilityOptions) => flags.checkVisibilityCSS && !flags.checkOpacity,
+        });
+      }
+    }
     for (const card of document.querySelectorAll("[data-testid='teeTimeCard']")) card.addEventListener("click", clicked);
   }
   if (options.delayed) setTimeout(renderCards, 12_000);
@@ -89,6 +101,14 @@ describe("Chronogolf group capacity through the complete content reader", () => 
     expect(result.slots.map(slot => slot.startsAtLocal)).toEqual([
       "2026-09-19T12:51:00", players === 3 ? "2026-09-19T13:00:00" : "2026-09-19T13:09:00"
     ]);
+  });
+  it.each(["open", "closed"] as const)("handles a suspended Chrome animation in a %s dialog", async suspendedDialog => {
+    try {
+      const result = await readPublicPage({ nativeButtons: true, suspendedDialog, calendar: "desktop" });
+      expect(result.status).toBe(suspendedDialog === "open" ? "AVAILABLE" : "READER_ERROR");
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
   it("waits for delayed public cards without depending on hydrated filters", async () => {
     expect((await readPublicPage({delayed: true, calendar: "desktop"})).status).toBe("AVAILABLE");

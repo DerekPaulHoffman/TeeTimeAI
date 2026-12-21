@@ -105,6 +105,9 @@ export function Verification({
   const recentRepairs = repairs.filter(r => r.repair === "Restored" && r.repairedAt &&
     r.repairedAt.getTime() >= now.getTime() - 7 * 86400000);
   const waiting = repairs.filter(r => r.repair === "Scheduled" || r.repair === "Queued");
+  const queued = waiting.filter(r => r.repair === "Queued").length;
+  const idle = queued > 0 && !repairs.some(r => r.repair === "In progress") &&
+    (!data.lastOutdoorAssignment || +now - +data.lastOutdoorAssignment >= 45 * 60_000);
   const cohorts = [
     {
       key: "requested",
@@ -213,6 +216,14 @@ export function Verification({
         <strong>Outdoor repairs</strong>
         <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
       </div>
+      {idle && (
+        <div className="ops-status has-problems" role="alert">
+          <div>
+            <strong>Check the outdoor responder</strong>
+            <p>{queued} queued · No new assignments in 45 minutes. Check the schedule, storage and worker capacity.</p>
+          </div>
+        </div>
+      )}
       {compact && (
         <>
           <div className={`ops-status${problems ? " has-problems" : ""}`}>

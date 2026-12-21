@@ -6,7 +6,7 @@ import type { Evidence } from "@/lib/operator/coverage";
 import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
-function report(compact: boolean, failed = 0) {
+function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now) {
   const common = {
     mode: "OUTDOOR",
     state: "CT",
@@ -19,7 +19,7 @@ function report(compact: boolean, failed = 0) {
   const rows = [
     { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH" },
     { ...common, id: "b", name: "Waiting course", outcome: "BOOKING_NOT_OPEN" },
-    { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED" },
+    { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED", repair: "Queued" },
     {
       ...common,
       id: "d",
@@ -56,7 +56,7 @@ function report(compact: boolean, failed = 0) {
   return render(
     <Verification
       compact={compact}
-      data={{ rows, speed: [], trend: [] }}
+      data={{ rows, speed: [], trend: [], lastOutdoorAssignment }}
       overview={overview}
       params={compact ? {} : { group: "requested", result: "Not verified" }}
     />,
@@ -64,6 +64,13 @@ function report(compact: boolean, failed = 0) {
 }
 afterEach(cleanup);
 describe("operator summary", () => {
+  it("flags idle outdoor dispatch with queued repairs", () => {
+    report(true, 0, new Date(+now - 45 * 60_000));
+    expect(screen.getByText("Check the outdoor responder")).toBeTruthy();
+    cleanup();
+    report(true);
+    expect(screen.queryByText("Check the outdoor responder")).toBeNull();
+  });
   it("keeps maintenance separate from golfer issues and links to the exact coverage gaps", () => {
     report(true);
     expect(screen.getByText("No active customer alerts")).toBeTruthy();

@@ -1,5 +1,9 @@
 # Local Chrome tee-time reader
 
+Version 1.13.19 reads enabled Chronogolf cards when Chrome suspends the
+opening animation of an open booking dialog in a background tab. The
+selected date, layout visibility and availability checks still apply.
+
 Version 1.13.18 recognizes both native and role-based Chronogolf tee-time
 buttons. Readiness and availability use the same visible, enabled cards.
 An empty calendar needs a visible provider notice. Course settings continue

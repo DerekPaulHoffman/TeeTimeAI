@@ -24,7 +24,13 @@ export type Evidence = {
 
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
-  const [rows, speed, trend] = await Promise.all([
+  const [dispatch, rows, speed, trend] = await Promise.all([
+    prisma.$queryRaw<{ startedAt: Date }[]>`
+      SELECT "startedAt" FROM "AutomationRun"
+      WHERE "promptVersion" = 'course-support-course-dispatch-v1'
+        AND audit->'target'->>'courseId' IS NOT NULL
+        AND audit->'target'->>'mode' IS DISTINCT FROM 'SIMULATOR'
+      ORDER BY "startedAt" DESC LIMIT 1`,
     prisma.$queryRaw<Evidence[]>`
       WITH venues AS (
         SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
@@ -94,7 +100,7 @@ export async function loadCoverage(now: Date) {
       SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
-  return { rows, speed, trend };
+  return { rows, speed, trend, lastOutdoorAssignment: dispatch[0]?.startedAt ?? null };
 }
 
 export function verdict(r: Evidence, now: Date, days = 30) {

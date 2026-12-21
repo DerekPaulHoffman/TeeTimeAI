@@ -92,8 +92,13 @@
       "button[data-testid='teeTimeCard'], [data-testid='teeTimeCard'][role='button']",
     )).filter((card) =>
       !card.matches(":disabled") &&
-      !card.closest("[hidden], [inert], [aria-hidden='true'], [aria-disabled='true']") &&
-      (!card.checkVisibility || card.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+      !card.closest("[hidden], [inert], [aria-hidden='true'], [aria-disabled='true'], [data-state='closed'][role='dialog']") &&
+      (!card.checkVisibility || card.checkVisibility({
+        // Chrome can suspend the opening fade indefinitely in a background
+        // tab. Only an open booking dialog may rely on layout instead.
+        checkOpacity: !(documentRoot.hidden && card.closest("[role='dialog'][data-state='open']")),
+        checkVisibilityCSS: true,
+      }))
     );
   }
 

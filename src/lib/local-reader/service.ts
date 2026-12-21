@@ -929,24 +929,29 @@ function pickReaderCandidate(
     .find((job) => !activeFamilies.has(getReaderProviderFamily(job)));
 }
 
-async function findActiveCustomerReaderCandidate(input: {
+async function findReaderCandidate(input: {
+  background?: boolean;
   transaction: Prisma.TransactionClient;
   claimableWhere: Prisma.LocalReaderJobWhereInput;
   activeFamilies: Set<string>;
 }): Promise<LocalReaderJob | null> {
   let cursorId: string | null = null;
   for (;;) {
-    const candidates: LocalReaderJob[] =
+    const candidates: Array<LocalReaderJob & { teeSearch: { scheduleVersion: number } | null }> =
       await input.transaction.localReaderJob.findMany({
         where: {
           ...input.claimableWhere,
-          ...ACTIVE_REAL_CUSTOMER_READER_JOB_WHERE,
+          ...(input.background ? { NOT: ACTIVE_REAL_CUSTOMER_READER_JOB_WHERE } : ACTIVE_REAL_CUSTOMER_READER_JOB_WHERE),
         },
-        orderBy: READER_CLAIM_ORDER,
+        include: { teeSearch: { select: { scheduleVersion: true } } },
+        // Sort before LIMIT so a page of history cannot hide an alert.
+        orderBy: input.background ? [{ purpose: "asc" }, ...READER_CLAIM_ORDER] : READER_CLAIM_ORDER,
         take: READER_CLAIM_BATCH_SIZE,
         ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
       });
-    const candidate = pickReaderCandidate(candidates, input.activeFamilies);
+    const current = candidates.filter(job => job.purpose !== "ALERT_CHECK" ||
+      job.teeSearch?.scheduleVersion === job.scheduleVersion);
+    const candidate = pickReaderCandidate(current, input.activeFamilies);
     if (candidate) return candidate;
     if (candidates.length < READER_CLAIM_BATCH_SIZE) return null;
     cursorId = candidates.at(-1)?.id ?? null;
@@ -954,7 +959,10 @@ async function findActiveCustomerReaderCandidate(input: {
   }
 }
 
+class BusyReaderCourse extends Error {}
+
 async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
+  const busyCourses = new Set<string>();
   for (
     let attempt = 1;
     attempt <= READER_CLAIM_TRANSACTION_ATTEMPTS;
@@ -995,8 +1003,13 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
             databaseNow.getTime() + MIN_AVAILABILITY_CLAIM_WINDOW_MS,
           );
           const claimableWhere = {
+            ...(busyCourses.size ? { courseId: { notIn: [...busyCourses] } } : {}),
             jobExpiresAt: { gt: databaseNow },
             AND: [
+              { OR: [
+                { purpose: { not: "ALERT_CHECK" } },
+                { teeSearch: { is: { status: "ACTIVE" } } },
+              ] },
               {
                 OR: [
                   { purpose: "OFFICIAL_SOURCE_DISCOVERY" },
@@ -1029,23 +1042,15 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               },
             ],
           } satisfies Prisma.LocalReaderJobWhereInput;
-          let candidate = await findActiveCustomerReaderCandidate({
+          let candidate = await findReaderCandidate({
             transaction,
             claimableWhere,
             activeFamilies,
           });
           if (!candidate) {
-            const backgroundCandidates =
-              await transaction.localReaderJob.findMany({
-                where: {
-                  ...claimableWhere,
-                  NOT: ACTIVE_REAL_CUSTOMER_READER_JOB_WHERE,
-                },
-                orderBy: READER_CLAIM_ORDER,
-                take: READER_CLAIM_BATCH_SIZE,
-              });
-            candidate =
-              pickReaderCandidate(backgroundCandidates, activeFamilies) ?? null;
+            candidate = await findReaderCandidate({
+              transaction, claimableWhere, activeFamilies, background: true,
+            });
           }
           if (!candidate) return null;
           if (candidate.purpose === "COURSE_HISTORY" && activeJobs.length) return null;
@@ -1074,7 +1079,8 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                 Math.min(LEASE_LIFETIME_MS, remainingJobLifetimeMs),
               ),
             });
-          if (!observationLease) return null;
+          // Roll back before looking elsewhere. Never hold two course locks.
+          if (!observationLease) throw new BusyReaderCourse(candidate.courseId);
           const leaseExpiresAt = new Date(
             Math.min(
               candidate.jobExpiresAt.getTime(),
@@ -1094,6 +1100,9 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           const claimed = await transaction.localReaderJob.updateMany({
             where: {
               id: candidate.id,
+              ...(candidate.purpose === "ALERT_CHECK" ? {
+                teeSearch: { is: { status: "ACTIVE", scheduleVersion: candidate.scheduleVersion ?? -1 } },
+              } : {}),
               jobExpiresAt: {
                 gt: new Date(
                   observationLease.observationStartedAt.getTime() +
@@ -1135,6 +1144,10 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
         { isolationLevel: "Serializable" },
       );
     } catch (error) {
+      if (error instanceof BusyReaderCourse) {
+        busyCourses.add(error.message);
+        continue;
+      }
       if (error instanceof LocalReaderClaimRollbackError) return null;
       if (
         !isRetryableReaderClaimConflict(error) ||

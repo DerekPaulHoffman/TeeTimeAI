@@ -1754,6 +1754,26 @@ describe("local reader job service", () => {
     },
   );
 
+  it("skips obsolete alerts and releases a busy course before trying the next one", async () => {
+    const job = {
+      id: "busy", courseId: "busy-course", teeSearchId: "search",
+      purpose: "ALERT_CHECK", scheduleVersion: 3, teeSearch: { scheduleVersion: 3 },
+      courseKey: "cps:grassyhill.cps.golf", requiredCapabilityKey: "CPS_RENDERED",
+      targetDate: "2026-07-25", players: 2, bookingUrl,
+      createdAt: new Date("2026-07-24T15:59:00Z"),
+      jobExpiresAt: new Date("2026-07-24T16:09:00Z"),
+    };
+    prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...job, id: "a", scheduleVersion: 2 }, job])
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...job, id: "next", courseId: "next-course" }]);
+    providerObservationMocks.beginCourseProviderObservationInTransaction.mockResolvedValueOnce(null);
+    await expect(claimNextLocalReaderJob("chrome-home")).resolves.toMatchObject({ id: "next" });
+    expect(prismaMocks.localReaderJob.findMany.mock.calls[3][0].where.courseId).toEqual({ notIn: ["busy-course"] });
+    expect(prismaMocks.localReaderJob.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "next", teeSearch: { is: { status: "ACTIVE", scheduleVersion: 3 } } }),
+    }));
+  });
+
   it("keeps the original deadline and fences the claim after the minimum execution window", async () => {
     const expiresAt = new Date("2026-07-24T16:01:31.000Z");
     prismaMocks.localReaderJob.findMany
