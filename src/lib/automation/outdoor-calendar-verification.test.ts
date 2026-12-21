@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { exactPublicSheet } from "./outdoor-calendar-verification";
+import { exactPublicSheet, linkedClubPage } from "./outdoor-calendar-verification";
+
+describe("municipal club calendars", () => {
+  const venue = { id: "test", name: "North Golf Course", address: "123 Main St, Town, CO 80001, USA", website: "https://town.example/" };
+  const page = venue.website + "north/";
+  const html = `<h2>North Golf Course</h2><p>123 Main St<br>Town, CO 80001</p>
+    <a href="https://app.membersports.com/custom/12/34/19">Book a Tee Time</a>
+    <a href="http://app.membersports.com/book-linked-clubs-tee-time/12/34/1">Book A Tee Time</a>`;
+  it("corroborates both published group identifiers and the physical facility", () => {
+    expect(linkedClubPage(html, page, venue)?.bookingUrl).toBe("https://app.membersports.com/tee-times/12/34/0/1/0");
+  });
+  it.each([html.replace("North", "South"), html.replace("123", "9123"),
+    html.replace("12/34", "12/55"), html.replace("https:", "http:"),
+    html + '<a href="https://other.example/">Book A Tee Time</a>'])("rejects conflicting evidence %#", input => {
+    expect(linkedClubPage(input, page, venue)).toBeUndefined();
+  });
+});
 
 describe("shared golf calendars", () => {
   const page = new URL(

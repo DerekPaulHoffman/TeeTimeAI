@@ -66,7 +66,11 @@ export function outdoorSourceHints(evidence: {
     const frame =
       u.hostname === "bookateetime.teequest.com" &&
       /^\/course\/[1-9]\d{0,8}\/?$/.test(u.pathname);
+    const webTimes = u.origin === "https://book.cgsteetimes.com" &&
+      u.pathname === "/asp/default.asp" && /^\?[a-z]{2,6}$/i.test(u.search) &&
+      /^book a tee time$/i.test(link.label.trim());
     const provider =
+      webTimes ||
       frame ||
       webTrac ||
       /(?:\.cps\.golf|\.teesnap\.net|\.quick18\.com|\.book\.teeitup\.golf)$/.test(
@@ -80,7 +84,7 @@ export function outdoorSourceHints(evidence: {
     if (!tee && !provider && !/\/publicteetime\//i.test(u.pathname)) continue;
     if (u.hash && !/^#\/?teetimes$/i.test(u.hash)) continue;
     if (
-      [...u.searchParams].some(
+      !webTimes && [...u.searchParams].some(
         ([k, v]) =>
           !/^utm_(?:source|medium|campaign|content)$/i.test(k) &&
           !(

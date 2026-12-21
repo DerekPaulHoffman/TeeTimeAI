@@ -64,8 +64,48 @@ function inspectPage(html: string, base: string, name: string) {
     }
     return text;
   }
-  visit(parse(html));
-  return { headings, links };
+  const text = visit(parse(html));
+  return { headings, links, text };
+}
+
+type Venue = { id: string; name: string; website: string; address: string | null };
+
+// A city-wide calendar alone does not establish which facility owns a row.
+export function linkedClubPage(html: string, page: string, course: Venue) {
+  const facts = inspectPage(html, page, course.name);
+  const postal = (value: string) => normalize(value.replace(/,/g, " "));
+  const address = postal(course.address?.replace(/, USA$/, "") ?? "");
+  if (!facts.headings.length || !/^\d+ .+ \d{5}$/.test(address) ||
+      !(" " + postal(facts.text) + " ").includes(" " + address + " ")) return;
+  const links = facts.links.filter(link => /^book a tee time$/i.test(link.label) &&
+    !link.url.startsWith(page + "#"));
+  const groups = new Set(links.flatMap(({url}) => {
+    const match = /^https?:\/\/app\.membersports\.com\/book-linked-clubs-tee-time\/([1-9]\d{0,8}\/[1-9]\d{0,8})\/1$/.exec(url);
+    return match ? [match[1]] : [];
+  }));
+  if (groups.size !== 1) return;
+  const [group] = groups;
+  if (!links.some(l => l.url === "https://app.membersports.com/custom/" + group + "/19") ||
+      links.some(l => !["https://app.membersports.com/custom/" + group + "/19",
+        "http://app.membersports.com/book-linked-clubs-tee-time/" + group + "/1",
+        "https://app.membersports.com/book-linked-clubs-tee-time/" + group + "/1"].includes(l.url))) return;
+  return { bookingUrl: "https://app.membersports.com/tee-times/" + group + "/0/1/0",
+    sourceUrl: page, links: links.map(l => l.url) };
+}
+
+export async function findLinkedClub(course: Venue) {
+  const home = new URL(course.website);
+  home.protocol = "https:";
+  const root = await readOfficialOutdoorPage(home.href, course.website);
+  const pages = new Set(inspectPage(root.html, root.finalUrl, course.name).links
+    .filter(({label,url}) => normalize(label) === normalize(course.name) &&
+      new URL(url).origin === new URL(root.finalUrl).origin &&
+      /^\/[a-z0-9-]+\/$/.test(new URL(url).pathname))
+    .map(l => l.url));
+  if (pages.size !== 1) return;
+  const page = await readOfficialOutdoorPage([...pages][0], course.website);
+  if (!pages.has(page.finalUrl)) return;
+  return linkedClubPage(page.html, page.finalUrl, course);
 }
 
 // Report URLs are routing clues only. Rediscover the exact sheet from the

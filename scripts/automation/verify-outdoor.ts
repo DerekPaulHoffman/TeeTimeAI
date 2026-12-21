@@ -12,7 +12,8 @@ import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { proveOutdoorCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { findLinkedClub, proveOutdoorCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 
 const owner = "synthetic-outdoor-verification-v1";
@@ -20,7 +21,7 @@ const email = "outdoor-verification@example.org";
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const responder = args.includes("--responder");
-function linkedCandidates(): string[] {
+function linkedCandidates(clubs = false): string[] {
   try {
     const rows: {
       id: string;
@@ -45,7 +46,7 @@ function linkedCandidates(): string[] {
           r.reason === "CHECK_COURSE_IDENTITY" &&
           Date.parse(r.checked) > Date.now() - 86400000 &&
           r.urls.some(
-            (u) =>
+            (u) => clubs ? /^https?:\/\/app\.membersports\.com\/book-linked-clubs-tee-time\//.test(u) :
               /^https:\/\/(?:golfwithaccess\.com|bookateetime\.teequest\.com)\/course\//.test(
                 u,
               ) ||
@@ -60,6 +61,7 @@ function linkedCandidates(): string[] {
   }
 }
 const linked = responder ? linkedCandidates() : [];
+const clubs = responder ? linkedCandidates(true) : [];
 const names = args.filter((a) => !a.startsWith("--"));
 const test = {
   trafficClass: "TEST",
@@ -109,6 +111,11 @@ async function reviewCandidates(
         OR (i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
         AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
+        OR (c.id=ANY(${clubs}::text[]) AND c.website IS NOT NULL AND c.address IS NOT NULL
+          AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN'
+          AND i."humanReviewReason" IS NULL AND
+          ((c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL)
+           OR (c."providerFamilyKey"='MEMBERSPORTS' AND c."detectedBookingUrl" IS NOT NULL)))
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
           ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND i."failureClass"='MISSING_SOURCE'
             AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
@@ -149,6 +156,48 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if (clubs.includes(c.id) && c.website && !m) {
+        try {
+          const club = await findLinkedClub({ ...c, website: c.website });
+          if (!club || (c.detectedBookingUrl && c.detectedBookingUrl !== club.bookingUrl)) continue;
+          const website = c.website;
+          updates.set(c.id, async () => {
+            const request = { courseId: c.id, bookingUrl: club.bookingUrl, players: 2,
+              targetDate: date.toISOString().slice(0,10), notBefore: new Date() };
+            const job = await queueLocalReaderCourseVerification(request);
+            if (!job || job.bookingUrl !== club.bookingUrl + "/" + request.targetDate)
+              throw Error("Missing dated reader");
+            for (let attempt = 0; attempt < 20; attempt++) {
+              await wait(2000);
+              const read = await getLocalReaderCourseVerification(request);
+              if (read?.status === "PENDING") continue;
+              if (read?.status !== "COMPLETED" || !read.slots.length) break;
+              const fresh = (await reviewCandidates(prisma)).find(row => row.id === c.id);
+              if (!fresh || fresh.revision !== c.revision || fresh.cycle !== c.cycle ||
+                  fresh.incidentId !== c.incidentId || +fresh.updatedAt !== +c.updatedAt) break;
+              if (c.detectedBookingUrl === club.bookingUrl) return;
+              const saved = await recordAndApplyBrowserDiscoveryToCourse({
+                courseId: c.id, status: "INSPECTED", detectedPlatform: "CUSTOM", confidence: 0.95,
+                sourceUrl: club.sourceUrl, bookingUrl: club.bookingUrl,
+                evidence: { learnedFrom: "official-course-non-runnable-booking-link",
+                  observedUrls: [...club.links, club.bookingUrl, job.bookingUrl], bookingCallToAction: true,
+                  finalUrl: job.bookingUrl, courseIdentityCorroboration: {
+                    kind: "OFFICIAL_COURSE_NON_RUNNABLE_BOOKING_LINK", courseName: c.name,
+                    officialWebsiteUrl: website, officialPageUrl: club.sourceUrl, providerUrl: club.bookingUrl,
+                  } },
+              }, c, { id: c.incidentId, status: "AUTO_INVESTIGATING", cycle: c.cycle, revision: c.revision },
+              { recordIfNotApplied: false });
+              if (saved?.applied) return;
+              break;
+            }
+            throw Error("Unconfirmed calendar or changed assignment");
+          });
+          approved.add(c.id);
+        } catch {
+          console.warn("Unable to verify linked club", c.name);
+        }
+        continue;
+      }
       if (isQuick18Metadata(m)) {
         try {
           await fetchQuick18TeeSheet({ courseId: c.id, date, players: 2, metadata: m });

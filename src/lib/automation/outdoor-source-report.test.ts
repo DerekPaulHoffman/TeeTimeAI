@@ -4,6 +4,12 @@ import { collectOfficialSiteEvidence } from "./search-monitoring-discovery";
 import { outdoorSourceHints } from "./outdoor-source-report";
 
 const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
+it("retains an official WebTimes facility code without accepting arbitrary query strings", () => {
+  const url = "https://book.cgsteetimes.com/asp/default.asp?abc";
+  const linkCandidates = [url, url + "&session=foo", url.replace("abc", "key=secret")]
+    .map(url => ({ url, label: "Book a Tee Time" }));
+  expect(outdoorSourceHints({ observedUrls: [], linkCandidates }).urls).toEqual([url]);
+});
 function discover(url: string) {
   return buildBrowserDiscovery({
     courseId: "test",
