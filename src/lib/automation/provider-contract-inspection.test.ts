@@ -1668,6 +1668,24 @@ describe("owner-bound provider-contract inspection", () => {
     ).resolves.toBeNull();
   });
 
+  it("admits a known provider at an unstarted identity stage only while the claim is current", async () => {
+    const batch = ownedDatabaseBatch({ remediationStage: "OFFICIAL_IDENTITY",
+      providerFamilyKey: "FOREUP", detectedPlatform: "FOREUP",
+      detectedBookingUrl: "https://foreupsoftware.com/index.php/booking/22119/9905#teetimes" });
+    const entry = batch.incidents[0];
+    entry.incident.kind = "BLOCKED_TOOLING";
+    entry.incident.activeRealSearchCount = 0;
+    entry.cycle = entry.incident.cycle = 2;
+    const attempt = batch.summary.remediation.attempts[0];
+    attempt.playbookEventCountAtClaim = 0;
+    attempt.activeRealSearchCount = 0;
+    prismaMocks.batchFindFirst.mockResolvedValueOnce(batch);
+    await expect(loadOwnedProviderContractContextResult(ownerInput)).resolves.toMatchObject({ outcome: "ready" });
+    attempt.actionPlan.allowedActions = ["IMPLEMENT_REUSABLE_SUPPORT"];
+    prismaMocks.batchFindFirst.mockResolvedValueOnce(batch);
+    await expect(loadOwnedProviderContractContext(ownerInput)).resolves.toBeNull();
+  });
+
   it("reauthorizes an exact claimed provider-contract marker and rejects current-evidence drift", async () => {
     const exact = ownedBrowserRetryContractEvidenceBatch();
     prismaMocks.batchFindFirst.mockResolvedValueOnce(exact);

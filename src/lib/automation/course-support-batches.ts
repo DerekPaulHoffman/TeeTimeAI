@@ -18383,6 +18383,9 @@ export async function listCourseSupportDispatchCandidates(
       failureFingerprint: candidate.failureFingerprint,
       updatedAt: candidate.updatedAt.toISOString(),
       incidentFingerprint: candidate.dispatchIncidentFingerprint,
+      pendingOutdoorImplementation:
+        candidate.remediationRoute?.workMode === "IMPLEMENT_REUSABLE_SUPPORT" &&
+        candidate.remediationRoute.reason === "EXHAUSTED_DISCOVERY_IMPLEMENTATION_HANDOFF",
       pendingOutdoorProof: ["BROWSER_ADAPTER_RETRY", "LOCAL_READER", "INDEPENDENT_CONFIRMATION"]
         .includes(candidate.remediationRoute?.attemptSignature?.playbookStage ?? ""),
       activeRealSearchCount: candidate.activeRealSearchCount,

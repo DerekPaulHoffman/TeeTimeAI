@@ -308,6 +308,53 @@ describe("owned course-support research context", () => {
       .toMatchObject({ outcome: "authority_drift", reasonCode: "RESEARCH_CONTEXT_CHANGED", packetRefreshRequired: true });
   });
 
+  it("keeps an identity-stage tooling repair separate from provider activation", async () => {
+    const batch = fixture();
+    batch.incidents[0].cycle = batch.incidents[0].incident.cycle = 2;
+    batch.incidents[0].course.automationDiscoveries = [];
+    const remediation = batch.summary.remediation;
+    const claim = remediation.attempts[0];
+    remediation.playbookStage = claim.actionPlan.route.playbookStage = "OFFICIAL_IDENTITY";
+    claim.playbookEventCountAtClaim = 0;
+    database.batchFindFirst.mockResolvedValue(batch);
+    const context = await getOwnedCourseSupportResearchContext(input);
+    if (context.outcome !== "ready") throw Error("Expected current owned context");
+    expect(await validateOwnedCourseSupportResearchContext({ ...input, contextDigest: context.researchContextV1.contextDigest }))
+      .toMatchObject({ outcome: "valid", discoveryToolingRepairMayProceed: true,
+        implementationMayProceedFromResearch: false, monitoringProofRecorded: false });
+  });
+
+  it("allows only local tooling work after an exhausted implementation handoff without a proven calendar", async () => {
+    const batch = fixture();
+    const entry = batch.incidents[0];
+    entry.course.automationDiscoveries = [];
+    const remediation = batch.summary.remediation;
+    const claim = remediation.attempts[0];
+    Object.assign(remediation, { reason: "EXHAUSTED_DISCOVERY_IMPLEMENTATION_HANDOFF", playbookStage: null });
+    Object.assign(claim, { reason: remediation.reason });
+    Object.assign(claim.actionPlan.route, { playbookStage: null });
+    for (const [stage, readPath, skipReason] of [
+      ["TYPED_ADAPTER", "TYPED_PROVIDER_ADAPTER", "NO_RUNNABLE_ADAPTER"],
+      ["OFFICIAL_HTTP_DISCOVERY", "OFFICIAL_HTTP", undefined],
+      ["HTTP_ADAPTER_RETRY", "TYPED_PROVIDER_ADAPTER", "NO_RUNNABLE_ADAPTER"],
+      ["RENDERED_BROWSER_DISCOVERY", "RENDERED_BROWSER", undefined],
+      ["BROWSER_ADAPTER_RETRY", "TYPED_PROVIDER_ADAPTER", "NO_METADATA_CHANGE"],
+      ["LOCAL_READER", "LOCAL_READER", "NO_LOCAL_READER_CAPABILITY"],
+      ["INDEPENDENT_CONFIRMATION", "INDEPENDENT_CONFIRMATION", "NO_INDEPENDENT_CONFIRMATION"],
+    ] as const) entry.incident.attemptLedger = appendAutomationPlaybookEvent(entry.incident.attemptLedger, {
+      cycle: 1, stage, readPath, transition: skipReason ? "NOT_APPLICABLE" : "COMPLETED",
+      evidenceKind: "TOOLING", failureFingerprint: "TEST:" + stage + ":DONE",
+      runtimeVersion: "test-runtime", skipReason, observedAt: new Date("2026-09-28T13:20:00Z"),
+    });
+    claim.playbookEventCountAtClaim = entry.incident.attemptLedger.events.length;
+    database.batchFindFirst.mockResolvedValue(batch);
+    const context = await getOwnedCourseSupportResearchContext(input);
+    if (context.outcome !== "ready") throw Error("Expected current owned context");
+    expect(await validateOwnedCourseSupportResearchContext({ ...input, contextDigest: context.researchContextV1.contextDigest }))
+      .toMatchObject({ outcome: "valid", discoveryToolingRepairMayProceed: true,
+        implementationMayProceedFromResearch: false, monitoringProofRecorded: false });
+  });
+
   it.each([401, 403])("retains HTTP %s evidence without blocking repair of the discovery tool itself", async status => {
     const batch = fixture();
     batch.summary.remediation.reason = "FAILED_LEARNER_IMPLEMENTATION_HANDOFF";

@@ -354,6 +354,16 @@ async function transaction<T>(operation: (tx: Prisma.TransactionClient) => Promi
   );
 }
 
+// The router can still authorize the one-shot implementation after a release.
+// Bound priority to the first two discovery starts, even across releases.
+export function shouldContinueOutdoorWork(
+  candidate: { pendingOutdoorImplementation: boolean; pendingOutdoorProof: boolean },
+  currentReleaseStarts: number, cycleStarts: number,
+) {
+  if (candidate.pendingOutdoorImplementation) return cycleStarts === 1 || cycleStarts === 2;
+  return candidate.pendingOutdoorProof && currentReleaseStarts === 1;
+}
+
 async function getCourseDispatchDatabaseNow(tx: Prisma.TransactionClient) {
   const [row] = await tx.$queryRaw<Array<{ now: Date }>>(
     Prisma.sql`SELECT clock_timestamp() AS "now"`,
@@ -609,13 +619,16 @@ export async function planCourseSupportCourseDispatch(input: {
       const recentAttempts = new Set<string>();
       const lastOutdoorAttempts = new Map<string, number>();
       const proofStarts = new Map<string, number>();
+      const cycleStarts = new Map<string, number>();
       for (const run of recent) {
         const prior = parseCourseDispatchAudit(run.audit);
         const target = prior?.target;
         if (outdoorOnly && target?.detachedOutdoor && prior?.state === "CONSUMED" &&
-            prior.baseSha === input.baseSha && run.outcome === "claimed") {
+            run.outcome === "claimed") {
           const key = target.incidentId + ":" + target.cycle;
-          proofStarts.set(key, (proofStarts.get(key) ?? 0) + 1);
+          cycleStarts.set(key, (cycleStarts.get(key) ?? 0) + 1);
+          if (prior.baseSha === input.baseSha)
+            proofStarts.set(key, (proofStarts.get(key) ?? 0) + 1);
         }
         if (outdoorOnly && target?.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
             !lastOutdoorAttempts.has(target.courseId)) {
@@ -636,7 +649,9 @@ export async function planCourseSupportCourseDispatch(input: {
         outdoorPriority: worklist.has(c.courseId) ? 1 : 0,
         connecticut: ct.has(c.courseId),
         lastOutdoorAttemptMs: lastOutdoorAttempts.get(c.courseId),
-        finishOutdoorProof: c.pendingOutdoorProof && proofStarts.get(c.incidentId + ":" + c.cycle) === 1,
+        finishOutdoorProof: shouldContinueOutdoorWork(c,
+          proofStarts.get(c.incidentId + ":" + c.cycle) ?? 0,
+          cycleStarts.get(c.incidentId + ":" + c.cycle) ?? 0),
         recentlyAssigned: recentAttempts.has(c.incidentId),
         formerDemand: !c.engineeringOnly && !busy.has(c.courseId),
         interrupted: Boolean(c.incidentFingerprint && latest.get(c.incidentId) === c.incidentFingerprint),

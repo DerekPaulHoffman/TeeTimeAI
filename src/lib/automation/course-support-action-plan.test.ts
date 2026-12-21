@@ -212,6 +212,13 @@ describe("course-support claimed action plans", () => {
     };
 
     const plan = buildCourseSupportClaimActionPlan(input);
+    const identityRoute = { ...exhaustedRoute, reason: "IMPLEMENTATION_REQUIRED" as const,
+      attemptSignature: { ...exhaustedRoute.attemptSignature!, playbookStage: "OFFICIAL_IDENTITY" as const } };
+    expect(buildCourseSupportClaimActionPlan({ ...input, route: identityRoute }).allowedActions)
+      .toContain("INSPECT_PROVIDER_CONTRACT");
+    expect(buildCourseSupportClaimActionPlan({ ...input, route: identityRoute,
+      course: course({ providerFamilyKey: "SOURCE_MISSING" }) }).allowedActions)
+      .not.toContain("INSPECT_PROVIDER_CONTRACT");
     expect(plan).toMatchObject({
       primaryAction: "IMPLEMENT_REUSABLE_SUPPORT",
       allowedActions: [

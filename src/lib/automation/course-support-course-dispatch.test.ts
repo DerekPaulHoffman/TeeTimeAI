@@ -1,4 +1,14 @@
+import { shouldContinueOutdoorWork } from "./course-support-course-dispatch";
 import { describe, expect, it } from "vitest";
+
+it("continues a routed implementation after two discovery starts even across a release", () => {
+  const handoff = { pendingOutdoorImplementation: true, pendingOutdoorProof: false };
+  expect(shouldContinueOutdoorWork(handoff, 0, 2)).toBe(true);
+  expect(shouldContinueOutdoorWork(handoff, 1, 3)).toBe(false);
+  const proof = { pendingOutdoorImplementation: false, pendingOutdoorProof: true };
+  expect(shouldContinueOutdoorWork(proof, 0, 2)).toBe(false);
+  expect(shouldContinueOutdoorWork(proof, 1, 1)).toBe(true);
+});
 
 import { collectCurrentCourseDispatchSourceUsage, isOwnedFullRepairContinuationReady, parseCourseDispatchAudit, selectCourseDispatchTargets } from "./course-support-course-dispatch";
 import { createCourseDispatchIntentDigest } from "./course-support-dispatch-intent";

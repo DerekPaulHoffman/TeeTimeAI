@@ -239,7 +239,8 @@ export async function validateOwnedCourseSupportResearchContext(
     // Retained access failures remain evidence, not a veto on fixing our code.
     // This scope never permits another provider read or an access override.
     discoveryToolingRepairMayProceed:
-      current.researchContextV1.actionPlan.allowedActions.includes("INVESTIGATE_PUBLIC_SOURCE") &&
+      (current.researchContextV1.actionPlan.allowedActions.includes("INVESTIGATE_PUBLIC_SOURCE") ||
+        current.researchContextV1.toolingHandoff) &&
       current.researchContextV1.actionPlan.allowedActions.includes("IMPLEMENT_REUSABLE_SUPPORT") &&
       current.researchContextV1.providerSnapshot.monitoringMode !== "LOCAL_READER_ONLY" &&
       current.researchContextV1.availabilityContract.status !== "CONFLICTING",
@@ -701,6 +702,17 @@ export function buildOwnedCourseSupportResearchContext(
     incidentCycle: entry.cycle,
     actionPlanDigest,
     actionPlan: claim.actionPlan,
+    toolingHandoff:
+      remediation.workMode === "IMPLEMENT_REUSABLE_SUPPORT" &&
+      remediation.requiresImplementationPath && !remediation.allowUnchangedRuntime &&
+      claim.actionPlan.primaryAction === "IMPLEMENT_REUSABLE_SUPPORT" &&
+      ((remediation.reason === "EXHAUSTED_DISCOVERY_IMPLEMENTATION_HANDOFF" &&
+        remediation.playbookStage === null && playbook.conclusion === "UNRESOLVED_EXHAUSTED") ||
+       (remediation.reason === "IMPLEMENTATION_REQUIRED" &&
+        remediation.playbookStage === "OFFICIAL_IDENTITY" &&
+        playbook.nextStage === "OFFICIAL_IDENTITY" &&
+        claim.actionPlan.allowedActions.includes("INSPECT_PROVIDER_CONTRACT") &&
+        course.providerFamilyKey === batch.providerFamilyKey)),
     providerSnapshot: {
       fingerprint: snapshotFingerprint,
       family: batch.providerFamilyKey,

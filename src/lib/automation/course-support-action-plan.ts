@@ -214,6 +214,9 @@ export function isCourseSupportProviderContractActionEligible(input: {
     input.workMode === "ADVANCE_DISCOVERY" && !input.requiresImplementationPath;
   const providerContractStageEligible = Boolean(
     (input.playbookStage && PROVIDER_CONTRACT_STAGES.has(input.playbookStage)) ||
+      (implementationContext && input.playbookStage === "OFFICIAL_IDENTITY" &&
+        incidentProviderFamily === courseProviderFamily &&
+        KNOWN_PROVIDER_FAMILY_SET.has(incidentProviderFamily)) ||
       (implementationContext &&
         input.playbookStage === null &&
         input.exhaustedDiscoveryImplementationHandoff === true),
