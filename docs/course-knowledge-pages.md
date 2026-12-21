@@ -1,5 +1,22 @@
 # Course knowledge page operations
 
+## Milwaukee County guides, December 21, 2026
+
+Milwaukee County Parks lists standard public rates alongside cardholder rates
+and gives physical layouts for all three courses.
+
+- [Greenfield Park](https://teetimespot.com/courses/greenfield-park-golf-course-west-allis-wi) has [18 holes, par 69](https://mke.golf/greenfield/), with mature trees and a choice of tee lengths.
+- [Hansen Park](https://teetimespot.com/courses/hansen-park-golf-course-wauwatosa-wi) has [18 holes, par 55](https://mke.golf/hansen/), including 17 par threes.
+- [Lincoln Park](https://teetimespot.com/courses/lincoln-park-golf-course-glendale-wi) grew from six holes in 1916 to [nine holes, par 33](https://mke.golf/lincoln/).
+
+All three saved guides matched their drafts, layouts, par values and source
+records. Each live page returned HTTP 200 at 390 and 1366 px with the new
+overview, title, description, canonical URL, GolfCourse markup, directory
+links and sitemap entry. All 62 focused tests passed. Published guides rose
+from 287 to 290 and visible guides from 307 to 310. Actionable entries fell
+from 11 to eight. Stale profiles stayed at 20, missing profiles at 29 and
+location gaps at six.
+
 ## Boise guide, December 21, 2026
 
 Published [Warm Springs Golf Course](https://teetimespot.com/courses/warm-springs-golf-course-boise-id).
