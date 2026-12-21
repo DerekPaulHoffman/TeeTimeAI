@@ -1,5 +1,22 @@
 # Course knowledge page operations
 
+## Boise guide, December 21, 2026
+
+Published [Warm Springs Golf Course](https://teetimespot.com/courses/warm-springs-golf-course-boise-id).
+The [course overview](https://www.warmspringsgolfcourse.com/) confirms 18
+holes along the Boise River. The [rates](https://www.warmspringsgolfcourse.com/golf-rates/)
+cover public play and rentals. The [clubhouse page](https://www.warmspringsgolfcourse.com/warm-springs-grill-plus-golf/)
+confirms municipal status and dining by the Greenbelt.
+
+The saved text, layout and three source records matched the draft.
+At 390 and 1366 px the live guide returned HTTP 200 with the new copy,
+title, alert description, canonical URL, GolfCourse markup, directory
+links and sitemap entry. All 62 focused tests passed. Published guides
+rose from 286 to 287 and visible guides from 306 to 307. Actionable
+entries fell from five to four. Stale profiles stayed at 20, missing
+profiles at 29 and location gaps at six. The publisher still rejected
+the Tunxis and Short Beach pages for size.
+
 ## Stonybrook guide, December 21, 2026
 
 Published [Stonybrook Golf & Clubhouse Provisions](https://teetimespot.com/courses/stonybrook-golf-and-clubhouse-provisions-litchfield-ct).
