@@ -3,6 +3,7 @@ import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
+import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
 import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
 import { readForeupPublicConfiguration, readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
@@ -101,6 +102,11 @@ async function reviewCandidates(
           AND d."bookingUrl"=c."detectedBookingUrl" AND d."detectedPlatform"='FOREUP'
           AND d.status='INSPECTED' AND d.evidence->>'learnedFrom'='foreup-url-without-schedule'))
         OR (i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
+          AND c."providerFamilyKey"='QUICK18' AND c."bookingAccessMode"='PUBLIC_SIGNED_OUT'
+          AND i."humanReviewReason" IS NULL AND c."bookingMetadata"->>'providerCourseId' IS NOT NULL
+          AND c."bookingMetadata"->>'bookingBaseUrl'=c."detectedBookingUrl"
+          AND c."bookingMetadata"->>'courseName'=c.name)
+        OR (i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
         AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
@@ -125,6 +131,9 @@ async function reviewCandidates(
 async function main() {
   if (
     !process.env.DATABASE_URL ||
+    names.length > 5 ||
+    new Set(names).size !== names.length ||
+    (responder && apply && !names.length) ||
     args.some(
       (a) => a.startsWith("--") && a !== "--apply" && a !== "--responder",
     )
@@ -140,6 +149,15 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if (isQuick18Metadata(m)) {
+        try {
+          await fetchQuick18TeeSheet({ courseId: c.id, date, players: 2, metadata: m });
+          approved.add(c.id);
+        } catch {
+          // A redirect alone, closure or ambiguous empty page is not proof.
+        }
+        continue;
+      }
       if (c.website && c.detectedBookingUrl && c.bookingMethod === "UNKNOWN" &&
           c.detectedBookingUrl.startsWith("https://foreupsoftware.com/index.php/booking/")) {
         try {
@@ -253,8 +271,6 @@ async function main() {
       console.log({ apply, courses: [] });
       return;
     }
-    if (apply && !names.length)
-      throw Error("Review the exact responder names before applying");
   }
   const { rows } = await loadCoverage(now);
   const eligible = new Set(
@@ -304,8 +320,8 @@ async function main() {
     !picks.length ||
     picks.length > 5 ||
     (names.length &&
-      (picks.length !== names.length ||
-        names.some((n) => picks.filter((p) => p.name === n).length !== 1)))
+      ((!responder && picks.length !== names.length) ||
+        new Set(picks.map((p) => p.name)).size !== picks.length))
   )
     throw Error(
       "Supply up to five unique public outdoor offerings without active demand",
@@ -326,14 +342,22 @@ async function main() {
     },
     select: { id: true, courseId: true },
   });
-  console.log({ apply, courses: picks.map((r) => r.name) });
-  if (offerings.length !== picks.length)
+  const confirmed = picks.filter(
+    (r) => offerings.filter((o) => o.courseId === r.id).length === 1,
+  );
+  if (!confirmed.length || (!responder && confirmed.length !== picks.length))
     throw Error("Private, inactive or owned course. Refresh selection");
+  for (const name of names) {
+    if (!confirmed.some((r) => r.name === name))
+      console.warn("Skipped unavailable responder course", name);
+  }
+  console.log({ apply, courses: confirmed.map((r) => r.name) });
   if (!apply) return;
   const key = process.env.AUTOMATION_API_KEY?.trim();
   if (!key) throw Error("Missing automation key");
   const courses: typeof offerings = [];
   for (const c of offerings) {
+    if (!confirmed.some((r) => r.id === c.courseId)) continue;
     try {
       await updates.get(c.courseId)?.();
       courses.push(c);

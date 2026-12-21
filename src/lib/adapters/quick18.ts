@@ -114,7 +114,9 @@ export async function fetchQuick18TeeSheet(
     },
     fetchImpl
   );
-  if (response.status === 302 && input.historyCourseName && input.metadata.providerCourseId) {
+  const expectedName = input.historyCourseName ?? input.metadata.courseName;
+  if (response.status === 302 && expectedName && input.metadata.providerCourseId &&
+      !input.metadata.providerCourses?.length) {
     // Only the provider's dated, same-tenant replacement matrix. Never
     // navigate to a rate, tee-time selection or any further redirect.
     const target = new URL("/book?teedate=" + compactDate, evidenceUrl);
@@ -128,7 +130,7 @@ export async function fetchQuick18TeeSheet(
       if (matrix.redirected || matrix.url && matrix.url !== target.href ||
           !/^text\/html(?:;|$)/iu.test(matrix.headers.get("content-type") ?? "")) throw schemaError("Quick18 unexpected calendar");
       const slots = publicCalendar(await readBoundedHtml(matrix, 1_024_000), targetDate,
-        input.courseId, input.historyCourseName, input.metadata.providerCourseId, input.players, evidenceUrl.href);
+        input.courseId, expectedName, input.metadata.providerCourseId, input.players, evidenceUrl.href);
       return { slots, targetDateStatus: "OPEN", bookingWindowEvidence: null };
     }
   }
@@ -175,11 +177,29 @@ const calendarRows = z.array(z.object({
 
 function publicCalendar(html: string, date: string, courseId: string, name: string, sheet: string,
   players: number, bookingUrl: string) {
-  // Read inert JSON only. Empty matrices have no sheet ID proof.
+  // Read inert JSON only. For an empty matrix require separate sheet ID proof.
   const matches = [...html.matchAll(/^\s*window\.teeTimeRows = (\[[^\r\n]*\]);\s*$/gmu)];
   const dates = [...html.matchAll(/^\s*teedate: '(\d{8})',/gmu)];
   if (matches.length !== 1 || dates.length !== 1 || dates[0][1] !== date.replaceAll("-", "") ||
       !/<\/html>/iu.test(html)) throw schemaError("Quick18 calendar is incomplete");
+  if (matches[0][1] === "[]") {
+    const doc = parse(html);
+    const dateInputs = findElements(doc, "input").filter(el => attribute(el, "name") === "teedate");
+    const selectors = findElements(doc, "select").filter(el => attribute(el, "name") === "courseid");
+    const choices = selectors.length === 1 ? findElements(selectors[0], "option") : [];
+    const message = visibleText(doc).replace(/\s+/gu, " ");
+    if (dateInputs.length === 1 && attribute(dateInputs[0], "id") === "search-date" &&
+        attribute(dateInputs[0], "value") === dates[0][1] && choices.length === 2 &&
+        attribute(selectors[0], "id") === "search-course" && attribute(choices[0], "value") === "0" &&
+        textContent(choices[0]).trim() === "Any" && attribute(choices[1], "value") === sheet &&
+        haveCompatibleQuick18CourseNames(name, textContent(choices[1]).trim()) &&
+        message.includes("Tee Times Are Sold Out") &&
+        message.includes("There are no tee times currently available this day.") &&
+        !/closed for|temporarily unavailable|maintenance|unable to load|sign in to view|captcha|loading tee times/iu.test(message)) {
+      return [];
+    }
+    throw schemaError("Quick18 empty calendar could not be verified");
+  }
   let rows;
   try { rows = calendarRows.parse(JSON.parse(matches[0][1])); }
   catch { throw schemaError("Quick18 calendar rows are incomplete"); }

@@ -85,6 +85,25 @@ function parseSolitude(html: string, players = 2) {
 }
 
 describe("Quick18 public read-only tee sheet", () => {
+  it("requires a named and dated single-course selector before accepting a sold-out replacement page", async () => {
+    const html = '<html><body><input id="search-date" name="teedate" value="20260929">' +
+      '<select id="search-course" name="courseid"><option value="0">Any</option>' +
+      '<option value="1367">Solitude Links</option></select>' +
+      '<h2>Tee Times Are Sold Out</h2><p>There are no tee times currently available this day.</p>' +
+      "<script>\nteedate: '20260929',\nwindow.teeTimeRows = [];\n</script></body></html>";
+    const run = (body: string) => fetchQuick18TeeSheet({
+      courseId: "solitude", players: 2, date: new Date(targetDate),
+      metadata: { provider: "QUICK18", bookingBaseUrl: "https://solitudelinks.quick18.com/teetimes/searchmatrix",
+        courseName: "Solitude Links Golf Course & Banquet Center", providerCourseId: "1367" },
+    }, vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, {
+      status: 302, headers: { location: "/book?teedate=20260929" },
+    })).mockResolvedValueOnce(new Response(body, { headers: { "content-type": "text/html" } })));
+    await expect(run(html)).resolves.toMatchObject({ slots: [], targetDateStatus: "OPEN" });
+    for (const changed of [html.replace("1367", "1368"), html.replace("Solitude Links", "Other Club"),
+      html.replace("20260929", "20260928"), html.replace("Sold Out", "Loading"),
+      html.replace("</select>", '<option value="7">Other</option></select>'),
+      html.replace("<h2>", "Closed for the season<h2>")]) await expect(run(changed)).rejects.toThrow();
+  });
   it("only reads a dated replacement matrix for a matching sheet and unambiguous public group size", async () => {
     const target = "/book?teedate=20260929";
     const rate = { priceColumnName: "Daily Fee", effectivePrice: 100, groupSize: "1 to 4 players" };
