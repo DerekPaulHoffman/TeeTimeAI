@@ -1,5 +1,23 @@
 # Course knowledge page operations
 
+## Stonybrook guide, December 21, 2026
+
+Published [Stonybrook Golf & Clubhouse Provisions](https://teetimespot.com/courses/stonybrook-golf-and-clubhouse-provisions-litchfield-ct).
+Litchfield’s Economic Development Commission confirms the
+[public nine](https://visitlitchfieldct.com/the-great-outdoors/) and
+[seasonal restaurant](https://visitlitchfieldct.com/clubhouse-provisions/).
+The [course listing](https://www.chronogolf.com/club/stonybrook-golf-course-connecticut)
+gives the blue tee yardage and winter guidance. The saved copy, nine-hole
+layout and three source records matched the draft.
+
+At 390 and 1366 px the live guide returned HTTP 200 with the new overview,
+course title, standard alert description, canonical URL, GolfCourse markup,
+directory links and sitemap entry. All 62 focused tests passed. Published
+guides rose from 286 to 287 and visible guides from 305 to 306. Missing
+profiles fell from 30 to 29 and actionable entries from five to four.
+Stale profiles held at 19 and location gaps at six. Tunxis and Short Beach
+exceeded the publisher’s 400,000-byte source limit.
+
 ## Hotchkiss guide, December 20, 2026
 
 Published [Hotchkiss School Golf Course](https://teetimespot.com/courses/hotchkiss-school-golf-course-salisbury-ct).
