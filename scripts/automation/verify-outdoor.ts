@@ -129,7 +129,13 @@ async function reviewCandidates(
       AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
-          (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours')))
+          (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours'
+           AND NOT (c.id=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS'
+             AND t."syntheticMultiCycle" AND t.status='CANCELLED' AND t."checkStatus"='STOPPED'
+             AND t."alertEmail"=${email} AND EXISTS (SELECT FROM "CourseProbe" b
+               WHERE b."teeSearchId"=t.id AND b."courseId"=c.id AND b.outcome='NEEDS_ADAPTER')
+             AND NOT EXISTS (SELECT FROM "CourseProbe" b
+               WHERE b."teeSearchId"=t.id AND b."courseId"=c.id AND b.outcome<>'NEEDS_ADAPTER')))))
       AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
         AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
     ORDER BY (c."stateCode"='CT') DESC NULLS LAST, i."updatedAt", c.id LIMIT 20`;
@@ -149,6 +155,7 @@ async function main() {
   const now = new Date();
   const approved = new Set<string>();
   const updates = new Map<string, () => Promise<unknown>>();
+  const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
   if (responder) {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
@@ -175,7 +182,10 @@ async function main() {
               const fresh = (await reviewCandidates(prisma)).find(row => row.id === c.id);
               if (!fresh || fresh.revision !== c.revision || fresh.cycle !== c.cycle ||
                   fresh.incidentId !== c.incidentId || +fresh.updatedAt !== +c.updatedAt) break;
-              if (c.detectedBookingUrl === club.bookingUrl) return;
+              const accept = () => verifiedReaders.set(c.id, {
+                url: club.bookingUrl, jobId: job.id, incidentId: c.incidentId, cycle: c.cycle,
+              });
+              if (c.detectedBookingUrl === club.bookingUrl) return accept();
               const saved = await recordAndApplyBrowserDiscoveryToCourse({
                 courseId: c.id, status: "INSPECTED", detectedPlatform: "CUSTOM", confidence: 0.95,
                 sourceUrl: club.sourceUrl, bookingUrl: club.bookingUrl,
@@ -187,7 +197,7 @@ async function main() {
                   } },
               }, c, { id: c.incidentId, status: "AUTO_INVESTIGATING", cycle: c.cycle, revision: c.revision },
               { recordIfNotApplied: false });
-              if (saved?.applied) return;
+              if (saved?.applied) return accept();
               break;
             }
             throw Error("Unconfirmed calendar or changed assignment");
@@ -422,9 +432,33 @@ async function main() {
   const run = await prisma.$transaction(
     async (tx) => {
       if (responder) {
-        const ready = new Set((await reviewCandidates(tx)).map((c) => c.id));
+        const ready = new Map((await reviewCandidates(tx)).map((c) => [c.id, c]));
         for (let i = courses.length - 1; i >= 0; i--) {
-          if (ready.has(courses[i].courseId)) continue;
+          const candidate = ready.get(courses[i].courseId);
+          const proof = verifiedReaders.get(courses[i].courseId);
+          if (candidate && !proof) continue;
+          // Only change the read path after a fresh signed, dated match.
+          // The normal search workflow still owns the recovery decision.
+          if (candidate && proof && candidate.detectedBookingUrl === proof.url &&
+              candidate.incidentId === proof.incidentId && candidate.cycle === proof.cycle) {
+            const changed = await tx.course.updateMany({
+              where: { id: candidate.id, updatedAt: candidate.updatedAt, providerFamilyKey: "MEMBERSPORTS",
+                monitoringMode: "AUTOMATIC", detectedBookingUrl: proof.url, name: candidate.name,
+                supportIncident: { id: proof.incidentId, revision: candidate.revision, activeBatchId: null } },
+              data: { monitoringMode: "LOCAL_READER_ONLY", automationEligibility: "NEEDS_REVIEW",
+                automationReason: "OTHER", intelligenceVerifiedAt: null, intelligenceReviewAt: null,
+                intelligenceConfidence: null },
+            });
+            if (changed.count === 1) {
+              await tx.courseMonitoringEvent.create({ data: {
+                courseId: candidate.id, incidentId: proof.incidentId, source: "COURSE_SUPPORT_RESPONDER",
+                eventType: "AUTOMATION_ATTEMPTED", evidenceUrl: proof.url,
+                message: "Selected the local reader after a signed public calendar check.",
+                audit: { action: "select_verified_reader", jobId: proof.jobId, cycle: proof.cycle },
+              }});
+              continue;
+            }
+          }
           console.warn(
             "Responder ownership or demand changed",
             picks.find((p) => p.id === courses[i].courseId)?.name,
