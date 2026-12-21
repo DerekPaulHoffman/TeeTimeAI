@@ -1,3 +1,4 @@
+import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
 import { getActiveAccessRecipe, matchesSavedCpsCalendar } from "@/lib/course-discovery/service";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
 import { getLocalReaderCourseKey, getLocalReaderCourseVerification } from "@/lib/local-reader/service";
@@ -43,7 +44,18 @@ export async function verifiedReaderRetry(
   // A browser-only TeeItUp link must still identify the single facility
   // bound to the saved course. A tenant's landing page can list other clubs.
   const teeItUp = /^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,9})$/u.exec(source);
-  if (teeItUp) {
+  const localChronogolf = course.monitoringMode === "LOCAL_READER_ONLY" &&
+    /^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source);
+  if (localChronogolf) {
+    // A club page may aggregate several layouts. Only retry an exact single-course profile.
+    const metadata = course.bookingMetadata;
+    if (course.activeAccessRecipeId || course.providerFamilyKey !== "CHRONOGOLF" ||
+        course.bookingAccessMode !== "PUBLIC_SIGNED_OUT" || course.automationReason !== "OTHER" ||
+        course.automationEligibility !== "NEEDS_REVIEW" || !isChronogolfMetadata(metadata) ||
+        metadata.bookingBaseUrl !== source || metadata.courseIds.length !== 1 ||
+        (offering && (!offering.active || offering.publicAccessStatus !== "PUBLIC" ||
+          (offering.bookingUrl && offering.bookingUrl !== source)))) return null;
+  } else if (teeItUp) {
     const metadata = course.bookingMetadata;
     if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== "TEEITUP" ||
         course.activeAccessRecipeId || !metadata || typeof metadata !== "object" ||
@@ -63,7 +75,7 @@ export async function verifiedReaderRetry(
   // server request hit a challenge. Never change the server access policy.
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&
     course.automationEligibility === "NEEDS_REVIEW" && course.automationReason === "CAPTCHA_OR_QUEUE";
-  if (!publicRead && !browserOnly && !tenFore && !webTrac) return null;
+  if (!publicRead && !browserOnly && !tenFore && !webTrac && !localChronogolf) return null;
   if (!teeItUp && !cps && !tenFore && !webTrac && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
@@ -104,7 +116,7 @@ export async function verifiedReaderRetry(
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
   const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
   if (playbook.conclusion !== "INCOMPLETE" ||
-      ((teeItUp || tenFore || webTrac) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
+      ((teeItUp || tenFore || webTrac || localChronogolf) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
     incident.lastSeenAt, incident.confirmedAt, course.intelligenceVerifiedAt]

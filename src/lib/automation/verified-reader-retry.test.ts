@@ -48,6 +48,26 @@ describe("signed calendar verification for a new alert check", () => {
     mock.verification.mockResolvedValue({ status: "COMPLETED", observedAt, slots: [] });
     mock.prior.mockResolvedValue(false);
   });
+  it("rechecks only a verified single-course local Chronogolf profile at independent confirmation", async () => {
+    const metadata = { clubId: 18153, courseIds: ["bdca0078-280d-47d3-92c0-e10b76d72ba6"],
+      bookingBaseUrl: "https://www.chronogolf.com/club/canaan-country-club" };
+    const local = { activeAccessRecipeId: null, detectedBookingUrl: metadata.bookingBaseUrl,
+      monitoringMode: "LOCAL_READER_ONLY", providerFamilyKey: "CHRONOGOLF", bookingMetadata: metadata,
+      automationReason: "OTHER", automationEligibility: "NEEDS_REVIEW" };
+    expect(await run(local)).toBeNull();
+    mock.family.mockReturnValue({ conclusion: "INCOMPLETE", nextStage: "INDEPENDENT_CONFIRMATION" });
+    for (const change of [
+      { bookingMetadata: { ...metadata, courseIds: ["one", "two"] } },
+      { detectedBookingUrl: profileUrl }, { activeAccessRecipeId: "another" },
+      { bookingAccessMode: "CAPTCHA_OR_QUEUE" }, { providerFamilyKey: "CPS" },
+      { supportIncident: { ...incident, activeBatchId: "owned" } },
+      { supportIncident: { ...incident, engineeringOnly: false } },
+    ]) expect(await run({ ...local, ...change })).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+    mock.verification.mockResolvedValueOnce({ status: "COMPLETED", observedAt: due });
+    expect(await run(local)).toBeNull();
+    expect(await run(local)).toBe(metadata.bookingBaseUrl);
+  });
   it("requires a fresh verification for this public profile, date and party", async () => {
     expect(await run()).toBe(profileUrl);
     expect(mock.verification).toHaveBeenCalledWith({ bookingUrl: profileUrl, targetDate: "2026-12-17",
