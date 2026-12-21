@@ -62,6 +62,7 @@ export type ForeupPublicConfiguration = {
   bookingClassId: number;
   calendarOnly?: boolean;
   pairedCalendar?: { scheduleId: number; bookingClassId: number };
+  groupedPublic?: boolean;
   detectedFacility?: DetectedFacility;
 };
 
@@ -276,6 +277,51 @@ function publicWindowRate(classes: Record<string, unknown>[], date: Date, timeZo
   return windows.find(w => days >= w.start && days <= w.end)?.id ?? null;
 }
 
+// County portals own the booking classes, while individual courses own the
+// sheets. Require both identities and a unique unrestricted rate on each sheet.
+function groupedPublicSchedule(input: { bookingUrl: string; courseName: string; html: string; timeZone?: string },
+  facility: number, sheets: Record<string, unknown>[]): ForeupPublicConfiguration | null {
+  const owners = [...input.html.matchAll(/^[ \t]*COURSE_ID\s*=\s*(\d+);[ \t]*\r?$/gm)];
+  if (owners.length !== 1 || positiveProviderId(owners[0][1]) !== facility ||
+      new URL(input.bookingUrl).pathname !== "/index.php/booking/" + facility) return null;
+  const name = normalizeName(input.courseName);
+  const ids = new Set<number>();
+  const children = new Set<number>();
+  const rates: Array<{ scheduleId: number; bookingClassId: number; title: string; owner: number }> = [];
+  for (const sheet of sheets) {
+    const owner = positiveProviderId(sheet?.course_id);
+    const scheduleId = positiveProviderId(sheet?.teesheet_id);
+    if (!owner || owner === facility || !scheduleId || ids.has(scheduleId)) return null;
+    ids.add(scheduleId);
+    if (normalizeName(sheet.course_name) !== name) continue;
+    if (sheet.course_name !== input.courseName || sheet.online_booking !== "1" ||
+        sheet.block_online_booking !== "0" || sheet.can_book_teetimes !== true ||
+        (input.timeZone && sheet.course_timezone !== input.timeZone)) return null;
+    const classes = sheet.booking_classes;
+    if (!Array.isArray(classes) || !classes.length || classes.length > 20 ||
+        !classes.every(c => c && positiveProviderId(c.course_id) === facility &&
+          positiveProviderId(c.teesheet_id) === scheduleId &&
+          ["0","1"].includes(c.online_booking_protected))) return null;
+    const guests = classes.filter(c => c.online_booking_protected === "0");
+    const rate = guests[0];
+    const bookingClassId = positiveProviderId(rate?.booking_class_id);
+    if (guests.length !== 1 || !bookingClassId || rate.name !== "Non Passholder" ||
+        rate.deleted !== "0" || rate.hidden !== "0" || rate.active !== "1" ||
+        rate.block_online_booking !== "0" || !Array.isArray(rate.pass_item_ids) ||
+        rate.pass_item_ids.length > 30 || !rate.pass_item_ids.every((id: unknown) => id === "")) return null;
+    children.add(owner);
+    rates.push({ owner, scheduleId, bookingClassId, title: normalizeName(sheet.title) });
+  }
+  if (children.size !== 1 || rates.length > 2 ||
+      sheets.some(s => children.has(Number(s.course_id)) && s.course_name !== input.courseName)) return null;
+  const titles = rates.map(r => r.title).sort().join("|");
+  if (![name, name + "|" + name + " back 9", name + " north|" + name + " south"].includes(titles)) return null;
+  const [primary, other] = rates.sort((a,b) => a.title.localeCompare(b.title));
+  return { sourceBookingUrl: input.bookingUrl, bookingBaseUrl: input.bookingUrl,
+    groupedPublic: true, scheduleId: primary.scheduleId, bookingClassId: primary.bookingClassId,
+    ...(other ? { pairedCalendar: { scheduleId: other.scheduleId, bookingClassId: other.bookingClassId } } : {}) };
+}
+
 function parseSchedule(input: { bookingUrl: string; courseName: string; html: string; date?: Date; bookingClassId?: number; timeZone?: string }, ordinaryRead: boolean): ForeupPublicConfiguration | null {
   let url: URL;
   try { url = new URL(input.bookingUrl); }
@@ -295,6 +341,9 @@ function parseSchedule(input: { bookingUrl: string; courseName: string; html: st
   const schedules = extractSchedulesJson(input.html);
   if (!targetName || !Array.isArray(schedules) || schedules.length < 1 ||
     schedules.length > MAX_SCHEDULES) return null;
+  if (targetName.length >= 5 && schedules.every(row => row && positiveProviderId(row.course_id) !== facilityId)) {
+    return groupedPublicSchedule(input, facilityId, schedules);
+  }
   const matching = schedules.filter((schedule) => {
     if (!schedule || typeof schedule !== "object" || Array.isArray(schedule)) return false;
     const entry = schedule as Record<string, unknown>;
@@ -546,6 +595,7 @@ export async function readForeupStandardPublicSchedule(input: {
     const config = parseSchedule({ ...input, html: document.html }, true);
     if (!config || config.scheduleId !== input.scheduleId ||
       (input.bookingClassId !== undefined && config.bookingClassId !== input.bookingClassId)) return null;
+    if (config.groupedPublic) return input.bookingClassId === config.bookingClassId ? config : null;
     if (config.calendarOnly !== undefined) return linkedSheet ? config : null;
     if (!isExplicitForeupPublicClass({ html: document.html, facilityId: document.facilityId,
         scheduleId: config.scheduleId, bookingClassId: config.bookingClassId })) return null;

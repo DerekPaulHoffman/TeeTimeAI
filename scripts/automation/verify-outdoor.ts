@@ -5,7 +5,9 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
 import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
-import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
+import { readForeupPublicConfiguration, readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
+import { fetchCourseTeeSheet } from "@/lib/automation/course-provider-read";
+import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -92,7 +94,13 @@ async function reviewCandidates(
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c."isPublic" AND c."automationReason"='NONE' AND c."monitoringMode"='AUTOMATIC'
-      AND ((i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
+      AND ((i."engineeringOnly" AND c."automationEligibility"='UNKNOWN' AND c."bookingMethod"='UNKNOWN'
+        AND c."providerFamilyKey"='FOREUP' AND c."bookingMetadata" IS NULL AND c.website IS NOT NULL
+        AND c."detectedBookingUrl" IS NOT NULL AND i."humanReviewReason" IS NULL
+        AND EXISTS (SELECT FROM "CourseAutomationDiscovery" d WHERE d."courseId"=c.id
+          AND d."bookingUrl"=c."detectedBookingUrl" AND d."detectedPlatform"='FOREUP'
+          AND d.status='INSPECTED' AND d.evidence->>'learnedFrom'='foreup-url-without-schedule'))
+        OR (i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
         AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
@@ -132,6 +140,43 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if (c.website && c.detectedBookingUrl && c.bookingMethod === "UNKNOWN" &&
+          c.detectedBookingUrl.startsWith("https://foreupsoftware.com/index.php/booking/")) {
+        try {
+          const config = await readForeupPublicConfiguration({
+            bookingUrl: c.detectedBookingUrl, courseName: c.name, date,
+          });
+          if (!config?.groupedPublic) continue;
+          const result = await fetchCourseTeeSheet({
+            ...c, detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
+            bookingWindowEvidenceUrl: null, bookingMetadata: config,
+          }, date, 2, false);
+          const api = result.slots.find(s => s.sourceId?.startsWith("foreup-" + config.scheduleId + "-"))?.evidenceUrl;
+          if (!api) continue;
+          const proof = buildBrowserDiscovery({
+            courseId: c.id, courseName: c.name, sourceUrl: c.website, officialCourseWebsite: c.website,
+            finalUrl: c.detectedBookingUrl, observedUrls: [c.detectedBookingUrl, api],
+          });
+          if (proof.status !== "LEARNED" || proof.bookingUrl !== c.detectedBookingUrl ||
+              !isForeupMetadata(proof.apiMetadata) || proof.apiMetadata.scheduleId !== config.scheduleId ||
+              proof.apiMetadata.bookingClassId !== config.bookingClassId) continue;
+          updates.set(c.id, async () => {
+            const fresh = (await reviewCandidates(prisma)).find(row => row.id === c.id);
+            if (!fresh || fresh.revision !== c.revision || fresh.incidentId !== c.incidentId ||
+                fresh.cycle !== c.cycle || fresh.detectedBookingUrl !== c.detectedBookingUrl)
+              throw Error("Outdoor assignment changed");
+            const saved = await recordAndApplyBrowserDiscoveryToCourse(proof, c, {
+              id: c.incidentId, cycle: c.cycle, status: "AUTO_INVESTIGATING", revision: c.revision,
+            }, { recordIfNotApplied: false });
+            if (!saved?.applied) throw Error("Course evidence changed before verification");
+          });
+          approved.add(c.id);
+        } catch {
+          // Incomplete or ambiguous tee sheets never qualify for automatic repair.
+          continue;
+        }
+        continue;
+      }
       if (linked.includes(c.id) && c.website && !isForeupMetadata(m)) {
         try {
           const proof = await proveOutdoorCalendar(

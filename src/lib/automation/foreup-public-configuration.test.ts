@@ -14,6 +14,47 @@ import {
 
 const bookingUrl = "https://foreupsoftware.com/index.php/booking/19021#/teetimes";
 
+describe("county portal with child courses", () => {
+  const courseName = "Charleston Springs Golf Course";
+  const sheet = (id: number, title: string) => ({
+    course_name: courseName, title, course_id: "20154", teesheet_id: id,
+    online_booking: "1", block_online_booking: "0", can_book_teetimes: true,
+    course_timezone: "America/New_York",
+    booking_classes: [{
+      course_id: "19021", teesheet_id: id, booking_class_id: id + 1, name: "Non Passholder",
+      active: "1", deleted: "0", hidden: "0", block_online_booking: "0",
+      online_booking_protected: "0", pass_item_ids: [""],
+    }],
+  });
+  const north = sheet(3780, "Charleston Springs North Course");
+  const south = sheet(3781, "Charleston Springs South Course");
+  const other = { ...sheet(3784, "Pine Brook"), course_id: "20157", course_name: "Pine Brook Golf Course" };
+  const html = (rows: unknown[]) => "COURSE_ID = 19021;\nSCHEDULES = " + JSON.stringify(rows) + ";";
+  const parse = (rows: unknown[]) => parseForeupPublicConfiguration({ courseName, bookingUrl, html: html(rows) });
+  it("reads both named sheets, excludes siblings and rechecks the selected class", async () => {
+    const rows = [other, south, north];
+    expect(parse(rows)).toMatchObject({ groupedPublic: true, scheduleId: 3780, bookingClassId: 3781,
+      pairedCalendar: { scheduleId: 3781, bookingClassId: 3782 } });
+    const input = { bookingUrl, courseName, scheduleId: 3780,
+      fetchImpl: async () => new Response(html(rows), { headers: { "content-type": "text/html" } }) };
+    await expect(readForeupStandardPublicSchedule({ ...input, bookingClassId: 3781 })).resolves.toMatchObject({ scheduleId: 3780 });
+    await expect(readForeupStandardPublicSchedule({ ...input, bookingClassId: 3782 })).resolves.toBeNull();
+    expect(parseForeupPublicConfiguration({ courseName: other.course_name, bookingUrl, html: html(rows) }))
+      .toMatchObject({ scheduleId: 3784, bookingClassId: 3785 });
+  });
+  it("rejects incomplete, ambiguous, protected or misbound schedules", () => {
+    for (const change of [{ hidden: "1" }, { active: "0" }, { deleted: "1" }, { block_online_booking: "1" },
+      { course_id: "42" }, { teesheet_id: 3784 }, { pass_item_ids: ["2"] },
+      { online_booking_protected: "1" }, { name: "Golf Passholder" }]) {
+      expect(parse([south, { ...north, booking_classes: [{ ...north.booking_classes[0], ...change }] }])).toBeNull();
+    }
+    expect(parse([north])).toBeNull();
+    expect(parse([north, south, north])).toBeNull();
+    expect(parse([north, { ...south, course_id: "20157" }])).toBeNull();
+    expect(parse([north, { ...south, booking_classes: [...south.booking_classes, ...south.booking_classes] }])).toBeNull();
+  });
+});
+
 describe("saved single-course public rates", () => {
   const rate = (name: string, id: string, sheet: string) => ({
     name, booking_class_id: id, teesheet_id: sheet, active: "1", hidden: "0", deleted: "0",

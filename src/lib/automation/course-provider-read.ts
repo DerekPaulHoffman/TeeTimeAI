@@ -116,9 +116,16 @@ async function readCourseTeeSheet(
       players,
       metadata: { ...metadata, bookingClassId: publicSchedule.bookingClassId,
         bookingBaseUrl: publicSchedule.bookingBaseUrl },
-      discoverBookingWindow: discoverBookingWindow && !publicSchedule.calendarOnly,
+      discoverBookingWindow: discoverBookingWindow && !publicSchedule.calendarOnly && !publicSchedule.groupedPublic,
       requireMatchingIds: true,
     });
+    if (publicSchedule.groupedPublic && publicSchedule.pairedCalendar) {
+      const other = await fetchForeupTeeSheet({
+        courseId: course.id, date, players, metadata: { ...metadata, ...publicSchedule.pairedCalendar },
+        discoverBookingWindow: false, requireMatchingIds: true,
+      });
+      return { ...result, slots: [...result.slots, ...other.slots].sort((a,b) => a.startsAt.localeCompare(b.startsAt)) };
+    }
     if (publicSchedule.calendarOnly) {
       if (publicSchedule.pairedCalendar) {
         await fetchForeupTeeSheet({
