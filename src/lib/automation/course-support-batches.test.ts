@@ -4405,7 +4405,7 @@ describe("course-support claim demand fencing", () => {
     const parkedQuery = prismaMocks.supportIncidentFindMany.mock.calls[1]?.[0];
     expect(parkedQuery?.take).toBe(257);
     expect(parkedQuery?.select?.monitoringEvents?.take).toBe(21);
-    expect(parkedQuery?.select?.batchIncidents?.take).toBe(129);
+    expect(parkedQuery?.select?.batchIncidents?.take).toBe(193);
     expect(
       parkedQuery?.select?.batchIncidents?.select?.verificationRequests?.take,
     ).toBe(65);
@@ -4439,7 +4439,7 @@ describe("course-support claim demand fencing", () => {
       "completed batch history",
       (incident: ReturnType<typeof sourceCompleteFinalizationRecoveryIncident>) => {
         incident.batchIncidents = Array.from(
-          { length: 129 },
+          { length: 193 },
           () => incident.batchIncidents[0],
         );
       },
@@ -4619,7 +4619,7 @@ describe("course-support claim demand fencing", () => {
       blocked.id = "blocked-incident";
       blocked.courseId = blocked.course.id = "blocked-course";
       if (history === "completed batches") {
-        blocked.batchIncidents = Array.from({ length: 129 }, () => blocked.batchIncidents[0]);
+        blocked.batchIncidents = Array.from({ length: 193 }, () => blocked.batchIncidents[0]);
       } else {
         blocked.batchIncidents[0].verificationRequests = Array.from(
           { length: 65 }, (_, index) => ({ id: `request-${index}` }),
@@ -5101,7 +5101,7 @@ describe("course-support claim demand fencing", () => {
       prismaMocks.supportIncidentFindMany.mock.calls[0]?.[0];
     expect(candidateQuery?.take).toBe(257);
     expect(candidateQuery?.select?.monitoringEvents?.take).toBe(21);
-    expect(candidateQuery?.select?.batchIncidents?.take).toBe(129);
+    expect(candidateQuery?.select?.batchIncidents?.take).toBe(193);
     expect(
       candidateQuery?.select?.batchIncidents?.select?.verificationRequests?.take,
     ).toBe(65);
@@ -9314,7 +9314,7 @@ describe("course-support claim demand fencing", () => {
     expect(
       prismaMocks.supportIncidentFindMany.mock.calls[0]?.[0]?.select
         ?.batchIncidents,
-    ).toHaveProperty("take", 129);
+    ).toHaveProperty("take", 193);
     expect(
       prismaMocks.supportIncidentFindMany.mock.calls[0]?.[0]?.select
         ?.monitoringEvents,
@@ -21158,11 +21158,11 @@ describe("course-support inspection history parity", () => {
     expectNoCourseAttempts();
   });
 
-  it.each([0, 21])("excludes 129 completed batches once with %i events and keeps the exact limit eligible", async (events) => {
+  it.each([[0, 129], [0, 192], [21, 192]])("isolates oversized history with %i events and admits %i complete batches", async (events, count) => {
     const blocked = dueIncident("blocked", true);
     const control = dueIncident("control", true);
-    blocked.batchIncidents = Array(129).fill({ verificationRequests: [] }) as never[];
-    control.batchIncidents = Array(128).fill({ verificationRequests: [] }) as never[];
+    blocked.batchIncidents = Array(193).fill({ verificationRequests: [] }) as never[];
+    control.batchIncidents = Array(count).fill({ verificationRequests: [] }) as never[];
     queue([blocked, control]);
     prismaMocks.monitoringEventFindMany.mockResolvedValue(history(blocked, events));
     expect(await inspectCourseSupportQueue({ now })).toMatchObject({

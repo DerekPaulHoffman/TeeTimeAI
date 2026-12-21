@@ -54,7 +54,7 @@ Even complete mutation history and a registered child are insufficient for verif
 
 ## Ownership And Cadence
 
-Before offering a new claim, inspection checks current-cycle `REVALIDATION_REQUESTED` events and completed batches for ordinary due candidates. The full dispatch and claim reads also check verification requests per batch. When the aggregate event read is complete, exclude only the affected incident if it exceeds 20 current-cycle events, 128 completed batches or 64 requests in one batch. Count each excluded incident once, even when it exceeds multiple limits.
+Before offering a new claim, inspection checks current-cycle `REVALIDATION_REQUESTED` events and completed batches for ordinary due candidates. The full dispatch and claim reads also check verification requests per batch. When the aggregate event read is complete, exclude only the affected incident if it exceeds 20 current-cycle events, 192 completed batches across all cycles or 64 requests in one batch. Count each excluded incident once, even when it exceeds multiple limits.
 
 `candidateHistoryBlockedCount` describes that screened pool, and `candidateHistoryEvidenceStatus` distinguishes `COMPLETE`, `PER_INCIDENT_BOUND_EXCEEDED`, `AGGREGATE_BOUND_EXCEEDED`, and `NOT_EVALUATED`. A truncated ordinary event read can exclude a proven overflow. Remaining ordinary candidates must pass a separate complete read with their own limits. If the second read is also truncated or the original pool includes parked work, stop all new dispatch. Fenced work stays `KEEP_VISIBLE`. Inspection never trims history, spends a course attempt, or refreshes its retry timer. Known owned resume, mandatory recovery, and capacity authority remain first.
 

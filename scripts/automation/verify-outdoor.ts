@@ -389,7 +389,9 @@ async function main() {
       throw Error("Test launch status " + response.status);
     launched = true;
     let previous = 0;
-    while (Date.now() - run.createdAt.getTime() < 410000) {
+    // A two-minute reader retry can precede the five-minute confirmation.
+    // Allow both checks and cleanup within the 15-minute synthetic lifetime.
+    while (Date.now() - run.createdAt.getTime() < 9 * 60_000) {
       await wait(6000);
       const probes = await prisma.courseProbe.findMany({
         where: { teeSearchId: run.id },
