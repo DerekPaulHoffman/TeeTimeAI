@@ -1575,6 +1575,27 @@ export async function completeLocalReaderJob(input: {
                 resumeScheduleVersion: nextResumeScheduleVersion,
               },
             });
+            // Courses on one provider are read serially. Without this handoff
+            // the first completion strands the other unclaimed jobs. Only
+            // carry work from the exact version we just advanced, never an
+            // older generation left behind by an edit or pause.
+            await transaction.localReaderJob.updateMany({
+              where: {
+                teeSearchId: lockedCurrent.teeSearchId,
+                teeSearch: { is: { mode: "OUTDOOR", status: "ACTIVE", scheduleVersion: nextResumeScheduleVersion } },
+                courseId: { not: lockedCurrent.courseId },
+                purpose: "ALERT_CHECK",
+                status: "PENDING",
+                scheduleVersion: resumeFromScheduleVersion,
+                targetDate: lockedCurrent.targetDate,
+                players: lockedCurrent.players,
+                claimedAt: null,
+                leaseToken: null,
+                completedAt: null,
+                jobExpiresAt: { gt: databaseNow },
+              },
+              data: { scheduleVersion: nextResumeScheduleVersion },
+            });
             resumeScheduleVersion = nextResumeScheduleVersion;
             break;
           }

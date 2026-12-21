@@ -3380,6 +3380,21 @@ describe("local reader job service", () => {
         }),
       }),
     );
+    // Only the successful 8 -> 9 transition may move unclaimed siblings.
+    expect(prismaMocks.localReaderJob.updateMany).toHaveBeenCalledWith({
+      where: {
+        teeSearchId: "search-1",
+        teeSearch: { is: { mode: "OUTDOOR", status: "ACTIVE", scheduleVersion: 9 } },
+        courseId: { not: "course-1" },
+        purpose: "ALERT_CHECK", status: "PENDING", scheduleVersion: 8,
+        targetDate: "2026-07-25", players: 2, claimedAt: null, leaseToken: null,
+        completedAt: null, jobExpiresAt: { gt: new Date("2026-07-24T16:00:00.000Z") },
+      },
+      data: { scheduleVersion: 9 },
+    });
+    expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { scheduleVersion: 8 } }),
+    );
   });
 
   it.each([
