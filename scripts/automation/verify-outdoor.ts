@@ -165,8 +165,15 @@ async function main() {
     date.setUTCDate(date.getUTCDate() + 1);
     for (const a of await reviewedCalendars(prisma, names, since)) {
       if (rounds.size >= 3) break;
-      if (await prisma.localReaderJob.count({where:{courseId:a.id, purpose:"COURSE_VERIFICATION",
-        createdAt:{gt:new Date(+now - 6 * 3600000)}}})) continue;
+      // A new operator review may address a prior parser mismatch. Never
+      // supersede work in flight or repeat an attempt for the same review.
+      const last = await prisma.localReaderJob.findFirst({
+        where: {courseId:a.id, purpose:"COURSE_VERIFICATION"},
+        orderBy: {updatedAt:"desc"},
+        select: {status:true, updatedAt:true, jobExpiresAt:true},
+      });
+      if (last && ((["PENDING","LEASED"].includes(last.status) && last.jobExpiresAt > now) ||
+          (last.updatedAt >= a.reviewedAt && +last.updatedAt > +now - 6 * 3600000))) continue;
       rounds.set(a.id, a);
       approved.add(a.id);
     }

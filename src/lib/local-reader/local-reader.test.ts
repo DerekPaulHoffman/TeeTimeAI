@@ -445,7 +445,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.20");
+    expect(manifest.version).toBe("1.13.21");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
@@ -1175,6 +1175,23 @@ describe("local Chrome reader contract", () => {
         }
       ]
     });
+  });
+
+  it("reads Boise reserve columns without confusing courses or accepting singles", () => {
+    const job = dynamicWebTracJob("idboiseweb.myvscloud.com");
+    job.courseName = "Quail Hollow Golf Course";
+    const base = "https://idboiseweb.myvscloud.com/webtrac/web/search.html?module=GR&secondarycode=1&numberofholes=18";
+    job.bookingUrl = getLocalReaderJobUrl(job.courseKey, job.targetDate, 2, base);
+    document.body.innerHTML = '<button id="begindate_vm_1_button">07/31/2026</button>' +
+      '<input id="begintime_vm_1_input" value="12:00 am"><button id="numberofplayers_vm_1_button">2</button>' +
+      '<button id="numberofholes_vm_1_button">18 Holes</button><select name="secondarycode"><option value="1">Quail Hollow Golf Club</option></select>' +
+      '<button id="secondarycode_vm_1_button">Quail Hollow Golf Club</button>' +
+      '<table><tr><th>Click to Reserve</th><th>Time</th><th>Date</th><th>Holes</th><th>Course</th><th>Open Slots</th></tr>' +
+      '<tr><td>Add To Cart</td><td>9:00 am</td><td>07/31/2026</td><td>18 (Front)</td><td>Quail Hollow Golf Club</td><td>4</td></tr></table>';
+    const reader = loadWebTracReader();
+    expect(reader.readSnapshot(document, job.bookingUrl, job)).toMatchObject({status:"AVAILABLE",slots:[{minimumPlayers:2}]});
+    job.courseName = "Warm Springs Golf Course";
+    expect(reader.readSnapshot(document, job.bookingUrl, job)).toMatchObject({status:"PAGE_MISMATCH"});
   });
 
   it("keeps a municipal course and round bound through a dated reader job", () => {

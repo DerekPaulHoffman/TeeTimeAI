@@ -131,6 +131,7 @@ export async function reviewedCalendars(
       bookingUrl,
       ...round,
       eventId: event.id,
+      reviewedAt: event.occurredAt,
     });
   }
   return out.reverse();

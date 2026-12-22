@@ -113,9 +113,18 @@
     return normalizeText(cell?.innerText || cell?.textContent);
   }
 
-  function courseLabel(name) {
-    return normalizeText(name).toLowerCase()
-      .replace(/(?: park)? golf course(?: and learning center)?$/, "");
+  function courseLabel(name, job) {
+    const label = normalizeText(name).toLowerCase();
+    if (job.courseKey === "webtrac:idboiseweb.myvscloud.com" && label.endsWith(" golf club"))
+      return label.slice(0, -" golf club".length);
+    return label.replace(/(?: park)? golf course(?: and learning center)?$/, "");
+  }
+
+  function actionText(row, job) {
+    const action = cellText(row, "Item Action");
+    if (job.courseKey !== "webtrac:idboiseweb.myvscloud.com") return action;
+    const alternate = cellText(row, "Click to Reserve");
+    return action && alternate && action !== alternate ? "" : action || alternate;
   }
 
   function toLocalDateTime(targetDate, timeLabel) {
@@ -145,7 +154,7 @@
       startsAtLocal,
       timeLabel: normalizeText(timeLabel).toUpperCase(),
       holes: [Number(holesMatch[1])],
-      minimumPlayers: 1,
+      minimumPlayers: job.courseKey === "webtrac:idboiseweb.myvscloud.com" ? 2 : 1,
       availableSpots: openSlots,
       priceCents: null,
       cartIncluded: false
@@ -185,21 +194,23 @@
     const rows = rowsForTargetDate(documentRoot, job.targetDate);
     const scope = new URL(job.bookingUrl).searchParams;
     if (scope.has("secondarycode")) {
+      if (job.courseKey === "webtrac:idboiseweb.myvscloud.com" && job.players < 2)
+        return result("PAGE_MISMATCH", []);
       const single = selector => {
         const fields = documentRoot.querySelectorAll(selector);
         return fields.length === 1 ? fields[0] : null;
       };
       const filter = name => normalizeText(single('button[id^="' + name + '_vm_"][id$="_button"]')?.textContent);
       const selected = single('select[name="secondarycode"]');
-      const name = courseLabel(job.courseName);
+      const name = courseLabel(job.courseName, job);
       const holes = scope.get("numberofholes");
       if (!name || filter("begindate") !== expectedDateLabel(job.targetDate) ||
           filter("numberofplayers") !== String(job.players) ||
           filter("numberofholes") !== holes + " Holes" ||
           normalizeText(single('input[id^="begintime_vm_"][id$="_input"]')?.value).toLowerCase() !== "12:00 am" ||
           (selected ? selected.value !== scope.get("secondarycode") ||
-            courseLabel(filter("secondarycode")) !== name : !rows.length || filter("secondarycode")) ||
-          rows.some(row => courseLabel(cellText(row, "Course")) !== name ||
+            courseLabel(filter("secondarycode"), job) !== name : !rows.length || filter("secondarycode")) ||
+          rows.some(row => courseLabel(cellText(row, "Course"), job) !== name ||
             cellText(row, "Holes").split(" ")[0] !== holes) ||
           Array.from(documentRoot.querySelectorAll("table tr")).some(row =>
             cellText(row, "Date") && cellText(row, "Date") !== expectedDateLabel(job.targetDate))) {
@@ -209,14 +220,14 @@
           !documentRoot.getElementById("grwebsearch_nextgenfilterresultsgroup")?.textContent
             .includes("Your search did not return any matching results."))) return result("PAGE_MISMATCH", []);
       if (rows.some(row => !parseRow(row, job) ||
-          !/^(Add To Cart|Unavailable)$/i.test(cellText(row, "Item Action")))) return result("READER_ERROR", []);
+          !/^(Add To Cart|Unavailable)$/i.test(actionText(row, job)))) return result("READER_ERROR", []);
     }
     const parsed = rows.map((row) => parseRow(row, job));
     const slots = parsed
       .filter((_, index) => !scope.has("secondarycode") ||
-        /^Add To Cart$/i.test(cellText(rows[index], "Item Action")))
+        /^Add To Cart$/i.test(actionText(rows[index], job)))
       .filter(Boolean)
-      .filter((slot) => Number(job.players) <= slot.availableSpots)
+      .filter((slot) => slot.minimumPlayers <= Number(job.players) && Number(job.players) <= slot.availableSpots)
       .sort((left, right) => left.startsAtLocal.localeCompare(right.startsAtLocal));
     if (slots.length > 0) return result("AVAILABLE", slots);
     if (rows.length > 0 && parsed.every((slot) => slot === null)) {
