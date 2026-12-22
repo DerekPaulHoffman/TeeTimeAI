@@ -44,7 +44,7 @@
   function readScope(value) {
     try {
       const url = new URL(value);
-      const dated = /^(\/tee-times\/\d+\/\d+\/0\/1\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
+      const dated = /^(\/tee-times\/\d+\/\d+\/0\/[18]\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
       const match = TEE_TIME_PATH.exec(dated ? dated[1] : url.pathname);
       if (
         url.protocol !== "https:" ||
@@ -96,7 +96,7 @@
   function displayedDate(documentRoot) {
     const label = normalizeText(
       documentRoot.querySelector(".dateFormat")?.textContent,
-    );
+    ).toLowerCase().replace(/\b[a-z]/gu, (letter) => letter.toUpperCase());
     const match =
       /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),\s+(\d{4})$/u.exec(
         label,

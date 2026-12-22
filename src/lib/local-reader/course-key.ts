@@ -348,7 +348,8 @@ export function getLocalReaderJobUrl(
   if (isDynamicMemberSportsCourseKey(courseKey)) {
     const [, clubId, courseId] = courseKey.split(":");
     const base = `https://app.membersports.com/tee-times/${clubId}/${courseId}`;
-    if (sourceBookingUrl === base + "/0/1/0" && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    if ((sourceBookingUrl === base + "/0/1/0" || sourceBookingUrl === base + "/0/8/0") &&
+        /^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
       return sourceBookingUrl + "/" + targetDate;
     }
     return base + "/0/8/0";
@@ -526,7 +527,7 @@ function getMemberSportsScope(url: URL, allowDated = false) {
   ) {
     return null;
   }
-  const dated = allowDated && /^(\/tee-times\/\d+\/\d+\/0\/1\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
+  const dated = allowDated && /^(\/tee-times\/\d+\/\d+\/0\/[18]\/0)\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
   if (dated && (!Number.isFinite(Date.parse(dated[2])) ||
     new Date(dated[2]).toISOString().slice(0,10) !== dated[2])) return null;
   const match = MEMBERSPORTS_TEE_TIME_PATH.exec(dated ? dated[1] : url.pathname);
