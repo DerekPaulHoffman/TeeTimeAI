@@ -34,7 +34,8 @@ async function main() {
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
-    AND (i.status='NEEDS_HUMAN' OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
+    AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()))
+      OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
     AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
     AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
     AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"

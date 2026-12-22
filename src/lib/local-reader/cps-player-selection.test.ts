@@ -11,6 +11,7 @@ afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 async function readPublicPage(options: {
   hostname: string; golfers: string; players?: number; anyWorks?: boolean; malformed?: boolean;
   calendar?: "empty" | "unselected" | "disabled" | "loading" | "ambiguous" | "stale" | "wrongMonth" | "staleText";
+  currentNotice?:boolean;
 }) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-09T16:00:00Z"));
@@ -40,7 +41,8 @@ async function readPublicPage(options: {
       <span class="day-background-upper is-visible" aria-hidden="false">10</span></div>`;
     document.body.insertAdjacentHTML("beforeend", `<button class="topbar-title">${options.calendar === "wrongMonth" ? "October" : "September"} 2026</button>
       ${cell}${options.calendar === "ambiguous" ? cell : ""}
-      <div>${options.calendar === "loading" ? "Loading" : "No tee times available,please try different criteria."}</div>`);
+      <div>${options.calendar === "loading" ? "Loading" : options.currentNotice ?
+        "No tee times are currently available, please try different criteria." : "No tee times available,please try different criteria."}</div>`);
     document.querySelector(".btn-day-unit")!.addEventListener("click", () => {
       if (options.calendar === "staleText") {
         document.body.insertAdjacentHTML("beforeend", "<aside>Last search September 10, 2026</aside>");
@@ -75,6 +77,10 @@ async function readPublicPage(options: {
 }
 
 describe("CPS public player filtering through the complete content reader", () => {
+  it.each(["empty","wrongMonth","unselected"] as const)("requires a confirmed day for a current empty notice (%s)",async calendar=>{
+    const {result}=await readPublicPage({hostname:"minneapolistwpar3.cps.golf",golfers:"2",calendar,currentNotice:true});
+    expect(result.status).toBe(calendar==="empty"?"NO_AVAILABILITY":"READER_ERROR");
+  });
   it.each(["empty", "unselected", "disabled", "loading", "ambiguous", "stale", "wrongMonth", "staleText"] as const)(
     "requires a stable selected day, correct month and explicit empty notice on the split calendar (%s)",
     async calendar => {

@@ -9,17 +9,23 @@ export function readerCandidate(c:Course) {
 
 export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
-  if (!readerCandidate(c) || !result || result.status !== "AVAILABLE" ||
-      result.pageUrl !== url || !Array.isArray(result.slots) || !result.slots.length) return false;
+  if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
+  const openings=result.status==="AVAILABLE" && result.slots.length>0;
   if (c.family === "MEMBERSPORTS") {
     // This reader matches each card to the job's course, including shared sheets.
-    return result.readerVersion === "membersports-rendered-v1" &&
+    return openings && result.pageUrl===url && result.readerVersion === "membersports-rendered-v1" &&
       url.slice(0,-11) === c.detectedBookingUrl && /\/\d{4}-\d{2}-\d{2}$/.test(url);
   }
   const normalize = (s:string) => s.toLowerCase().replace(/\s+golf(?: course| club)?$/,"").trim();
-  return result.readerVersion === "cps-rendered-v2" &&
+  const sameName=typeof result.pageTitle==="string" && normalize(result.pageTitle)===normalize(c.name);
+  const par3=typeof result.pageTitle==="string" && / par 3 golf course$/i.test(c.name) &&
+    c.detectedBookingUrl!.split(".")[0].endsWith("par3") &&
+    normalize(result.pageTitle)===normalize(c.name).replace(/ par 3$/,"");
+  return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
+    result.readerVersion === "cps-rendered-v2" &&
     url === c.detectedBookingUrl+"onlineresweb/search-teetime" &&
-    typeof result.pageTitle === "string" && normalize(result.pageTitle) === normalize(c.name);
+    (result.pageUrl===url || result.pageUrl===url+"?TeeOffTimeMin=0&TeeOffTimeMax=23.999722222222225") &&
+    (sameName||par3);
 }
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[]};

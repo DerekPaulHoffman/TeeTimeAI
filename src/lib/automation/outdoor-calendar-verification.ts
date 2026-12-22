@@ -4,8 +4,9 @@ import {
   isGolfWithAccessMetadata,
 } from "@/lib/adapters/golf-with-access";
 import { fetchWithProviderTimeout } from "@/lib/adapters/fetch-with-timeout";
-import { buildBrowserDiscovery } from "./browser-discovery";
-import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
+import { buildBrowserDiscovery, enrichClubCaddieDiscovery } from "./browser-discovery";
+import { createAddressPinnedPublicFetch, createClubCaddieIdentityPublicFetch, readOfficialOutdoorPage } from "./search-monitoring-discovery";
+import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/clubcaddie";
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
 
@@ -70,6 +71,15 @@ function inspectPage(html: string, base: string, name: string) {
 
 type Venue = { id: string; name: string; website: string; address: string | null };
 
+export function namedPublicCalendar(html:string,page:string,name:string,url:string) {
+  const course = name.replace(/ golf (course|club)$/i,"");
+  if (!course || !/^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(url)) return false;
+  const facts=inspectPage(html,page,name.replace(/ golf course$/i," Golf Club"));
+  const links=facts.links.filter(l=>/^book (?:a )?tee times?$/i.test(l.label));
+  return (facts.headings.length>0 || inspectPage(html,page,name).headings.length>0) &&
+    links.length>0 && links.every(l=>l.url===url);
+}
+
 export function publicCatalogLink(html:string, page:string) {
   const links = inspectPage(html,page,"").links.filter(l=>
     /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/[1-9]\d{0,9}(?:#\/?(?:login|teetimes))?$/.test(l.url));
@@ -118,12 +128,42 @@ export async function findLinkedClub(course: Venue) {
 
 // Report URLs are routing clues only. Rediscover the exact sheet from the
 // stored website, the linked provider catalog and a positive live read.
+export function publicBookingRedirect(html:string, page:string) {
+  const paths=new Set(inspectPage(html,page,"").links.filter(l=>{
+    const u=new URL(l.url);
+    return u.origin===new URL(page).origin && !u.username && !u.password && !u.hash && !u.search &&
+      /^\/(?:resources\/)?book-(?:a-)?tee-times?\/?$/i.test(u.pathname) &&
+      /^book (?:a )?tee times?$/i.test(l.label);
+  }).map(l=>l.url));
+  return paths.size===1 ? [...paths][0] : undefined;
+}
+
+async function redirectedCalendar(course:Venue, date:Date, page:string, redirect:string) {
+  const response=await createAddressPinnedPublicFetch()(redirect,{redirect:"manual"});
+  const url=response.headers.get("location");
+  if (![301,302,303,307,308].includes(response.status) || !url ||
+      !/^https:\/\/apimanager-cc\d{1,4}\.clubcaddie\.com\/webapi\/view\/[a-z0-9_-]{4,128}(?:\/slots)?$/i.test(url)) return;
+  const pending=buildBrowserDiscovery({courseId:course.id,courseName:course.name,
+    officialCourseWebsite:course.website,sourceUrl:page,finalUrl:page,
+    observedUrls:[redirect,url],linkCandidates:[{url,label:"Book a Tee Time"}]});
+  const proof=await enrichClubCaddieDiscovery(pending,course.name,createClubCaddieIdentityPublicFetch(url));
+  if (proof.status!=="LEARNED" || proof.bookingUrl!==url || !proof.evidence.courseIdentityCorroboration ||
+      proof.evidence.publicProviderCourseName!==course.name || !isClubCaddieMetadata(proof.apiMetadata)) return;
+  const sheet=await fetchClubCaddieTeeSheet({courseId:course.id,metadata:proof.apiMetadata,date,players:2});
+  if (sheet.slots.length) return proof;
+}
+
 export async function proveOutdoorCalendar(
   course: { id: string; name: string; website: string; address: string | null },
   date: Date,
 ): Promise<BrowserDiscovery | undefined> {
   let page = await readOfficialOutdoorPage(course.website, course.website);
   let facts = inspectPage(page.html, page.finalUrl, course.name);
+  const redirect=publicBookingRedirect(page.html,page.finalUrl);
+  if (redirect) {
+    const result=await redirectedCalendar(course,date,page.finalUrl,redirect);
+    if (result) return result;
+  }
   const teePages = new Set(
     facts.links
       .filter(

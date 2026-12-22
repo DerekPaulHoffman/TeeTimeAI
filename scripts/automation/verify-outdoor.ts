@@ -13,7 +13,7 @@ import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink } from "@/lib/automation/outdoor-calendar-verification";
+import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar } from "@/lib/automation/outdoor-calendar-verification";
 import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
@@ -132,13 +132,14 @@ async function reviewCandidates(
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
           ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND i."failureClass"='MISSING_SOURCE'
             AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
-          OR ((c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST')
+          OR ((c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST','CLUB_CADDIE')
             OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='FOREUP')) AND c."bookingMethod"='PUBLIC_ONLINE'
             AND c."automationEligibility"='ALLOWED'))))
       AND ((i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
         OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
           AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
-          AND i."nextAttemptAt" IS NULL AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP')))
+          AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
+          AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -209,7 +210,7 @@ async function main() {
         updates.set(c.id, async () => {
           if (c.family === "CPS") {
             const page = await readOfficialOutdoorPage(c.website!, c.website!);
-            if (!page.html.includes('"' + bookingUrl + '"')) throw Error("Missing official link");
+            if (!namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
           const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since };
@@ -219,7 +220,7 @@ async function main() {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
             if (!read || read.status === "PENDING") continue;
-            if (read.status !== "COMPLETED" || !read.slots.length) break;
+            if (read.status !== "COMPLETED" || (!read.slots.length && c.family!=="CPS")) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });
             return;

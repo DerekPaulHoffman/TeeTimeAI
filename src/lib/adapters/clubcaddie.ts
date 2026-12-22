@@ -139,8 +139,17 @@ export async function fetchClubCaddiePublicCourseIdentity(
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
   const { bookingPageHtml } = await fetchClubCaddiePublicPage(metadata, fetchImpl);
+  return publicClubCaddieHeading(bookingPageHtml);
+}
+
+export function publicClubCaddieHeading(bookingPageHtml:string) {
   const headings = [...new Set([...bookingPageHtml.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
     .map((match) => htmlText(match[1]).trim()).filter((value) => value && value.length <= 160))];
+  if (headings.length===1 && /^find your next round$/i.test(headings[0])) {
+    const names = new Set([...bookingPageHtml.matchAll(/<div\s+class=["']h4["']\s*>([^<>]{1,160})<\/div>/gi)]
+      .map(match=>htmlText(match[1]).trim()).filter(Boolean));
+    return names.size===1 ? [...names][0] : null;
+  }
   return headings.length === 1 ? headings[0] : null;
 }
 

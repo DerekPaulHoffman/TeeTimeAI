@@ -1,6 +1,7 @@
 import { describe,expect,it } from "vitest";
 import { chooseOutdoorWork,verifiedSheetIdentity } from "./outdoor-recovery";
-import { publicCatalogLink } from "./outdoor-calendar-verification";
+import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar } from "./outdoor-calendar-verification";
+import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
 const course={id:"a",cycle:4,name:"Course",family:"MEMBERSPORTS",website:"https://site.test/",
@@ -9,6 +10,28 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("requires a named official calendar and a matching public tenant before accepting a confirmed empty day",()=>{
+    const c={...course,name:"Theodore Wirth Par 3 Golf Course",family:"CPS",detectedBookingUrl:"https://minneapolistwpar3.cps.golf/"};
+    const url=c.detectedBookingUrl+"onlineresweb/search-teetime";
+    const html='<h1>Theodore Wirth Par 3 Golf Club</h1><a href="'+c.detectedBookingUrl+'">Book a Tee Time</a>';
+    expect(namedPublicCalendar(html,course.website,c.name,c.detectedBookingUrl)).toBe(true);
+    expect(namedPublicCalendar(html.replace("Par 3","18"),course.website,c.name,c.detectedBookingUrl)).toBe(false);
+    const result={readerVersion:"cps-rendered-v2",status:"NO_AVAILABILITY",slots:[],pageTitle:"Theodore Wirth Golf",pageUrl:url};
+    expect(verifiedSheetIdentity(c,url,result)).toBe(true);
+    expect(verifiedSheetIdentity(c,url,{...result,pageTitle:"Other Golf"})).toBe(false);
+    expect(verifiedSheetIdentity(c,url,{...result,status:"READER_ERROR"})).toBe(false);
+  });
+  it("only follows the official tee-time route and requires an unambiguous name",()=>{
+    const html='<a href="/resources/book-tee-time">Book a Tee Time</a>';
+    expect(publicBookingRedirect(html,course.website)).toBe(course.website+"resources/book-tee-time");
+    expect(publicBookingRedirect(html.replace("/resources","https://other.test/resources"),course.website)).toBeUndefined();
+    expect(publicBookingRedirect(html.replace("Tee Time","Hitting Bay"),course.website)).toBeUndefined();
+    const generic='<h1>Find your next round</h1>';
+    const name='<div class="h4">Sailfish Sands Golf Course</div>';
+    expect(publicClubCaddieHeading(generic+name)).toBe("Sailfish Sands Golf Course");
+    expect(publicClubCaddieHeading(generic+name+'<div class="h4">Other</div>')).toBeNull();
+    expect(publicClubCaddieHeading(generic)).toBeNull();
+  });
   it("prioritizes dated reads and browser or calendar work and advances past unchanged failures",()=>{
     const first=chooseOutdoorWork(rows,reports,{},"25",now);
     expect(first.map(c=>c.id)).toEqual(["a","c","d","b"]);

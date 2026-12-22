@@ -423,7 +423,7 @@
       selected[0].textContent.trim() === String(day) &&
       !!button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
       !document.querySelector("time[datetime], button.btn-teesheet, .mat-card, [aria-busy='true']") &&
-      /\bno tee times available\b/i.test(document.body?.innerText || document.body?.textContent || "");
+      /\bno tee times (?:are currently )?available\b/i.test(document.body?.innerText || document.body?.textContent || "");
   }
 
   async function waitForTargetPage(job, reader, deadline) {
