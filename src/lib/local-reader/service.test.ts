@@ -1774,6 +1774,22 @@ describe("local reader job service", () => {
     }));
   });
 
+  it("lets another city run and gives untouched calendars priority over a lost tab", async () => {
+    prismaMocks.course.findUnique.mockResolvedValue({name:"Guilford Lakes Golf Course"});
+    const job = {
+      courseKey:"webtrac:ctguilfordweb.myvscloud.com",requiredCapabilityKey:"WEBTRAC_RENDERED",
+      purpose:"COURSE_VERIFICATION",targetDate:"2026-07-25",players:2,teeSearchId:null,
+      jobExpiresAt:new Date("2026-07-24T16:05:00Z"),bookingUrl:webTracBookingUrl,
+    };
+    const busy = {...job,courseKey:"webtrac:another.myvscloud.com"};
+    prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([busy]).mockResolvedValueOnce([
+      {...job,id:"lost",courseId:"lost",status:"LEASED",createdAt:new Date("2026-07-24T15:59:40Z")},
+      {...busy,id:"same",courseId:"same",status:"PENDING",createdAt:new Date("2026-07-24T15:59:41Z")},
+      {...job,id:"fresh",courseId:"fresh",status:"PENDING",createdAt:new Date("2026-07-24T15:59:42Z")},
+    ]);
+    await expect(claimNextLocalReaderJob("chrome-home")).resolves.toMatchObject({id:"fresh"});
+  });
+
   it("keeps the original deadline and fences the claim after the minimum execution window", async () => {
     const expiresAt = new Date("2026-07-24T16:01:31.000Z");
     prismaMocks.localReaderJob.findMany
@@ -2047,7 +2063,7 @@ describe("local reader job service", () => {
             },
           },
         }),
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        orderBy: [{ status: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         take: 50,
       }),
     );

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
@@ -154,11 +155,21 @@ async function main() {
     throw Error("Check database and arguments");
   const now = new Date();
   const approved = new Set<string>();
+  const since = new Date(+now - 7 * 86400000);
+  const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
+  const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
   if (responder) {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
+    for (const a of await reviewedCalendars(prisma, names, since)) {
+      if (rounds.size >= 3) break;
+      if (await prisma.localReaderJob.count({where:{courseId:a.id, purpose:"COURSE_VERIFICATION",
+        createdAt:{gt:new Date(+now - 6 * 3600000)}}})) continue;
+      rounds.set(a.id, a);
+      approved.add(a.id);
+    }
     for (const c of await reviewCandidates(prisma)) {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
@@ -415,8 +426,22 @@ async function main() {
   const key = process.env.AUTOMATION_API_KEY?.trim();
   if (!key) throw Error("Missing automation key");
   const courses: typeof offerings = [];
+  // A slow or unconfirmed calendar cannot keep other courses out of the test.
+  await Promise.all(offerings.map(async o => {
+    const round = rounds.get(o.courseId);
+    if (!round || !confirmed.some(r=>r.id===o.courseId)) return;
+    try {
+      proofs.set(round.id, await proveRound(round, new Date(+now + 86400000).toISOString().slice(0,10)));
+    } catch {
+      console.warn("Reader verification unavailable", round.c.name);
+    }
+  }));
   for (const c of offerings) {
     if (!confirmed.some((r) => r.id === c.courseId)) continue;
+    if (rounds.has(c.courseId) && !proofs.get(c.courseId)) {
+      console.warn("Municipal calendar still unverified", rounds.get(c.courseId)?.c.name);
+      continue;
+    }
     try {
       await updates.get(c.courseId)?.();
       courses.push(c);
@@ -434,6 +459,13 @@ async function main() {
       if (responder) {
         const ready = new Map((await reviewCandidates(tx)).map((c) => [c.id, c]));
         for (let i = courses.length - 1; i >= 0; i--) {
+          const round = rounds.get(courses[i].courseId);
+          if (round) {
+            const verified = proofs.get(round.id);
+            if (!verified || courses[i].id !== round.c.offerings[0].id ||
+                !await bindRound(tx, round, verified, since)) courses.splice(i,1);
+            continue;
+          }
           const candidate = ready.get(courses[i].courseId);
           const proof = verifiedReaders.get(courses[i].courseId);
           if (candidate && !proof) continue;
@@ -519,7 +551,7 @@ async function main() {
         select: { id: true, createdAt: true },
       });
     },
-    { isolationLevel: "Serializable" },
+    { isolationLevel: "Serializable", timeout: 20000 },
   );
   let launched = false;
   try {

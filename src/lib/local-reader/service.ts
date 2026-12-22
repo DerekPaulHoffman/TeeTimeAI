@@ -883,6 +883,7 @@ const ACTIVE_REAL_CUSTOMER_READER_JOB_WHERE = {
   },
 } satisfies Prisma.LocalReaderJobWhereInput;
 const READER_CLAIM_ORDER = [
+  { status: "asc" },
   { createdAt: "asc" },
   { id: "asc" },
 ] satisfies Prisma.LocalReaderJobOrderByWithRelationInput[];
@@ -892,6 +893,10 @@ function getReaderProviderFamily(job: {
   requiredCapabilityKey: string | null;
 }) {
   const capability = job.requiredCapabilityKey?.replace(/_RENDERED.*$/u, "");
+  // Municipal calendars use separate hosts and browser sessions. Keep one
+  // worker per host, without tying up unrelated cities in the other slot.
+  if (capability === "WEBTRAC" && /^webtrac:[a-z0-9-]+\.myvscloud\.com$/u.test(job.courseKey))
+    return job.courseKey;
   if (capability) return capability;
   const separator = job.courseKey.indexOf(":");
   return separator > 0
@@ -925,6 +930,8 @@ function pickReaderCandidate(
     .sort((left, right) => {
       const purposeDifference = priority(left) - priority(right);
       if (purposeDifference) return purposeDifference;
+      if (left.status !== right.status)
+        return Number(left.status === "LEASED") - Number(right.status === "LEASED");
       const createdAtDifference =
         left.createdAt.getTime() - right.createdAt.getTime();
       return createdAtDifference || left.id.localeCompare(right.id);
@@ -1079,7 +1086,8 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               leaseToken,
               ttlMs: Math.max(
                 1,
-                Math.min(LEASE_LIFETIME_MS, remainingJobLifetimeMs),
+                Math.min(candidate.requiredCapabilityKey === "WEBTRAC_RENDERED"
+                  ? 90_000 : LEASE_LIFETIME_MS, remainingJobLifetimeMs),
               ),
             });
           // Roll back before looking elsewhere. Never hold two course locks.
