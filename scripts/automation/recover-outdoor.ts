@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
-import { chooseOutdoorWork, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, chooseOutdoorWork, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
@@ -17,6 +17,7 @@ async function main() {
   const roster:string[] = JSON.parse(read("outdoor-ids.json"));
   if (!Array.isArray(ids) || ids.length>100 || ids.some(id=>!/^c[a-z0-9]{20,32}$/.test(id)||!roster.includes(id))) throw Error("Invalid outdoor list");
   const report:Review[]=JSON.parse(read("outdoor-sources.json"));
+  const leads=report.filter(r=>ids.includes(r.id) && calendarLead(r)).map(r=>r.id+":"+r.cycle);
   const prior:Record<string,Attempt>=existsSync(join(dir,file))?JSON.parse(read(file)):{};
   const git=(...args:string[])=>execFileSync("git",args,{encoding:"utf8",windowsHide:true,timeout:10000}).trim();
   if (apply) {
@@ -38,7 +39,10 @@ async function main() {
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
-    AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()))
+    AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()
+      OR ((c.id||':'||i.cycle::text)=ANY(${leads}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING'
+        AND c."detectedBookingUrl" IS NULL AND i."humanReviewReason"='AUTOMATION_STALLED'
+        AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA'))))
       OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
     AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
     AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')

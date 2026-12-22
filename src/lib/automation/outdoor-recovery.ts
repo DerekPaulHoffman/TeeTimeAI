@@ -45,6 +45,18 @@ export type Review = {id:string; reason:string; cycle:number; checked:string; ve
 type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean};
 export type Attempt = { fingerprint:string; checked:number; outcome:string };
 
+// A newly supported official link is a reason to investigate sooner. Never
+// use this hint as the booking URL or as proof that a course is monitored.
+export function calendarLead(report:Review,now=Date.now()) {
+  if (report.version!==4 || report.reason!=="CHECK_COURSE_IDENTITY" ||
+      !Array.isArray(report.urls) || !(Date.parse(report.checked)<=now &&
+      Date.parse(report.checked)>now-86400000)) return null;
+  const leads=report.urls.filter(url=>typeof url==="string" &&
+    (getLocalReaderCourseKey(url)?.startsWith("noteefy:") ||
+     /^https:\/\/golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?filterFacilities=[a-z0-9-]+(?:&filterFacilities=[a-z0-9-]+)*$/.test(url)));
+  return leads.length===1?leads[0]:null;
+}
+
 export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record<string,Attempt>,
   build:string, now=Date.now()) {
   return courses.flatMap(c=>{
@@ -65,7 +77,8 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
           (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
            new URL(u).hostname===new URL(c.website!).hostname))));
-    const rank=calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
+    const rank=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && calendarLead(r,now)?-2:
+      calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
     return [{...c,rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));

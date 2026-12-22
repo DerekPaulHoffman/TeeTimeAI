@@ -18,7 +18,7 @@ import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } 
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { readerCandidate, verifiedSheetIdentity } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, readerCandidate, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
@@ -29,6 +29,15 @@ const apply = args.includes("--apply");
 const responder = args.includes("--responder");
 const rotation = responder && args.includes("--rotation");
 const selected = rotation ? (process.env.OUTDOOR_RECOVERY_IDS ?? "").split(",") : [];
+const leads=new Map<string,string>();
+if (rotation) {
+  const reports:Review[]=JSON.parse(readFileSync(join(process.env.USERPROFILE!,
+    ".codex","automations","tee-time-spot-course-support-responder","outdoor-sources.json"),"utf8"));
+  for (const r of reports) {
+    const url=calendarLead(r);
+    if (url && selected.includes(r.id)) leads.set(r.id+":"+r.cycle,url);
+  }
+}
 function linkedCandidates(clubs = false): string[] {
   try {
     const rows: {
@@ -83,6 +92,7 @@ const test = {
 // evidence, never a repair. Only the deployed workflow can restore monitoring.
 async function reviewCandidates(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
+  savedCalendars:string[]=[],
 ) {
   return db.$queryRaw<
     {
@@ -153,7 +163,11 @@ async function reviewCandidates(
       AND ((i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
         OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
           AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
-          AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
+          AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
+            OR ((c.id||':'||i.cycle::text)=ANY(${[...leads.keys()]}::text[])
+              AND i."humanReviewReason"='AUTOMATION_STALLED' AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
+              AND (c."providerFamilyKey"='SOURCE_MISSING' OR
+                (c."providerFamilyKey"='GOLF_WITH_ACCESS' AND c.id=ANY(${savedCalendars}::text[])))))
           AND c."providerFamilyKey" IN ('NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
@@ -257,9 +271,12 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      const lead=c.family==="SOURCE_MISSING" ? leads.get(c.id+":"+c.cycle) : undefined;
+      if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
       const discovered=rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
         ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null;
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
+      if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
       if (rotation && (discovered || readerCandidate(c))) {
         const bookingUrl = discovered ?? c.detectedBookingUrl!;
         const key = getLocalReaderCourseKey(bookingUrl);
@@ -291,7 +308,7 @@ async function main() {
         approved.add(c.id);
         continue;
       }
-      if (clubs.includes(c.id) && c.website && !m) {
+      if (!lead && clubs.includes(c.id) && c.website && !m) {
         try {
           const club = await findLinkedClub({ ...c, website: c.website });
           if (!club || (c.detectedBookingUrl && c.detectedBookingUrl !== club.bookingUrl)) continue;
@@ -346,7 +363,7 @@ async function main() {
         continue;
       }
       let catalog:string|undefined;
-      if (rotation && c.website && !c.detectedBookingUrl && c.family==="SOURCE_MISSING") {
+      if (!lead && rotation && c.website && !c.detectedBookingUrl && c.family==="SOURCE_MISSING") {
         try {
           const home=new URL(c.website);
           home.protocol="https:";
@@ -406,6 +423,12 @@ async function main() {
             date,
           );
           if (!proof) continue;
+          if (lead) {
+            if (!isGolfWithAccessMetadata(proof.apiMetadata) || !proof.bookingUrl) continue;
+            const verified=new URL(proof.bookingUrl);
+            for (const k of [...verified.searchParams.keys()]) if (k.startsWith("utm_")) verified.searchParams.delete(k);
+            if (verified.href!==lead) continue;
+          }
           if (c.bookingMethod === "UNKNOWN") {
             updates.set(c.id, async () => {
               const fresh = (await reviewCandidates(prisma)).find(
@@ -603,7 +626,7 @@ async function main() {
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
       if (responder) {
-        const ready = new Map((await reviewCandidates(tx)).map((c) => [c.id, c]));
+        const ready = new Map((await reviewCandidates(tx,[...calendars.keys()])).map((c) => [c.id, c]));
         for (let i = courses.length - 1; i >= 0; i--) {
           const round = rounds.get(courses[i].courseId);
           if (round) {

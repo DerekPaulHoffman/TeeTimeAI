@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { chooseOutdoorWork,verifiedSheetIdentity } from "./outdoor-recovery";
+import { calendarLead,chooseOutdoorWork,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
@@ -10,6 +10,19 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("tries supported missing calendars first and waits after the same evidence fails",()=>{
+    const group="https://golfwithaccess.com/course/club/reserve-tee-time?filterFacilities=north&filterFacilities=south";
+    const single="https://booking.noteefy.app/e/9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
+    const lead={...reports[2],urls:[group]};
+    const other={...lead,id:"d",urls:[single]};
+    const work=chooseOutdoorWork(rows,[reports[0],lead,other],{},"30",now);
+    expect(work.map(x=>x.id)).toEqual(["c","d","a"]);
+    expect(chooseOutdoorWork(rows,[lead],{c:{checked:now,fingerprint:work[0].fingerprint,outcome:"unverified"}},"30",now)).toEqual([]);
+    expect(calendarLead(lead,now+86400000)).toBeNull();
+    expect(calendarLead({...lead,reason:"ACCESS_LIMIT"},now)).toBeNull();
+    for (const urls of [[group,single],[single+"/checkout"],[group+"&redirect=other"],[group.replace(".com/",".com.invalid/")]])
+      expect(calendarLead({...lead,urls},now)).toBeNull();
+  });
   it("only combines an entire facility with matching official and provider addresses and filters",()=>{
     const venue={...course,name:"Example Valley Golf Course",address:"22 Main Rd, City, KY 40511, USA"};
     const url=new URL("https://golfwithaccess.com/course/example-valley/reserve-tee-time?filterFacilities=example-valley-north&filterFacilities=example-valley-south");
