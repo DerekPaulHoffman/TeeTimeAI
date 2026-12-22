@@ -43,6 +43,19 @@ describe("outdoor recovery",()=>{
     expect(publicClubCaddieHeading(generic+name+'<div class="h4">Other</div>')).toBeNull();
     expect(publicClubCaddieHeading(generic)).toBeNull();
   });
+  it("requires a named, dated Noteefy result even for an empty public calendar",()=>{
+    const base="https://booking.noteefy.app/e/";
+    const id="aa26828e-77e6-425f-b63d-ac27e785f69d";
+    const day="?date=2026-12-23";
+    const c={...course,family:"NOTEEFY",detectedBookingUrl:base+id};
+    const result={readerVersion:"noteefy-rendered-v1",pageTitle:c.name,pageUrl:base+"club-"+id+day,
+      status:"NO_AVAILABILITY",slots:[]};
+    expect(verifiedSheetIdentity(c,base+id+day,result)).toBe(true);
+    for(const change of [{pageTitle:"Other"},{pageUrl:base+id+"?date=2026-12-28"},
+      {pageUrl:base+id.slice(0,-1)+"0"+day},{status:"ACCESS_CHALLENGE"},{readerVersion:"older"}])
+      expect(verifiedSheetIdentity(c,base+id+day,{...result,...change})).toBe(false);
+  });
+
   it("prioritizes sibling calendar leads without passing a sibling URL to verification",()=>{
     const leads=reports.map(r=>r.id==="c"?{...r,urls:["https://booking.noteefy.app/e/example"]}:r);
     const work=chooseOutdoorWork([{...course,website:"https://elsewhere.test/"},rows[2],rows[3]],leads,{},"29",now);

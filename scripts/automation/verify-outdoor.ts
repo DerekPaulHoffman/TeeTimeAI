@@ -20,6 +20,7 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reade
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { readerCandidate, verifiedSheetIdentity } from "@/lib/automation/outdoor-recovery";
 
+import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
 const owner = "synthetic-outdoor-verification-v1";
 const email = "outdoor-verification@example.org";
@@ -105,11 +106,18 @@ async function reviewCandidates(
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c."isPublic" AND c."monitoringMode"='AUTOMATIC'
+    WHERE c."isPublic" AND ((c."monitoringMode"='AUTOMATIC'
       AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
-        AND c."automationReason"='CAPTCHA_OR_QUEUE' AND c."bookingAccessMode"='CAPTCHA_OR_QUEUE'))
+        AND c."automationReason"='CAPTCHA_OR_QUEUE' AND c."bookingAccessMode"='CAPTCHA_OR_QUEUE')))
+        OR (c.id=ANY(${selected}::text[]) AND c."monitoringMode"='LOCAL_READER_ONLY'
+          AND c."providerFamilyKey"='NOTEEFY' AND c."automationReason"='OTHER'
+          AND i.status='NEEDS_HUMAN' AND i."humanReviewReason"='AUTOMATION_STALLED'
+          AND c."bookingAccessMode"='PUBLIC_SIGNED_OUT' AND EXISTS (
+            SELECT FROM "CourseMonitoringEvent" e WHERE e."incidentId"=i.id AND e."courseId"=c.id
+              AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
+              AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
-      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey"='TENFORE'
+      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey" IN ('TENFORE','NOTEEFY')
           AND c."bookingMethod"='PUBLIC_ONLINE' AND c."automationEligibility"='NEEDS_REVIEW'
           AND c."bookingMetadata" IS NULL AND c."detectedBookingUrl" IS NOT NULL)
         OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL
@@ -146,7 +154,7 @@ async function reviewCandidates(
         OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
           AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
           AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
-          AND c."providerFamilyKey" IN ('TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
+          AND c."providerFamilyKey" IN ('NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -155,7 +163,9 @@ async function reviewCandidates(
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
           (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours'
-           AND NOT (c.id=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS'
+           AND NOT (((c.id=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS')
+             OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='NOTEEFY'
+               AND EXISTS (SELECT FROM "User" u WHERE u.id=t."userId" AND u."clerkUserId"=${owner})))
              AND t."syntheticMultiCycle" AND t.status='CANCELLED' AND t."checkStatus"='STOPPED'
              AND t."alertEmail"=${email} AND EXISTS (SELECT FROM "CourseProbe" b
                WHERE b."teeSearchId"=t.id AND b."courseId"=c.id AND b.outcome='NEEDS_ADAPTER')
@@ -164,6 +174,44 @@ async function reviewCandidates(
       AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
         AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
     ORDER BY (c."stateCode"='CT') DESC NULLS LAST, i."updatedAt", c.id LIMIT 20`;
+}
+
+type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
+
+// Only a new, independently verified public source can reopen a stalled review.
+// The monitoring workflow owns every success or failure that follows.
+async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:CalendarCandidate,
+  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS";url:string; observedAt:Date;jobId:string|null}) {
+  if (candidate.incidentStatus!=="NEEDS_HUMAN") return true;
+  const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
+  const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
+  if (!state || state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
+      incident?.humanReviewReason!=="AUTOMATION_STALLED" ||
+      !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass) ||
+      !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
+    return false;
+  }
+  const failureFingerprint=buildProviderFailureFingerprint({
+    providerFamilyKey:source.family,failureClass:"UNKNOWN",operation:"AVAILABILITY"});
+  await tx.courseSupportIncident.update({where:{id:incident.id,revision:candidate.revision,
+    cycle:candidate.cycle,activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
+    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:"CUSTOM",
+      bookingUrlSnapshot:source.url,kind:"BLOCKED_TOOLING",failureFingerprint,
+      failureClass:"UNKNOWN",cycle:{increment:1},revision:{increment:1},engineeringOnly:true,
+      attemptCount:0,escalatedAt:null,humanReviewReason:null,nextReminderAt:null,
+      nextAttemptAt:new Date(+createdAt+1200000),escalationDeadlineAt:new Date(+createdAt+3600000),
+      latestMessage:"We verified the named calendar. Monitoring checks are pending.",
+      nextAction:"Check this course through the normal monitoring workflow."}});
+  await tx.courseMonitoringStatus.update({where:{courseId:candidate.id,revision:state.revision},
+    data:{state:"AUTO_INVESTIGATING",stateChangedAt:createdAt,nextAutomaticAttemptAt:createdAt,
+      revalidationRequestedAt:source.observedAt,failureFingerprint,revision:{increment:1}}});
+  await tx.courseMonitoringEvent.create({data:{courseId:candidate.id,incidentId:incident.id,
+    eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",fromState:state.state,
+    toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
+    message:"A fresh public calendar replaced the missing source. Monitoring proof is pending.",
+    audit:{priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
+      monitoringProofRecorded:false}}});
+  return true;
 }
 
 async function main() {
@@ -184,6 +232,7 @@ async function main() {
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
+  const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
   if (responder) {
@@ -208,8 +257,9 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
-      const discovered=rotation && c.family==="SOURCE_MISSING" && c.website && !c.detectedBookingUrl
+      const discovered=rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
         ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null;
+      if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (rotation && (discovered || readerCandidate(c))) {
         const bookingUrl = discovered ?? c.detectedBookingUrl!;
         const key = getLocalReaderCourseKey(bookingUrl);
@@ -381,6 +431,9 @@ async function main() {
               );
               if (!result?.applied)
                 throw Error("Course evidence changed before verification");
+              if (rotation && isGolfWithAccessMetadata(proof.apiMetadata) && proof.bookingUrl)
+                calendars.set(c.id,{url:proof.bookingUrl,updatedAt:result.applied.updatedAt,
+                  cycle:c.cycle,revision:c.revision,incidentId:c.incidentId});
             });
           } else if (isTeeQuestMetadata(m)) {
             if (
@@ -560,6 +613,15 @@ async function main() {
             continue;
           }
           const candidate = ready.get(courses[i].courseId);
+          const calendar=calendars.get(courses[i].courseId);
+          if (calendar) {
+            if (!candidate || candidate.family!=="GOLF_WITH_ACCESS" || candidate.detectedBookingUrl!==calendar.url ||
+                candidate.cycle!==calendar.cycle || candidate.revision!==calendar.revision ||
+                candidate.incidentId!==calendar.incidentId || +candidate.updatedAt!==+calendar.updatedAt ||
+                !await requestCalendarCheck(tx,candidate,createdAt,{family:"GOLF_WITH_ACCESS",
+                  url:calendar.url,observedAt:now,jobId:null})) courses.splice(i,1);
+            continue;
+          }
           const receipt = dated.get(courses[i].courseId);
           if (receipt) {
             const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl &&
@@ -576,19 +638,24 @@ async function main() {
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
             const sheet=learned?{...candidate, family:"NOTEEFY",detectedBookingUrl:learned}:candidate;
-            if (!verifiedSheetIdentity(sheet, receipt.url, job?.result)) {
+            if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result)) {
+              courses.splice(i,1);
+              continue;
+            }
+            if (sheet.family==="NOTEEFY" && !await requestCalendarCheck(tx,candidate,createdAt,{
+              family:"NOTEEFY",url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
               courses.splice(i,1);
               continue;
             }
             await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
-                ...(learned?{detectedBookingUrl:learned,bookingMethod:"PUBLIC_ONLINE" as const,
+                ...(sheet.family==="NOTEEFY"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
                   providerFamilyKey:"NOTEEFY",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 ...(candidate.family==="TENFORE"?{bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,
-              message:"A dated public tee sheet returned named openings. Checking normal monitoring.",
+              message:"Chrome verified the named public calendar for the requested date. Checking normal monitoring.",
               audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle,jobId:receipt.id}}});
             continue;
           }
@@ -800,7 +867,11 @@ async function main() {
           ).length >= 2,
       )
     )
-      throw Error("Incomplete or unsuccessful observations");
+      {
+        // Rotation records each course independently after confirmed cleanup.
+        if (!rotation) throw Error("Incomplete or unsuccessful observations");
+        console.warn("Incomplete observations remain open");
+      }
   }
 }
 main()
