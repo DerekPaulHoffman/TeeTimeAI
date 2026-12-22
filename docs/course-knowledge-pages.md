@@ -1,5 +1,19 @@
 # Course knowledge page operations
 
+## Colonie guide, December 22, 2026
+
+Published [Colonie Golf Course](https://teetimespot.com/courses/colonie-golf-course-colonie-ny)
+after confirming Colonie, NY and nonresident access. The [town's golf page](https://www.colonie.org/departments/parksandrec/golfcourse/)
+describes four nine-hole loops and a 16-bay range. The guide covers all 36 holes
+in prose. Structured layout and par stayed unchanged.
+
+The saved profile, location and source matched the draft. At 390 and 1366 px,
+the live page passed copy, title, description, canonical URL, GolfCourse markup,
+directory link and sitemap checks. All 67 focused tests passed. Published guides
+rose from 293 to 294 and visible guides from 313 to 314. Missing profiles fell
+from 29 to 28 and location gaps from six to five. Stale and actionable counts
+held at 20 and five.
+
 ## Monmouth County guides, December 21, 2026
 
 The [county reservation policy](https://www.monmouthcountyparks.com/page.aspx?ID=3859)
