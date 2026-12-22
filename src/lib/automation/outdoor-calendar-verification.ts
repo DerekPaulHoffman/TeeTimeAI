@@ -70,6 +70,14 @@ function inspectPage(html: string, base: string, name: string) {
 
 type Venue = { id: string; name: string; website: string; address: string | null };
 
+export function publicCatalogLink(html:string, page:string) {
+  const links = inspectPage(html,page,"").links.filter(l=>
+    /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/[1-9]\d{0,9}(?:#\/?(?:login|teetimes))?$/.test(l.url));
+  if (!links.length || new Set(links.map(l=>l.url)).size !== 1 ||
+      !links.every(l=>/^book (?:online|(?:a )?tee times?)$/i.test(l.label))) return;
+  return links[0].url;
+}
+
 // A city-wide calendar alone does not establish which facility owns a row.
 export function linkedClubPage(html: string, page: string, course: Venue) {
   const facts = inspectPage(html, page, course.name);

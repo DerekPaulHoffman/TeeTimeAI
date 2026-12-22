@@ -13,15 +13,20 @@ import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findLinkedClub, proveOutdoorCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink } from "@/lib/automation/outdoor-calendar-verification";
 import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
+import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
+import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
+import { readerCandidate, verifiedSheetIdentity } from "@/lib/automation/outdoor-recovery";
 
 const owner = "synthetic-outdoor-verification-v1";
 const email = "outdoor-verification@example.org";
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const responder = args.includes("--responder");
+const rotation = responder && args.includes("--rotation");
+const selected = rotation ? (process.env.OUTDOOR_RECOVERY_IDS ?? "").split(",") : [];
 function linkedCandidates(clubs = false): string[] {
   try {
     const rows: {
@@ -61,7 +66,7 @@ function linkedCandidates(clubs = false): string[] {
     return [];
   }
 }
-const linked = responder ? linkedCandidates() : [];
+const linked = rotation ? selected : responder ? linkedCandidates() : [];
 const clubs = responder ? linkedCandidates(true) : [];
 const names = args.filter((a) => !a.startsWith("--"));
 const test = {
@@ -92,13 +97,20 @@ async function reviewCandidates(
       incidentId: string;
       cycle: number;
       revision: number;
+      family: string;
+      incidentStatus: "AUTO_INVESTIGATING" | "NEEDS_HUMAN";
     }[]
   >`
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
-      c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision
+      c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c."isPublic" AND c."automationReason"='NONE' AND c."monitoringMode"='AUTOMATIC'
-      AND ((i."engineeringOnly" AND c."automationEligibility"='UNKNOWN' AND c."bookingMethod"='UNKNOWN'
+      AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
+      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL
+          AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN'
+          AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS')
+          AND c."detectedBookingUrl" IS NOT NULL)
+        OR (i."engineeringOnly" AND c."automationEligibility"='UNKNOWN' AND c."bookingMethod"='UNKNOWN'
         AND c."providerFamilyKey"='FOREUP' AND c."bookingMetadata" IS NULL AND c.website IS NOT NULL
         AND c."detectedBookingUrl" IS NOT NULL AND i."humanReviewReason" IS NULL
         AND EXISTS (SELECT FROM "CourseAutomationDiscovery" d WHERE d."courseId"=c.id
@@ -120,10 +132,14 @@ async function reviewCandidates(
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
           ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND i."failureClass"='MISSING_SOURCE'
             AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
-          OR (c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST') AND c."bookingMethod"='PUBLIC_ONLINE'
+          OR ((c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST')
+            OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='FOREUP')) AND c."bookingMethod"='PUBLIC_ONLINE'
             AND c."automationEligibility"='ALLOWED'))))
-      AND i.status='AUTO_INVESTIGATING' AND i."activeBatchId" IS NULL
-      AND i."activeRealSearchCount"=0 AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
+      AND ((i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
+        OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
+          AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
+          AND i."nextAttemptAt" IS NULL AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP')))
+      AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
@@ -148,13 +164,15 @@ async function main() {
     names.length > 5 ||
     new Set(names).size !== names.length ||
     (responder && apply && !names.length) ||
+    (rotation && (selected.length !== names.length || selected.some(id => !/^c[a-z0-9]{20,32}$/.test(id)))) ||
     args.some(
-      (a) => a.startsWith("--") && a !== "--apply" && a !== "--responder",
+      (a) => a.startsWith("--") && a !== "--apply" && a !== "--responder" && !(rotation && a === "--rotation"),
     )
   )
     throw Error("Check database and arguments");
   const now = new Date();
   const approved = new Set<string>();
+  const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string }>();
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
@@ -164,6 +182,7 @@ async function main() {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
     for (const a of await reviewedCalendars(prisma, names, since)) {
+      if (rotation && !selected.includes(a.id)) continue;
       if (rounds.size >= 3) break;
       // A new operator review may address a prior parser mismatch. Never
       // supersede work in flight or repeat an attempt for the same review.
@@ -181,6 +200,35 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if (rotation && readerCandidate(c)) {
+        const bookingUrl = c.detectedBookingUrl!;
+        const key = getLocalReaderCourseKey(bookingUrl);
+        if (!key) continue;
+        const targetDate = date.toISOString().slice(0,10);
+        const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
+        updates.set(c.id, async () => {
+          if (c.family === "CPS") {
+            const page = await readOfficialOutdoorPage(c.website!, c.website!);
+            if (!page.html.includes('"' + bookingUrl + '"')) throw Error("Missing official link");
+          }
+          const since = new Date();
+          const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since };
+          const job = await queueLocalReaderCourseVerification(req);
+          if (!job || job.bookingUrl !== url) throw Error("Calendar changed");
+          for (let n=0;n<36;n++) {
+            await wait(2500);
+            const read = await getLocalReaderCourseVerification(req);
+            if (!read || read.status === "PENDING") continue;
+            if (read.status !== "COMPLETED" || !read.slots.length) break;
+            dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
+              cycle:c.cycle, incidentId:c.incidentId });
+            return;
+          }
+          throw Error("No named public tee times");
+        });
+        approved.add(c.id);
+        continue;
+      }
       if (clubs.includes(c.id) && c.website && !m) {
         try {
           const club = await findLinkedClub({ ...c, website: c.website });
@@ -235,33 +283,50 @@ async function main() {
         }
         continue;
       }
-      if (c.website && c.detectedBookingUrl && c.bookingMethod === "UNKNOWN" &&
-          c.detectedBookingUrl.startsWith("https://foreupsoftware.com/index.php/booking/")) {
+      let catalog:string|undefined;
+      if (rotation && c.website && !c.detectedBookingUrl && c.family==="SOURCE_MISSING") {
+        try {
+          const home=new URL(c.website);
+          home.protocol="https:";
+          const page=await readOfficialOutdoorPage(home.href,c.website);
+          catalog=publicCatalogLink(page.html,page.finalUrl);
+        } catch { /* The independent calendar check below can still succeed. */ }
+      }
+      const source=c.detectedBookingUrl??catalog;
+      if (c.website && c.bookingMethod === "UNKNOWN" &&
+          source?.startsWith("https://foreupsoftware.com/index.php/booking/")) {
         try {
           const config = await readForeupPublicConfiguration({
-            bookingUrl: c.detectedBookingUrl, courseName: c.name, date,
+            bookingUrl: source, courseName: c.name, date,
           });
-          if (!config?.groupedPublic) continue;
+          if (!config) continue;
+          if (catalog) {
+            const facility=config.detectedFacility;
+            if (!facility || facility.courses.length!==1 || facility.courses[0].name!==c.name ||
+                facility.courses[0].publicAccess!=="PUBLIC" || facility.courses[0].url!==config.bookingBaseUrl ||
+                config.calendarOnly || config.pairedCalendar) continue;
+          } else if (!config.groupedPublic) continue;
+          const calendar=c.detectedBookingUrl??config.bookingBaseUrl;
           const result = await fetchCourseTeeSheet({
-            ...c, detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
+            ...c, detectedBookingUrl:calendar, detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
             bookingWindowEvidenceUrl: null, bookingMetadata: config,
           }, date, 2, false);
           const api = result.slots.find(s => s.sourceId?.startsWith("foreup-" + config.scheduleId + "-"))?.evidenceUrl;
           if (!api) continue;
           const proof = buildBrowserDiscovery({
             courseId: c.id, courseName: c.name, sourceUrl: c.website, officialCourseWebsite: c.website,
-            finalUrl: c.detectedBookingUrl, observedUrls: [c.detectedBookingUrl, api],
+            finalUrl: calendar, observedUrls: [config.sourceBookingUrl,calendar, api],
           });
-          if (proof.status !== "LEARNED" || proof.bookingUrl !== c.detectedBookingUrl ||
+          if (proof.status !== "LEARNED" || proof.bookingUrl !== calendar ||
               !isForeupMetadata(proof.apiMetadata) || proof.apiMetadata.scheduleId !== config.scheduleId ||
               proof.apiMetadata.bookingClassId !== config.bookingClassId) continue;
           updates.set(c.id, async () => {
             const fresh = (await reviewCandidates(prisma)).find(row => row.id === c.id);
             if (!fresh || fresh.revision !== c.revision || fresh.incidentId !== c.incidentId ||
-                fresh.cycle !== c.cycle || fresh.detectedBookingUrl !== c.detectedBookingUrl)
+                fresh.cycle !== c.cycle || +fresh.updatedAt!==+c.updatedAt || fresh.detectedBookingUrl !== c.detectedBookingUrl)
               throw Error("Outdoor assignment changed");
             const saved = await recordAndApplyBrowserDiscoveryToCourse(proof, c, {
-              id: c.incidentId, cycle: c.cycle, status: "AUTO_INVESTIGATING", revision: c.revision,
+              id: c.incidentId, cycle: c.cycle, status:c.incidentStatus, revision: c.revision,
             }, { recordIfNotApplied: false });
             if (!saved?.applied) throw Error("Course evidence changed before verification");
           });
@@ -296,7 +361,7 @@ async function main() {
                 c,
                 {
                   id: c.incidentId,
-                  status: "AUTO_INVESTIGATING",
+                  status: c.incidentStatus,
                   cycle: c.cycle,
                   revision: c.revision,
                 },
@@ -371,6 +436,7 @@ async function main() {
   );
   const available = rows.filter(
     (r) =>
+      (!rotation || selected.includes(r.id)) &&
       eligible.has(r.id) &&
       (!responder || approved.has(r.id)) &&
       r.mode === "OUTDOOR" &&
@@ -443,11 +509,11 @@ async function main() {
       console.warn("Reader verification unavailable", round.c.name);
     }
   }));
-  for (const c of offerings) {
-    if (!confirmed.some((r) => r.id === c.courseId)) continue;
+  async function verifyOffering(c:typeof offerings[number]) {
+    if (!confirmed.some((r) => r.id === c.courseId)) return;
     if (rounds.has(c.courseId) && !proofs.get(c.courseId)) {
       console.warn("Municipal calendar still unverified", rounds.get(c.courseId)?.c.name);
-      continue;
+      return;
     }
     try {
       await updates.get(c.courseId)?.();
@@ -457,12 +523,19 @@ async function main() {
         "Skipped changed or unconfirmed course",
         picks.find((p) => p.id === c.courseId)?.name,
       );
-      process.exitCode = 1;
+      if (!rotation) process.exitCode = 1;
     }
   }
+  if (rotation) {
+    for (let index=0;index<offerings.length;index+=2)
+      await Promise.all(offerings.slice(index,index+2).map(verifyOffering));
+  } else for (const offering of offerings) await verifyOffering(offering);
   if (!courses.length) throw Error("No confirmed courses remain");
   const run = await prisma.$transaction(
     async (tx) => {
+      const [{ createdAt }] = await tx.$queryRaw<Array<{createdAt:Date}>>`SELECT clock_timestamp() AS "createdAt"`;
+      const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
+      date.setUTCDate(date.getUTCDate()+1);
       if (responder) {
         const ready = new Map((await reviewCandidates(tx)).map((c) => [c.id, c]));
         for (let i = courses.length - 1; i >= 0; i--) {
@@ -474,6 +547,32 @@ async function main() {
             continue;
           }
           const candidate = ready.get(courses[i].courseId);
+          const receipt = dated.get(courses[i].courseId);
+          if (receipt) {
+            if (!candidate || !readerCandidate(candidate) || candidate.revision !== receipt.revision ||
+                candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
+                +candidate.updatedAt !== +receipt.updatedAt) {
+              courses.splice(i,1);
+              continue;
+            }
+            const job = await tx.localReaderJob.findFirst({where:{
+              id:receipt.id, courseId:candidate.id, bookingUrl:receipt.url, purpose:"COURSE_VERIFICATION",
+              status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
+              claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
+            }});
+            if (!verifiedSheetIdentity(candidate, receipt.url, job?.result)) {
+              courses.splice(i,1);
+              continue;
+            }
+            await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
+              data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
+                automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});
+            await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
+              source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:candidate.detectedBookingUrl,
+              message:"A dated public tee sheet returned named openings. Checking normal monitoring.",
+              audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle,jobId:receipt.id}}});
+            continue;
+          }
           const proof = verifiedReaders.get(courses[i].courseId);
           if (candidate && !proof) continue;
           // Only change the read path after a fresh signed, dated match.
@@ -520,14 +619,6 @@ async function main() {
         }))
       )
         throw Error("Test owner unavailable");
-      // Use the same time source as the schedule, even with workstation clock drift.
-      const [{ createdAt }] = await tx.$queryRaw<
-        Array<{ createdAt: Date }>
-      >`SELECT clock_timestamp() AS "createdAt"`;
-      const date = new Date(
-        createdAt.toISOString().slice(0, 10) + "T00:00:00Z",
-      );
-      date.setUTCDate(date.getUTCDate() + 1);
       return tx.teeSearch.create({
         data: {
           createdAt,
