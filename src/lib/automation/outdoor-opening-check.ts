@@ -1,12 +1,13 @@
 import type {Prisma} from "@prisma/client";
 import {publicSheets} from "../local-reader/course-key";
 
-// These two sites first showed only empty calendars. Keep verifying the
+// These sites first showed only empty calendars. Keep verifying the
 // ordinary production path until two observations confirm open times.
 export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[]) {
   if(!ids.length) return [];
-  const rows=await db.$queryRaw<{id:string;name:string;url:string;cycle:number}[]>`
-    SELECT c.id,c.name,c."detectedBookingUrl" url,i.cycle
+  const rows=await db.$queryRaw<{id:string;name:string;url:string;cycle:number;incidentId:string;
+    revision:number;incidentStatus:"RESOLVED"|"AUTO_INVESTIGATING"}[]>`
+    SELECT c.id,c.name,c."detectedBookingUrl" url,i.cycle,i.id "incidentId",i.revision,i.status "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
     WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND c."monitoringMode"='LOCAL_READER_ONLY'
@@ -15,7 +16,8 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
       AND ((m.state='HEALTHY' AND i.status='RESOLVED' AND i.resolution='MONITORING_RESTORED')
         OR (i."engineeringOnly" AND i.status='AUTO_INVESTIGATING' AND i.resolution IS NULL
           AND i."decisionAt" IS NULL AND i."failureClass"='READER_PARSER_MISSING'
-          AND i."nextAttemptAt"<=now() AND m.state='DEGRADED_RETRYING'))
+          AND i."nextAttemptAt"<=now() AND m.state IN ('DEGRADED_RETRYING','AUTO_INVESTIGATING')
+          AND i."humanReviewReason" IS NULL AND i."resolvedAt" IS NULL))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')

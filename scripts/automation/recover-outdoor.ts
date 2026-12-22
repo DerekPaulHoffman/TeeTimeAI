@@ -84,7 +84,8 @@ async function main() {
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
-    const stillEmpty=follow.length && probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
+    const stillEmpty=(follow.length || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses")) &&
+      probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
     const outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":c.reason;
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};

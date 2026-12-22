@@ -201,14 +201,18 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
-async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:CalendarCandidate,
-  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null}) {
-  if (candidate.incidentStatus!=="NEEDS_HUMAN") return true;
+async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
+  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean}) {
+  const repair=source.repair && candidate.incidentStatus==="AUTO_INVESTIGATING" && source.family==="PUBLIC_SHEET" && !!source.jobId;
+  if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
-  if (!state || state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
-      incident?.humanReviewReason!=="AUTOMATION_STALLED" ||
-      !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass) ||
+  if (!state || !incident || (repair ?
+      !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
+        !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state) :
+      state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
+        incident.humanReviewReason!=="AUTOMATION_STALLED" ||
+        !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass)) ||
       !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
     return false;
   }
@@ -229,7 +233,8 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Cale
   await tx.courseMonitoringEvent.create({data:{courseId:candidate.id,incidentId:incident.id,
     eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",fromState:state.state,
     toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
-    message:"A fresh public calendar replaced the missing source. Monitoring proof is pending.",
+    message:repair?"The updated reader confirmed the calendar. Monitoring proof is pending.":
+      "A fresh public calendar replaced the missing source. Monitoring proof is pending.",
     audit:{priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
       monitoringProofRecorded:false}}});
   return true;
@@ -263,6 +268,24 @@ async function main() {
   if (responder) {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
+    for(const c of openingChecks) {
+      if(c.incidentStatus!=="AUTO_INVESTIGATING") continue;
+      updates.set(c.id,async()=>{
+        const since=new Date();
+        const req={courseId:c.id,targetDate:date.toISOString().slice(0,10),players:2,bookingUrl:c.url,notBefore:since};
+        const job=await queueLocalReaderCourseVerification(req);
+        if(!job || job.bookingUrl!==c.url) throw Error("Calendar changed");
+        for(let n=0;n<36;n++) {
+          await wait(2500);
+          const read=await getLocalReaderCourseVerification(req);
+          if(!read || read.status==="PENDING") continue;
+          if(read.status!=="COMPLETED") break;
+          dated.set(c.id,{...c,id:job.id,since,updatedAt:since});
+          return;
+        }
+        throw Error("Updated reader did not confirm calendar");
+      });
+    }
     for (const a of await reviewedCalendars(prisma, names, since)) {
       if (rotation && !selected.includes(a.id)) continue;
       if (rounds.size >= 3) break;
@@ -656,7 +679,22 @@ async function main() {
         for (let i = courses.length - 1; i >= 0; i--) {
           const check=openingChecks.find(c=>c.id===courses[i].courseId);
           if(check) {
-            if(!fresh.some(c=>c.id===check.id && c.cycle===check.cycle && c.url===check.url)) courses.splice(i,1);
+            if(!fresh.some(c=>c.id===check.id && c.cycle===check.cycle && c.url===check.url &&
+                c.revision===check.revision && c.incidentId===check.incidentId && c.incidentStatus===check.incidentStatus)) {
+              courses.splice(i,1);
+              continue;
+            }
+            if(check.incidentStatus==="AUTO_INVESTIGATING") {
+              const receipt=dated.get(check.id);
+              const job=receipt && await tx.localReaderJob.findFirst({where:{
+                id:receipt.id,courseId:check.id,bookingUrl:check.url,purpose:"COURSE_VERIFICATION",
+                status:"COMPLETED",deviceId:{not:null},teeSearchId:null,players:2,
+                claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
+              if(!receipt || !job || !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
+                detectedBookingUrl:check.url},check.url,job.result) ||
+                !await requestCalendarCheck(tx,{...check,incidentStatus:"AUTO_INVESTIGATING"},createdAt,
+                  {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true})) courses.splice(i,1);
+            }
             continue;
           }
           const round = rounds.get(courses[i].courseId);

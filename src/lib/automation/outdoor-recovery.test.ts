@@ -5,6 +5,14 @@ import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facility
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
+it("requires the corrected Meadows reader before restarting monitoring",()=>{
+  const url="https://moorheadgolf.activityreg.com/teeTimes";
+  const c={name:"The Meadows",family:"PUBLIC_SHEET",detectedBookingUrl:url};
+  const result={pageUrl:url,pageTitle:c.name,readerVersion:"public-sheet-v3",status:"NO_AVAILABILITY",slots:[]};
+  expect(verifiedSheetIdentity(c,url,result)).toBe(true);
+  for(const change of [{readerVersion:"public-sheet-v2"},{pageTitle:"Village Green"},{status:"READER_ERROR"}])
+    expect(verifiedSheetIdentity(c,url,{...result,...change})).toBe(false);
+});
 const course={id:"a",cycle:4,name:"Course",family:"MEMBERSPORTS",website:"https://site.test/",
   detectedBookingUrl:"https://app.membersports.com/tee-times/42/123/0/8/0"};
 const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSING",detectedBookingUrl:null}))];
