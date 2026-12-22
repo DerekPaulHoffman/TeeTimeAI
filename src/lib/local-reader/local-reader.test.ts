@@ -23,6 +23,12 @@ it("isolates named Noteefy layouts, requested day, party size and official tenan
   expect(result.slots[0]).toMatchObject({startsAtLocal:"2026-12-23T07:45:00",holes:[9],availableSpots:3});
   expect(reader.readSnapshot(doc,page,{...job,players:4}).status).toBe("NO_AVAILABILITY");
   expect(reader.readSnapshot(doc,page,{...job,courseName:"Other Golf Course"}).status).toBe("READER_ERROR");
+  const empty={body:{innerText:"Log in\nShoreline Golf Course\nWed. December 23, 2026\nNo tee times on this date\nNext open days\nMon, Dec 28\n24 tee times"},querySelectorAll:()=>[]};
+  const single={...job,courseName:"Shoreline Golf Course"};
+  expect(reader.readSnapshot(empty,page,single).status).toBe("NO_AVAILABILITY");
+  expect(reader.readSnapshot(empty,page,job).status).toBe("READER_ERROR");
+  empty.body.innerText=empty.body.innerText.replace("23","28");
+  expect(reader.readSnapshot(empty,page,single).status).toBe("READER_ERROR");
   expect(reader.readSnapshot(doc,page.replace(id,id.slice(0,-1)+"0"),job).status).toBe("PAGE_MISMATCH");
 });
 
@@ -473,7 +479,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.28");
+    expect(manifest.version).toBe("1.13.29");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

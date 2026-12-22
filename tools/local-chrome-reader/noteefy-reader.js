@@ -9,10 +9,13 @@
       job.targetDate === match[2] && job.bookingUrl === "https://booking.noteefy.app/e/" + match[1] + "?date=" + match[2];
   }
   const cards = doc => [...doc.querySelectorAll('button[aria-label^="Book "]')];
-  function datedCards(doc,date) {
-    const heading = new Date(date + "T12:00:00Z").toLocaleDateString("en-US", {
+  function dayHeading(date) {
+    return new Date(date + "T12:00:00Z").toLocaleDateString("en-US", {
       weekday:"short", month:"long", day:"numeric", year:"numeric", timeZone:"UTC"
     }).replace(", ", ". ");
+  }
+  function datedCards(doc,date) {
+    const heading=dayHeading(date);
     return cards(doc).filter(button => {
       const section = button.parentElement?.parentElement?.parentElement?.parentElement?.parentElement;
       return !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
@@ -44,6 +47,14 @@
     if (!isAllowedPageUrl(job,pageUrl)) return result("PAGE_MISMATCH");
     const text=doc.body.innerText;
     if (!/^Log in$/im.test(text) || /verify you are human|captcha required/i.test(text)) return result("ACCESS_CHALLENGE");
+    // The next open day can appear below an empty sheet. Only a single
+    // named venue with an explicit dated notice proves an empty result.
+    const lines=text.split("\n").map(s=>s.trim()).filter(Boolean);
+    const headings=lines.filter(s=>/^[A-Z][a-z]{2}\. [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(s));
+    if (!cards(doc).length && !lines.includes("Courses") && !lines.includes("Select all") &&
+        lines[lines.indexOf("Log in")+1]===job.courseName && headings.length===1 &&
+        headings[0]===dayHeading(job.targetDate) && lines.indexOf("No tee times on this date")>lines.indexOf(headings[0]))
+      return result("NO_AVAILABILITY");
     const names=layouts(text,job.courseName);
     let named=0;
     for (const button of datedCards(doc,job.targetDate)) {
@@ -67,5 +78,7 @@
     return result(slots.length?"AVAILABLE":"NO_AVAILABILITY");
   }
   root.TeeTimeSpotNoteefyReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
-    WAIT_FOR_EXPLICIT_EMPTY_STATE:true,isAllowedPageUrl,readSnapshot,countRenderedSlots:doc=>cards(doc).length};
+    WAIT_FOR_EXPLICIT_EMPTY_STATE:true,isAllowedPageUrl,readSnapshot,countRenderedSlots:doc=>cards(doc).length,
+    isTargetDateVisible:(doc,url,date,job)=>isAllowedPageUrl(job,url) &&
+      doc.body.innerText.split("\n").some(s=>s.trim()===dayHeading(date))};
 })(globalThis);

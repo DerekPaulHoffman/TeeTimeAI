@@ -43,6 +43,13 @@ describe("outdoor recovery",()=>{
     expect(publicClubCaddieHeading(generic+name+'<div class="h4">Other</div>')).toBeNull();
     expect(publicClubCaddieHeading(generic)).toBeNull();
   });
+  it("prioritizes sibling calendar leads without passing a sibling URL to verification",()=>{
+    const leads=reports.map(r=>r.id==="c"?{...r,urls:["https://booking.noteefy.app/e/example"]}:r);
+    const work=chooseOutdoorWork([{...course,website:"https://elsewhere.test/"},rows[2],rows[3]],leads,{},"29",now);
+    expect(work.map(c=>c.id)).toEqual(["c","d","a"]);
+    expect(work[1].detectedBookingUrl).toBeNull();
+  });
+
   it("prioritizes dated reads and browser or calendar work and advances past unchanged failures",()=>{
     const first=chooseOutdoorWork(rows,reports,{},"25",now);
     expect(first.map(c=>c.id)).toEqual(["a","c","d","b"]);

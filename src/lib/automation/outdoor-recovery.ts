@@ -15,7 +15,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
-  if (c.family==="NOTEEFY") return openings && result.pageTitle===c.name &&
+  if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
+    result.pageTitle===c.name &&
     result.readerVersion==="noteefy-rendered-v1" && typeof result.pageUrl==="string" &&
     getLocalReaderCourseKey(result.pageUrl)===getLocalReaderCourseKey(c.detectedBookingUrl) &&
     url.slice(0,-16)===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}$/.test(url) &&
@@ -53,7 +54,15 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build]);
     const old=prior[c.id];
     if (old?.fingerprint===fingerprint && now-old.checked<86400000) return [];
-    const rank=readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
+    // Shared-site leads affect order only. Each course must independently
+    // prove the official link and the dated page before it can be used.
+    const calendar=c.website && courses.some(other=>other.website===c.website &&
+      reports.some(report=>report.id===other.id && report.cycle===other.cycle &&
+        report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
+          (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
+           new URL(u).hostname===new URL(c.website!).hostname))));
+    const rank=calendar || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
+      readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
     return [{...c,rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
 }

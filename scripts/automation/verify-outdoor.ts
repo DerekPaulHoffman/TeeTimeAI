@@ -231,7 +231,7 @@ async function main() {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
             if (!read || read.status === "PENDING") continue;
-            if (read.status !== "COMPLETED" || (!read.slots.length && (discovered || c.family==="MEMBERSPORTS"))) break;
+            if (read.status !== "COMPLETED" || (!read.slots.length && c.family==="MEMBERSPORTS")) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });
             return;
