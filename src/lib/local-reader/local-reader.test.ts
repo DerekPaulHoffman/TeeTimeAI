@@ -15,6 +15,10 @@ it("reads only available online times within The Meadows after a dated search",a
     s.startsWith("input")?[{...el,value:"12/23/2026"}]:s===".ui.header"?[heading]:
       [heading,{...el,innerText:"The Meadows",parentElement:heading} ]};
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
+  expect(reader.failureSnapshot(job,url,"READER_ERROR")).toMatchObject({status:"READER_ERROR",slots:[],
+    pageTitle:job.courseName,readerVersion:"public-sheet-v3"});
+  expect(reader.failureSnapshot(job,url,"NO_AVAILABILITY")).toBeNull();
+  expect(reader.failureSnapshot(job,url+"?other","READER_ERROR")).toBeNull();
   await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("wait")});
   const result=reader.readSnapshot(doc,url,job);
   expect(result.slots).toMatchObject([{startsAtLocal:"2026-12-23T13:05:00",availableSpots:3,holes:[]}]);
@@ -569,7 +573,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.33");
+    expect(manifest.version).toBe("1.13.34");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

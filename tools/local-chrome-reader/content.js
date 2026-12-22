@@ -541,7 +541,9 @@
       }
       return;
     }
+    // A wake message can race the initial asynchronous storage and tab lookups.
     if (pending.result) return;
+    if (running) return;
     pendingJobLookupAttempts = 0;
     if (!reader) {
       return;
@@ -605,7 +607,7 @@
           : "READER_ERROR";
       await chrome.runtime.sendMessage({
         type: "LOCAL_READER_RESULT",
-        result: {
+        result: reader?.failureSnapshot?.(pending.job,location.href,status) ?? {
           courseKey: pending.job.courseKey,
           status,
           observedAt: new Date().toISOString(),

@@ -68,8 +68,22 @@
           !doc.body.innerText.includes("Loading...") && visible(doc.querySelector("#nextday")));
       }
     } else {
-      (await wait(()=>doc.body.innerText.includes("\nThe Meadows\n") && button(doc,"Back to find"))).click();
-      const input=await wait(()=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value)));
+      // ActivityReg can remount both the form and its input after its initial search.
+      searched.delete(job);
+      const field=()=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value));
+      const form=()=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && field();
+      let lastBack=0,attempts=0;
+      const input=await wait(()=>{
+        const current=form();
+        if(current) return current;
+        const back=doc.body.innerText.includes("\nThe Meadows\n") && button(doc,"Back to find");
+        if(back && attempts<2 && Date.now()-lastBack>1500) {
+          lastBack=Date.now();
+          attempts++;
+          back.click();
+        }
+        return form();
+      });
       if(input.value!==numeric(date)) {
         const picker=await wait(()=>[...doc.querySelectorAll(".react-datepicker__input-container button")].find(visible));
         picker.click();
@@ -77,8 +91,7 @@
           e.getAttribute("aria-label").slice(7).replace(/(\d)(st|nd|rd|th),/,"$1,")===full(date)));
         day.click();
       }
-      await wait(()=>input.value===numeric(date) && visible(input) && doc.querySelector("#checked0")?.checked &&
-        doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") &&
+      await wait(()=>form()?.value===numeric(date) && doc.querySelector("#checked0")?.checked &&
         doc.body.innerText.includes("Desired Time\nAll\nSearch"));
       (await wait(()=>button(doc,"Search"))).click();
       searched.set(job,date);
@@ -150,7 +163,7 @@
   function readSnapshot(doc,pageUrl,job) {
     const slots=[];
     const result=status=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:job.courseKey==="falcon"?"public-sheet-v1":job.courseKey==="meadows"?"public-sheet-v3":"public-sheet-v2",
+      readerVersion:version(job),
       observedAt:new Date().toISOString(),slots:status==="AVAILABLE"?slots:[]});
     if(!dated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     if(job.courseKey!=="falcon") {
@@ -171,7 +184,13 @@
     }
     return result(slots.length && slots.length<=200?"AVAILABLE":"READER_ERROR");
   }
-  root.TeeTimeSpotPublicSheetReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
+  const version=job=>job.courseKey==="falcon"?"public-sheet-v1":job.courseKey==="meadows"?"public-sheet-v3":"public-sheet-v2";
+  function failureSnapshot(job,pageUrl,status) {
+    if(!allowed(job,pageUrl) || !["READER_ERROR","ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(status)) return null;
+    return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
+      readerVersion:version(job),observedAt:new Date().toISOString(),slots:[]};
+  }
+  root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
     hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows)||
       doc.body.innerText.includes(emptyPapillion),
