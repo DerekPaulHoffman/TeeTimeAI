@@ -1122,6 +1122,7 @@ export function pickLikelyBookingHref(
       !["http:", "https:"].includes(parsed.protocol) ||
       !isSafeManualEvidenceUrl(parsed) ||
       isClearlyUnrelatedBookingLabel(candidate.text) ||
+      isClearlyUnrelatedBookingUrl(parsed) ||
       membersOnlyTeeTimeLabel(candidate.text)
     ) {
       return [];
@@ -5126,7 +5127,7 @@ function hasClearlyUnrelatedBookingCategory(value: string) {
     .replace(/[^a-z0-9]+/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return /\b(?:privacy|terms|careers?|jobs?|employment|lessons?|instruction|academ(?:y|ies)|golf\s*academ(?:y|ies)|golf\s*schools?|clinics?|camps?|leagues?|tournaments?|simulators?|indoor\s*golf|driving\s*ranges?|practice\s*ranges?|golf\s*ranges?|mini\s*golf|miniature\s*golf|top\s*tracer|trackman|pickle\s*ball|tennis|pools?|rv\s*sites?|club\s*rentals?|equipment\s*rentals?|gift\s*cards?|memberships?|events?|outings?|restaurants?|dining|food|beverage|lodging|lodges?|stays?|resorts?|hotels?|accommodations?|cabins?|rooms?|spa|appointments?|wellness|fitness|gyms?|massage|marinas?|campgrounds?|water\s*parks?|pro\s*shops?|stores?|merchandise|fittings?|banquets?|weddings?|venues?)\b/i.test(
+  return /\b(?:yardage\s*books?|privacy|terms|careers?|jobs?|employment|lessons?|instruction|academ(?:y|ies)|golf\s*academ(?:y|ies)|golf\s*schools?|clinics?|camps?|leagues?|tournaments?|simulators?|indoor\s*golf|driving\s*ranges?|practice\s*ranges?|golf\s*ranges?|mini\s*golf|miniature\s*golf|top\s*tracer|trackman|pickle\s*ball|tennis|pools?|rv\s*sites?|club\s*rentals?|equipment\s*rentals?|gift\s*cards?|memberships?|events?|outings?|restaurants?|dining|food|beverage|lodging|lodges?|stays?|resorts?|hotels?|accommodations?|cabins?|rooms?|spa|appointments?|wellness|fitness|gyms?|massage|marinas?|campgrounds?|water\s*parks?|pro\s*shops?|stores?|merchandise|fittings?|banquets?|weddings?|venues?)\b/i.test(
     normalized
   );
 }

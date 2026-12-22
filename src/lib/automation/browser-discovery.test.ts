@@ -225,6 +225,26 @@ describe("booking-link selection", () => {
     ).toBeNull();
   });
 
+  it("does not mistake a yardage book for a tee-time booking page", () => {
+    const page = "https://course.example/";
+    const yardageBook = {
+      href: "https://course.example/golf-course/yardage-book/",
+      text: "Yardage Book"
+    };
+    const teeTimes = {
+      href: "https://course.example/tee-times/",
+      text: "Book Tee Times"
+    };
+
+    expect(pickLikelyBookingHref([yardageBook], page)).toBeNull();
+    expect(pickLikelyBookingHref([yardageBook, teeTimes], page)).toBe(
+      teeTimes.href
+    );
+    expect(
+      pickLikelyBookingHref([{ ...yardageBook, text: "Read more" }], page)
+    ).toBeNull();
+  });
+
   it("retains external account landings as evidence without navigating them", () => {
     const driverPosUrl = "https://www.driverpos.io/ixUNO1vB/sign-in";
 
