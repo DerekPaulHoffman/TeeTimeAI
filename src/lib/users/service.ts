@@ -13,27 +13,29 @@ export async function upsertClerkUser(input: {
   clerkUserId: string;
   email: string;
   clerkUpdatedAt: Date;
-}) {
+}, onCreated?: () => void) {
   const normalizedEmail = normalizeClerkEmail(input.email);
   const now = new Date();
   const clerkUpdatedAt = new Date(input.clerkUpdatedAt);
   if (!Number.isFinite(clerkUpdatedAt.getTime())) {
     throw new Error("The Clerk user update timestamp is invalid");
   }
+  let created = false;
   const result = await prisma.$transaction(async (transaction) => {
     let user = await lockUserForPendingEmailTransition(transaction, {
       clerkUserId: input.clerkUserId
     });
     if (!user) {
-      await transaction.user.upsert({
-        where: { clerkUserId: input.clerkUserId },
-        update: {},
-        create: {
+      // Concurrent requests can both see no row. Only count the winning insert.
+      const inserted = await transaction.user.createMany({
+        skipDuplicates: true,
+        data: {
           clerkUserId: input.clerkUserId,
           email: normalizedEmail,
           clerkUserUpdatedAt: clerkUpdatedAt
         }
       });
+      created = inserted.count === 1;
       user = await lockUserForPendingEmailTransition(transaction, {
         clerkUserId: input.clerkUserId
       });
@@ -157,6 +159,7 @@ export async function upsertClerkUser(input: {
   if (result.outcome === "deferred") {
     throw new SearchEmailDeliveryInProgressError(result.retryAt);
   }
+  if (created) onCreated?.();
   return result.user;
 }
 

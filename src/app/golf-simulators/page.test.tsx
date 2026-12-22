@@ -33,7 +33,12 @@ describe("indoor golf public pages", () => {
       expect(html).not.toMatch(/guaranteed availability|we book for you/i);
     }
 
-    expect(landing).toMatch(/Discovery reaches farther than alert coverage/);
+    expect(landing).toContain("free email alert");
+    for (const html of [landing, guide]) {
+      expect(html).toContain("Notify me");
+      expect(html).toContain("Number of hours");
+      expect(html).not.toMatch(/rank up to five|only one hour|one full hour/i);
+    }
     expect(landing).toMatch(/Does selecting four players confirm the bay fits four/);
     expect(landing).not.toMatch(/after its offering is verified/);
     expect(guide).toMatch(/player choice as context/);

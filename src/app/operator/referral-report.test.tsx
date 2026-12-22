@@ -16,7 +16,11 @@ it.each([7, 30] as const)("shows public referral counts for %i days without pers
   findMany.mockResolvedValue([
     { name: "referral_shared" }, { name: "referral_link_copied" },
     { name: "referral_opened", metadata: friend },
-    { name: "referral_opened", metadata: facebook },
+    { name: "referral_opened", metadata: { ...facebook, facebookGroup: "ri-golf" } },
+    { name: "course_discovery_completed", metadata: { ...facebook, facebookGroup: "ri-golf" } },
+    { name: "course_selection_started", metadata: { ...facebook, facebookGroup: "ri-golf" } },
+    { name: "referral_account_created", metadata: { ...facebook, facebookGroup: "ri-golf" } },
+    { name: "referral_alert_saved", metadata: { ...facebook, facebookGroup: "ri-golf" } },
     { name: "referral_opened", metadata: facebook },
     { name: "course_selection_started", metadata: friend },
     { name: "referral_alert_saved", metadata: friend },
@@ -36,7 +40,9 @@ it.each([7, 30] as const)("shows public referral counts for %i days without pers
   expect(report).toMatchObject({ shares: 1, copies: 1 });
   render(<ReferralReport report={report} />);
   const table = within(screen.getByRole("table", { name: "Public referral activity" }));
-  expect(table.getByRole("row", { name: "Friend links 1 1 1" })).toBeTruthy();
-  expect(table.getByRole("row", { name: "Facebook 2 0 0" })).toBeTruthy();
+  expect(table.getByRole("row", { name: "Friend links 1 0 1 0 1" })).toBeTruthy();
+  expect(table.getByRole("row", { name: "Facebook 2 1 1 1 1" })).toBeTruthy();
+  expect(table.getByRole("row", { name: /All Things Golf in Rhode Island 1 1 1 1 1/ })).toBeTruthy();
+  expect(table.getByRole("row", { name: /No group tag 1 0 0 0 0/ })).toBeTruthy();
   expect(document.body.textContent).not.toContain("private");
 });

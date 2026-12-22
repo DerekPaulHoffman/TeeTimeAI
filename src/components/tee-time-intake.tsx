@@ -54,7 +54,7 @@ import {
 } from "@/lib/courses/course-layout";
 import { InviteGolfBuddy } from "@/components/invite-golf-buddy";
 import { recordSignInReturn, trackWebsiteEvent } from "@/lib/engagement/client";
-import { detectDiscoverySource, isReferralSource, REFERRAL_HEADER } from "@/lib/engagement/discovery-source";
+import { referralHeaders } from "@/lib/engagement/discovery-source";
 import { fireAlertCreatedConfetti } from "@/lib/celebration/alert-confetti";
 import {
   detectSyntheticMultiCycle,
@@ -1275,13 +1275,12 @@ function TeeTimeIntakeContent({
         Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York";
       const trafficClass = detectWebsiteTrafficClass();
       const syntheticMultiCycle = detectSyntheticMultiCycle(trafficClass);
-      const source = detectDiscoverySource();
       const response = await fetch("/api/searches", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           [WEBSITE_TRAFFIC_CLASS_HEADER]: trafficClass,
-          ...(isReferralSource(source) ? { [REFERRAL_HEADER]: source } : {}),
+          ...referralHeaders(),
           ...(syntheticMultiCycle
             ? { [WEBSITE_SYNTHETIC_MULTI_CYCLE_HEADER]: "true" }
             : {})
@@ -1538,7 +1537,9 @@ function TeeTimeIntakeContent({
               <strong>
                 {displayedCourseCount} {mode === "SIMULATOR" ? displayedCourseCount === 1 ? "simulator" : "simulators" : displayedCourseCount === 1 ? "course" : "courses"}
               </strong>{" "}
-              near {locationText.trim() || "your location"} — choose {mode === "SIMULATOR" ? "a simulator" : "a course"} to get notified about openings.{" "}
+              near {locationText.trim() || "your location"}{mode === "SIMULATOR"
+                ? <>. Can’t find your time? Choose <strong>Notify me</strong> for a free email when a matching bay opens at a supported venue.</>
+                : " — choose a course to get notified about openings."}{" "}
               <a className="figma-results-map-link" href="#course-results-map-section">
                 Scroll to Google Map
               </a>
@@ -1550,7 +1551,9 @@ function TeeTimeIntakeContent({
                 {courseLookupResults.length}{" "}
                 {mode === "SIMULATOR" ? courseLookupResults.length === 1 ? "simulator" : "simulators" : courseLookupResults.length === 1 ? "course" : "courses"}
               </strong>{" "}
-              found by name — choose {mode === "SIMULATOR" ? "a simulator" : "a course"} to get notified about openings.
+              found by name{mode === "SIMULATOR"
+                ? <>. Choose <strong>Notify me</strong> for free email alerts at supported venues.</>
+                : " — choose a course to get notified about openings."}
             </div>
           ) : notice.type === "success" ? (
             <div className="figma-empty-results" role="status" aria-atomic="true">
@@ -1713,9 +1716,12 @@ function TeeTimeIntakeContent({
           <section className="figma-alert-preview" aria-labelledby="alert-preview-title">
             <p id="alert-preview-title">
               {dateSummary} · {formatCompactTimeWindow(startTime, endTime)} ·{" "}
-              {players} {players === 1 ? "player" : "players"}.
+              {players} {players === 1 ? "player" : "players"}
+              {mode === "SIMULATOR" ? ` · ${durationMinutes ? `${durationMinutes} min` : "Any session length"}` : ""}.
             </p>
-            <small>Matching openings link to the official site. You book direct.</small>
+            <small>{mode === "SIMULATOR"
+              ? "We’ll email you a link when we find a matching bay at a supported venue. You book directly with the venue."
+              : "Matching openings link to the official site. You book direct."}</small>
           </section>
         ) : null}
         {selected.length > 0 ? (
@@ -1976,7 +1982,7 @@ function CourseResultCard({
     course.publicAccessStatus === "REVIEW_REQUIRED";
   const notifyButtonContent = (
     <>
-      <Bell aria-hidden="true" size={12} />
+      <Bell aria-hidden="true" size={isSimulator ? 16 : 12} />
       {isIncompatible ? "Doesn’t match" : (
         <>
           Notify me
@@ -2158,7 +2164,15 @@ function CourseResultCard({
         )}
         {!hasFacilityCourses && !isIncompatible && !manualOnly && !(requiresPublicAccessReview && !isSelected) ? (
           <span className="course-notify-caption">
-            {!ready ? "if we can verify automatic checks" : <>when new {isSimulator ? "openings" : "tee times"} <br />become available</>}
+            {isSimulator
+              ? liveCheck?.status === "UNSUPPORTED_DURATION"
+                ? "Change your hours to find a matching bay."
+                : !ready
+                  ? "Save for free. We’ll confirm if we can email you openings."
+                  : noCurrentTimes
+                    ? "Get a free email when a matching bay opens."
+                    : "Free email alerts for new bay times."
+              : !ready ? "if we can verify automatic checks" : <>when new tee times <br />become available</>}
           </span>
         ) : null}
       </div>

@@ -81,8 +81,10 @@ export default function PrivacyPage() {
           <p>
             Analytics remove query strings and URL fragments because they can contain private
             values. A public friend or Facebook link can set a source label in your browser tab.
-            We count link opens, share actions, link copies and saved alerts by source without
-            storing who invited whom. Other labels include AI referral, search engine, direct,
+            Some Facebook links also carry a short code for the group where we shared the link.
+            We count link opens, searches, new app accounts and saved alerts by source or group.
+            These counts don’t include your account details or tell us who invited whom.
+            Other labels include AI referral, search engine, direct,
             internal, or other referral.
           </p>
           <p>

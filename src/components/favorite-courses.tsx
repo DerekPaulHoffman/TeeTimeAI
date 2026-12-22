@@ -5,6 +5,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { getCourseLayoutCompatibility, type CourseLayoutHoleCount } from "@/lib/courses/course-layout";
 import { isManualOnlyAlertSupport } from "@/lib/courses/intelligence";
 import { courseSelectionKey } from "@/lib/courses/shared-facility";
+import { referralHeaders } from "@/lib/engagement/discovery-source";
+import { detectWebsiteTrafficClass, WEBSITE_TRAFFIC_CLASS_HEADER } from "@/lib/engagement/traffic-class";
 import type { CourseCandidate } from "@/lib/places/google";
 import { MAX_COURSE_PREFERENCES } from "@/lib/validation/search-constraints";
 import styles from "./favorite-courses.module.css";
@@ -35,7 +37,11 @@ export function FavoriteCoursesProvider({ enabled, children }: { enabled: boolea
     const controller = new AbortController();
     async function load() {
       try {
-        const response = await fetch("/api/favorites", { cache: "no-store", signal: controller.signal });
+        // This first signed-in read can create the app account before an alert is saved.
+        const response = await fetch("/api/favorites", {
+          cache: "no-store", signal: controller.signal,
+          headers: { [WEBSITE_TRAFFIC_CLASS_HEADER]: detectWebsiteTrafficClass(), ...referralHeaders() }
+        });
         if (!response.ok) throw new Error();
         const data = await response.json();
         if (!Array.isArray(data.favorites)) throw new Error();

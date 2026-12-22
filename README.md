@@ -285,6 +285,17 @@ The feedback widget appears globally and lets users report:
 - Optional contact email
 
 It posts to `/api/feedback`. Page/interaction events post to `/api/analytics/events`.
+
+For an approved Facebook group post, use a tagged link such as
+`https://teetimespot.com/golf-simulators?ref=facebook&group=ri-golf`.
+Use only the short codes in `facebookGroups` in `src/lib/engagement/discovery-source.ts`.
+The operator referral table shows public link opens, completed searches, alert starts,
+new app accounts and saved alerts by group. Group rows are included in Facebook totals.
+The link identifies the campaign even if forwarded. Untagged Facebook traffic stays
+unassigned. No Facebook click IDs, profile details or raw referring URLs are stored.
+The code follows the browser tab when storage is available. A first authenticated
+favorites load or alert submission can count a new account. Repeat logins do not.
+One successful save counts once even for a multi-date alert.
 When a direct course-name lookup still returns no result, the search experience automatically
 creates an unresolved `[COURSE_LOOKUP_MISS]` feedback item with the query and location context.
 `npm run automation:inspect` surfaces unresolved feedback so the developer improvement loop can

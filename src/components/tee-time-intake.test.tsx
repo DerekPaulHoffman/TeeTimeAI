@@ -946,6 +946,7 @@ describe("TeeTimeIntake", () => {
     window.sessionStorage.setItem(SIMULATOR_SEARCH_DRAFT_STORAGE_KEY, JSON.stringify({
       location: "Fairfield, CT", date: "2099-10-03", courses: [simulator], selectedCourses: []
     }));
+    window.history.replaceState({}, "", "/search?mode=SIMULATOR&ref=facebook&group=ri-golf");
     const fetchMock = mockDateBoundaryRequests();
     render(<TeeTimeIntake
       accountEnabled
@@ -978,13 +979,18 @@ describe("TeeTimeIntake", () => {
       .map(([, init]) => JSON.parse(String(init?.body)))
       .find((event) => event.name === "course_selection_started");
     expect(selectionEvent.metadata.mode).toBe("SIMULATOR");
+    expect(selectionEvent.facebookGroup).toBe("ri-golf");
     if (signedIn) {
       await screen.findByRole("dialog", { name: "Notify me" });
+      expect(screen.getByText(/Any session length/)).toBeTruthy();
       const saveButton = screen.getByRole("button", { name: "Start getting alerts" }) as HTMLButtonElement;
       expect(saveButton.disabled).toBe(false);
       fireEvent.click(saveButton);
       await screen.findByText("Your alert is created");
       const save = fetchMock.mock.calls.find(([input]) => input === "/api/searches");
+      expect(new Headers(save?.[1]?.headers).get("x-tee-time-spot-facebook-group")).toBe("ri-golf");
+      const account = fetchMock.mock.calls.find(([input]) => input === "/api/favorites");
+      expect(new Headers(account?.[1]?.headers).get("x-tee-time-spot-facebook-group")).toBe("ri-golf");
       expect(JSON.parse(String(save?.[1]?.body))).toEqual(expect.objectContaining({
         mode: "SIMULATOR", durationMinutes: null,
         courses: [expect.objectContaining({ googlePlaceId: simulator.googlePlaceId })]

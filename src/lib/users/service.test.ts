@@ -11,7 +11,7 @@ vi.mock("@/lib/prisma", () => ({
       findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
-      upsert: vi.fn()
+      createMany: vi.fn()
     },
     searchEmailDelivery: {
       findFirst: vi.fn(),
@@ -66,7 +66,8 @@ describe("user ownership", () => {
     mockedPrisma.$queryRaw
       .mockResolvedValueOnce([] as never)
       .mockResolvedValueOnce([user] as never);
-    mockedPrisma.user.upsert.mockResolvedValue(user as never);
+    mockedPrisma.user.createMany.mockResolvedValue({ count: 1 });
+    const onCreated = vi.fn();
     mockedPrisma.user.findUnique.mockResolvedValue({ id: "guest-user" } as never);
     mockedPrisma.teeSearch.updateMany.mockResolvedValue({ count: 2 });
 
@@ -75,13 +76,13 @@ describe("user ownership", () => {
         clerkUserId: "user_clerk",
         email: " Golfer@Example.com ",
         clerkUpdatedAt: observedAt
-      })
+      }, onCreated)
     ).resolves.toEqual(user);
 
-    expect(mockedPrisma.user.upsert).toHaveBeenCalledWith({
-      where: { clerkUserId: "user_clerk" },
-      update: {},
-      create: {
+    expect(onCreated).toHaveBeenCalledOnce();
+    expect(mockedPrisma.user.createMany).toHaveBeenCalledWith({
+      skipDuplicates: true,
+      data: {
         clerkUserId: "user_clerk",
         email: "golfer@example.com",
         clerkUserUpdatedAt: observedAt
@@ -105,15 +106,17 @@ describe("user ownership", () => {
     mockedPrisma.$queryRaw
       .mockResolvedValueOnce([] as never)
       .mockResolvedValueOnce([user] as never);
-    mockedPrisma.user.upsert.mockResolvedValue(user as never);
+    const onCreated = vi.fn();
+    mockedPrisma.user.createMany.mockResolvedValue({ count: 0 });
     mockedPrisma.user.findUnique.mockResolvedValue(null);
 
     await upsertClerkUser({
       clerkUserId: "user_clerk",
       email: "golfer@example.com",
       clerkUpdatedAt: observedAt
-    });
+    }, onCreated);
 
+    expect(onCreated).not.toHaveBeenCalled();
     expect(mockedPrisma.teeSearch.updateMany).not.toHaveBeenCalled();
   });
 

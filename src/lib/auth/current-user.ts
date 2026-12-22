@@ -1,8 +1,9 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
 
 import { upsertClerkUser } from "@/lib/users/service";
+import { recordReferralConversion } from "@/lib/engagement/referral-events";
 
-export async function getRequiredAppUser() {
+export async function getRequiredAppUser(request?: Request) {
   const { userId } = await auth();
   if (!userId) {
     throw new Error("Unauthorized");
@@ -18,5 +19,5 @@ export async function getRequiredAppUser() {
     clerkUserId: userId,
     email,
     clerkUpdatedAt: new Date(clerkUser.updatedAt)
-  });
+  }, request ? () => recordReferralConversion(request, "referral_account_created") : undefined);
 }
