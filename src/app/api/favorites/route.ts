@@ -12,11 +12,11 @@ function json(body: unknown, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
-async function withOwner(action: (userId: string) => Promise<Response>) {
+async function withOwner(action: (userId: string) => Promise<Response>, request?: Request) {
   const unavailable = () => json({ error: "Favorites are temporarily unavailable." }, 503);
   if (!hasClerkConfig() || !hasDatabaseConfig()) return unavailable();
   try {
-    const user = await getRequiredAppUser();
+    const user = await getRequiredAppUser(request);
     return await action(user.id);
   } catch (error) {
     return error instanceof Error && error.message === "Unauthorized"
@@ -25,8 +25,8 @@ async function withOwner(action: (userId: string) => Promise<Response>) {
   }
 }
 
-export function GET() {
-  return withOwner(async userId => json({ favorites: await listFavorites(userId) }));
+export function GET(request?: Request) {
+  return withOwner(async userId => json({ favorites: await listFavorites(userId) }), request);
 }
 
 export function PUT(request: Request) {

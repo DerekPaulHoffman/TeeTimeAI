@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   DISCOVERY_SOURCE_STORAGE_KEY,
+  detectAttribution,
+  referralHeaders,
   classifyDiscoverySource,
   detectDiscoverySource,
   referralEntrySource
@@ -55,8 +57,32 @@ describe("discovery source attribution", () => {
     }
   );
 
+  it("carries only a known Facebook code into the search and clears it for new referrals", () => {
+    window.history.replaceState({}, "", "/golf-simulators?ref=facebook&group=ri-golf&fbclid=private");
+    expect(detectAttribution()).toEqual({ discoverySource: "SOCIAL_FACEBOOK", facebookGroup: "ri-golf" });
+    window.history.replaceState({}, "", "/search?mode=SIMULATOR");
+    expect(referralHeaders()).toEqual({
+      "x-tee-time-spot-referral": "SOCIAL_FACEBOOK",
+      "x-tee-time-spot-facebook-group": "ri-golf"
+    });
+    detectDiscoverySource("SOCIAL_FACEBOOK");
+    expect(detectAttribution().facebookGroup).toBeUndefined();
+    window.history.replaceState({}, "", "/?ref=facebook&group=ct-hackers");
+    expect(detectAttribution().facebookGroup).toBe("ct-hackers");
+    window.history.replaceState({}, "", "/?ref=friend&group=ri-golf");
+    expect(referralHeaders()).toEqual({ "x-tee-time-spot-referral": "REFERRAL_FRIEND" });
+    expect(JSON.stringify(window.sessionStorage)).not.toMatch(/private|ri-golf|ct-hackers/);
+  });
+
+  it.each(["__proto__", "private", "ri-golf&group=ct-hackers"])("drops invalid group %s", group => {
+    window.history.replaceState({}, "", "/?ref=facebook&group=" + group);
+    expect(referralHeaders()).toEqual({ "x-tee-time-spot-referral": "SOCIAL_FACEBOOK" });
+  });
+
   it("works on the landing page when storage is disabled", () => {
     vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+    window.history.replaceState({}, "", "/?ref=facebook&group=ri-golf");
+    expect(detectAttribution().facebookGroup).toBe("ri-golf");
     window.history.replaceState({}, "", "/?ref=friend");
     expect(detectDiscoverySource()).toBe("REFERRAL_FRIEND");
   });

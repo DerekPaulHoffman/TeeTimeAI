@@ -106,6 +106,17 @@ describe("websiteEventInputSchema", () => {
     }).success).toBe(false);
   });
 
+  it("only stores known group tags for Facebook and rejects client-provided conversions", async () => {
+    const event = { name: "referral_opened", discoverySource: "SOCIAL_FACEBOOK", facebookGroup: "ri-golf" };
+    await createWebsiteEvent(event);
+    expect(mockedPrisma.websiteEvent.create.mock.calls.at(-1)?.[0].data.metadata)
+      .toEqual({ discoverySource: "SOCIAL_FACEBOOK", facebookGroup: "ri-golf" });
+    await createWebsiteEvent({ ...event, discoverySource: "DIRECT" });
+    expect(mockedPrisma.websiteEvent.create.mock.calls.at(-1)?.[0].data.metadata).toEqual({ discoverySource: "DIRECT" });
+    expect(websiteEventInputSchema.safeParse({ ...event, facebookGroup: "private@example.com" }).success).toBe(false);
+    expect(websiteEventInputSchema.safeParse({ ...event, name: "referral_account_created" }).success).toBe(false);
+  });
+
   it("rejects unsupported event names", () => {
     expect(() =>
       websiteEventInputSchema.parse({

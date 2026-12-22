@@ -10984,4 +10984,35 @@ button {
   }
 }
 
+.search-page .is-simulator .figma-course-list .course-actions .figma-add-button {
+  background: #14623e;
+  border-color: #14623e;
+  min-height: 44px;
+  padding-inline: 14px;
+  font-size: 14px;
+  gap: 7px;
+}
+.search-page .is-simulator .figma-course-list .figma-add-button > svg { color: currentColor; }
+.search-page .is-simulator .figma-course-list .course-notify-caption {
+  display: block;
+  color: #325642;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+}
+@media (max-width: 620px) {
+  .search-page .is-simulator .figma-course-list .course-actions .figma-add-button {
+    order: -2;
+    flex: 1 0 100%;
+    max-width: none;
+  }
+  .search-page .is-simulator .figma-course-list .course-notify-caption {
+    order: -1;
+    flex: 1 0 100%;
+  }
+  .search-page .is-simulator .figma-course-list .course-actions .button-ghost {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+}
 @media (max-width: 480px) { .notify-alert-dialog { padding: 18px; } }

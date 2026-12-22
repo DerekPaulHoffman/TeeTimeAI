@@ -10,7 +10,7 @@ import "./simulators.css";
 
 const title = "Find Indoor Golf Simulators Near You";
 const description =
-  "Discover nearby indoor golf simulator venues, rank your favorites, and get email alerts for supported one-hour sessions. Book directly with the venue.";
+  "Find indoor golf simulators near you, check available bay times and get free email alerts when a matching session opens at a supported venue. Book direct.";
 const path = "/golf-simulators";
 
 export const metadata = buildPageMetadata({ title, description, path });
@@ -49,8 +49,8 @@ export default function GolfSimulatorsPage() {
           <p className="simulators-kicker">Indoor golf, on your time</p>
           <h1 id="simulators-title">Find indoor golf simulators near you.</h1>
           <p className="simulators-hero-copy">
-            Discover local bays, choose the venues you like, and watch for a full one-hour session
-            that fits your plans. You book direct on the official site.
+            Favorite spot booked up? Check nearby bay times and get a free email alert
+            when a session fits your schedule at a supported venue.
           </p>
           {enabled ? (
             <Link
@@ -75,9 +75,9 @@ export default function GolfSimulatorsPage() {
         <p className="eyebrow">The useful part</p>
         <h2 id="simulators-intro-title">One place to start. The venue handles the booking.</h2>
         <p>
-          Browse likely indoor golf venues across the United States. Where public rental and calendar
-          access are verified, Tee Time Spot can check for a complete 60-minute bay session and email
-          the official booking link when one fits your saved date and time window.
+          See nearby simulators on one map. If a time works, follow the link to the venue.
+          If you’re still looking, save an alert and we’ll email you the official booking link
+          when we find a match.
         </p>
       </section>
 
@@ -86,13 +86,13 @@ export default function GolfSimulatorsPage() {
           <span className="simulators-step-number">01</span>
           <MapPin size={26} strokeWidth={1.5} aria-hidden="true" />
           <h2>Find your venues</h2>
-          <p>Search a location and rank up to five nearby simulator venues you would visit.</p>
+          <p>Enter your town or ZIP to see nearby simulators and check bay times where available.</p>
         </div>
         <div className="simulators-step">
           <span className="simulators-step-number">02</span>
           <Clock3 size={26} strokeWidth={1.5} aria-hidden="true" />
           <h2>Save your window</h2>
-          <p>Choose a future date and time range. Each simulator alert looks for one full hour in one bay.</p>
+          <p>Choose a date, time range and session length. Tap “Notify me” at your preferred venue, sign in and save your alert.</p>
         </div>
         <div className="simulators-step">
           <span className="simulators-step-number">03</span>
@@ -105,14 +105,13 @@ export default function GolfSimulatorsPage() {
       <section className="simulators-coverage" aria-labelledby="simulators-coverage-title">
         <div>
           <p className="eyebrow">Clear expectations</p>
-          <h2 id="simulators-coverage-title">Discovery reaches farther than alert coverage.</h2>
+          <h2 id="simulators-coverage-title">Which venues can send me alerts?</h2>
         </div>
         <div className="simulators-coverage-copy">
           <p>
-            A venue may appear in search before we have verified its public rentals or can check
-            its booking calendar. You can save that venue in your alert; we will tell you when
-            support is still pending and will only send opening alerts after its public rental and
-            availability checks are ready.
+            Some venues appear on the map before we can check their calendar. If verification is
+            pending, you can save an alert and we’ll confirm whether we can check that venue.
+            For venues marked “Automatic alerts unavailable,” check directly with the venue.
           </p>
           <p>
             Prices, session lengths, group limits, and booking rules vary by venue. Availability is
@@ -135,7 +134,7 @@ export default function GolfSimulatorsPage() {
             </div>
             <div>
               <h3>What length of session does an alert watch for?</h3>
-              <p>One continuous 60-minute session in one bay. Check the venue&apos;s calendar if you need a different duration.</p>
+              <p>Leave “Number of hours” on “Any” to see all supported lengths, or choose a length such as a 60-minute session. The whole session must fit your time window.</p>
             </div>
             <div>
               <h3>Does selecting four players confirm the bay fits four?</h3>
@@ -143,7 +142,7 @@ export default function GolfSimulatorsPage() {
             </div>
             <div>
               <h3>Why can I save a venue that is not sending openings yet?</h3>
-              <p>You can save your preferred venues while public rental and calendar support are checked. We will explain when support is pending; a pending venue is not a report that its bays are full.</p>
+              <p>We may still be checking whether we can read that venue’s calendar. A pending check doesn’t mean the bays are full.</p>
             </div>
           </div>
         </div>

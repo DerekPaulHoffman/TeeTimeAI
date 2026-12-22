@@ -1,6 +1,34 @@
 export const DISCOVERY_SOURCE_STORAGE_KEY = "tee-time-spot:discovery-source";
 
 export const REFERRAL_HEADER = "x-tee-time-spot-referral";
+export const FACEBOOK_GROUP_HEADER = "x-tee-time-spot-facebook-group";
+const groupStorageKey = "tee-time-spot:facebook-group";
+// Public campaign codes only. Never accept a group name, URL, click ID or user ID.
+export const facebookGroups = {
+  "ri-golf": "All Things Golf in Rhode Island",
+  "ct-golf": "All Things Golf in Connecticut",
+  "ct-hackers": "CT Hackers Golf Club",
+  "golfing-ma": "Golfing MA",
+  "monroe": "Monroe Newbie Golf",
+  "waterbury": "Waterbury CT Golfers",
+  "new-england": "Golf New England and Beyond",
+  "cape-cod": "Cape Cod",
+  "rochester": "Rochester",
+  "columbia-greene": "Columbia / Greene County NY Golf Association"
+} as const;
+type FacebookGroup = keyof typeof facebookGroups;
+
+export function isFacebookGroup(value: unknown): value is FacebookGroup {
+  return typeof value === "string" && Object.hasOwn(facebookGroups, value);
+}
+
+export function referralMetadata(source: unknown, group: unknown) {
+  if (!isReferralSource(source)) return undefined;
+  return {
+    discoverySource: source,
+    ...(source === "SOCIAL_FACEBOOK" && isFacebookGroup(group) && { facebookGroup: group })
+  };
+}
 export const friendInviteUrl = "https://teetimespot.com/?ref=friend";
 
 export const discoverySources = [
@@ -113,7 +141,8 @@ export function detectDiscoverySource(entry?: ReturnType<typeof taggedSource>): 
     return "DIRECT";
   }
 
-  entry ??= taggedSource();
+  const tagged = taggedSource();
+  entry ??= tagged;
   try {
     const stored = window.sessionStorage.getItem(DISCOVERY_SOURCE_STORAGE_KEY);
     if (!entry && isDiscoverySource(stored)) {
@@ -127,11 +156,45 @@ export function detectDiscoverySource(entry?: ReturnType<typeof taggedSource>): 
 
   try {
     window.sessionStorage.setItem(DISCOVERY_SOURCE_STORAGE_KEY, source);
+    // An untagged Facebook entry or a different campaign supersedes the old group.
+    const group = tagged === "SOCIAL_FACEBOOK" ? taggedGroup() : undefined;
+    if (group) window.sessionStorage.setItem(groupStorageKey, group);
+    else window.sessionStorage.removeItem(groupStorageKey);
   } catch {
     // The aggregate label can still be sent for this page without storage.
   }
 
   return source;
+}
+
+function taggedGroup() {
+  const values = new URLSearchParams(window.location.search).getAll("group");
+  return values.length === 1 && isFacebookGroup(values[0]) ? values[0] : undefined;
+}
+
+export function detectAttribution() {
+  const discoverySource = detectDiscoverySource();
+  if (discoverySource !== "SOCIAL_FACEBOOK") return { discoverySource };
+  const tagged = taggedSource();
+  let group = tagged === "SOCIAL_FACEBOOK" ? taggedGroup() : undefined;
+  if (!tagged) {
+    try {
+      const stored = window.sessionStorage.getItem(groupStorageKey);
+      if (isFacebookGroup(stored)) group = stored;
+    } catch {
+      // Storage is optional.
+    }
+  }
+  return { discoverySource, facebookGroup: group };
+}
+
+export function referralHeaders(): Record<string, string> {
+  const { discoverySource, facebookGroup } = detectAttribution();
+  if (!isReferralSource(discoverySource)) return {};
+  return {
+    [REFERRAL_HEADER]: discoverySource,
+    ...(facebookGroup && { [FACEBOOK_GROUP_HEADER]: facebookGroup })
+  };
 }
 
 function isDiscoverySource(value: string | null): value is DiscoverySource {

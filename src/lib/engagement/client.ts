@@ -1,5 +1,5 @@
 import type { WebsiteEventInput } from "./engagement";
-import { detectDiscoverySource } from "./discovery-source";
+import { detectAttribution } from "./discovery-source";
 import { sanitizePagePath } from "./page-path";
 import { detectWebsiteTrafficClass } from "./traffic-class";
 
@@ -46,7 +46,7 @@ export function trackWebsiteEvent(event: WebsiteEventInput) {
   const payload = JSON.stringify({
     ...event,
     page: sanitizePagePath(event.page) ?? getCurrentPage(),
-    discoverySource: detectDiscoverySource(),
+    ...detectAttribution(),
     trafficClass,
     visit: trafficClass === "PUBLIC" ? nextVisitEvent(event.name) : undefined
   });

@@ -20,7 +20,9 @@ test("shows session availability and honest result states on every simulator car
     if (url.pathname === "/api/analytics/events") return route.fulfill({ json: { event: { id: "test" } } });
     if (url.pathname === "/api/location/geocode") return route.fulfill({ json: { latitude: 41.3, longitude: -73.2 } });
     if (url.pathname === "/api/courses/discover") return route.fulfill({ json: { courses: [
-      venue("oasis", "Golf Oasis CT"), venue("empty", "Full Simulator"), venue("failed", "Unavailable Simulator"),
+      venue("oasis", "Golf Oasis CT"),
+      { ...venue("empty", "Full Simulator"), monitoringSupport: "AUTOMATIC", monitoringReadiness: "READY" },
+      venue("failed", "Unavailable Simulator"),
       { ...venue("manual", "Fairway Club"), monitoringSupport: "MANUAL_ONLY", alertSupport: "OFFICIAL_SITE_ONLY", phone: "+12035550100" },
       { ...venue("unlisted", "Venue Desk"), monitoringSupport: "MANUAL_ONLY", phone: "911,1234" },
       { ...venue("rooms", "CT Virtual Golf"), supportedDurationsMinutes: [50] },
@@ -79,6 +81,14 @@ test("shows session availability and honest result states on every simulator car
   }
   await expect.poll(() => Boolean(finish)).toBe(true);
   finish!();
+  const full = page.locator(".course-row").filter({ hasText: "Full Simulator" });
+  await expect(full.getByText("Get a free email when a matching bay opens.")).toBeVisible();
+  const notify = full.getByRole("button", { name: /Notify me.*Full Simulator/ });
+  expect(await notify.evaluate(el => el.clientHeight >= 42 && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect(oasis.getByText(/We’ll confirm if we can email you openings/)).toBeVisible();
+  await expect(manual.locator(".course-notify-caption")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await full.screenshot({ path: testInfo.outputPath("simulator-alert.png") });
   const start = oasis.getByRole("region", { name: "Available simulator sessions" }).getByRole("link");
   await expect(start).toHaveCount(1);
   await expect(start).toHaveText("10:00 AM");

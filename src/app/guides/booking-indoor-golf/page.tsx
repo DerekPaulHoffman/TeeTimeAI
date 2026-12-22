@@ -40,7 +40,7 @@ export default function BookingIndoorGolfGuide() {
       eyebrow="Indoor golf booking"
       title="How to book indoor golf simulator bays."
       intro="A simulator reservation is usually a bay and a block of time. Before you pay, check who the price covers, how long you have the bay, and which venue rules apply."
-      summary="Compare the total bay cost, session length, and group rules on each venue's official booking page. Tee Time Spot can watch for a full one-hour opening at supported public rentals, then email a direct link so you can book with the venue."
+      summary="Compare the total bay cost, session length, and group rules on each venue's official booking page. Tee Time Spot can watch for openings at supported venues and email a direct link so you can book with the venue."
       updated="December 16, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
@@ -73,14 +73,13 @@ export default function BookingIndoorGolfGuide() {
 
       <EditorialSection id="duration" eyebrow="The time" title="Book enough time for the session you want.">
         <p>
-          Venues may offer different rental durations and start-time increments. Tee Time Spot
-          currently looks for one continuous <strong>60-minute session in one bay</strong>. It
-          will not combine two bays, treat a shorter gap as a match, or watch for longer sessions.
+          Venues offer different rental durations and start times. Leave “Number of hours” on
+          “Any” or choose a length. For a <strong>60-minute session in one bay</strong>, the
+          full hour needs to fit your time window.
         </p>
         <p>
-          If you want more or less than an hour, check the venue&apos;s own calendar. Leave time for
-          check-in, setup, and the type of play your group plans; a one-hour rental is not a promise
-          that a full virtual round will fit.
+          Leave time for check-in and setup. An hour may be enough for practice, but a full
+          virtual round with friends can take longer.
         </p>
       </EditorialSection>
 
@@ -125,13 +124,12 @@ export default function BookingIndoorGolfGuide() {
           is available for the entire session and allows your group size.
         </p>
         <p>
-          Search for nearby indoor golf venues, rank up to five, and save your date and time window.
-          Discovery works across the United States, but calendar monitoring depends on each
-          venue&apos;s verified public rental offering and supported booking system. A venue may
-          be selectable while support is pending; that status is not a report of no openings.
+          Search for nearby indoor golf venues, choose your date and time window, then tap
+          “Notify me” at a venue and save your alert. If a check is pending, we’re still
+          verifying that we can monitor that venue’s calendar.
         </p>
         <p>
-          At supported venues, Tee Time Spot checks for a complete one-hour bay session and emails
+          At supported venues, Tee Time Spot checks for a session that fits your filters and emails
           the official booking link when a matching opening appears. Availability can change before
           you reach checkout. Tee Time Spot does not reserve, hold, or pay for a session.
         </p>

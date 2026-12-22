@@ -3,7 +3,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 
 import { sanitizePagePath } from "@/lib/engagement/page-path";
-import { discoverySources } from "@/lib/engagement/discovery-source";
+import { discoverySources, isFacebookGroup } from "@/lib/engagement/discovery-source";
 import { websiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import {
   MAX_COURSE_SEARCH_RADIUS_MILES,
@@ -77,6 +77,7 @@ const eventBase = {
   visit: z.object({ id: z.uuidv4(), seq: z.number().int().min(1).max(100000) }).strict().optional(),
   page: pageSchema,
   discoverySource: discoverySourceSchema,
+  facebookGroup: z.string().refine(isFacebookGroup).optional(),
   trafficClass: trafficClassSchema
 };
 const knowledgeMetadataSchema = z
@@ -209,6 +210,7 @@ function getEventMetadata(event: z.output<typeof websiteEventInputSchema>) {
   return {
     ...metadata,
     ...(event.discoverySource && { discoverySource: event.discoverySource }),
+    ...(event.discoverySource === "SOCIAL_FACEBOOK" && event.facebookGroup && { facebookGroup: event.facebookGroup }),
     ...(visit && {
       visitKey: createHash("sha256").update(visit.id).digest("hex"),
       visitOrder: visit.seq

@@ -111,11 +111,14 @@ describe("POST /api/searches", () => {
     mocks.startSearchSchedule.mockRejectedValueOnce(new Error("Delayed first check"));
     const request = searchRequest("owner@example.com", traffic);
     request.headers.set("x-tee-time-spot-referral", label);
+    request.headers.set("x-tee-time-spot-facebook-group", "ri-golf");
     expect((await POST(request)).status).toBe(201);
     expect(mocks.recordEvent).toHaveBeenCalledTimes(count ? 1 : 0);
     if (count) {
       expect(mocks.recordEvent).toHaveBeenCalledWith({
-        data: { name: "referral_alert_saved", trafficClass: "PUBLIC", metadata: { discoverySource: label } }
+        data: { name: "referral_alert_saved", trafficClass: "PUBLIC", metadata: {
+          discoverySource: label, ...(label === "SOCIAL_FACEBOOK" && { facebookGroup: "ri-golf" })
+        } }
       });
     }
   });
@@ -136,7 +139,7 @@ describe("POST /api/searches", () => {
     mocks.startSearchSchedule.mockResolvedValueOnce({ id: "schedule" });
     mocks.recordEvent.mockRejectedValueOnce(new Error("private"));
     expect((await submit()).status).toBe(201);
-    expect(warning).toHaveBeenCalledWith("Could not count a saved referral alert");
+    expect(warning).toHaveBeenCalledWith("Could not count a referral conversion");
     expect(mocks.startSearchSchedule).toHaveBeenCalledTimes(1);
   });
 

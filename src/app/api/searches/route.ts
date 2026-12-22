@@ -6,8 +6,7 @@ import { startAlertSchedules } from "@/lib/searches/alert-schedules";
 import { groupAlertDates } from "@/lib/searches/alert-dates";
 import { hasClerkConfig, hasDatabaseConfig } from "@/lib/env";
 import { queuePendingCourseProfiles } from "@/lib/course-profiles/service";
-import { isReferralSource, REFERRAL_HEADER } from "@/lib/engagement/discovery-source";
-import { prisma } from "@/lib/prisma";
+import { recordReferralConversion } from "@/lib/engagement/referral-events";
 import {
   isSyntheticWebsiteTrafficClass,
   parseSyntheticMultiCycle,
@@ -81,7 +80,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const user = await getRequiredAppUser();
+    const user = await getRequiredAppUser(request);
     const submittedInput = teeSearchInputSchema.parse(await request.json());
     if (submittedInput.mode === "SIMULATOR" && !isSimulatorModeEnabled()) {
       return NextResponse.json({ error: "Simulator alerts are not available yet." }, { status: 503 });
@@ -124,22 +123,7 @@ export async function POST(request: NextRequest) {
 
     // Only the authenticated save path can emit this event. One submission
     // can cover multiple dates. Never attach the owner or the search id.
-    const source = request.headers.get(REFERRAL_HEADER);
-    if (trafficClass === "PUBLIC" && isReferralSource(source)) {
-      after(async () => {
-        try {
-          await prisma.websiteEvent.create({
-            data: {
-              name: "referral_alert_saved",
-              trafficClass,
-              metadata: { discoverySource: source }
-            }
-          });
-        } catch {
-          console.warn("Could not count a saved referral alert");
-        }
-      });
-    }
+    recordReferralConversion(request, "referral_alert_saved");
     const schedule = await startAlertSchedules(search);
     console.log(
       JSON.stringify({
