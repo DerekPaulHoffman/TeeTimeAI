@@ -445,7 +445,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.19");
+    expect(manifest.version).toBe("1.13.20");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");
@@ -1175,6 +1175,37 @@ describe("local Chrome reader contract", () => {
         }
       ]
     });
+  });
+
+  it("keeps a municipal course and round bound through a dated reader job", () => {
+    const job = dynamicWebTracJob("nmalbuquerqueweb.myvscloud.com");
+    job.courseName = "Puerto del Sol Golf Course and Learning Center";
+    const base = "https://nmalbuquerqueweb.myvscloud.com/webtrac/web/search.html?module=GR&secondarycode=45040&numberofholes=9";
+    expect(getLocalReaderCourseKey(base)).toBe(job.courseKey);
+    expect(getLocalReaderCourseKey(base + "&secondarycode=2")).toBeNull();
+    job.bookingUrl = getLocalReaderJobUrl(job.courseKey, job.targetDate, 2, base);
+    const reader = loadWebTracReader();
+    expect(reader.isAllowedPageUrl(job, job.bookingUrl.replace("45040", "2"))).toBe(false);
+    document.body.innerHTML = '<button id="begindate_vm_1_button">07/31/2026</button>' +
+      '<input id="begintime_vm_1_input" value="12:00 am"><button id="numberofplayers_vm_1_button">2</button>' +
+      '<button id="numberofholes_vm_1_button">9 Holes</button>' +
+      '<table><tr><th>Item Action</th><th>Time</th><th>Date</th><th>Holes</th><th>Course</th><th>Open Slots</th></tr>' +
+      '<tr><td>Add To Cart</td><td>8:20 am</td><td>07/31/2026</td><td>9 (Front)</td><td>Puerto Del Sol</td><td>4</td></tr></table>';
+    const snapshot = () => reader.readSnapshot(document, job.bookingUrl, job);
+    expect(snapshot()).toMatchObject({ status: "AVAILABLE", slots: [{ availableSpots: 4 }] });
+    document.body.innerHTML = document.body.innerHTML.replace("Puerto Del Sol", "Another Course");
+    expect(snapshot()).toMatchObject({ status: "PAGE_MISMATCH" });
+    document.querySelector("table")?.remove();
+    document.body.innerHTML += '<div id="grwebsearch_nextgenfilterresultsgroup">Your search did not return any matching results.</div>';
+    expect(snapshot()).toMatchObject({ status: "PAGE_MISMATCH" });
+    job.courseName = "Warnimont Golf Course";
+    job.courseKey = "webtrac:wimilwaukeectyweb.myvscloud.com";
+    job.bookingUrl = job.bookingUrl.replace("nmalbuquerqueweb", "wimilwaukeectyweb").replace("45040", "10");
+    document.body.innerHTML += '<select name="secondarycode"><option value="10">Warnimont Golf Course</option></select>' +
+      '<button id="secondarycode_vm_1_button">Warnimont Golf Course</button>';
+    expect(snapshot()).toMatchObject({ status: "NO_AVAILABILITY" });
+    document.querySelector("option")!.value = "7";
+    expect(snapshot()).toMatchObject({ status: "PAGE_MISMATCH" });
   });
 
   it("parses Guilford's signed-out WebTrac result rows without entering cart", () => {

@@ -248,6 +248,16 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (job.courseKey.startsWith("webtrac:")) {
+    const scope = new URL(job.bookingUrl).searchParams;
+    if (result.pageUrl !== job.bookingUrl ||
+        (scope.has("secondarycode") && (job.bookingUrl !==
+          getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players, job.bookingUrl) ||
+          result.slots.some(slot => slot.holes.length !== 1 ||
+            slot.holes[0] !== Number(scope.get("numberofholes")))))) {
+      throw new Error("WebTrac result does not match the requested course, date, players and holes");
+    }
+  }
   if (job.courseRules?.kind === "prophet" && result.pageUrl !== job.bookingUrl) {
     throw new Error("Prophet calendar does not match the requested course, date and players");
   }

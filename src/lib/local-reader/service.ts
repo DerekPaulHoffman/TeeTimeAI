@@ -643,6 +643,9 @@ export async function queueLocalReaderJob(input: {
       teeSearchId: input.searchId,
       courseId: input.courseId,
       courseKey,
+      ...(courseKey.startsWith("webtrac:") ? {
+        bookingUrl: getLocalReaderJobUrl(courseKey, input.targetDate, input.players, input.bookingUrl),
+      } : {}),
       targetDate: input.targetDate,
       players: input.players,
       requiredCapabilityKey: requiredCapability.key,
@@ -2262,6 +2265,9 @@ export async function getLocalReaderCourseVerification(input: {
       purpose: "COURSE_VERIFICATION",
       courseId: input.courseId,
       courseKey,
+      ...(courseKey.startsWith("webtrac:") ? {
+        bookingUrl: getLocalReaderJobUrl(courseKey, input.targetDate, input.players, input.bookingUrl),
+      } : {}),
       targetDate: input.targetDate,
       players: input.players,
       requiredCapabilityKey: requiredCapability.key,

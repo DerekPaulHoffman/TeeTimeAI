@@ -334,6 +334,15 @@ export function getLocalReaderJobUrl(
     url.searchParams.set("numberofplayers", String(Math.max(1, Math.min(4, players))));
     url.searchParams.set("page", "1");
     url.searchParams.set("search", "yes");
+    if (sourceBookingUrl) {
+      const source = new URL(sourceBookingUrl);
+      if (source.searchParams.has("secondarycode")) {
+        if (!isAllowedLocalReaderUrl(courseKey, sourceBookingUrl))
+          throw new Error("Invalid scoped WebTrac source");
+        url.searchParams.set("secondarycode", source.searchParams.get("secondarycode")!);
+        url.searchParams.set("numberofholes", source.searchParams.get("numberofholes")!);
+      }
+    }
     return url.toString();
   }
   if (isDynamicMemberSportsCourseKey(courseKey)) {
@@ -576,7 +585,7 @@ function isEzLinksSearchLanding(url: URL) {
 }
 
 function isWebTracSearchLanding(url: URL) {
-  if (!WEBTRAC_SEARCH_PATH.test(url.pathname) || url.hash !== "") return false;
+  if (!WEBTRAC_SEARCH_PATH.test(url.pathname) || url.hash !== "" || url.port) return false;
   if (url.searchParams.size === 0) return true;
 
   const normalizedEntries = [...url.searchParams.entries()].map(
@@ -584,6 +593,13 @@ function isWebTracSearchLanding(url: URL) {
   );
   const keys = new Set(normalizedEntries.map(([key]) => key));
   if (keys.size !== normalizedEntries.length) return false;
+  if (keys.has("secondarycode") || keys.has("numberofholes")) {
+    if (!/^[1-9]\d{0,8}$/u.test(url.searchParams.get("secondarycode") ?? "") ||
+        !/^(9|18)$/u.test(url.searchParams.get("numberofholes") ?? "") ||
+        url.searchParams.get("module") !== "GR") return false;
+    keys.delete("secondarycode");
+    keys.delete("numberofholes");
+  }
   if (keys.size === 1) {
     return keys.has("module") && url.searchParams.get("module")?.toUpperCase() === "GR";
   }

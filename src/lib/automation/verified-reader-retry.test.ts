@@ -103,6 +103,25 @@ describe("signed calendar verification for a new alert check", () => {
     expect(mock.verification).toHaveBeenLastCalledWith({ courseId: "course", bookingUrl: detectedBookingUrl,
       targetDate: "2026-12-17", players: 2, notBefore: new Date(due.getTime() + 1) });
   });
+  it("requires exact municipal course, round and current signed verification on a reopened outdoor test", async () => {
+    const source = "https://wimilwaukeectyweb.myvscloud.com/webtrac/web/search.html?module=GR&secondarycode=10&numberofholes=9";
+    const metadata = { provider: "WEBTRAC", bookingBaseUrl: source, courseCode: "10", roundHoles: 9 };
+    const selected = { ...course, monitoringMode: "LOCAL_READER_ONLY", automationEligibility: "NEEDS_REVIEW",
+      automationReason: "OTHER", providerFamilyKey: "WEBTRAC", detectedBookingUrl: source,
+      activeAccessRecipeId: null, supportIncident: { ...incident, engineeringOnly: false, activeRealSearchCount: 0 } };
+    const check = (bookingMetadata = metadata) => verifiedReaderRetry(
+      { ...search, trafficClass: "TEST", syntheticMultiCycle: true },
+      { courseId: course.id, course: { ...selected, bookingMetadata } } as unknown as ActiveAutomationSearch["preferences"][number], now);
+    mock.family.mockReturnValue({ conclusion: "INCOMPLETE", nextStage: "OFFICIAL_IDENTITY" });
+    mock.verification.mockResolvedValue({ status: "COMPLETED", readerVersion: "webtrac-rendered-v2", observedAt, slots: [] });
+    expect(await check({ ...metadata, courseCode: "9" })).toBeNull();
+    expect(await check({ ...metadata, roundHoles: 18 })).toBeNull();
+    expect(await run({ ...selected, bookingMetadata: metadata })).toBeNull();
+    expect(await check()).toBe(source);
+    mock.verification.mockResolvedValue(null);
+    expect(await check()).toBeNull();
+  });
+
   it("only retries an outdoor TenFore tenant with newer independent proof for the requested day and party", async () => {
     const detectedBookingUrl = "https://fox.tenfore.golf/raceway";
     const tenant = { ...cps, detectedBookingUrl, monitoringMode: "LOCAL_READER_ONLY",

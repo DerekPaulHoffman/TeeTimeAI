@@ -32,14 +32,19 @@ export async function verifiedReaderRetry(
   // TenFore has separate simulator and outdoor calendars. Only the original
   // outdoor tenant can qualify, even if both share an address and course ID.
   const tenFore = /^https:\/\/fox\.tenfore\.golf\/([a-z0-9][a-z0-9-]{0,127})\/?$/u.exec(source);
-  const webTrac = /^https:\/\/([a-z0-9-]+\.myvscloud\.com)\/webtrac\/web\/search\.html$/u.exec(source);
+  const webTrac = /^https:\/\/([a-z0-9-]+\.myvscloud\.com)\/webtrac\/web\/search\.html(?:\?module=GR&secondarycode=([1-9]\d{0,8})&numberofholes=(9|18))?$/u.exec(source);
+  const scoped = Boolean(webTrac?.[2]);
   if (webTrac) {
-    // Only the single, course-bound public golf search can be replayed.
-    // A secondary course code would change the scope of the signed read.
+    // A multi-course tenant requires the same reviewed course and round on
+    // the saved link, signed verification and every independent alert job.
     const metadata = course.bookingMetadata;
     if (!metadata || typeof metadata !== "object" || !("provider" in metadata) ||
-        metadata.provider !== "WEBTRAC" || !("bookingBaseUrl" in metadata) ||
-        metadata.bookingBaseUrl !== source + "?module=GR" || "courseCode" in metadata) return null;
+        metadata.provider !== "WEBTRAC" || !("bookingBaseUrl" in metadata)) return null;
+    if (scoped) {
+      if (metadata.bookingBaseUrl !== source || !("courseCode" in metadata) ||
+          metadata.courseCode !== webTrac[2] || !("roundHoles" in metadata) ||
+          metadata.roundHoles !== Number(webTrac[3])) return null;
+    } else if (metadata.bookingBaseUrl !== source + "?module=GR" || "courseCode" in metadata) return null;
   }
   // A browser-only TeeItUp link must still identify the single facility
   // bound to the saved course. A tenant's landing page can list other clubs.
@@ -64,7 +69,7 @@ export async function verifiedReaderRetry(
         metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
   } else if (tenFore || webTrac) {
     if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== (tenFore ? "TENFORE" : "WEBTRAC") ||
-        course.activeAccessRecipeId || course.bookingAccessMode !== "CAPTCHA_OR_QUEUE" ||
+        course.activeAccessRecipeId || course.bookingAccessMode !== (scoped ? "PUBLIC_SIGNED_OUT" : "CAPTCHA_OR_QUEUE") ||
         course.automationEligibility !== "NEEDS_REVIEW" || course.automationReason !== "OTHER" ||
         (offering && (!offering.active || offering.publicAccessStatus !== "PUBLIC" ||
           (offering.bookingUrl && offering.bookingUrl !== source)))) return null;
@@ -112,11 +117,14 @@ export async function verifiedReaderRetry(
   }
   if (cps && course.activeAccessRecipeId) return null;
   if (status.state !== "AUTO_INVESTIGATING" || incident.status !== "AUTO_INVESTIGATING" ||
-      !incident.engineeringOnly || incident.escalatedAt || !status.lastFailureAt ||
+      (!incident.engineeringOnly && !(scoped && search.trafficClass === "TEST" &&
+        search.syntheticMultiCycle && incident.activeRealSearchCount === 0)) ||
+      incident.escalatedAt || !status.lastFailureAt ||
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
   const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
   if (playbook.conclusion !== "INCOMPLETE" ||
-      ((teeItUp || tenFore || webTrac || localChronogolf) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
+      (scoped ? playbook.nextStage !== "OFFICIAL_IDENTITY" :
+        (teeItUp || tenFore || webTrac || localChronogolf) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
     incident.lastSeenAt, incident.confirmedAt, course.intelligenceVerifiedAt]

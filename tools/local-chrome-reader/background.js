@@ -202,6 +202,13 @@ function isAllowlistedWebTracJob(job) {
       "page",
       "search"
     ]);
+    if (url.port) return false;
+    if (url.searchParams.has("secondarycode")) {
+      if (!/^[1-9]\d{0,8}$/.test(url.searchParams.get("secondarycode")) ||
+          !/^(9|18)$/.test(url.searchParams.get("numberofholes"))) return false;
+      allowedKeys.add("secondarycode");
+      allowedKeys.add("numberofholes");
+    }
     const [year, month, day] = job.targetDate.split("-");
     return (
       url.protocol === "https:" &&

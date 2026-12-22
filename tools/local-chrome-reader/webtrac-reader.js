@@ -31,6 +31,17 @@
       "page",
       "search"
     ]);
+    const expected = new URL(job.bookingUrl);
+    if (url.port) return false;
+    if (expected.searchParams.has("secondarycode")) {
+      const code = expected.searchParams.get("secondarycode");
+      const holes = expected.searchParams.get("numberofholes");
+      if (!/^[1-9]\d{0,8}$/.test(code) || !/^(9|18)$/.test(holes) ||
+          url.searchParams.get("secondarycode") !== code ||
+          url.searchParams.get("numberofholes") !== holes) return false;
+      allowedKeys.add("secondarycode");
+      allowedKeys.add("numberofholes");
+    }
     return (
       url.searchParams.size === allowedKeys.size &&
       Array.from(allowedKeys).every((key) => url.searchParams.has(key)) &&
@@ -88,11 +99,23 @@
   }
 
   function cellText(row, title) {
-    const cell = Array.from(row.querySelectorAll("td")).find(
+    const cells = Array.from(row.querySelectorAll("td"));
+    let cell = cells.find(
       (candidate) =>
         normalizeText(candidate.getAttribute("data-title")).toLowerCase() === title.toLowerCase()
     );
+    if (!cell && cells.length) {
+      const headers = Array.from(row.closest("table")?.rows[0]?.cells || [])
+        .map(h => normalizeText(h.innerText || h.textContent));
+      if (headers.length === cells.length && headers.indexOf(title) === headers.lastIndexOf(title))
+        cell = cells[headers.indexOf(title)];
+    }
     return normalizeText(cell?.innerText || cell?.textContent);
+  }
+
+  function courseLabel(name) {
+    return normalizeText(name).toLowerCase()
+      .replace(/(?: park)? golf course(?: and learning center)?$/, "");
   }
 
   function toLocalDateTime(targetDate, timeLabel) {
@@ -160,8 +183,38 @@
     }
 
     const rows = rowsForTargetDate(documentRoot, job.targetDate);
+    const scope = new URL(job.bookingUrl).searchParams;
+    if (scope.has("secondarycode")) {
+      const single = selector => {
+        const fields = documentRoot.querySelectorAll(selector);
+        return fields.length === 1 ? fields[0] : null;
+      };
+      const filter = name => normalizeText(single('button[id^="' + name + '_vm_"][id$="_button"]')?.textContent);
+      const selected = single('select[name="secondarycode"]');
+      const name = courseLabel(job.courseName);
+      const holes = scope.get("numberofholes");
+      if (!name || filter("begindate") !== expectedDateLabel(job.targetDate) ||
+          filter("numberofplayers") !== String(job.players) ||
+          filter("numberofholes") !== holes + " Holes" ||
+          normalizeText(single('input[id^="begintime_vm_"][id$="_input"]')?.value).toLowerCase() !== "12:00 am" ||
+          (selected ? selected.value !== scope.get("secondarycode") ||
+            courseLabel(filter("secondarycode")) !== name : !rows.length || filter("secondarycode")) ||
+          rows.some(row => courseLabel(cellText(row, "Course")) !== name ||
+            cellText(row, "Holes").split(" ")[0] !== holes) ||
+          Array.from(documentRoot.querySelectorAll("table tr")).some(row =>
+            cellText(row, "Date") && cellText(row, "Date") !== expectedDateLabel(job.targetDate))) {
+        return result("PAGE_MISMATCH", []);
+      }
+      if (!rows.length && (documentRoot.querySelector("table td") ||
+          !documentRoot.getElementById("grwebsearch_nextgenfilterresultsgroup")?.textContent
+            .includes("Your search did not return any matching results."))) return result("PAGE_MISMATCH", []);
+      if (rows.some(row => !parseRow(row, job) ||
+          !/^(Add To Cart|Unavailable)$/i.test(cellText(row, "Item Action")))) return result("READER_ERROR", []);
+    }
     const parsed = rows.map((row) => parseRow(row, job));
     const slots = parsed
+      .filter((_, index) => !scope.has("secondarycode") ||
+        /^Add To Cart$/i.test(cellText(rows[index], "Item Action")))
       .filter(Boolean)
       .filter((slot) => Number(job.players) <= slot.availableSpots)
       .sort((left, right) => left.startsAtLocal.localeCompare(right.startsAtLocal));
@@ -191,9 +244,6 @@
         normalizeText(time?.value).toLowerCase() === "12:00 am" &&
         !documentRoot.querySelector('td[data-title="Date"]');
       return result(confirmed ? "NO_AVAILABILITY" : "PAGE_MISMATCH", []);
-    }
-    if (bodyText.includes(expectedDateLabel(job.targetDate))) {
-      return result("NO_AVAILABILITY", []);
     }
     return result("PAGE_MISMATCH", []);
   }
