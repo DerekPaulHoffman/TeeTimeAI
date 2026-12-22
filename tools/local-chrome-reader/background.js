@@ -711,7 +711,9 @@ async function updateWhenIdle(jobs) {
       await fetch("http://127.0.0.1:4317/reader-idle", {
         method: "POST", body: nonce, credentials: "omit", redirect: "error",
         signal: AbortSignal.timeout(5000)
-      });
+      }).catch(() => undefined);
+      // The installer may have committed the files before the reply was lost.
+      // Check the local version below before accepting any more work.
     }
     if ((await read("manifest.json")).version !== version) return false;
     if (Object.keys(await readPendingJobsSnapshot()).length || pendingResultSubmissions.size) return true;

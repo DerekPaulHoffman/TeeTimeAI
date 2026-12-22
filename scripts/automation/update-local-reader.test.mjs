@@ -27,6 +27,7 @@ test("drains both slots and durable and in-flight results before one idle reload
         assert.equal(opts.body,request.nonce);
         assert.equal(opts.credentials,"omit");
         sent++;installed=request.version;
+        if(sent===2) throw Error("Lost installer reply");
       }
       return {json:async()=>file==="manifest.json"?{version:installed}:request};
     }
@@ -44,4 +45,14 @@ test("drains both slots and durable and in-flight results before one idle reload
   assert.equal(await check({}),true);
   assert.equal(sent,1);
   assert.equal(reloads,1);
+  // A timed-out reply after installation must still respect work that
+  // appeared during the handshake and finish on the next idle poll.
+  installed="1.2.3";
+  jobs={2:{result:{}}};
+  assert.equal(await check({}),true);
+  assert.equal(reloads,1);
+  jobs={};
+  assert.equal(await check({}),true);
+  assert.equal(sent,2);
+  assert.equal(reloads,2);
 });

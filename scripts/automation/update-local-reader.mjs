@@ -103,7 +103,8 @@ async function main() {
   if (!/^[a-f0-9]{40}$/.test(commit) || !/^\d+\.\d+\.\d+$/.test(version)) throw Error("Invalid release");
   const origin="https://github.com/DerekPaulHoffman/TeeTimeAI.git";
   if (git("remote","get-url","origin").trim()!==origin) throw Error("Unexpected repository");
-  git("fetch","--no-tags","--no-write-fetch-head","origin","main");
+  // Windows Git 2.28 does not support --no-write-fetch-head.
+  git("fetch","--no-tags","origin","main");
   if (git("rev-parse","origin/main").trim()!==commit) throw Error("Awaiting production main");
   const after=getFiles(f=>git("show",commit+":"+prefix+f));
   validateRelease(manifest,JSON.parse(after["manifest.json"]),version);
