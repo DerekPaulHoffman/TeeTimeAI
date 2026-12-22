@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Monmouth County guides, December 21, 2026
+
+The [county reservation policy](https://www.monmouthcountyparks.com/page.aspx?ID=3859)
+allows visitors without a golf pass to reserve online or walk on when space opens.
+
+- [Howell Park](https://teetimespot.com/courses/howell-park-golf-course-howell-township-nj) has [fast greens and a par of 72](https://www.monmouthcountyparks.com/page.aspx?Id=2581).
+- [Pine Brook](https://teetimespot.com/courses/pine-brook-golf-course-manalapan-township-nj) has [18 holes, par 61](https://www.monmouthcountyparks.com/page.aspx?Id=2583).
+- [Charleston Springs](https://teetimespot.com/courses/charleston-springs-golf-course-millstone-township-nj) offers [two par-72 courses across 36 holes](https://www.monmouthcountyparks.com/page.aspx?Id=2580).
+
+All three profiles and six source records matched the drafts. Only Pine Brook
+received a structured hole count. All six live checks at 390 and 1366 px passed
+for copy, title, description, canonical URL, GolfCourse markup, directory links
+and sitemap inclusion. All 62 focused tests passed. Published guides rose from
+290 to 293 and visible guides from 310 to 313. Actionable entries fell from
+eight to five. Stale, missing and location counts stayed at 20, 29 and six.
+
 ## Milwaukee County guides, December 21, 2026
 
 Milwaukee County Parks lists standard public rates alongside cardholder rates
