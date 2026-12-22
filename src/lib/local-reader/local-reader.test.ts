@@ -1,3 +1,22 @@
+it("waits for the new GolfRev heading and explicit empty notice",async()=>{
+  const url="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1";
+  const job={courseKey:getLocalReaderCourseKey(url),courseName:"Trailhead Golf Course",targetDate:"2026-12-23",players:2,bookingUrl:url};
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const input={value:"12/22/2026"};
+  const body={innerText:"Tuesday, December 22, 2026"};
+  const next={getBoundingClientRect:()=>({width:32}),getAttribute:()=>null,click:()=>{
+    input.value="12/23/2026";
+    body.innerText="Wednesday, December 23, 2026\nNo times available on this date. Try another date.";
+  }};
+  const doc={body,querySelector:(s:string)=>s==="#date"?input:s==="#nextday"?next:
+    {selectedOptions:[{textContent:s==="#player"?"All":job.courseName}]}};
+  expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
+  await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("unexpected wait")});
+  expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+  body.innerText="Wednesday, December 23, 2026";
+  expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
+});
+
 it("checks the Falcon layout, exact date and party before returning times",()=>{
   const url="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx";
   const key=getLocalReaderCourseKey(url)!;

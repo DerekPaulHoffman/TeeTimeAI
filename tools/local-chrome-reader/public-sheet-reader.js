@@ -51,17 +51,25 @@
       if(tab.getAttribute("aria-selected")==="false") tab.click();
     } else if(job.courseKey==="trailhead") {
       const input=await wait(()=>doc.querySelector("#date")?.value && !doc.body.innerText.includes("Loading...") && doc.querySelector("#date"));
-      if(input.value!==numeric(date)) {
-        input.click();
-        const day=await wait(()=>[...doc.querySelectorAll("td.day:not(.disabled)")].find(e=>visible(e) &&
-          e.getAttribute("data-date")===String(Date.parse(date+"T00:00Z"))));
-        day.click();
+      // GolfRev's day cells can clear the field without refreshing results.
+      const parts=/^(\d\d)\/(\d\d)\/(\d{4})$/.exec(input.value);
+      if(!parts) throw Error("Missing GolfRev date");
+      const start=Date.UTC(+parts[3],+parts[1]-1,+parts[2]);
+      const days=(Date.parse(date+"T00:00Z")-start)/86400000;
+      if(!Number.isInteger(days)||days<0||days>14) throw Error("Outside visible search window");
+      for(let i=1;i<=days;i++) {
+        const next=await wait(()=>visible(doc.querySelector("#nextday"))&&doc.querySelector("#nextday"));
+        next.click();
+        const expected=new Date(start+86400000*i).toISOString().slice(0,10);
+        await wait(()=>input.value===numeric(expected) && doc.body.innerText.includes(full(expected)) &&
+          !doc.body.innerText.includes("Loading...") && visible(doc.querySelector("#nextday")));
       }
     } else {
-      (await wait(()=>button(doc,"Back to find"))).click();
+      (await wait(()=>doc.body.innerText.includes("\nThe Meadows\n") && button(doc,"Back to find"))).click();
       const input=await wait(()=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value)));
       if(input.value!==numeric(date)) {
-        input.click();
+        const picker=await wait(()=>[...doc.querySelectorAll(".react-datepicker__input-container button")].find(visible));
+        picker.click();
         const day=await wait(()=>[...doc.querySelectorAll('[role=gridcell][aria-label^="Choose "]')].find(e=>visible(e)&&
           e.getAttribute("aria-label").slice(7).replace(/(\d)(st|nd|rd|th),/,"$1,")===full(date)));
         day.click();
