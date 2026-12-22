@@ -13,10 +13,12 @@ const prefix = "tools/local-chrome-reader/";
 const directory = join(repo, prefix);
 const addition="noteefy-reader.js";
 const migrate=process.argv[2]==="--approve-noteefy";
+const approveSheets=process.argv[2]==="--approve-public-sheets";
+const sheetFile="public-sheet-reader.js";
 const files = ["background.js","chronogolf-reader.js","content.js","cps-reader.js",
   "ezlinks-reader.js","membersports-reader.js","official-source-content.js",
   "official-source-reader.js","options.html","options.js","prophet-reader.js",
-  "teeitup-reader.js","tenfore-reader.js","webtrac-reader.js",addition,"manifest.json"];
+  "teeitup-reader.js","tenfore-reader.js","webtrac-reader.js",addition,sheetFile,"manifest.json"];
 const state = fileURLToPath(new URL("./installed-reader.json", import.meta.url));
 const marker = join(directory, "update-request.json");
 const read = path => readFileSync(path, "utf8");
@@ -26,6 +28,7 @@ const getFiles = fn => Object.fromEntries(files.map(f=>[f,fn(f)]));
 const installed = () => getFiles(f=>{
   const path = join(directory,f);
   if (migrate && f===addition && !existsSync(path)) return null;
+  if (approveSheets && f===sheetFile && !existsSync(path)) return null;
   if (!lstatSync(path).isFile()) throw Error("Unexpected file type");
   return read(path);
 });
@@ -41,7 +44,13 @@ function git(...args) {
 export function validateRelease(oldManifest, nextManifest, version, approve=false) {
   const {version:before,...original} = oldManifest;
   const {version:after,...next} = nextManifest;
-  if (approve && before==="1.13.27" && version==="1.13.28") {
+  if (approve==="public-sheets" && before==="1.13.30" && version==="1.13.31") {
+    original.host_permissions=[...original.host_permissions,...["https://valorclubs.com/*","https://www.golfrev.com/*","https://moorheadgolf.activityreg.com/*"]];
+    original.content_scripts=[...original.content_scripts,{
+      matches:["https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx*","https://www.golfrev.com/go/tee_times/*","https://moorheadgolf.activityreg.com/teeTimes*"],js:[sheetFile,"content.js"],run_at:"document_idle"
+    }];
+  }
+  if (approve===true && before==="1.13.27" && version==="1.13.28") {
     original.host_permissions=[...original.host_permissions,"https://booking.noteefy.app/*"];
     original.content_scripts=[...original.content_scripts,{
       matches:["https://booking.noteefy.app/e/*"],js:[addition,"content.js"],run_at:"document_idle"
@@ -122,7 +131,9 @@ async function main() {
   const after=getFiles(f=>git("show",commit+":"+prefix+f));
   if (migrate && (manifest.version!=="1.13.27" || version!=="1.13.28" || before[addition]!==null))
     throw Error("Unexpected Noteefy migration");
-  validateRelease(manifest,JSON.parse(after["manifest.json"]),version,migrate);
+  if (approveSheets && (manifest.version!=="1.13.30" || version!=="1.13.31" || before[sheetFile]!==null))
+    throw Error("Unexpected public sheet migration");
+  validateRelease(manifest,JSON.parse(after["manifest.json"]),version,approveSheets?"public-sheets":migrate);
   for (const f of files.filter(f=>f.endsWith(".js"))) {
     if (before[f]===null || hash(before[f])!==hash(after[f]))
       execFileSync(process.execPath,["--check"],{input:after[f],windowsHide:true,timeout:5000});

@@ -4,9 +4,24 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { validateRelease } from "./update-local-reader.mjs";
 
+test("only the three approved public sheets can be added",()=>{
+  const next=JSON.parse(readFileSync("tools/local-chrome-reader/manifest.json","utf8"));
+  next.version="1.13.31";
+  const base=structuredClone(next);
+  base.version="1.13.30";
+  base.host_permissions.splice(-3);
+  base.content_scripts.pop();
+  assert.throws(()=>validateRelease(base,next,next.version));
+  validateRelease(base,next,next.version,"public-sheets");
+  next.host_permissions.push("https://*.example.com/*");
+  assert.throws(()=>validateRelease(base,next,next.version,"public-sheets"));
+});
+
 test("the one-time site approval accepts only the exact Noteefy change",()=>{
   const next=JSON.parse(readFileSync("tools/local-chrome-reader/manifest.json","utf8"));
   next.version="1.13.28";
+  next.host_permissions.splice(-3);
+  next.content_scripts.pop();
   const base=structuredClone(next);
   base.version="1.13.27";
   base.host_permissions=base.host_permissions.filter(h=>!h.includes("noteefy"));

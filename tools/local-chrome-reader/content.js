@@ -524,6 +524,7 @@
       globalThis.TeeTimeSpotMemberSportsReader,
       globalThis.TeeTimeSpotTeeItUpReader,
       globalThis.TeeTimeSpotNoteefyReader,
+      globalThis.TeeTimeSpotPublicSheetReader,
       globalThis.TeeTimeSpotProphetReader,
     ];
     const reader =

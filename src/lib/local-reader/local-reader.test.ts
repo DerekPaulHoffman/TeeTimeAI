@@ -1,3 +1,21 @@
+it("checks the Falcon layout, exact date and party before returning times",()=>{
+  const url="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx";
+  const key=getLocalReaderCourseKey(url)!;
+  expect(key).toBe("falcon");
+  expect(isAllowedLocalReaderUrl(key,url+"?pay=1")).toBe(false);
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const job={courseKey:key,courseName:"Falcon Crest Golf Club",targetDate:"2026-12-23",players:2,bookingUrl:url};
+  const visible={getBoundingClientRect:()=>({width:35}),getAttribute:(k:string)=>k==="aria-expanded"?"true":"false"};
+  const area={innerText:"Falcon",querySelectorAll:()=>[{...visible,innerText:"9:10 AM\n18\n\n$70 Per Player"}]};
+  const doc={body:{innerText:"SIGN IN\nResults for Wed, 12/23/2026\n2 Players\n9 or 18 Holes"},
+    querySelectorAll:()=>[{...visible,innerText:"Falcon",parentElement:{parentElement:area}}]};
+  expect(reader.readSnapshot(doc,url,job).slots[0].startsAtLocal).toBe("2026-12-23T09:10:00");
+  for(const change of [{targetDate:"2026-12-24"},{players:4},{courseName:"Freedom"}])
+    expect(reader.readSnapshot(doc,url,{...job,...change}).slots).toEqual([]);
+  area.innerText+="\nFreedom";
+  expect(reader.readSnapshot(doc,url,job).slots).toEqual([]);
+});
+
 it("isolates named Noteefy layouts, requested day, party size and official tenant",()=>{
   const id="9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
   const base="https://booking.noteefy.app/e/";
@@ -481,7 +499,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.30");
+    expect(manifest.version).toBe("1.13.31");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tee Time Spot Local Reader",
-  "version": "1.13.30",
+  "version": "1.13.31",
   "description": "Reads allowlisted public tee-time pages for Tee Time Spot alerts.",
   "permissions": ["alarms", "storage", "tabs"],
   "host_permissions": [
@@ -17,7 +17,8 @@
     "https://*.book.teeitup.com/*",
     "https://*.book.teeitup.golf/*",
     "https://secure.east.prophetservices.com/*",
-    "https://booking.noteefy.app/*"
+    "https://booking.noteefy.app/*",
+    "https://valorclubs.com/*","https://www.golfrev.com/*","https://moorheadgolf.activityreg.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -80,6 +81,11 @@
     {
       "matches": ["https://booking.noteefy.app/e/*"],
       "js": ["noteefy-reader.js", "content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx*","https://www.golfrev.com/go/tee_times/*","https://moorheadgolf.activityreg.com/teeTimes*"],
+      "js": ["public-sheet-reader.js","content.js"],
       "run_at": "document_idle"
     }
   ]

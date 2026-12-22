@@ -15,6 +15,7 @@ const READER_CAPABILITIES = Object.freeze([
   ["MEMBERSPORTS_RENDERED", 1],
   ["TEEITUP_RENDERED", 2],
   ["NOTEEFY_RENDERED", 1],
+  ["PUBLIC_SHEET_RENDERED", 1],
   ["PROPHET_FREAR_RENDERED", 4]
 ]);
 // Use the same packaged validators before opening a tab and when reading it.
@@ -247,6 +248,13 @@ function isAllowlistedMemberSportsJob(job) {
   return globalThis.TeeTimeSpotMemberSportsReader.isAllowedPageUrl(job, job?.bookingUrl);
 }
 
+function isPublicSheetJob(job) {
+  return Array.isArray(job?.cardTextIncludes) && !job.cardTextIncludes.length &&
+    /^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) && (
+    (job.courseKey==="falcon" && job.courseName==="Falcon Crest Golf Club" && job.bookingUrl==="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx") ||
+    (job.courseKey==="trailhead" && job.courseName==="Trailhead Golf Course" && job.bookingUrl==="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1") ||
+    (job.courseKey==="meadows" && job.courseName==="The Meadows" && job.bookingUrl==="https://moorheadgolf.activityreg.com/teeTimes"));
+}
 function isAllowlistedNoteefyJob(job) {
   return /^noteefy:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(job?.courseKey) &&
     typeof job.courseName==="string" && job.courseName.trim() && job.courseName.length<=160 &&
@@ -345,6 +353,7 @@ function isAllowlistedJob(job) {
       [isAllowlistedMemberSportsJob, "MEMBERSPORTS_RENDERED", 1],
       [isAllowlistedTeeItUpJob, "TEEITUP_RENDERED", 2],
       [isAllowlistedNoteefyJob, "NOTEEFY_RENDERED", 1],
+      [isPublicSheetJob, "PUBLIC_SHEET_RENDERED", 1],
       [isAllowlistedProphetJob, "PROPHET_FREAR_RENDERED", 4]
     ].find(([isAllowlisted]) => isAllowlisted(job));
     return Boolean(

@@ -15,6 +15,8 @@ import {
   type DynamicMemberSportsCourseKey,
   type DynamicTeeItUpCourseKey,
   isNoteefyKey,
+  isPublicSheet,
+  publicSheets,
   type DynamicTenForeCourseKey,
   type DynamicWebTracCourseKey
 } from "./course-key";
@@ -86,6 +88,7 @@ export const localReaderCourseKeySchema = z.union([
   dynamicWebTracCourseKeySchema,
   dynamicMemberSportsCourseKeySchema,
   dynamicTeeItUpCourseKeySchema,
+  z.custom<keyof typeof publicSheets>(key=>typeof key==="string" && isPublicSheet(key)),
   z.custom<`noteefy:${string}`>(key=>typeof key==="string" && isNoteefyKey(key))
 ]);
 
@@ -250,6 +253,9 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (isPublicSheet(job.courseKey) && (result.pageUrl!==publicSheets[job.courseKey].url ||
+      result.readerVersion!=="public-sheet-v1" || result.pageTitle!==publicSheets[job.courseKey].name ||
+      job.courseName!==result.pageTitle)) throw Error("Wrong public sheet");
   if (isNoteefyKey(job.courseKey) && (!result.pageUrl.endsWith("?date="+job.targetDate) ||
       result.readerVersion!=="noteefy-rendered-v1" || result.pageTitle!==job.courseName)) {
     throw Error("Wrong dated Noteefy calendar");

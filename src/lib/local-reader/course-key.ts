@@ -20,7 +20,17 @@ export type LocalReaderCourseKey =
   | DynamicWebTracCourseKey
   | DynamicMemberSportsCourseKey
   | DynamicTeeItUpCourseKey
+  | keyof typeof publicSheets
   | `noteefy:${string}`;
+
+export const publicSheets = {
+  "falcon":{name:"Falcon Crest Golf Club",url:"https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx",site:"www.falconcrestgolf.com"},
+  "trailhead":{name:"Trailhead Golf Course",url:"https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1",site:"www.libertylakewa.gov"},
+  "meadows":{name:"The Meadows",url:"https://moorheadgolf.activityreg.com/teeTimes",site:"www.cityofmoorhead.com"},
+} as const;
+export function isPublicSheet(key:string):key is keyof typeof publicSheets {
+  return Object.hasOwn(publicSheets,key);
+}
 
 export function isNoteefyKey(key:string):key is `noteefy:${string}` {
   return /^noteefy:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key);
@@ -43,6 +53,7 @@ export type LocalReaderCourse = {
     | "MEMBERSPORTS"
     | "TEEITUP"
     | "NOTEEFY"
+    | "PUBLIC_SHEET"
     | "PROPHET";
   prophetCourseIds?: string;
   prophetRules?: {
@@ -146,6 +157,9 @@ export function getLocalReaderCourseKey(
       return `membersports:${memberSportsScope.clubId}:${memberSportsScope.courseId}`;
     }
     const id=noteefyId(bookingUrl ?? "");
+    for (const key of Object.keys(publicSheets)) {
+      if (isPublicSheet(key) && publicSheets[key].url===bookingUrl) return key;
+    }
     if (id) return `noteefy:${id}`;
     const teeItUpScope = getTeeItUpScope(url);
     if (teeItUpScope) {
@@ -196,6 +210,7 @@ export function isLocalReaderCandidateUrl(bookingUrl: string | null | undefined)
 
 export function isAllowedLocalReaderUrl(courseKey: LocalReaderCourseKey, value: string) {
   if (isNoteefyKey(courseKey)) return noteefyId(value)===courseKey.slice(8);
+  if (isPublicSheet(courseKey)) return value===publicSheets[courseKey].url;
   try {
     if (isDynamicCpsCourseKey(courseKey)) {
       const url = new URL(value);
@@ -371,6 +386,10 @@ export function getLocalReaderJobUrl(
     if (sourceBookingUrl && !isAllowedLocalReaderUrl(courseKey,sourceBookingUrl)) throw Error("Wrong Noteefy calendar");
     return "https://booking.noteefy.app/e/"+courseKey.slice(8)+(targetDate?"?date="+targetDate:"");
   }
+  if (isPublicSheet(courseKey)) {
+    if (sourceBookingUrl && !isAllowedLocalReaderUrl(courseKey,sourceBookingUrl)) throw Error("Wrong public calendar");
+    return publicSheets[courseKey].url;
+  }
   if (isDynamicTeeItUpCourseKey(courseKey)) {
     const [, hostname, courseId] = courseKey.split(":");
     const url = new URL(`https://${hostname}/`);
@@ -452,6 +471,11 @@ export function getLocalReaderCourse(
   courseName?: string,
   address?: string | null
 ): LocalReaderCourse | null {
+  if (isPublicSheet(courseKey)) {
+    const sheet=publicSheets[courseKey];
+    if (courseName && courseName!==sheet.name) return null;
+    return {courseName:sheet.name,bookingUrl:sheet.url,cardTextIncludes:[],provider:"PUBLIC_SHEET"};
+  }
   if (
     isDynamicCpsCourseKey(courseKey) ||
     isDynamicChronogolfCourseKey(courseKey) ||

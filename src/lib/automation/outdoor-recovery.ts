@@ -1,9 +1,20 @@
-import {getLocalReaderCourseKey} from "../local-reader/course-key";
+import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
+
+export function reviewedSheet(c:{website:string|null;name:string},urls:string[]) {
+  if (!c.website || !URL.canParse(c.website)) return null;
+  const host=new URL(c.website).hostname;
+  for(const sheet of Object.values(publicSheets)) {
+    if (sheet.site===host && sheet.name===c.name && urls.includes(sheet===publicSheets.trailhead?
+      "https://www.libertylakewa.gov/502/Online-T-Times":sheet.url)) return sheet.url;
+  }
+  return null;
+}
 
 type Course = { family:string; detectedBookingUrl:string|null; name:string };
 
 export function readerCandidate(c:Course) {
   const link = c.detectedBookingUrl ?? "";
+  if (c.family==="PUBLIC_SHEET") return Object.values(publicSheets).some(s=>s.url===link && s.name===c.name);
   if (c.family==="NOTEEFY") return getLocalReaderCourseKey(link)?.startsWith("noteefy:")===true;
   return (c.family==="TENFORE" && /^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(link)) ||
     (c.family === "MEMBERSPORTS" &&
@@ -15,6 +26,10 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
+  if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
+    c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
+    result.readerVersion==="public-sheet-v1" &&
+    (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.pageTitle===c.name &&
     result.readerVersion==="noteefy-rendered-v1" && typeof result.pageUrl==="string" &&
@@ -57,6 +72,17 @@ export function calendarLead(report:Review,now=Date.now()) {
   return leads.length===1?leads[0]:null;
 }
 
+type Snapshot={cycle:number;revision:number;incidentId:string;updatedAt:Date};
+export function sameCalendarWrite(before:Snapshot & {url:string},after:Snapshot & {
+  family:string;detectedBookingUrl:string|null;incidentStatus:string
+}) {
+  return after.family==="GOLF_WITH_ACCESS" && after.detectedBookingUrl===before.url &&
+    after.incidentId===before.incidentId && +after.updatedAt===+before.updatedAt &&
+    ((after.cycle===before.cycle && after.revision===before.revision) ||
+      (after.incidentStatus==="AUTO_INVESTIGATING" && after.cycle===before.cycle+1 &&
+       after.revision===before.revision+1));
+}
+
 export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record<string,Attempt>,
   build:string, now=Date.now()) {
   return courses.flatMap(c=>{
@@ -77,7 +103,10 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
           (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
            new URL(u).hostname===new URL(c.website!).hostname))));
-    const rank=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && calendarLead(r,now)?-2:
+    const rank=((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) ||
+      c.family==="GOLF_WITH_ACCESS") && calendarLead(r,now)?-2:
+      c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && r.reason==="CHECK_COURSE_IDENTITY" &&
+        reviewedSheet(c,r.urls)?-1.5:
       calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
     return [{...c,rank,fingerprint,last:old?.checked??0,reason:r.reason}];

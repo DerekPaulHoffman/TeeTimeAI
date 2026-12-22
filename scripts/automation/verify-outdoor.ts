@@ -18,7 +18,8 @@ import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } 
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { calendarLead, readerCandidate, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, readerCandidate, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
+import {isPublicSheet} from "@/lib/local-reader/course-key";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
@@ -30,10 +31,14 @@ const responder = args.includes("--responder");
 const rotation = responder && args.includes("--rotation");
 const selected = rotation ? (process.env.OUTDOOR_RECOVERY_IDS ?? "").split(",") : [];
 const leads=new Map<string,string>();
+const sheetReports=new Map<string,string[]>();
 if (rotation) {
   const reports:Review[]=JSON.parse(readFileSync(join(process.env.USERPROFILE!,
     ".codex","automations","tee-time-spot-course-support-responder","outdoor-sources.json"),"utf8"));
   for (const r of reports) {
+    if (r.version===4 && r.reason==="CHECK_COURSE_IDENTITY" && Array.isArray(r.urls) &&
+        Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000)
+      sheetReports.set(r.id+":"+r.cycle,r.urls);
     const url=calendarLead(r);
     if (url && selected.includes(r.id)) leads.set(r.id+":"+r.cycle,url);
   }
@@ -195,7 +200,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:CalendarCandidate,
-  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE";url:string; observedAt:Date;jobId:string|null}) {
+  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET";url:string; observedAt:Date;jobId:string|null}) {
   if (candidate.incidentStatus!=="NEEDS_HUMAN") return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
@@ -246,6 +251,7 @@ async function main() {
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
+  const calendarWrites=new Set<string>();
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
@@ -273,8 +279,10 @@ async function main() {
       const m = c.bookingMetadata;
       const lead=c.family==="SOURCE_MISSING" ? leads.get(c.id+":"+c.cycle) : undefined;
       if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
-      const discovered=rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
-        ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null;
+      const exact=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl?
+        reviewedSheet(c,sheetReports.get(c.id+":"+c.cycle)??[]):null;
+      const discovered=exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
+        ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null);
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
       if (rotation && (discovered || readerCandidate(c))) {
@@ -430,6 +438,7 @@ async function main() {
             if (verified.href!==lead) continue;
           }
           if (c.bookingMethod === "UNKNOWN") {
+            if (isGolfWithAccessMetadata(proof.apiMetadata)) calendarWrites.add(c.id);
             updates.set(c.id, async () => {
               const fresh = (await reviewCandidates(prisma)).find(
                 (item) => item.id === c.id,
@@ -615,8 +624,13 @@ async function main() {
     }
   }
   if (rotation) {
-    for (let index=0;index<offerings.length;index+=2)
-      await Promise.all(offerings.slice(index,index+2).map(verifyOffering));
+    // Saving a newly discovered provider makes its incident immediately due.
+    // Finish browser work before that write so dispatch cannot race a slow tab.
+    for (const phase of [false,true]) {
+      const batch=offerings.filter(o=>calendarWrites.has(o.courseId)===phase);
+      for (let index=0;index<batch.length;index+=2)
+        await Promise.all(batch.slice(index,index+2).map(verifyOffering));
+    }
   } else for (const offering of offerings) await verifyOffering(offering);
   if (!courses.length && rotation) return;
   if (!courses.length) throw Error("No confirmed courses remain");
@@ -638,17 +652,17 @@ async function main() {
           const candidate = ready.get(courses[i].courseId);
           const calendar=calendars.get(courses[i].courseId);
           if (calendar) {
-            if (!candidate || candidate.family!=="GOLF_WITH_ACCESS" || candidate.detectedBookingUrl!==calendar.url ||
-                candidate.cycle!==calendar.cycle || candidate.revision!==calendar.revision ||
-                candidate.incidentId!==calendar.incidentId || +candidate.updatedAt!==+calendar.updatedAt ||
+            if (!candidate || !sameCalendarWrite(calendar,candidate) ||
                 !await requestCalendarCheck(tx,candidate,createdAt,{family:"GOLF_WITH_ACCESS",
                   url:calendar.url,observedAt:now,jobId:null})) courses.splice(i,1);
             continue;
           }
           const receipt = dated.get(courses[i].courseId);
           if (receipt) {
-            const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl &&
-              getLocalReaderCourseKey(receipt.url)?.startsWith("noteefy:") ? receipt.url.slice(0,-16):null;
+            const key=getLocalReaderCourseKey(receipt.url)??"";
+            const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
+              (key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
+                reviewedSheet(candidate,sheetReports.get(candidate.id+":"+candidate.cycle)??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
                 +candidate.updatedAt !== +receipt.updatedAt) {
@@ -660,12 +674,12 @@ async function main() {
               status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
-            const sheet=learned?{...candidate, family:"NOTEEFY",detectedBookingUrl:learned}:candidate;
+            const sheet=learned?{...candidate, family:isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY",detectedBookingUrl:learned}:candidate;
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result)) {
               courses.splice(i,1);
               continue;
             }
-            if ((sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
+            if ((sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
                 !await requestCalendarCheck(tx,candidate,createdAt,{
               family:sheet.family,url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
               courses.splice(i,1);
@@ -673,8 +687,8 @@ async function main() {
             }
             await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
-                ...(sheet.family==="NOTEEFY"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
-                  providerFamilyKey:"NOTEEFY",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
+                ...(sheet.family==="NOTEEFY"||sheet.family==="PUBLIC_SHEET"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
+                  providerFamilyKey:sheet.family,bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 ...(candidate.family==="TENFORE" || candidate.family==="CPS"?
                   {bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
                 automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});

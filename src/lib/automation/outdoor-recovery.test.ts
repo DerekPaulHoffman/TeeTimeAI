@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { calendarLead,chooseOutdoorWork,verifiedSheetIdentity } from "./outdoor-recovery";
+import { calendarLead,chooseOutdoorWork,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
@@ -10,10 +10,21 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("accepts only the original snapshot or its single provider transition",()=>{
+    const saved={url:"https://golfwithaccess.com/course/test",cycle:19,revision:41,incidentId:"i",updatedAt:new Date(now)};
+    const next={...saved,detectedBookingUrl:saved.url,family:"GOLF_WITH_ACCESS",
+      cycle:20,revision:42,incidentStatus:"AUTO_INVESTIGATING"};
+    expect(sameCalendarWrite(saved,next)).toBe(true);
+    for (const change of [{cycle:21},{revision:43},{incidentId:"other"},{updatedAt:new Date(now+1)},
+      {detectedBookingUrl:null},{incidentStatus:"NEEDS_HUMAN"}])
+      expect(sameCalendarWrite(saved,{...next,...change})).toBe(false);
+  });
   it("tries supported missing calendars first and waits after the same evidence fails",()=>{
     const group="https://golfwithaccess.com/course/club/reserve-tee-time?filterFacilities=north&filterFacilities=south";
     const single="https://booking.noteefy.app/e/9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
     const lead={...reports[2],urls:[group]};
+    expect(chooseOutdoorWork([{...rows[2],family:"GOLF_WITH_ACCESS",detectedBookingUrl:group}],
+      [lead],{},"30",now)[0].rank).toBe(-2);
     const other={...lead,id:"d",urls:[single]};
     const work=chooseOutdoorWork(rows,[reports[0],lead,other],{},"30",now);
     expect(work.map(x=>x.id)).toEqual(["c","d","a"]);
