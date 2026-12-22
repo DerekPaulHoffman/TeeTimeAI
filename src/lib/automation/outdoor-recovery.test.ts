@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import {citySheet,movedCityPage} from "./outdoor-recovery";
+import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
 import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -11,6 +11,14 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("binds the Papillion iframe only to the Nebraska street address",()=>{
+    const ne={name:"Eagle Hills Golf Course",website:"https://www.papillion.org/1088/Eagle-Tara-Golf-Courses",
+      address:"501 Eagle Hills Dr, Papillion, NE 68133, USA"};
+    const url="https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes";
+    expect(reviewedSheet(ne,[])).toBe(url);
+    expect(reviewedSheet({...ne,address:"605 N Edgewood Ln, Eagle, ID 83616, USA"},[url])).toBeNull();
+    expect(reviewedSheet({...ne,name:"Tara Hills Golf Course"},[url])).toBeNull();
+  });
   it("follows a city migration only with matching street, zip, club and dated openings",()=>{
     const c={website:"http://nashville.gov/Parks-and-Recreation/Golf-Courses/Shelby-Golf-Course.aspx",
       name:"Shelby Golf Course",address:"2021 Fatherland St, Nashville, TN 37206, USA"};

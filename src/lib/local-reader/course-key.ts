@@ -24,6 +24,7 @@ export type LocalReaderCourseKey =
   | `noteefy:${string}`;
 
 export const publicSheets = {
+  "papillion":{name:"Eagle Hills Golf Course",url:"https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes",site:"www.papillion.org"},
   "falcon":{name:"Falcon Crest Golf Club",url:"https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx",site:"www.falconcrestgolf.com"},
   "trailhead":{name:"Trailhead Golf Course",url:"https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1",site:"www.libertylakewa.gov"},
   "meadows":{name:"The Meadows",url:"https://moorheadgolf.activityreg.com/teeTimes",site:"www.cityofmoorhead.com"},

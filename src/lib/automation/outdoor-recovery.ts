@@ -39,10 +39,17 @@ export function repeatOutdoorProof(observations:{
       !/^(Booking for |Based on recent releases, online tee times)/.test(p.message??""));
 }
 
-export function reviewedSheet(c:{website:string|null;name:string},urls:string[]) {
+export function reviewedSheet(c:{website:string|null;name:string;address?:string|null},urls:string[]) {
   if (!c.website || !URL.canParse(c.website)) return null;
   const host=new URL(c.website).hostname;
   for(const sheet of Object.values(publicSheets)) {
+    // Papillion links to both Eagle Hills and Tara Hills. The city directory
+    // /572/Book-a-Tee-Time identifies /363/Tee-Times as the Eagle Hills iframe.
+    if(sheet===publicSheets.papillion) {
+      if (c.name===sheet.name && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses" &&
+          c.address==="501 Eagle Hills Dr, Papillion, NE 68133, USA") return sheet.url;
+      continue;
+    }
     if (sheet.site===host && sheet.name===c.name && urls.includes(sheet===publicSheets.trailhead?
       "https://www.libertylakewa.gov/502/Online-T-Times":sheet.url)) return sheet.url;
   }
@@ -73,7 +80,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
     (result.pageUrl===url || result.pageUrl===url.replace("&step=teetimes",""));
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
-    result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":"public-sheet-v2") &&
+    result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":
+      getLocalReaderCourseKey(url)==="meadows"?"public-sheet-v3":"public-sheet-v2") &&
     (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.pageTitle===c.name &&
@@ -148,7 +156,8 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
           (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
            new URL(u).hostname===new URL(c.website!).hostname))));
-    const rank=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && movedCityPage(c)?-3:
+    const rank=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && (movedCityPage(c) ||
+      c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses" && c.name===publicSheets.papillion.name)?-3:
       ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) ||
       c.family==="GOLF_WITH_ACCESS") && calendarLead(r,now)?-2:
       c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && r.reason==="CHECK_COURSE_IDENTITY" &&

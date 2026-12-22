@@ -212,7 +212,7 @@ export const localReaderResultSchema = z
   })
   .strict()
   .superRefine((result, context) => {
-    if (result.courseKey!=="trailhead" && result.courseKey!=="meadows" &&
+    if (result.courseKey!=="trailhead" && result.courseKey!=="papillion" && result.courseKey!=="meadows" &&
         result.slots.some(slot=>!slot.holes.length)) {
       context.addIssue({code:"custom",path:["slots"],message:"Missing round length"});
     }
@@ -258,7 +258,8 @@ export function validateLocalReaderResultForJob(
   const result = localReaderResultSchema.parse(resultValue);
   if (isPublicSheet(job.courseKey) && (result.pageUrl!==publicSheets[job.courseKey].url ||
       !(result.readerVersion==="public-sheet-v1" ||
-        (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2")) ||
+        (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
+        (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||
       result.pageTitle!==publicSheets[job.courseKey].name ||
       job.courseName!==result.pageTitle)) throw Error("Wrong public sheet");
   if (isNoteefyKey(job.courseKey) && (!result.pageUrl.endsWith("?date="+job.targetDate) ||

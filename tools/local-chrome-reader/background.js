@@ -252,6 +252,7 @@ function isPublicSheetJob(job) {
   return Array.isArray(job?.cardTextIncludes) && !job.cardTextIncludes.length &&
     /^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) && (
     (job.courseKey==="falcon" && job.courseName==="Falcon Crest Golf Club" && job.bookingUrl==="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx") ||
+    (job.courseKey==="papillion" && job.courseName==="Eagle Hills Golf Course" && job.bookingUrl==="https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes") ||
     (job.courseKey==="trailhead" && job.courseName==="Trailhead Golf Course" && job.bookingUrl==="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1") ||
     (job.courseKey==="meadows" && job.courseName==="The Meadows" && job.bookingUrl==="https://moorheadgolf.activityreg.com/teeTimes"));
 }

@@ -1,5 +1,6 @@
 (function(root){
   const sheets={
+    papillion:["Eagle Hills Golf Course","https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes"],
     falcon:["Falcon Crest Golf Club","https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx"],
     trailhead:["Trailhead Golf Course","https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1"],
     meadows:["The Meadows","https://moorheadgolf.activityreg.com/teeTimes"],
@@ -12,6 +13,8 @@
   const numeric=date=>dateText(date,{month:"2-digit",day:"2-digit",year:"numeric"});
   const full=date=>dateText(date,{weekday:"long",month:"long",day:"numeric",year:"numeric"});
   const emptyTrail="No times available on this date. Try another date.";
+  const golfRev=key=>key==="trailhead"||key==="papillion";
+  const emptyPapillion="No times available.";
   const emptyMeadows="The Meadows\nThere are no available tee times based on the selected filters.";
   const searched=new WeakMap();
   function dated(doc,url,date,job) {
@@ -21,7 +24,7 @@
     if(job.courseKey==="falcon") return body.includes("SIGN IN") &&
       body.replace(/\s+/g," ").includes("Results for "+dateText(date,{weekday:"short"})+", "+numeric(date)+" "+job.players+" Player"+(job.players===1?"":"s")+" 9 or 18 Holes") &&
       button(doc,"Falcon")?.getAttribute("aria-expanded")==="true";
-    if(job.courseKey==="trailhead") return doc.querySelector("#date")?.value===numeric(date) &&
+    if(golfRev(job.courseKey)) return doc.querySelector("#date")?.value===numeric(date) &&
       doc.querySelector("#course")?.selectedOptions[0]?.textContent.trim()===job.courseName &&
       doc.querySelector("#player")?.selectedOptions[0]?.textContent.trim()==="All" &&
       body.split("\n").includes(full(date));
@@ -49,7 +52,7 @@
       const label=dateText(date,{weekday:"short",month:"short",day:"numeric"}).toUpperCase();
       const tab=await wait(()=>[...doc.querySelectorAll('button[role="tab"]')].find(e=>visible(e)&&e.innerText===label));
       if(tab.getAttribute("aria-selected")==="false") tab.click();
-    } else if(job.courseKey==="trailhead") {
+    } else if(golfRev(job.courseKey)) {
       const input=await wait(()=>doc.querySelector("#date")?.value && !doc.body.innerText.includes("Loading...") && doc.querySelector("#date"));
       // GolfRev's day cells can clear the field without refreshing results.
       const parts=/^(\d\d)\/(\d\d)\/(\d{4})$/.exec(input.value);
@@ -83,8 +86,8 @@
     await wait(()=>dated(doc,url(),date,job));
   }
   function section(doc,key) {
-    if(key==="trailhead") return doc.querySelector("#tee_time_table_container");
-    const titles=[...doc.querySelectorAll("div,h1,h2,h3,h4,h5,span")].filter(e=>
+    if(golfRev(key)) return doc.querySelector("#tee_time_table_container");
+    const titles=[...doc.querySelectorAll(".ui.header")].filter(e=>
       visible(e) && e.innerText.trim()==="The Meadows");
     if(titles.length!==1) return null;
     let area=titles[0].parentElement;
@@ -95,14 +98,14 @@
   }
   function openingRows(area,key) {
     if(!area) return [];
-    if(key==="trailhead") return [...(area.firstElementChild?.children??[])].filter(visible);
+    if(golfRev(key)) return [...(area.firstElementChild?.children??[])].filter(visible);
     return [...area.querySelectorAll("button")].filter(e=>e.getBoundingClientRect().width>0);
   }
   function parseOpenings(area,job) {
     if(!area) return null;
-    const trail=job.courseKey==="trailhead";
+    const trail=golfRev(job.courseKey);
     const text=area.innerText.trim();
-    if(text===(trail?emptyTrail:emptyMeadows)) return [];
+    if(text===(job.courseKey==="papillion"?emptyPapillion:trail?emptyTrail:emptyMeadows)) return [];
     const rows=openingRows(area,job.courseKey);
     if(!rows.length || rows.length>200 || /loading|try again|error|no (?:available )?times|no available tee times/i.test(text)) return null;
     const slots=new Map();
@@ -147,7 +150,7 @@
   function readSnapshot(doc,pageUrl,job) {
     const slots=[];
     const result=status=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:job.courseKey==="falcon"?"public-sheet-v1":"public-sheet-v2",
+      readerVersion:job.courseKey==="falcon"?"public-sheet-v1":job.courseKey==="meadows"?"public-sheet-v3":"public-sheet-v2",
       observedAt:new Date().toISOString(),slots:status==="AVAILABLE"?slots:[]});
     if(!dated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     if(job.courseKey!=="falcon") {
@@ -170,7 +173,8 @@
   }
   root.TeeTimeSpotPublicSheetReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
-    hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows),
+    hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows)||
+      doc.body.innerText.includes(emptyPapillion),
     countRenderedSlots:(doc,date,job)=>job.courseKey==="falcon"?cards(doc).length:
       openingRows(section(doc,job.courseKey),job.courseKey).length};
 })(globalThis);

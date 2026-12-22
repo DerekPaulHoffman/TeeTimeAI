@@ -12,7 +12,8 @@ it("reads only available online times within The Meadows after a dated search",a
   const back={...el,innerText:"Back to find",click:()=>{body.innerText="Moorhead Golf Courses\nThe Meadows\nVillage Green\nDate\nDesired Time\nAll\nSearch"}};
   const search={...el,innerText:"Search",click:()=>{body.innerText=results}};
   const doc={body,querySelector:()=>({checked:true}),querySelectorAll:(s:string)=>s==="button"?[back,search]:
-    s.startsWith("input")?[{...el,value:"12/23/2026"}]:[heading]};
+    s.startsWith("input")?[{...el,value:"12/23/2026"}]:s===".ui.header"?[heading]:
+      [heading,{...el,innerText:"The Meadows",parentElement:heading} ]};
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
   await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("wait")});
   const result=reader.readSnapshot(doc,url,job);
@@ -568,7 +569,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.32");
+    expect(manifest.version).toBe("1.13.33");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
