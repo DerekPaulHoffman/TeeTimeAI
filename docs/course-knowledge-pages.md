@@ -1,5 +1,17 @@
 # Course knowledge page operations
 
+## Stuart, Lexington and Eagle guides, December 22, 2026
+
+- [Sailfish Sands](https://teetimespot.com/courses/sailfish-sands-golf-course-stuart-fl) has a [reversible nine with visitor rates](https://www.martin.fl.us/SSGC/sands-9-course) and a [par-72 eighteen](https://www.martin.fl.us/SSGC/sailfish-18-course). Both layouts were recorded. Par applies only to the eighteen.
+- [University of Kentucky](https://teetimespot.com/courses/university-of-kentucky-golf-course-lexington-ky) covers public play and [how Big Blue and Wildcat differ](https://www.uclubkentucky.com/faqs/).
+- [Eagle Hills](https://teetimespot.com/courses/eagle-hills-golf-course-eagle-id) gained an 18-hole layout based on the [club's description of both walkable nines](https://eaglehillsgolfcourse.com/).
+
+All three profiles and six source records matched the drafts. At 390 and 1366 px,
+each live page passed copy, title, description, canonical URL, GolfCourse markup,
+directory link and sitemap checks. All 64 focused tests passed. Published guides
+rose from 289 to 292 and visible guides from 314 to 317. Actionable entries fell
+from eight to five. Stale, missing and location counts held at 25, 28 and five.
+
 ## Colonie guide, December 22, 2026
 
 Published [Colonie Golf Course](https://teetimespot.com/courses/colonie-golf-course-colonie-ny)
