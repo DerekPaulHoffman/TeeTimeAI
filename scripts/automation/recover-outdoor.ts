@@ -44,7 +44,7 @@ async function main() {
       AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
   `;
   const work=chooseOutdoorWork(courses,report,prior,manifest.version);
-  const picks=work.filter(c=>c.rank===work[0].rank).slice(0,5);
+  const picks=work.filter((c,i)=>c.rank===work[0].rank && work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   console.log({apply,eligible:work.length,selected:picks.map(c=>c.name)});
   if(!picks.length||!apply||!enabled()) return;
   const before=new Date();
@@ -54,7 +54,7 @@ async function main() {
       env:{...process.env,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
     child.once("error",reject);
     child.once("exit",(code,signal)=>signal?reject(Error("Verification interrupted")):
-      code===0||code===1?resolve():reject(Error("Verification process unavailable")));
+      code===0?resolve():reject(Error("Verification did not complete")));
   });
   // The suppressed synthetic owner has room for one multi-course search.
   await run(picks);

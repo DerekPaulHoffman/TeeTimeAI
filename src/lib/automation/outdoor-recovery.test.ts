@@ -1,6 +1,6 @@
 import { describe,expect,it } from "vitest";
 import { chooseOutdoorWork,verifiedSheetIdentity } from "./outdoor-recovery";
-import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar } from "./outdoor-calendar-verification";
+import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
@@ -10,6 +10,17 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("only combines an entire facility with matching official and provider addresses and filters",()=>{
+    const venue={...course,name:"Example Valley Golf Course",address:"22 Main Rd, City, KY 40511, USA"};
+    const url=new URL("https://golfwithaccess.com/course/example-valley/reserve-tee-time?filterFacilities=example-valley-north&filterFacilities=example-valley-south");
+    const source="<title>Book | Example Valley</title><p>22 Main Road, City, Kentucky 40511</p>";
+    const provider='<address aria-label="Address for Example Valley">22 Main Rd, City, Kentucky 40511</address>'+
+      ["north","south"].map((s,i)=>'{id:"11111111-1111-4111-8111-11111111111'+i+'",name:"'+s+'",facilityName:"Example Valley",slug:"example-valley-'+s+'",holeCount:18,isBookable:!0,').join("");
+    expect(facilitySheets(provider,url,venue,source)?.courseIds.length).toBe(2);
+    expect(facilitySheets(provider,url,{...venue,name:"Example Valley North"},source)).toBeNull();
+    expect(facilitySheets(provider,url,venue,source.replace("40511","40512"))).toBeNull();
+    expect(facilitySheets(provider.replace("valley-north","valley-east"),url,venue,source)).toBeNull();
+  });
   it("requires a named official calendar and a matching public tenant before accepting a confirmed empty day",()=>{
     const c={...course,name:"Theodore Wirth Par 3 Golf Course",family:"CPS",detectedBookingUrl:"https://minneapolistwpar3.cps.golf/"};
     const url=c.detectedBookingUrl+"onlineresweb/search-teetime";

@@ -2,7 +2,8 @@ type Course = { family:string; detectedBookingUrl:string|null; name:string };
 
 export function readerCandidate(c:Course) {
   const link = c.detectedBookingUrl ?? "";
-  return (c.family === "MEMBERSPORTS" &&
+  return (c.family==="TENFORE" && /^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(link)) ||
+    (c.family === "MEMBERSPORTS" &&
     /^https:\/\/app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0$/.test(link)) ||
     (c.family === "CPS" && /^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(link));
 }
@@ -11,6 +12,9 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
+  if (c.family==="TENFORE") return result.pageUrl===url && result.readerVersion==="tenfore-rendered-v5" &&
+    url.slice(0,-16)===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}$/.test(url) &&
+    (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family === "MEMBERSPORTS") {
     // This reader matches each card to the job's course, including shared sheets.
     return openings && result.pageUrl===url && result.readerVersion === "membersports-rendered-v1" &&

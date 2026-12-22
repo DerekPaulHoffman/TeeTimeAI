@@ -71,7 +71,39 @@ function inspectPage(html: string, base: string, name: string) {
 
 type Venue = { id: string; name: string; website: string; address: string | null };
 
+// Only an entire facility may inherit multiple sheets. Never expand a single
+// named layout or a partial set of filters to all courses at the same address.
+export function facilitySheets(provider:string, landing:URL, course:Venue, official:string) {
+  const rows=[...provider.matchAll(/\{id:"([a-f0-9-]{36})",name:"([^"\\]{1,100})",facilityName:"([^"\\]{1,100})",slug:"([a-z0-9-]+)",holeCount:(9|18),isBookable:!0,/gi)];
+  const filters=landing.searchParams.getAll("filterFacilities");
+  const address=course.address?.match(/^(\d+ [^,]+),\s*([^,]+),\s*[A-Z]{2}\s+(\d{5})(?:, USA)?$/);
+  if (!address || rows.length<2 || rows.length>12 || filters.length!==rows.length ||
+      new Set(rows.map(r=>r[3])).size!==1 || new Set(rows.map(r=>r[4])).size!==rows.length ||
+      rows.some(r=>!filters.includes(r[4]))) return null;
+  const facility=rows[0][3];
+  const core=(s:string)=>normalize(s).replace(/\bclub\b/g,"").replace(/\s+/g," ").trim();
+  const slug=facility.toLowerCase().replace(/[^a-z0-9]+/g,"-");
+  if (core(facility).length<8 || core(facility)!==core(course.name) ||
+      rows.some(r=>!r[4].startsWith(slug+"-")) || landing.pathname!=="/course/"+slug+"/reserve-tee-time" ||
+      !official.match(/<title>([^<>]+)<\/title>/i)?.[1].split("|").map(s=>s.trim()).includes(facility)) return null;
+  const addresses=[...provider.matchAll(/<address\b[^>]*aria-label="Address for ([^"]+)"[^>]*>([^<>]+)<\/address>/gi)];
+  if (!addresses.length || addresses.some(a=>a[1]!==facility || a[2]!==addresses[0][2])) return null;
+  const clean=(s:string)=>s.toLowerCase().replace(/\broad\b/g,"rd").replace(/[^\da-z]+/g," ").trim();
+  const location=clean(address[1]+" "+address[2]);
+  const officialText=clean(inspectPage(official,course.website,"").text);
+  const providerText=clean(addresses[0][2]);
+  if (!providerText.startsWith(location+" ") || !providerText.endsWith(" "+address[3]) ||
+      !(" "+officialText+" ").includes(" "+providerText+" ")) return null;
+  const metadata={provider:"GOLF_WITH_ACCESS",bookingBaseUrl:landing.origin+landing.pathname,courseIds:rows.map(r=>r[1])};
+  return isGolfWithAccessMetadata(metadata)?metadata:null;
+}
+
 export function namedPublicCalendar(html:string,page:string,name:string,url:string) {
+  if (/^https:\/\/fox\.tenfore\.golf\/[a-z0-9-]+$/.test(url)) {
+    const title=html.match(/<title>([^<>]+)<\/title>/i)?.[1].trim();
+    const links=inspectPage(html,page,name).links.filter(l=>/^tee times$/i.test(l.label));
+    return title===name && links.length>0 && links.every(l=>l.url===url);
+  }
   const course = name.replace(/ golf (course|club)$/i,"");
   if (!course || !/^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(url)) return false;
   const facts=inspectPage(html,page,name.replace(/ golf course$/i," Golf Club"));
@@ -222,7 +254,15 @@ export async function proveOutdoorCalendar(
       };
     }
   }
-  if (!facts.headings.length) {
+  let facilityPage=false;
+  if (redirect && !facts.headings.length && course.address) {
+    const next=await readOfficialOutdoorPage(redirect,course.website);
+    if (next.finalUrl!==redirect) return;
+    page=next;
+    facts=inspectPage(page.html,page.finalUrl,course.name);
+    facilityPage=!facts.headings.length;
+  }
+  if (!facilityPage && !facts.headings.length) {
     const paths = new Set(
       facts.links
         .filter((l) => {
@@ -246,7 +286,7 @@ export async function proveOutdoorCalendar(
     page = await readOfficialOutdoorPage([...paths][0], course.website);
     facts = inspectPage(page.html, page.finalUrl, course.name);
   }
-  if (!facts.headings.length) return;
+  if (!facilityPage && !facts.headings.length) return;
   const links = facts.links.filter(
     (l) =>
       /^https:\/\/golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?/.test(
@@ -265,11 +305,9 @@ export async function proveOutdoorCalendar(
     !response.headers.get("content-type")?.includes("text/html")
   )
     return;
-  const metadata = exactPublicSheet(
-    await response.text(),
-    course.name,
-    landing,
-  );
+  const provider=await response.text();
+  const metadata = facilityPage ? facilitySheets(provider,landing,course,page.html) :
+    exactPublicSheet(provider,course.name,landing);
   if (!metadata) return;
   const sheet = await fetchGolfWithAccessTeeSheet({
     courseId: course.id,
@@ -297,8 +335,8 @@ export async function proveOutdoorCalendar(
   if (
     discovery.status === "LEARNED" &&
     isGolfWithAccessMetadata(discovery.apiMetadata) &&
-    discovery.apiMetadata.courseIds.length === 1 &&
-    discovery.apiMetadata.courseIds[0] === metadata.courseIds[0] &&
+    discovery.apiMetadata.courseIds.length === metadata.courseIds.length &&
+    discovery.apiMetadata.courseIds.every(id=>metadata.courseIds.includes(id)) &&
     discovery.evidence.courseIdentityCorroboration
   )
     return discovery;

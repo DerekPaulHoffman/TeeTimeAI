@@ -191,6 +191,22 @@ async function runContent(options: {
 }
 
 describe("rendered reader snapshot settlement", () => {
+  it.each(["fresh","stale"])("checks the compact TenFore picker against %s results", async mode=>{
+    const result=await runContent({cards:"",calendar(doc) {
+      doc.body.innerHTML='<nav class="breadcrumb"><a class="breadcrumb-link">Offline reader fixture</a></nav>'+
+        '<button class="trigger" type="button"><span class="date-button">Jul 28, 2026</span></button>'+
+        '<button type="button"><span class="date-button">12:00 AM</span></button> <button type="button" class="date-button">11:59 PM</button> <h3>NO TEE TIMES FOUND</h3>';
+      doc.querySelector(".trigger")!.addEventListener("click",()=>{
+        doc.body.insertAdjacentHTML("beforeend",'<div role="gridcell" class="dp__calendar_item" id="2026-07-29"><div class="dp__cell_inner dp__pointer">29</div></div>');
+        doc.querySelector(".dp__pointer")!.addEventListener("click",()=>{
+          doc.querySelector(".dp__calendar_item")!.remove();
+          doc.querySelector(".date-button")!.textContent="Jul 29, 2026";
+          if(mode==="fresh") doc.querySelector("h3")!.outerHTML="<h3>NO TEE TIMES FOUND</h3>";
+        });
+      });
+    },expectedClicks:["trigger","dp__cell_inner dp__pointer"]});
+    expect(result.snapshot.status,JSON.stringify(result.snapshot)).toBe(mode==="fresh"?"NO_AVAILABILITY":"READER_ERROR");
+  });
   it.each(["correct", "neighbor", "unselected", "loading"])(
     "requires the selected Prophet day and visible empty notice (%s)", async (state) => {
       const { snapshot, submittedAtMs } = await runContent({

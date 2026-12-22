@@ -223,6 +223,7 @@
     const fallback = Array.from(documentRoot.querySelectorAll("body *")).filter(
       (element) =>
         element.children.length === 0 &&
+        !(element.matches(".date-button") && element.closest("button[type='button']")) &&
         TIME_PATTERN.test(normalizeText(element.textContent)) &&
         isRendered(element),
     );
@@ -247,9 +248,9 @@
   }
 
   function isTargetDateVisible(documentRoot, targetDate) {
-    const dates = documentRoot.querySelectorAll(
-      ".filter-section[data-filter-key='selectedDate'] .filter-value",
-    );
+    const dates = Array.from(documentRoot.querySelectorAll(
+      ".filter-section[data-filter-key='selectedDate'] .filter-value, button[type='button'] > span.date-button",
+    )).filter(el=>!TIME_PATTERN.test(normalizeText(el.textContent)));
     return dates.length === 1 && isRendered(dates[0]) && normalizeText(dates[0].textContent) === targetDateLabel(targetDate);
   }
 
@@ -270,6 +271,34 @@
     };
     while (Date.now() < deadline && !isTargetDateVisible(doc, job.targetDate)) {
       safe();
+      const dayButtons=visible("button[type='button'] > span.date-button").filter(el=>
+        /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(normalizeText(el.textContent)));
+      if (dayButtons.length===1) {
+        const title=visible("nav.breadcrumb a.breadcrumb-link");
+        const old=visible("h3").filter(el=>normalizeText(el.textContent)==="NO TEE TIMES FOUND");
+        const prior=[...old,...visible(CARD_SELECTOR)];
+        if (title.length!==1 || normalizeText(title[0].textContent)!==job.courseName || !prior.length) {
+          await delay(250);
+          continue;
+        }
+        const trigger=dayButtons[0].parentElement;
+        if (trigger.form || trigger.disabled || visible(".dp__calendar_item").length) throw Error("Unexpected calendar");
+        trigger.click();
+        await delay(400);
+        safe();
+        const cells=visible(".dp__calendar_item[role='gridcell']").filter(el=>el.id===job.targetDate);
+        const cell=cells[0]?.querySelector(".dp__cell_inner.dp__pointer");
+        if (cells.length!==1 || !cell || !isRendered(cell) || normalizeText(cell.textContent)!==String(day) ||
+          cells[0].matches("[aria-disabled=true]") || cell.matches(".dp__cell_disabled,.dp__cell_offset") ||
+          cell.closest("form,a,button")) throw Error("Day unavailable");
+        cell.click();
+        while (Date.now()<deadline) {
+          await delay(250);
+          safe();
+          if (prior.every(el=>!el.isConnected) && !cell.isConnected && isTargetDateVisible(doc,job.targetDate)) return;
+        }
+        throw Error("No fresh dated calendar");
+      }
       const filters = visible(".filter-section[data-filter-key='selectedDate']");
       const previous = visible(".results-grid, .empty-state");
       if (filters.length !== 1 || previous.length !== 1 ||
@@ -345,6 +374,14 @@
     }
 
     const timeElements = getTimeElements(documentRoot);
+    if (documentRoot.querySelector("span.date-button")) {
+      const names=Array.from(documentRoot.querySelectorAll("nav.breadcrumb a.breadcrumb-link")).filter(isRendered);
+      const buttons=Array.from(documentRoot.querySelectorAll("button")).filter(isRendered).map(b=>normalizeText(b.textContent));
+      if (names.length!==1 || normalizeText(names[0].textContent)!==job.courseName ||
+        !buttons.includes("12:00 AM") || !buttons.includes("11:59 PM")) {
+        return result(courseKey,"PAGE_MISMATCH",pageUrl,pageTitle,[]);
+      }
+    }
     // An unloaded calendar can show today's date and zero cards for the
     // entire wait. Never treat a loading error or a blank grid as a sellout.
     const visible = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);

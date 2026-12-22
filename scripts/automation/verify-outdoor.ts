@@ -104,9 +104,14 @@ async function reviewCandidates(
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c."isPublic" AND c."automationReason"='NONE' AND c."monitoringMode"='AUTOMATIC'
+    WHERE c."isPublic" AND c."monitoringMode"='AUTOMATIC'
+      AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
+        AND c."automationReason"='CAPTCHA_OR_QUEUE' AND c."bookingAccessMode"='CAPTCHA_OR_QUEUE'))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
-      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL
+      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey"='TENFORE'
+          AND c."bookingMethod"='PUBLIC_ONLINE' AND c."automationEligibility"='NEEDS_REVIEW'
+          AND c."bookingMetadata" IS NULL AND c."detectedBookingUrl" IS NOT NULL)
+        OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL
           AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN'
           AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS')
           AND c."detectedBookingUrl" IS NOT NULL)
@@ -139,7 +144,7 @@ async function reviewCandidates(
         OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
           AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
           AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
-          AND c."providerFamilyKey" IN ('MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
+          AND c."providerFamilyKey" IN ('TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -208,8 +213,10 @@ async function main() {
         const targetDate = date.toISOString().slice(0,10);
         const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
         updates.set(c.id, async () => {
-          if (c.family === "CPS") {
-            const page = await readOfficialOutdoorPage(c.website!, c.website!);
+          if (c.family === "CPS" || c.family==="TENFORE") {
+            const home=new URL(c.website!);
+            home.protocol="https:";
+            const page = await readOfficialOutdoorPage(home.href, c.website!);
             if (!namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
@@ -220,7 +227,7 @@ async function main() {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
             if (!read || read.status === "PENDING") continue;
-            if (read.status !== "COMPLETED" || (!read.slots.length && c.family!=="CPS")) break;
+            if (read.status !== "COMPLETED" || (!read.slots.length && c.family==="MEMBERSPORTS")) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });
             return;
@@ -383,8 +390,8 @@ async function main() {
             !isGolfWithAccessMetadata(m) ||
             !isGolfWithAccessMetadata(proof.apiMetadata) ||
             m.bookingBaseUrl !== proof.apiMetadata.bookingBaseUrl ||
-            m.courseIds.length !== 1 ||
-            m.courseIds[0] !== proof.apiMetadata.courseIds[0]
+            m.courseIds.length !== proof.apiMetadata.courseIds.length ||
+            proof.apiMetadata.courseIds.some(id=>!m.courseIds.includes(id))
           )
             continue;
           approved.add(c.id);
@@ -410,7 +417,7 @@ async function main() {
       }
       if (approved.size >= 5) break;
     }
-    if (!approved.size && !names.length) {
+    if (!approved.size && (!names.length || rotation)) {
       console.log({ apply, courses: [] });
       return;
     }
@@ -531,6 +538,7 @@ async function main() {
     for (let index=0;index<offerings.length;index+=2)
       await Promise.all(offerings.slice(index,index+2).map(verifyOffering));
   } else for (const offering of offerings) await verifyOffering(offering);
+  if (!courses.length && rotation) return;
   if (!courses.length) throw Error("No confirmed courses remain");
   const run = await prisma.$transaction(
     async (tx) => {
@@ -567,6 +575,7 @@ async function main() {
             }
             await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
+                ...(candidate.family==="TENFORE"?{bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:candidate.detectedBookingUrl,
