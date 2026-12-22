@@ -18,7 +18,7 @@ import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } 
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { calendarLead, readerCandidate, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
@@ -791,9 +791,27 @@ async function main() {
         },
         body: JSON.stringify({ searchId: run.id }),
       },
-    );
-    if (response.status !== 202)
-      throw Error("Test launch status " + response.status);
+    ).catch(()=>null);
+    if (response?.status !== 202) {
+      if(response && response.status!==409 && response.status<500)
+        throw Error("Test launch status "+response.status);
+      // Do not launch a duplicate or cancel an in-flight provider read.
+      for (let attempt=0;attempt<6;attempt++) {
+        const row=await prisma.teeSearch.findFirst({
+          where:{...test,id:run.id,createdAt:run.createdAt,additionalEmails:{isEmpty:true}},
+          select:{status:true,checkStatus:true,scheduleVersion:true,workflowRunId:true,
+            checkLeaseExpiresAt:true,lastCheckedAt:true}
+        });
+        if(outdoorTestStarted(row)) {
+          launched=true;
+          console.log("Confirmed existing test workflow after launch conflict");
+          break;
+        }
+        if(!row || row.status!=="ACTIVE") break;
+        await wait(1000);
+      }
+      if(!launched) throw Error("Test launch unconfirmed "+(response?.status??"timeout"));
+    }
     launched = true;
     let previous = 0;
     // A two-minute reader retry can precede the five-minute confirmation.
@@ -826,14 +844,20 @@ async function main() {
       }
       if (
         courses.every(
-          (o) => probes.filter((p) => p.courseId === o.courseId && p.runtimeVersion &&
-            ["MATCH_FOUND", "NO_MATCH"].includes(p.outcome) &&
-            !/^(Booking for |Based on recent releases, online tee times)/.test(p.message ?? "")).length >= 2,
+          (o) => repeatOutdoorProof(probes,o.courseId),
         )
       )
         break;
     }
   } finally {
+    // The last course may have written a probe while a sibling is still
+    // reconciling its observation. Give that check a chance to finish.
+    for(let n=0;n<30;n++) {
+      const active=await prisma.teeSearch.findFirst({where:{...test,id:run.id,status:"ACTIVE",
+        checkStatus:"CHECKING",checkLeaseExpiresAt:{gt:new Date()}},select:{id:true}});
+      if(!active) break;
+      await wait(2000);
+    }
     const current = await prisma.teeSearch.findFirstOrThrow({
       where: { ...test, id: run.id },
       select: { id: true },
@@ -849,6 +873,7 @@ async function main() {
           select: {
             courseId: true,
             outcome: true,
+            observedAt: true,
             message: true,
             runtimeVersion: true,
             rawSummary: true,
@@ -889,21 +914,7 @@ async function main() {
     if (
       launched &&
       !courses.every(
-        (o) =>
-          new Set(
-            result.probes
-              .filter((p) => p.courseId === o.courseId)
-              .map((p) => p.runtimeVersion),
-          ).size === 1 &&
-          result.probes.filter(
-            (p) =>
-              p.courseId === o.courseId &&
-              !!p.runtimeVersion &&
-              !/^(Booking for |Based on recent releases, online tee times)/.test(
-                p.message ?? "",
-              ) &&
-              ["MATCH_FOUND", "NO_MATCH"].includes(p.outcome),
-          ).length >= 2,
+        (o) => repeatOutdoorProof(result.probes,o.courseId),
       )
     )
       {

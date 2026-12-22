@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { calendarLead,chooseOutdoorWork,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
+import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
@@ -10,6 +10,28 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("keeps a running check after a lost launch reply but rejects an idle or expired test",()=>{
+    const row={status:"ACTIVE",checkStatus:"CHECKING",scheduleVersion:1,workflowRunId:null,
+      lastCheckedAt:null,checkLeaseExpiresAt:new Date(now+10000)};
+    expect(outdoorTestStarted(row,now)).toBe(true);
+    expect(outdoorTestStarted(row,now+10000)).toBe(false);
+    expect(outdoorTestStarted({...row,checkStatus:"WAITING",lastCheckedAt:new Date(now)},now)).toBe(true);
+    expect(outdoorTestStarted({...row,checkStatus:"QUEUED",workflowRunId:"run"},now)).toBe(true);
+    for(const change of [{status:"CANCELLED"},{checkStatus:"IDLE"},{checkStatus:"QUEUED"},
+      {checkStatus:"WAITING"},{scheduleVersion:0},{checkLeaseExpiresAt:null}])
+      expect(outdoorTestStarted({...row,...change},now)).toBe(false);
+    expect(outdoorTestStarted(null,now)).toBe(false);
+  });
+  it("requires two current checks on one release even across a deploy",()=>{
+    const a={courseId:"a",observedAt:new Date(now),runtimeVersion:"old",message:null,outcome:"MATCH_FOUND"};
+    const b={...a,observedAt:new Date(now+1000),runtimeVersion:"new"};
+    const c={...b,observedAt:new Date(now+2000),outcome:"NO_MATCH"};
+    expect(repeatOutdoorProof([a,b],"a")).toBe(false);
+    expect(repeatOutdoorProof([b,b],"a")).toBe(false);
+    expect(repeatOutdoorProof([c,a,b],"a")).toBe(true);
+    for(const change of [{message:"Booking for tomorrow"},{courseId:"b"},{outcome:"FETCH_FAILED"}])
+      expect(repeatOutdoorProof([b,{...c,...change}],"a")).toBe(false);
+  });
   it("accepts only the original snapshot or its single provider transition",()=>{
     const saved={url:"https://golfwithaccess.com/course/test",cycle:19,revision:41,incidentId:"i",updatedAt:new Date(now)};
     const next={...saved,detectedBookingUrl:saved.url,family:"GOLF_WITH_ACCESS",

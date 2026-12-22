@@ -1,5 +1,28 @@
 import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
 
+// Only called for the exact synthetic test we just created. A workflow can
+// start before the API finishes attaching its run ID.
+export function outdoorTestStarted(row:{
+  status:string;checkStatus:string;scheduleVersion:number;workflowRunId:string|null;
+  checkLeaseExpiresAt:Date|null;lastCheckedAt:Date|null;
+}|null,now=Date.now()) {
+  if(!row || row.status!=="ACTIVE" || row.scheduleVersion<1) return false;
+  if(row.checkStatus==="CHECKING") return !!row.checkLeaseExpiresAt && +row.checkLeaseExpiresAt>now;
+  if(row.checkStatus==="WAITING") return !!row.lastCheckedAt;
+  return row.checkStatus==="QUEUED" && !!row.workflowRunId;
+}
+
+export function repeatOutdoorProof(observations:{
+  courseId:string;runtimeVersion:string|null;outcome:string;message:string|null;observedAt:Date;
+}[],id:string) {
+  const latest=observations.filter(p=>p.courseId===id)
+    .sort((a,b)=>+b.observedAt-+a.observedAt).slice(0,2);
+  return latest.length===2 && +latest[0].observedAt>+latest[1].observedAt &&
+    latest.every(p=>!!p.runtimeVersion && p.runtimeVersion===latest[0].runtimeVersion &&
+      ["MATCH_FOUND","NO_MATCH"].includes(p.outcome) &&
+      !/^(Booking for |Based on recent releases, online tee times)/.test(p.message??""));
+}
+
 export function reviewedSheet(c:{website:string|null;name:string},urls:string[]) {
   if (!c.website || !URL.canParse(c.website)) return null;
   const host=new URL(c.website).hostname;

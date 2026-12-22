@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
-import { calendarLead, chooseOutdoorWork, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
@@ -28,6 +28,11 @@ async function main() {
     const session=await prisma.localReaderAgent.findFirst({where:{lastSeenAt:{gt:new Date(Date.now()-120000)},
       buildId:"chrome-extension-"+manifest.version},select:{deviceId:true}});
     if (!session) throw Error("Awaiting current reader");
+    if (await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
+      status:"ACTIVE",user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) {
+      console.log({eligible:0,deferred:"Outdoor verification in progress"});
+      return;
+    }
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;cycle:number;
     family:string;detectedBookingUrl:string|null;lateRead:boolean}[]>`
@@ -69,12 +74,11 @@ async function main() {
   for(const c of picks) {
     const probes=await prisma.courseProbe.findMany({where:{courseId:c.id,observedAt:{gte:before},
       teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
-        user:{clerkUserId:"synthetic-outdoor-verification-v1"}},
-      outcome:{in:["MATCH_FOUND","NO_MATCH"]}},select:{teeSearchId:true,runtimeVersion:true,message:true}});
+        user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
+      select:{courseId:true,teeSearchId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}});
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
-    const confirmed=status?.state==="HEALTHY" && probes.some(p=>p.runtimeVersion&&probes.filter(other=>
-      other.teeSearchId===p.teeSearchId && other.runtimeVersion===p.runtimeVersion &&
-      !/^(Booking for |Based on recent releases, online tee times)/.test(other.message??"")).length>=2);
+    const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
+      probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
     const outcome=confirmed?"verified":probes.length?"incomplete":c.reason;
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
