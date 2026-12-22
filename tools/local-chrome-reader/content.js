@@ -523,6 +523,7 @@
       globalThis.TeeTimeSpotWebTracReader,
       globalThis.TeeTimeSpotMemberSportsReader,
       globalThis.TeeTimeSpotTeeItUpReader,
+      globalThis.TeeTimeSpotNoteefyReader,
       globalThis.TeeTimeSpotProphetReader,
     ];
     const reader =

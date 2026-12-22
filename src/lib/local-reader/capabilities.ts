@@ -13,6 +13,7 @@ export const localReaderCapabilitySchema = z
       "WEBTRAC_RENDERED",
       "MEMBERSPORTS_RENDERED",
       "TEEITUP_RENDERED",
+      "NOTEEFY_RENDERED",
       "PROPHET_FREAR_RENDERED"
     ]),
     parserVersion: z.number().int().min(1).max(1000)
@@ -59,6 +60,7 @@ export function getRequiredLocalReaderCapability(
       return { key: "WEBTRAC_RENDERED", parserVersion: 1 };
     case "MEMBERSPORTS":
       return { key: "MEMBERSPORTS_RENDERED", parserVersion: 1 };
+    case "NOTEEFY": return {key:"NOTEEFY_RENDERED",parserVersion:1};
     case "TEEITUP": {
       const newCalendarRoute = bookingUrl && getLocalReaderCourseKey(bookingUrl) === courseKey &&
         new URL(bookingUrl).pathname === "/teetimes";

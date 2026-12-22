@@ -19,7 +19,16 @@ export type LocalReaderCourseKey =
   | DynamicEzLinksCourseKey
   | DynamicWebTracCourseKey
   | DynamicMemberSportsCourseKey
-  | DynamicTeeItUpCourseKey;
+  | DynamicTeeItUpCourseKey
+  | `noteefy:${string}`;
+
+export function isNoteefyKey(key:string):key is `noteefy:${string}` {
+  return /^noteefy:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key);
+}
+
+function noteefyId(value:string) {
+  return /^https:\/\/booking\.noteefy\.app\/e\/(?:[a-z0-9-]{1,90}-)?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:\?date=\d{4}-\d{2}-\d{2})?$/.exec(value)?.[1];
+}
 
 export type LocalReaderCourse = {
   courseName: string;
@@ -33,6 +42,7 @@ export type LocalReaderCourse = {
     | "WEBTRAC"
     | "MEMBERSPORTS"
     | "TEEITUP"
+    | "NOTEEFY"
     | "PROPHET";
   prophetCourseIds?: string;
   prophetRules?: {
@@ -135,6 +145,8 @@ export function getLocalReaderCourseKey(
     if (memberSportsScope) {
       return `membersports:${memberSportsScope.clubId}:${memberSportsScope.courseId}`;
     }
+    const id=noteefyId(bookingUrl ?? "");
+    if (id) return `noteefy:${id}`;
     const teeItUpScope = getTeeItUpScope(url);
     if (teeItUpScope) {
       return `teeitup:${teeItUpScope.hostname}:${teeItUpScope.courseId ?? "root"}`;
@@ -183,6 +195,7 @@ export function isLocalReaderCandidateUrl(bookingUrl: string | null | undefined)
 }
 
 export function isAllowedLocalReaderUrl(courseKey: LocalReaderCourseKey, value: string) {
+  if (isNoteefyKey(courseKey)) return noteefyId(value)===courseKey.slice(8);
   try {
     if (isDynamicCpsCourseKey(courseKey)) {
       const url = new URL(value);
@@ -354,6 +367,10 @@ export function getLocalReaderJobUrl(
     }
     return base + "/0/8/0";
   }
+  if (isNoteefyKey(courseKey)) {
+    if (sourceBookingUrl && !isAllowedLocalReaderUrl(courseKey,sourceBookingUrl)) throw Error("Wrong Noteefy calendar");
+    return "https://booking.noteefy.app/e/"+courseKey.slice(8)+(targetDate?"?date="+targetDate:"");
+  }
   if (isDynamicTeeItUpCourseKey(courseKey)) {
     const [, hostname, courseId] = courseKey.split(":");
     const url = new URL(`https://${hostname}/`);
@@ -442,7 +459,7 @@ export function getLocalReaderCourse(
     isDynamicEzLinksCourseKey(courseKey) ||
     isDynamicWebTracCourseKey(courseKey) ||
     isDynamicMemberSportsCourseKey(courseKey) ||
-    isDynamicTeeItUpCourseKey(courseKey)
+    isNoteefyKey(courseKey) || isDynamicTeeItUpCourseKey(courseKey)
   ) {
     const normalizedCourseName = courseName?.trim();
     if (!normalizedCourseName) return null;
@@ -470,7 +487,7 @@ export function getLocalReaderCourse(
                 ? "WEBTRAC"
                 : isDynamicMemberSportsCourseKey(courseKey)
                   ? "MEMBERSPORTS"
-                  : "TEEITUP"
+                  : isNoteefyKey(courseKey) ? "NOTEEFY" : "TEEITUP"
     };
   }
   return LOCAL_READER_COURSES[courseKey];

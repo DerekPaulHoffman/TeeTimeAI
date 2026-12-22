@@ -14,6 +14,7 @@ const READER_CAPABILITIES = Object.freeze([
   ["WEBTRAC_RENDERED", 1],
   ["MEMBERSPORTS_RENDERED", 1],
   ["TEEITUP_RENDERED", 2],
+  ["NOTEEFY_RENDERED", 1],
   ["PROPHET_FREAR_RENDERED", 4]
 ]);
 // Use the same packaged validators before opening a tab and when reading it.
@@ -246,6 +247,14 @@ function isAllowlistedMemberSportsJob(job) {
   return globalThis.TeeTimeSpotMemberSportsReader.isAllowedPageUrl(job, job?.bookingUrl);
 }
 
+function isAllowlistedNoteefyJob(job) {
+  return /^noteefy:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(job?.courseKey) &&
+    typeof job.courseName==="string" && job.courseName.trim() && job.courseName.length<=160 &&
+    Array.isArray(job.cardTextIncludes) && job.cardTextIncludes.length===0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) &&
+    job.bookingUrl==="https://booking.noteefy.app/e/"+job.courseKey.slice(8)+"?date="+job.targetDate;
+}
+
 function isAllowlistedTeeItUpJob(job) {
   try {
     const match =
@@ -335,6 +344,7 @@ function isAllowlistedJob(job) {
       [isAllowlistedWebTracJob, "WEBTRAC_RENDERED", 1],
       [isAllowlistedMemberSportsJob, "MEMBERSPORTS_RENDERED", 1],
       [isAllowlistedTeeItUpJob, "TEEITUP_RENDERED", 2],
+      [isAllowlistedNoteefyJob, "NOTEEFY_RENDERED", 1],
       [isAllowlistedProphetJob, "PROPHET_FREAR_RENDERED", 4]
     ].find(([isAllowlisted]) => isAllowlisted(job));
     return Boolean(

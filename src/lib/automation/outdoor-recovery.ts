@@ -1,7 +1,10 @@
+import {getLocalReaderCourseKey} from "../local-reader/course-key";
+
 type Course = { family:string; detectedBookingUrl:string|null; name:string };
 
 export function readerCandidate(c:Course) {
   const link = c.detectedBookingUrl ?? "";
+  if (c.family==="NOTEEFY") return getLocalReaderCourseKey(link)?.startsWith("noteefy:")===true;
   return (c.family==="TENFORE" && /^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(link)) ||
     (c.family === "MEMBERSPORTS" &&
     /^https:\/\/app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0$/.test(link)) ||
@@ -12,6 +15,11 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
+  if (c.family==="NOTEEFY") return openings && result.pageTitle===c.name &&
+    result.readerVersion==="noteefy-rendered-v1" && typeof result.pageUrl==="string" &&
+    getLocalReaderCourseKey(result.pageUrl)===getLocalReaderCourseKey(c.detectedBookingUrl) &&
+    url.slice(0,-16)===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}$/.test(url) &&
+    result.pageUrl.endsWith(url.slice(-16));
   if (c.family==="TENFORE") return result.pageUrl===url && result.readerVersion==="tenfore-rendered-v5" &&
     url.slice(0,-16)===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}$/.test(url) &&
     (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));

@@ -4,6 +4,18 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { validateRelease } from "./update-local-reader.mjs";
 
+test("the one-time site approval accepts only the exact Noteefy change",()=>{
+  const next=JSON.parse(readFileSync("tools/local-chrome-reader/manifest.json","utf8"));
+  next.version="1.13.28";
+  const base=structuredClone(next);
+  base.version="1.13.27";
+  base.host_permissions=base.host_permissions.filter(h=>!h.includes("noteefy"));
+  base.content_scripts=base.content_scripts.filter(s=>!s.js.includes("noteefy-reader.js"));
+  assert.throws(()=>validateRelease(base,next,next.version));
+  validateRelease(base,next,next.version,true);
+  assert.throws(()=>validateRelease(base,{...next,permissions:["cookies"]},next.version,true));
+});
+
 test("only a version bump with unchanged permissions and entrypoints is unattended",()=>{
   const base={version:"1.2.3",permissions:["tabs"]};
   const next={...base,version:"1.2.10"};

@@ -11,18 +11,21 @@ import { isDeepStrictEqual } from "node:util";
 const repo = "C:/dev/TeeTimeAI";
 const prefix = "tools/local-chrome-reader/";
 const directory = join(repo, prefix);
+const addition="noteefy-reader.js";
+const migrate=process.argv[2]==="--approve-noteefy";
 const files = ["background.js","chronogolf-reader.js","content.js","cps-reader.js",
   "ezlinks-reader.js","membersports-reader.js","official-source-content.js",
   "official-source-reader.js","options.html","options.js","prophet-reader.js",
-  "teeitup-reader.js","tenfore-reader.js","webtrac-reader.js","manifest.json"];
+  "teeitup-reader.js","tenfore-reader.js","webtrac-reader.js",addition,"manifest.json"];
 const state = fileURLToPath(new URL("./installed-reader.json", import.meta.url));
 const marker = join(directory, "update-request.json");
 const read = path => readFileSync(path, "utf8");
 const hash = text => createHash("sha256").update(text.replaceAll("\r\n","\n")).digest("hex");
-const digests = values => Object.fromEntries(files.map(f => [f,hash(values[f])]));
+const digests = values => Object.fromEntries(files.filter(f=>values[f]!==null).map(f => [f,hash(values[f])]));
 const getFiles = fn => Object.fromEntries(files.map(f=>[f,fn(f)]));
 const installed = () => getFiles(f=>{
   const path = join(directory,f);
+  if (migrate && f===addition && !existsSync(path)) return null;
   if (!lstatSync(path).isFile()) throw Error("Unexpected file type");
   return read(path);
 });
@@ -35,9 +38,15 @@ function git(...args) {
   return execFileSync("git",["-C",repo,...args],{encoding:"utf8",windowsHide:true,
     timeout:25000,env:{...process.env,GIT_TERMINAL_PROMPT:"0",GCM_INTERACTIVE:"Never"}});
 }
-export function validateRelease(oldManifest, nextManifest, version) {
+export function validateRelease(oldManifest, nextManifest, version, approve=false) {
   const {version:before,...original} = oldManifest;
   const {version:after,...next} = nextManifest;
+  if (approve && before==="1.13.27" && version==="1.13.28") {
+    original.host_permissions=[...original.host_permissions,"https://booking.noteefy.app/*"];
+    original.content_scripts=[...original.content_scripts,{
+      matches:["https://booking.noteefy.app/e/*"],js:[addition,"content.js"],run_at:"document_idle"
+    }];
+  }
   if (!isDeepStrictEqual(original,next) || after !== version ||
       !/^\d+\.\d+\.\d+$/.test(after) || after.localeCompare(before,"en",{numeric:true})<=0)
     throw Error("Manual manifest review required");
@@ -47,14 +56,18 @@ function install(before, after) {
   const changed = [];
   try {
     for (const f of files) {
-      if (hash(before[f])===hash(after[f])) continue;
-      atomic(join(directory,f),after[f]);
+      if (before[f]===null) writeFileSync(join(directory,f),after[f],{flag:"wx"});
+      else if (hash(before[f])===hash(after[f])) continue;
+      else atomic(join(directory,f),after[f]);
       changed.push(f);
     }
     if (!isDeepStrictEqual(digests(installed()),digests(after))) throw Error("Incomplete install");
     atomic(state,JSON.stringify(digests(after)));
   } catch (error) {
-    for (const f of changed.reverse()) atomic(join(directory,f),before[f]);
+    for (const f of changed.reverse()) {
+      if (before[f]===null) unlinkSync(join(directory,f));
+      else atomic(join(directory,f),before[f]);
+    }
     throw error;
   }
 }
@@ -107,9 +120,11 @@ async function main() {
   git("fetch","--no-tags","origin","main");
   if (git("rev-parse","origin/main").trim()!==commit) throw Error("Awaiting production main");
   const after=getFiles(f=>git("show",commit+":"+prefix+f));
-  validateRelease(manifest,JSON.parse(after["manifest.json"]),version);
+  if (migrate && (manifest.version!=="1.13.27" || version!=="1.13.28" || before[addition]!==null))
+    throw Error("Unexpected Noteefy migration");
+  validateRelease(manifest,JSON.parse(after["manifest.json"]),version,migrate);
   for (const f of files.filter(f=>f.endsWith(".js"))) {
-    if (hash(before[f])!==hash(after[f]))
+    if (before[f]===null || hash(before[f])!==hash(after[f]))
       execFileSync(process.execPath,["--check"],{input:after[f],windowsHide:true,timeout:5000});
   }
   await offer(version,()=>install(before,after));

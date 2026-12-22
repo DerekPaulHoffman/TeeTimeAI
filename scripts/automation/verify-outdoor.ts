@@ -20,6 +20,7 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reade
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { readerCandidate, verifiedSheetIdentity } from "@/lib/automation/outdoor-recovery";
 
+import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
 const owner = "synthetic-outdoor-verification-v1";
 const email = "outdoor-verification@example.org";
 const args = process.argv.slice(2);
@@ -126,7 +127,7 @@ async function reviewCandidates(
           AND i."humanReviewReason" IS NULL AND c."bookingMetadata"->>'providerCourseId' IS NOT NULL
           AND c."bookingMetadata"->>'bookingBaseUrl'=c."detectedBookingUrl"
           AND c."bookingMetadata"->>'courseName'=c.name)
-        OR (i."engineeringOnly" AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
+        OR ((i."engineeringOnly" OR c.id=ANY(${selected}::text[])) AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
         AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
         OR (c.id=ANY(${clubs}::text[]) AND c.website IS NOT NULL AND c.address IS NOT NULL
@@ -135,7 +136,8 @@ async function reviewCandidates(
           ((c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL)
            OR (c."providerFamilyKey"='MEMBERSPORTS' AND c."detectedBookingUrl" IS NOT NULL)))
         OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
-          ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND i."failureClass"='MISSING_SOURCE'
+          ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND (i."failureClass"='MISSING_SOURCE'
+            OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING' AND i."failureClass"='MISSING_METADATA'))
             AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
           OR ((c."providerFamilyKey" IN ('GOLF_WITH_ACCESS','TEEQUEST','CLUB_CADDIE')
             OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='FOREUP')) AND c."bookingMethod"='PUBLIC_ONLINE'
@@ -206,8 +208,10 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
-      if (rotation && readerCandidate(c)) {
-        const bookingUrl = c.detectedBookingUrl!;
+      const discovered=rotation && c.family==="SOURCE_MISSING" && c.website && !c.detectedBookingUrl
+        ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null;
+      if (rotation && (discovered || readerCandidate(c))) {
+        const bookingUrl = discovered ?? c.detectedBookingUrl!;
         const key = getLocalReaderCourseKey(bookingUrl);
         if (!key) continue;
         const targetDate = date.toISOString().slice(0,10);
@@ -227,7 +231,7 @@ async function main() {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
             if (!read || read.status === "PENDING") continue;
-            if (read.status !== "COMPLETED" || (!read.slots.length && c.family==="MEMBERSPORTS")) break;
+            if (read.status !== "COMPLETED" || (!read.slots.length && (discovered || c.family==="MEMBERSPORTS"))) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });
             return;
@@ -558,7 +562,9 @@ async function main() {
           const candidate = ready.get(courses[i].courseId);
           const receipt = dated.get(courses[i].courseId);
           if (receipt) {
-            if (!candidate || !readerCandidate(candidate) || candidate.revision !== receipt.revision ||
+            const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl &&
+              getLocalReaderCourseKey(receipt.url)?.startsWith("noteefy:") ? receipt.url.slice(0,-16):null;
+            if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
                 +candidate.updatedAt !== +receipt.updatedAt) {
               courses.splice(i,1);
@@ -569,16 +575,19 @@ async function main() {
               status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
-            if (!verifiedSheetIdentity(candidate, receipt.url, job?.result)) {
+            const sheet=learned?{...candidate, family:"NOTEEFY",detectedBookingUrl:learned}:candidate;
+            if (!verifiedSheetIdentity(sheet, receipt.url, job?.result)) {
               courses.splice(i,1);
               continue;
             }
             await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
+                ...(learned?{detectedBookingUrl:learned,bookingMethod:"PUBLIC_ONLINE" as const,
+                  providerFamilyKey:"NOTEEFY",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 ...(candidate.family==="TENFORE"?{bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
-              source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:candidate.detectedBookingUrl,
+              source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,
               message:"A dated public tee sheet returned named openings. Checking normal monitoring.",
               audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle,jobId:receipt.id}}});
             continue;

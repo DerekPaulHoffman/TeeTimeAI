@@ -112,6 +112,30 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
     links.length>0 && links.every(l=>l.url===url);
 }
 
+// Follow only the official site's own named course info or tee-time page.
+// Some sites hardcode a past date. Keep the calendar identity, never that date.
+export async function officialNoteefyCalendar(website:string,name:string) {
+  const home=new URL(website);
+  home.protocol="https:";
+  const page=await readOfficialOutdoorPage(home.href,website);
+  const origin=new URL(page.finalUrl).origin;
+  const slug=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,"-");
+  const paths=[name,name.replace(/ golf course$/i,"")].map(n=>"/"+slug(n)+"-course-info/");
+  const links=inspectPage(page.html,page.finalUrl,name).links;
+  const children=links.filter(l=>new URL(l.url).origin===origin &&
+    ((paths.includes(new URL(l.url).pathname) && /^course info$/i.test(l.label)) ||
+     (/^book (?:a )?tee times?$/i.test(l.label) && /\/tee-times\/?$/.test(l.url))));
+  const urls=[...new Set(children.map(l=>l.url))];
+  if (urls.length>1) return null;
+  const target=urls.length ? await readOfficialOutdoorPage(urls[0],website) : page;
+  if (new URL(target.finalUrl).origin!==origin) return null;
+  const matches=inspectPage(target.html,target.finalUrl,name).links.filter(l=>
+    /^book (?:a tee time|tee times?|online here)$/i.test(l.label) &&
+    /^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(l.url));
+  const calendars=[...new Set(matches.map(l=>l.url.split("?")[0]))];
+  return calendars.length===1?calendars[0]:null;
+}
+
 export function publicCatalogLink(html:string, page:string) {
   const links = inspectPage(html,page,"").links.filter(l=>
     /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/[1-9]\d{0,9}(?:#\/?(?:login|teetimes))?$/.test(l.url));

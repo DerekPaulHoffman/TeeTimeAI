@@ -1,3 +1,31 @@
+it("isolates named Noteefy layouts, requested day, party size and official tenant",()=>{
+  const id="9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
+  const base="https://booking.noteefy.app/e/";
+  const key=getLocalReaderCourseKey(base+id)!;
+  const targetDate="2026-12-23";
+  const job={courseKey:key,targetDate,players:2,courseName:"Heron Lakes Golf Course",
+    bookingUrl:getLocalReaderJobUrl(key,targetDate,2,base+id)};
+  const page=base+"parks-"+id+"?date="+targetDate;
+  expect(isAllowedLocalReaderUrl(key,page)).toBe(true);
+  expect(isAllowedLocalReaderUrl(key,page+"&checkout=true")).toBe(false);
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/noteefy-reader.js","utf8")+"\nTeeTimeSpotNoteefyReader");
+  const card=(name:string,day="Wed. December 23, 2026")=>{
+    const group={innerText:day+"\nMore"};
+    const body={innerText:"7:45 AM\n1 to 3 players\n9 holes",querySelectorAll:()=>[1],
+      parentElement:{parentElement:group}};
+    return {parentElement:{parentElement:{parentElement:body}},
+      getAttribute:(k:string)=>k==="aria-label"?"Book 7:45 AM, "+name+", $25":null};
+  };
+  const doc={body:{innerText:"Log in\nHERON LAKES\nSelect all\nGreat Blue\n1 tee time\nCOLWOOD\nSelect all\nColwood\n2 tee times\nGroup Size"},
+    querySelectorAll:()=>[card("Great Blue"),card("Colwood"),card("Great Blue","Thu. December 24, 2026")]};
+  const result=reader.readSnapshot(doc,page,job);
+  expect(result.slots).toHaveLength(1);
+  expect(result.slots[0]).toMatchObject({startsAtLocal:"2026-12-23T07:45:00",holes:[9],availableSpots:3});
+  expect(reader.readSnapshot(doc,page,{...job,players:4}).status).toBe("NO_AVAILABILITY");
+  expect(reader.readSnapshot(doc,page,{...job,courseName:"Other Golf Course"}).status).toBe("READER_ERROR");
+  expect(reader.readSnapshot(doc,page.replace(id,id.slice(0,-1)+"0"),job).status).toBe("PAGE_MISMATCH");
+});
+
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -445,7 +473,8 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.27");
+    expect(manifest.version).toBe("1.13.28");
+    expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
     expect(manifest.host_permissions).toContain("https://parks.cityofomaha.org/*");

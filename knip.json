@@ -25,6 +25,7 @@
     "tools/local-chrome-reader/prophet-reader.js",
     "tools/local-chrome-reader/tenfore-reader.js",
     "tools/local-chrome-reader/teeitup-reader.js",
+    "tools/local-chrome-reader/noteefy-reader.js",
     "tools/local-chrome-reader/webtrac-reader.js",
     "tools/public-tee-time-reader/devtools.js",
     "tools/public-tee-time-reader/panel.js"

@@ -14,6 +14,7 @@ import {
   type DynamicEzLinksCourseKey,
   type DynamicMemberSportsCourseKey,
   type DynamicTeeItUpCourseKey,
+  isNoteefyKey,
   type DynamicTenForeCourseKey,
   type DynamicWebTracCourseKey
 } from "./course-key";
@@ -84,7 +85,8 @@ export const localReaderCourseKeySchema = z.union([
   dynamicEzLinksCourseKeySchema,
   dynamicWebTracCourseKeySchema,
   dynamicMemberSportsCourseKeySchema,
-  dynamicTeeItUpCourseKeySchema
+  dynamicTeeItUpCourseKeySchema,
+  z.custom<`noteefy:${string}`>(key=>typeof key==="string" && isNoteefyKey(key))
 ]);
 
 const localDateSchema = z
@@ -248,6 +250,10 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (isNoteefyKey(job.courseKey) && (!result.pageUrl.endsWith("?date="+job.targetDate) ||
+      result.readerVersion!=="noteefy-rendered-v1" || result.pageTitle!==job.courseName)) {
+    throw Error("Wrong dated Noteefy calendar");
+  }
   if (job.courseKey.startsWith("webtrac:")) {
     const scope = new URL(job.bookingUrl).searchParams;
     if (result.pageUrl !== job.bookingUrl ||
