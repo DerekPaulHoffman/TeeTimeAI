@@ -4,6 +4,16 @@ import { collectOfficialSiteEvidence } from "./search-monitoring-discovery";
 import { outdoorSourceHints } from "./outdoor-source-report";
 
 const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
+it("keeps explicit public booking calendars without stale dates, waitlists or extra parameters", () => {
+  const url = "https://booking.noteefy.app/e/9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
+  const get = (label:string, suffix:string) => outdoorSourceHints({observedUrls:[],
+    linkCandidates:[{label,url:url+suffix}]}).urls;
+  expect(get("Book a Tee Time","?date=2026-08-07")).toEqual([url]);
+  expect(get("Join Waitlist","")).toEqual([]);
+  expect(get("Book a Tee Time","?token=value")).toEqual([]);
+  const round=base+"&NumberOfPlayers=4&secondarycode=45040&numberofholes=9";
+  expect(outdoorSourceHints({observedUrls:[round,round+"0"]}).urls).toEqual([round]);
+});
 it("retains an official WebTimes facility code without accepting arbitrary query strings", () => {
   const url = "https://book.cgsteetimes.com/asp/default.asp?abc";
   const linkCandidates = [url, url + "&session=foo", url.replace("abc", "key=secret")]

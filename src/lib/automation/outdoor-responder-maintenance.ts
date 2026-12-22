@@ -82,11 +82,12 @@ export async function findExpiredOutdoorAssignment() {
   return row?.id;
 }
 type Review = { id: string; courseId: string; name: string; cycle: number; revision: number;
-  monitoringRevision: number; reason: string; now: Date };
+  monitoringRevision: number; reason: string; now: Date; lead: string | null };
 
 // Background reviews never restart searches. Retain old attempts in their own
 // cycle. The time window is per course, independent of deploys and worker IDs.
-export async function scheduleOutdoorReviews(apply = false) {
+export async function scheduleOutdoorReviews(apply = false,
+  leads: {id:string; name:string; cycle:number; url:string}[] = []) {
   return prisma.$transaction(async tx => {
     if (apply) {
       const [lock] = await tx.$queryRaw<{ok:boolean}[]>`select pg_try_advisory_xact_lock(833509, 1) as ok`;
@@ -95,9 +96,14 @@ export async function scheduleOutdoorReviews(apply = false) {
     const rows = await tx.$queryRaw<Review[]>`
       with stamp as (select now() at time zone 'utc' as ts)
       select i.id, c.id as "courseId", c.name, i.cycle, i.revision, m.revision as "monitoringRevision",
-        i."humanReviewReason"::text as reason, stamp.ts as now
+        i."humanReviewReason"::text as reason, stamp.ts as now, hint.url as lead
       from "CourseSupportIncident" i join "Course" c on c.id=i."courseId"
         join "CourseMonitoringStatus" m on m."courseId"=c.id cross join stamp
+        left join jsonb_to_recordset(${JSON.stringify(leads)}::jsonb)
+          as hint(id text, name text, cycle integer, url text)
+          on hint.id=c.id and hint.name=c.name and hint.cycle=i.cycle
+          and c."detectedBookingUrl" is null and c.website is not null
+          and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
       where i.status='NEEDS_HUMAN' and i."activeBatchId" is null and i."activeRealSearchCount"=0
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
@@ -112,7 +118,11 @@ export async function scheduleOutdoorReviews(apply = false) {
         and not exists(select from "AutomationRun" r where r.status='RUNNING'
           and r."promptVersion"='course-support-course-dispatch-v1' and r.audit->'target'->>'courseId'=c.id)
         and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
-          and e."occurredAt" > stamp.ts - interval '30 days' and e.audit->>'action'=${action})
+          and e."occurredAt" > stamp.ts - interval '30 days' and e.audit->>'action'=${action}
+          and (hint.url is null or e."evidenceUrl"=hint.url))
+        and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
+          and e."occurredAt" > stamp.ts - interval '7 days' and e.audit->>'action'='reviewed_outdoor_calendar'
+          and e.audit->>'cycle'=i.cycle::text)
         and not exists(select from "CourseMonitoringEvent" e where e."occurredAt" >=
           date_bin(interval '10 minutes',stamp.ts,timestamp '2000-01-01') and e.audit->>'action'=${action})
       order by (c."stateCode"='CT') desc nulls last, i."updatedAt", c.id limit ${batchSize}
@@ -121,7 +131,9 @@ export async function scheduleOutdoorReviews(apply = false) {
     for (const r of [...rows].sort((a,b)=>a.courseId.localeCompare(b.courseId))) {
       await acquireCourseMonitoringWriteLockInTransaction(tx, r.courseId);
       const cycle = r.cycle + 1;
-      const message = "Recheck the official outdoor calendar and verify both the course identity and current availability before closing.";
+      const message = r.lead
+        ? "Recheck the new booking link on the official course site. Confirm the course and date before testing availability."
+        : "Recheck the official outdoor calendar and verify both the course identity and current availability before closing.";
       await tx.courseSupportIncident.update({where:{id:r.id, revision:r.revision, cycle:r.cycle,
         status:"NEEDS_HUMAN", activeBatchId:null, activeRealSearchCount:0}, data:{
         cycle, status:"AUTO_INVESTIGATING", confirmedAt:r.now, humanReviewReason:null,
@@ -135,6 +147,7 @@ export async function scheduleOutdoorReviews(apply = false) {
         eventType:"REVALIDATION_REQUESTED", source:"COURSE_SUPPORT_RESPONDER", occurredAt:r.now,
         fromState:"ENGINEERING_VERIFICATION_NEEDED",toState:"AUTO_INVESTIGATING",message,
         idempotencyKey:`outdoor-review-${r.id}-${cycle}`,
+        evidenceUrl:r.lead,
         audit:{action,cycle,priorCycle:r.cycle,priorReason:r.reason,customerDataIncluded:false}}});
     }
     return rows;

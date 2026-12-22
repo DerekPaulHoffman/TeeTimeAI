@@ -33,6 +33,13 @@ export function outdoorSourceHints(evidence: {
     )
       continue;
     const u = new URL(link.url);
+    // An explicitly linked booking calendar is distinct from a waitlist.
+    // Discard an old day embedded in the website's button.
+    if (/^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(link.url) &&
+        /^book (?:a )?tee times?$/i.test(link.label.trim())) {
+      candidates.set(u.origin + u.pathname, 3);
+      continue;
+    }
     if (
       !/^https?:$/.test(u.protocol) ||
       u.username ||
@@ -87,6 +94,8 @@ export function outdoorSourceHints(evidence: {
       !webTimes && [...u.searchParams].some(
         ([k, v]) =>
           !/^utm_(?:source|medium|campaign|content)$/i.test(k) &&
+          !(webTrac && ((/^numberofplayers$/i.test(k) && /^[1-4]$/.test(v)) ||
+            (/^numberofholes$/i.test(k) && /^(9|18)$/.test(v)))) &&
           !(
             webTrac &&
             /^(?:module|display|secondarycode)$/.test(k) &&

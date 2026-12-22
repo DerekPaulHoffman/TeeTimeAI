@@ -584,6 +584,7 @@ async function main() {
           courseId: true,
           observedAt: true,
           outcome: true,
+          runtimeVersion: true,
           message: true,
         },
       });
@@ -602,7 +603,9 @@ async function main() {
       }
       if (
         courses.every(
-          (o) => probes.filter((p) => p.courseId === o.courseId).length >= 2,
+          (o) => probes.filter((p) => p.courseId === o.courseId && p.runtimeVersion &&
+            ["MATCH_FOUND", "NO_MATCH"].includes(p.outcome) &&
+            !/^(Booking for |Based on recent releases, online tee times)/.test(p.message ?? "")).length >= 2,
         )
       )
         break;

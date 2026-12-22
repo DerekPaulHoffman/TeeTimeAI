@@ -1,4 +1,5 @@
 import "./load-local-env";
+import { outdoorReviewLeads } from "@/lib/automation/outdoor-review-leads";
 
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
@@ -232,7 +233,15 @@ async function main() {
           console.warn("Outdoor assignment cleanup deferred. Recheck on the next scheduled cycle.");
         }
         try {
-          await scheduleOutdoorReviews(true);
+          let leads: ReturnType<typeof outdoorReviewLeads> = [];
+          if (input.outdoorAlerts || input.outdoorBackground) {
+            try {
+              if (process.env.USERPROFILE) leads = outdoorReviewLeads(JSON.parse(readFileSync(
+                resolve(process.env.USERPROFILE, ".codex", "automations",
+                  "tee-time-spot-course-support-responder", "outdoor-sources.json"), "utf8")));
+            } catch { /* Optional hints cannot block scheduled work. */ }
+          }
+          await scheduleOutdoorReviews(true, leads);
         } catch {
           console.warn("Outdoor review admission deferred. Existing work keeps priority.");
         }
