@@ -31,18 +31,20 @@ async function prepare(page: Page, support: "native" | "copy" | "blocked" | "can
   return { events, errors };
 }
 
-test("a Rhode Island video carries its tag to simulator search without click IDs", async ({ page }) => {
-  test.skip(process.env.SIMULATOR_MODE_ENABLED !== "true", "Simulator mode is gated");
-  const { events, errors } = await prepare(page, "copy");
-  await page.goto("/golf-simulators?ref=facebook&group=ri-golf&fbclid=private");
-  await expect.poll(() => events.some(event => event.name === "referral_opened" && event.facebookGroup === "ri-golf")).toBe(true);
-  await page.getByRole("link", { name: "Find simulator venues" }).first().click();
-  await expect(page).toHaveURL(/\/search\?mode=SIMULATOR$/);
-  await expect.poll(() => events.some(event => event.page === "/search" && event.name === "page_viewed"
-    && event.discoverySource === "SOCIAL_FACEBOOK" && event.facebookGroup === "ri-golf")).toBe(true);
-  expect(JSON.stringify(events)).not.toMatch(/private|fbclid/);
-  expect(errors).toEqual([]);
-});
+for (const group of ["ri-golf", "golf-ct", "ne-golfers"]) {
+  test(`a ${group} video carries its tag to simulator search without click IDs`, async ({ page }) => {
+    test.skip(process.env.SIMULATOR_MODE_ENABLED !== "true", "Simulator mode is gated");
+    const { events, errors } = await prepare(page, "copy");
+    await page.goto(`/golf-simulators?ref=facebook&group=${group}&fbclid=private`);
+    await expect.poll(() => events.some(event => event.name === "referral_opened" && event.facebookGroup === group)).toBe(true);
+    await page.getByRole("link", { name: "Find simulator venues" }).first().click();
+    await expect(page).toHaveURL(/\/search\?mode=SIMULATOR$/);
+    await expect.poll(() => events.some(event => event.page === "/search" && event.name === "page_viewed"
+      && event.discoverySource === "SOCIAL_FACEBOOK" && event.facebookGroup === group)).toBe(true);
+    expect(JSON.stringify(events)).not.toMatch(/private|fbclid/);
+    expect(errors).toEqual([]);
+  });
+}
 
 test("a friend invite keeps only its source through the search flow", async ({ page }) => {
   const { events, errors } = await prepare(page, "native");

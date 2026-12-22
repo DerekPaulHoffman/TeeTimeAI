@@ -7,11 +7,13 @@ const groupStorageKey = "tee-time-spot:facebook-group";
 export const facebookGroups = {
   "ri-golf": "All Things Golf in Rhode Island",
   "ct-golf": "All Things Golf in Connecticut",
+  "golf-ct": "GOLF CT",
   "ct-hackers": "CT Hackers Golf Club",
   "golfing-ma": "Golfing MA",
   "monroe": "Monroe Newbie Golf",
   "waterbury": "Waterbury CT Golfers",
   "new-england": "Golf New England and Beyond",
+  "ne-golfers": "Golfers of New England",
   "cape-cod": "Cape Cod",
   "rochester": "Rochester",
   "columbia-greene": "Columbia / Greene County NY Golf Association"

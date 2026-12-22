@@ -9,6 +9,21 @@ vi.mock("@/lib/prisma", () => ({ prisma: { websiteEvent: { findMany } } }));
 
 afterEach(cleanup);
 
+it("keeps similarly named Connecticut and New England groups separate", async () => {
+  const codes = ["ct-golf", "golf-ct", "new-england", "ne-golfers"];
+  findMany.mockResolvedValue(codes.map(facebookGroup => ({
+    name: "referral_opened",
+    metadata: { discoverySource: "SOCIAL_FACEBOOK", facebookGroup }
+  })));
+  const report = await loadReferralReport(getOperatorDateRange(7));
+  expect(report.groups.map(({ label, opens }) => [label, opens])).toEqual([
+    ["All Things Golf in Connecticut", 1],
+    ["GOLF CT", 1],
+    ["Golf New England and Beyond", 1],
+    ["Golfers of New England", 1]
+  ]);
+});
+
 it.each([7, 30] as const)("shows public referral counts for %i days without personal details", async days => {
   const range = getOperatorDateRange(days, new Date("2026-12-16T19:30:00Z"));
   const friend = { discoverySource: "REFERRAL_FRIEND" };

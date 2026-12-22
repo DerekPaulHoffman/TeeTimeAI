@@ -289,6 +289,8 @@ It posts to `/api/feedback`. Page/interaction events post to `/api/analytics/eve
 For an approved Facebook group post, use a tagged link such as
 `https://teetimespot.com/golf-simulators?ref=facebook&group=ri-golf`.
 Use only the short codes in `facebookGroups` in `src/lib/engagement/discovery-source.ts`.
+Use `golf-ct` for GOLF CT and `ct-golf` for All Things Golf in Connecticut.
+Use `ne-golfers` for Golfers of New England and `new-england` for Golf New England and Beyond.
 The operator referral table shows public link opens, completed searches, alert starts,
 new app accounts and saved alerts by group. Group rows are included in Facebook totals.
 The link identifies the campaign even if forwarded. Untagged Facebook traffic stays
