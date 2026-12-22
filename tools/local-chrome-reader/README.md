@@ -220,9 +220,20 @@ next ordinary signed poll without duplicating already-requeued incidents;
 successfully acknowledged unchanged polls do not repeat the scan. A delayed
 older heartbeat cannot overwrite a newer accepted reader registration or claim
 work under that superseded heartbeat.
-An actual parser or manifest change to this unpacked development extension
-still requires Chrome's **Reload** action; unattended binary updates require a
-separately signed Web Store or enterprise-managed extension package.
+The First user installation uses a per-user Windows task running a pinned copy
+of `scripts/automation/update-local-reader.mjs`. The helper checks the deployed
+version every five minutes. It requires production to match the repository's
+main commit and the installed files to match their enrolled hashes. Bump the
+manifest version for every reader code change. Changes to permissions, file
+lists or other manifest settings require a separate review and installation.
+
+The helper writes a short-lived request to `update-request.json` in the
+installed extension. The reader drains both slots and retries unsent results
+before acknowledging the request over loopback. Only the existing reader ID
+can acknowledge the one-time request. The helper replaces the manifest last.
+Chrome reloads the extension once the new version is present. If Chrome is
+offline or busy, the offer expires and a later task retries. Confirm the new
+version from the signed heartbeat. Leave options and paired credentials intact.
 
 Version 1.11.2 recognizes the CPS visitor-verification protection page before
 player/date selection. It reports ACCESS_CHALLENGE rather than a selector error

@@ -1,0 +1,47 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { validateRelease } from "./update-local-reader.mjs";
+
+test("only a version bump with unchanged permissions and entrypoints is unattended",()=>{
+  const base={version:"1.2.3",permissions:["tabs"]};
+  const next={...base,version:"1.2.10"};
+  validateRelease(base,next,next.version);
+  assert.throws(()=>validateRelease(next,base,base.version));
+  assert.throws(()=>validateRelease(base,{...next,permissions:["cookies"]},next.version));
+  assert.throws(()=>validateRelease(base,next,"1.2.11"));
+});
+
+test("drains both slots and durable and in-flight results before one idle reload", async()=>{
+  const source=readFileSync("tools/local-chrome-reader/background.js","utf8");
+  const logic=source.slice(source.indexOf("async function updateWhenIdle"),source.indexOf("async function poll()"));
+  const pendingResultSubmissions=new Map();
+  let installed="1.2.3", sent=0, reloads=0, jobs={};
+  const request={version:"1.2.4",nonce:"a".repeat(48),until:Date.now()+120000};
+  const check=runInNewContext(logic+"\nupdateWhenIdle",{
+    pendingResultSubmissions,readPendingJobsSnapshot:async()=>jobs,AbortSignal,
+    chrome:{runtime:{getURL:f=>f,getManifest:()=>({version:"1.2.3"}),reload:()=>reloads++}},
+    fetch:async (file,opts)=>{
+      if(opts.method==="POST"){
+        assert.equal(opts.body,request.nonce);
+        assert.equal(opts.credentials,"omit");
+        sent++;installed=request.version;
+      }
+      return {json:async()=>file==="manifest.json"?{version:installed}:request};
+    }
+  });
+  assert.equal(await check({1:{},2:{}}),true);
+  assert.equal(await check({1:{result:{}}}),true);
+  pendingResultSubmissions.set("job",{});
+  assert.equal(await check({}),true);
+  assert.equal(sent,0);
+  pendingResultSubmissions.clear();
+  request.until=Date.now()-1;
+  assert.equal(await check({}),false);
+  assert.equal(sent,0);
+  request.until=Date.now()+120000;
+  assert.equal(await check({}),true);
+  assert.equal(sent,1);
+  assert.equal(reloads,1);
+});

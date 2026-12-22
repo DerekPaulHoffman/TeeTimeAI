@@ -19,6 +19,7 @@ const READER_CAPABILITIES = Object.freeze([
 // Use the same packaged validators before opening a tab and when reading it.
 importScripts("prophet-reader.js", "membersports-reader.js");
 let pollInProgress = false;
+let reloading = false;
 let refillRequested = false;
 let pendingJobsOperation = Promise.resolve();
 const pendingResultSubmissions = new Map();
@@ -687,8 +688,44 @@ async function observeOfficialSourcePage(tabId, senderUrl, message) {
   else if (action?.result) await finishJob(tabId, action.result);
 }
 
+// The local installer publishes a short-lived request in the unpacked
+// directory. Never send reader settings, job data or credentials to it.
+async function updateWhenIdle(jobs) {
+  if (!chrome.runtime.getURL) return false;
+  try {
+    const read = async file => (await fetch(chrome.runtime.getURL(file), {
+      cache: "no-store", signal: AbortSignal.timeout(2000)
+    })).json();
+    const { version, nonce, until } = await read("update-request.json");
+    const current = chrome.runtime.getManifest().version;
+    if (!/^\d+\.\d+\.\d+$/.test(version) ||
+        version.localeCompare(current, "en", { numeric: true }) <= 0 ||
+        !/^[a-f0-9]{48}$/.test(nonce) || !Number.isSafeInteger(until) ||
+        until > Date.now() + 300000) return false;
+    const installed = (await read("manifest.json")).version;
+    if (installed !== version && until <= Date.now()) return false;
+    // Stop refilling both slots. Poll still cleans up expired tabs and
+    // retries queued submissions before entering this function.
+    if (Object.keys(jobs).length || pendingResultSubmissions.size) return true;
+    if (installed !== version) {
+      await fetch("http://127.0.0.1:4317/reader-idle", {
+        method: "POST", body: nonce, credentials: "omit", redirect: "error",
+        signal: AbortSignal.timeout(5000)
+      });
+    }
+    if ((await read("manifest.json")).version !== version) return false;
+    if (Object.keys(await readPendingJobsSnapshot()).length || pendingResultSubmissions.size) return true;
+    reloading = true;
+    chrome.runtime.reload();
+    return true;
+  } catch {
+    reloading = false;
+    return false;
+  }
+}
+
 async function poll() {
-  if (pollInProgress) return;
+  if (pollInProgress || reloading) return;
   pollInProgress = true;
   try {
     const settings = await getSettings();
@@ -728,6 +765,7 @@ async function poll() {
       }
     }
     jobs = await readPendingJobsSnapshot();
+    if (await updateWhenIdle(jobs)) return;
     const readerVersion = chrome.runtime.getManifest().version;
     const capabilities = READER_CAPABILITIES.map(
       ([key, parserVersion]) => `${key}:${parserVersion}`
