@@ -42,7 +42,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 }
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[]};
-type Item = Course & {id:string; cycle:number; website:string|null};
+type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean};
 export type Attempt = { fingerprint:string; checked:number; outcome:string };
 
 export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record<string,Attempt>,
@@ -51,9 +51,13 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     const r=reports.find(x=>x.id===c.id && x.cycle===c.cycle && x.version===4);
     if (!r || !Array.isArray(r.urls) || !(Date.parse(r.checked)<=now &&
         Date.parse(r.checked)>now-86400000)) return [];
-    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build]);
+    // Late signed reads only change priority. Fresh proof is still required.
+    const lateRead=c.lateRead && readerCandidate(c);
+    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,
+      ...(lateRead?["signed"]:[])]);
     const old=prior[c.id];
-    if (old?.fingerprint===fingerprint && now-old.checked<86400000) return [];
+    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,"signed"]);
+    if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<86400000) return [];
     // Shared-site leads affect order only. Each course must independently
     // prove the official link and the dated page before it can be used.
     const calendar=c.website && courses.some(other=>other.website===c.website &&
@@ -61,7 +65,7 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
           (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
            new URL(u).hostname===new URL(c.website!).hostname))));
-    const rank=calendar || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
+    const rank=calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
     return [{...c,rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));

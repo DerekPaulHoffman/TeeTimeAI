@@ -51,8 +51,10 @@
     // named venue with an explicit dated notice proves an empty result.
     const lines=text.split("\n").map(s=>s.trim()).filter(Boolean);
     const headings=lines.filter(s=>/^[A-Z][a-z]{2}\. [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(s));
+    const start=lines.indexOf("Log in")+1;
+    const venue=lines[start]==="Book Tee Times"?lines[start+1]:lines[start];
     if (!cards(doc).length && !lines.includes("Courses") && !lines.includes("Select all") &&
-        lines[lines.indexOf("Log in")+1]===job.courseName && headings.length===1 &&
+        start>0 && venue===job.courseName && headings.length===1 &&
         headings[0]===dayHeading(job.targetDate) && lines.indexOf("No tee times on this date")>lines.indexOf(headings[0]))
       return result("NO_AVAILABILITY");
     const names=layouts(text,job.courseName);

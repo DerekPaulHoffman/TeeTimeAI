@@ -181,7 +181,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:CalendarCandidate,
-  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS";url:string; observedAt:Date;jobId:string|null}) {
+  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE";url:string; observedAt:Date;jobId:string|null}) {
   if (candidate.incidentStatus!=="NEEDS_HUMAN") return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
@@ -642,8 +642,9 @@ async function main() {
               courses.splice(i,1);
               continue;
             }
-            if (sheet.family==="NOTEEFY" && !await requestCalendarCheck(tx,candidate,createdAt,{
-              family:"NOTEEFY",url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
+            if ((sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
+                !await requestCalendarCheck(tx,candidate,createdAt,{
+              family:sheet.family,url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
               courses.splice(i,1);
               continue;
             }
@@ -651,7 +652,8 @@ async function main() {
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
                 ...(sheet.family==="NOTEEFY"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
                   providerFamilyKey:"NOTEEFY",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
-                ...(candidate.family==="TENFORE"?{bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
+                ...(candidate.family==="TENFORE" || candidate.family==="CPS"?
+                  {bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
                 automationReason:"OTHER",intelligenceVerifiedAt:null,intelligenceReviewAt:null,intelligenceConfidence:null}});
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,

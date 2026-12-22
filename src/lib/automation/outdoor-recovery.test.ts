@@ -56,6 +56,16 @@ describe("outdoor recovery",()=>{
       expect(verifiedSheetIdentity(c,base+id+day,{...result,...change})).toBe(false);
   });
 
+  it("picks up late signed calendar evidence once, even after a timeout",()=>{
+    const first=chooseOutdoorWork([course],reports,{},"30",now)[0];
+    const prior={a:{checked:now,fingerprint:first.fingerprint,outcome:"timeout"}};
+    const next=chooseOutdoorWork([{...course,lateRead:true}],reports,prior,"30",now)[0];
+    expect(next.rank).toBe(-1);
+    prior.a.fingerprint=next.fingerprint;
+    expect(chooseOutdoorWork([{...course,lateRead:true}],reports,prior,"30",now)).toEqual([]);
+    expect(chooseOutdoorWork([course],reports,prior,"30",now+3600001)).toEqual([]);
+  });
+
   it("prioritizes sibling calendar leads without passing a sibling URL to verification",()=>{
     const leads=reports.map(r=>r.id==="c"?{...r,urls:["https://booking.noteefy.app/e/example"]}:r);
     const work=chooseOutdoorWork([{...course,website:"https://elsewhere.test/"},rows[2],rows[3]],leads,{},"29",now);

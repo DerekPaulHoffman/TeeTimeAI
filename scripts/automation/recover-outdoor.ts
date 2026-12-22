@@ -29,8 +29,12 @@ async function main() {
     if (!session) throw Error("Awaiting current reader");
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;cycle:number;
-    family:string;detectedBookingUrl:string|null}[]>`
-    SELECT c.id,c.name,c.website,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl"
+    family:string;detectedBookingUrl:string|null;lateRead:boolean}[]>`
+    SELECT c.id,c.name,c.website,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
+      EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j.purpose='COURSE_VERIFICATION'
+        AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL AND j.players=2
+        AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
+        AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
