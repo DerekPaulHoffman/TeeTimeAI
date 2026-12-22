@@ -82,16 +82,79 @@
     }
     await wait(()=>dated(doc,url(),date,job));
   }
+  function section(doc,key) {
+    if(key==="trailhead") return doc.querySelector("#tee_time_table_container");
+    const titles=[...doc.querySelectorAll("div,h1,h2,h3,h4,h5,span")].filter(e=>
+      visible(e) && e.innerText.trim()==="The Meadows");
+    if(titles.length!==1) return null;
+    let area=titles[0].parentElement;
+    while(area && area!==doc.body && area.innerText.trim()==="The Meadows") area=area.parentElement;
+    if(!area || area===doc.body || !area.innerText.trim().startsWith("The Meadows\n") ||
+        /Village Green|Back to find/.test(area.innerText)) return null;
+    return area;
+  }
+  function openingRows(area,key) {
+    if(!area) return [];
+    if(key==="trailhead") return [...(area.firstElementChild?.children??[])].filter(visible);
+    return [...area.querySelectorAll("button")].filter(e=>e.getBoundingClientRect().width>0);
+  }
+  function parseOpenings(area,job) {
+    if(!area) return null;
+    const trail=job.courseKey==="trailhead";
+    const text=area.innerText.trim();
+    if(text===(trail?emptyTrail:emptyMeadows)) return [];
+    const rows=openingRows(area,job.courseKey);
+    if(!rows.length || rows.length>200 || /loading|try again|error|no (?:available )?times|no available tee times/i.test(text)) return null;
+    const slots=new Map();
+    const clock=/\b(1[0-2]|0?[1-9]):([0-5]\d)\s*([AP])\.?M\.?(?!\w)/gi;
+    if((text.match(clock)??[]).length!==rows.length) return null;
+    for(const row of rows) {
+      let label,remaining;
+      if(trail) {
+        // GolfRev's own party filter reads the third field in each result.
+        const fields=row.children[0]?.children[0]?.children[0]?.children[0]?.children;
+        const capacity=fields?.[2]?.innerText.trim();
+        const count=/^([1-4])(?:\s+(?:players?|golfers?|spots?|available|left|open)\b|$)/i.exec(capacity??"");
+        if(!count || !visible(fields[2]) || /sold out|unavailable|full|members only|call (?:us|course)/i.test(row.innerText)) return null;
+        const action=[row,...row.querySelectorAll("[onclick],a[href]")].filter(e=>visible(e) &&
+          !e.classList.contains("disabled") && /^(?:javascript:\s*)?showBooking\s*\(/i.test((e.getAttribute("onclick")||e.getAttribute("href")||"").trim()));
+        if(action.length!==1) return null;
+        label=row.innerText;
+        remaining=Number(count[1]);
+      } else {
+        let card=row.parentElement;
+        while(card && card!==area && !/\bAvailability\b/.test(card.innerText)) card=card.parentElement;
+        if(!card || card===area || card.querySelectorAll("button").length!==1) return null;
+        label=card.innerText;
+        const capacity=/\bAvailability\s*([0-4])\s*\/\s*([0-4])\b/i.exec(label);
+        if(!capacity || !/\bTime\s*\d/i.test(label) || +capacity[1]>+capacity[2]) return null;
+        if(row.innerText.trim()==="Full" && !visible(row)) continue;
+        if(row.innerText.trim()!=="Sign Up" || !visible(row) || row.classList.contains("disabled") || !+capacity[1]) return null;
+        remaining=Number(capacity[1]);
+      }
+      const times=[...label.matchAll(clock)];
+      if(times.length!==1) return null;
+      if(remaining<job.players) continue;
+      const [,h,m,period]=times[0];
+      const hour=Number(h)%12+(period.toUpperCase()==="P"?12:0);
+      const startsAtLocal=job.targetDate+"T"+String(hour).padStart(2,"0")+":"+m+":00";
+      if(slots.has(startsAtLocal)) return null;
+      slots.set(startsAtLocal,{startsAtLocal,timeLabel:Number(h)+":"+m+" "+period.toUpperCase()+"M",
+        holes:[],minimumPlayers:1,availableSpots:remaining,priceCents:null,cartIncluded:false});
+    }
+    return [...slots.values()];
+  }
   function readSnapshot(doc,pageUrl,job) {
     const slots=[];
     const result=status=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:"public-sheet-v1",observedAt:new Date().toISOString(),slots:status==="AVAILABLE"?slots:[]});
+      readerVersion:job.courseKey==="falcon"?"public-sheet-v1":"public-sheet-v2",
+      observedAt:new Date().toISOString(),slots:status==="AVAILABLE"?slots:[]});
     if(!dated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
-    const body=doc.body.innerText;
     if(job.courseKey!=="falcon") {
-      // A positive sheet needs a verified card shape before reporting capacity.
-      const empty=job.courseKey==="trailhead"?body.includes(emptyTrail):body.includes(emptyMeadows);
-      return result(empty&&!/\d+:\d\d\s*[AP]M/i.test(body)?"NO_AVAILABILITY":"READER_ERROR");
+      const openings=parseOpenings(section(doc,job.courseKey),job);
+      if(!openings) return result("READER_ERROR");
+      slots.push(...openings);
+      return result(slots.length?"AVAILABLE":"NO_AVAILABILITY");
     }
     const area=button(doc,"Falcon").parentElement.parentElement;
     if(/^(Freedom|Cadet)$/m.test(area.innerText)) return result("PAGE_MISMATCH");
@@ -108,5 +171,6 @@
   root.TeeTimeSpotPublicSheetReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
     hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows),
-    countRenderedSlots:(doc,date,job)=>job.courseKey==="falcon"?cards(doc).length:0};
+    countRenderedSlots:(doc,date,job)=>job.courseKey==="falcon"?cards(doc).length:
+      openingRows(section(doc,job.courseKey),job.courseKey).length};
 })(globalThis);

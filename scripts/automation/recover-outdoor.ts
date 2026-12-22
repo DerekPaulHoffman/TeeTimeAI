@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
 import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
+import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -57,8 +58,12 @@ async function main() {
       AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
   `;
   const work=chooseOutdoorWork(courses,report,prior,manifest.version);
-  const picks=work.filter((c,i)=>c.rank===work[0].rank && work.findIndex(v=>v.name===c.name)===i).slice(0,5);
-  console.log({apply,eligible:work.length,selected:picks.map(c=>c.name)});
+  const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",
+    fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version])}))
+    .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=86400000);
+  const picks=follow.length?follow:work.filter((c,i)=>c.rank===work[0].rank &&
+    work.findIndex(v=>v.name===c.name)===i).slice(0,5);
+  console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});
   if(!picks.length||!apply||!enabled()) return;
   const before=new Date();
   const run = (batch:typeof picks) => new Promise<void>((resolve,reject)=>{
@@ -79,7 +84,8 @@ async function main() {
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
-    const outcome=confirmed?"verified":probes.length?"incomplete":c.reason;
+    const stillEmpty=follow.length && probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
+    const outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":c.reason;
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
   }

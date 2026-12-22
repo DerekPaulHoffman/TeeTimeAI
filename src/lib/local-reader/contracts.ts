@@ -183,7 +183,6 @@ export const localReaderSlotSchema = z
     timeLabel: z.string().min(1).max(20),
     holes: z
       .array(z.union([z.literal(9), z.literal(18)]))
-      .min(1)
       .max(2),
     minimumPlayers: z.number().int().min(1).max(4),
     availableSpots: z.number().int().min(1).max(4),
@@ -213,6 +212,10 @@ export const localReaderResultSchema = z
   })
   .strict()
   .superRefine((result, context) => {
+    if (result.courseKey!=="trailhead" && result.courseKey!=="meadows" &&
+        result.slots.some(slot=>!slot.holes.length)) {
+      context.addIssue({code:"custom",path:["slots"],message:"Missing round length"});
+    }
     if (!isAllowedLocalReaderUrl(result.courseKey, result.pageUrl)) {
       context.addIssue({
         code: "custom",
@@ -254,7 +257,9 @@ export function validateLocalReaderResultForJob(
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
   if (isPublicSheet(job.courseKey) && (result.pageUrl!==publicSheets[job.courseKey].url ||
-      result.readerVersion!=="public-sheet-v1" || result.pageTitle!==publicSheets[job.courseKey].name ||
+      !(result.readerVersion==="public-sheet-v1" ||
+        (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2")) ||
+      result.pageTitle!==publicSheets[job.courseKey].name ||
       job.courseName!==result.pageTitle)) throw Error("Wrong public sheet");
   if (isNoteefyKey(job.courseKey) && (!result.pageUrl.endsWith("?date="+job.targetDate) ||
       result.readerVersion!=="noteefy-rendered-v1" || result.pageTitle!==job.courseName)) {

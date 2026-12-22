@@ -2761,8 +2761,7 @@ function buildLocalReaderSlots(
       availableSpots: slot.availableSpots,
       bookingUrl: result.pageUrl,
       ...(slot.priceCents === null ? {} : { priceCents: slot.priceCents }),
-      holes,
-      bookableHoleCounts: slot.holes,
+      ...(slot.holes.length ? {holes,bookableHoleCounts:slot.holes} : {}),
     };
   });
 }

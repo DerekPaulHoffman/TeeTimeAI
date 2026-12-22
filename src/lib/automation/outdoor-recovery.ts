@@ -1,5 +1,21 @@
 import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
 
+export function movedCityPage(c:{website:string|null;name:string}) {
+  if(!/^[A-Za-z ]+ Golf Course$/.test(c.name)) return null;
+  const slug=c.name.replaceAll(" ","-");
+  if(c.website!=="http://nashville.gov/Parks-and-Recreation/Golf-Courses/"+slug+".aspx") return null;
+  return "https://www.nashville.gov/departments/parks/golf-courses/"+slug.toLowerCase();
+}
+
+export function citySheet(c:{website:string|null;name:string;address:string|null},page:{html:string;finalUrl:string}) {
+  if(movedCityPage(c)!==page.finalUrl || !page.html.includes("<title>"+c.name+" | Nashville.gov</title>")) return null;
+  const address=/^(\d+ [A-Za-z ]+) St, Nashville, TN (\d{5}), USA$/.exec(c.address??"");
+  if(!address || !page.html.includes(address[1]+" Street,Nashville,TN,"+address[2])) return null;
+  const links=[...page.html.matchAll(/<a href="(https:\/\/www\.chronogolf\.com\/club\/[a-z0-9-]+)"[^>]*>Available Tee Times<\/a>/gi)];
+  return links.length===1 && links[0][1]==="https://www.chronogolf.com/club/"+c.name.toLowerCase().replaceAll(" ","-")
+    ?links[0][1]:null;
+}
+
 // Only called for the exact synthetic test we just created. A workflow can
 // start before the API finishes attaching its run ID.
 export function outdoorTestStarted(row:{
@@ -37,6 +53,8 @@ type Course = { family:string; detectedBookingUrl:string|null; name:string };
 
 export function readerCandidate(c:Course) {
   const link = c.detectedBookingUrl ?? "";
+  if(c.family==="CHRONOGOLF") return link==="https://www.chronogolf.com/club/"+c.name.toLowerCase().replaceAll(" ","-") &&
+    !!getLocalReaderCourseKey(link)?.startsWith("chronogolf:");
   if (c.family==="PUBLIC_SHEET") return Object.values(publicSheets).some(s=>s.url===link && s.name===c.name);
   if (c.family==="NOTEEFY") return getLocalReaderCourseKey(link)?.startsWith("noteefy:")===true;
   return (c.family==="TENFORE" && /^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(link)) ||
@@ -49,9 +67,13 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
+  if(c.family==="CHRONOGOLF") return openings && result.readerVersion==="chronogolf-rendered-v1" &&
+    result.pageTitle==="Book "+c.name+" Tee Times in Nashville, Tennessee" &&
+    url.split("?")[0]===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}&step=teetimes$/.test(url) &&
+    (result.pageUrl===url || result.pageUrl===url.replace("&step=teetimes",""));
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
-    result.readerVersion==="public-sheet-v1" &&
+    result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":"public-sheet-v2") &&
     (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.pageTitle===c.name &&
@@ -126,7 +148,8 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         report.urls?.some(u=>/^https:\/\/booking\.noteefy\.app\/e\//.test(u) ||
           (/\/tee-times\/?$/.test(u) && URL.canParse(u) && URL.canParse(c.website!) &&
            new URL(u).hostname===new URL(c.website!).hostname))));
-    const rank=((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) ||
+    const rank=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && movedCityPage(c)?-3:
+      ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) ||
       c.family==="GOLF_WITH_ACCESS") && calendarLead(r,now)?-2:
       c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && r.reason==="CHECK_COURSE_IDENTITY" &&
         reviewedSheet(c,r.urls)?-1.5:

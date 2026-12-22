@@ -20,6 +20,8 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reade
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
+import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
+import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
@@ -200,7 +202,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:CalendarCandidate,
-  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET";url:string; observedAt:Date;jobId:string|null}) {
+  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null}) {
   if (candidate.incidentStatus!=="NEEDS_HUMAN") return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
@@ -214,7 +216,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Cale
     providerFamilyKey:source.family,failureClass:"UNKNOWN",operation:"AVAILABILITY"});
   await tx.courseSupportIncident.update({where:{id:incident.id,revision:candidate.revision,
     cycle:candidate.cycle,activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
-    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:"CUSTOM",
+    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:source.family==="CHRONOGOLF"?"CHRONOGOLF":"CUSTOM",
       bookingUrlSnapshot:source.url,kind:"BLOCKED_TOOLING",failureFingerprint,
       failureClass:"UNKNOWN",cycle:{increment:1},revision:{increment:1},engineeringOnly:true,
       attemptCount:0,escalatedAt:null,humanReviewReason:null,nextReminderAt:null,
@@ -247,11 +249,14 @@ async function main() {
     throw Error("Check database and arguments");
   const now = new Date();
   const approved = new Set<string>();
+  const openingChecks=await dueOpeningChecks(prisma,selected);
+  for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
   const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string }>();
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
   const calendarWrites=new Set<string>();
+  const cityPages=new Map<string,{url:string;website:string}>();
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
@@ -281,7 +286,13 @@ async function main() {
       if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
       const exact=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl?
         reviewedSheet(c,sheetReports.get(c.id+":"+c.cycle)??[]):null;
-      const discovered=exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
+      const website=rotation && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !lead ? movedCityPage(c):null;
+      if(website) {
+        const url=await readOfficialOutdoorPage(website,website).then(page=>citySheet(c,page)).catch(()=>null);
+        if(!url) continue;
+        cityPages.set(c.id,{url,website});
+      }
+      const discovered=cityPages.get(c.id)?.url??exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
         ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null);
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
@@ -641,7 +652,13 @@ async function main() {
       date.setUTCDate(date.getUTCDate()+1);
       if (responder) {
         const ready = new Map((await reviewCandidates(tx,[...calendars.keys()])).map((c) => [c.id, c]));
+        const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id));
         for (let i = courses.length - 1; i >= 0; i--) {
+          const check=openingChecks.find(c=>c.id===courses[i].courseId);
+          if(check) {
+            if(!fresh.some(c=>c.id===check.id && c.cycle===check.cycle && c.url===check.url)) courses.splice(i,1);
+            continue;
+          }
           const round = rounds.get(courses[i].courseId);
           if (round) {
             const verified = proofs.get(round.id);
@@ -660,8 +677,13 @@ async function main() {
           const receipt = dated.get(courses[i].courseId);
           if (receipt) {
             const key=getLocalReaderCourseKey(receipt.url)??"";
+            const city=candidate && cityPages.get(candidate.id);
+            if(city && (city.website!==movedCityPage(candidate!) || !key.startsWith("chronogolf:"))) {
+              courses.splice(i,1);
+              continue;
+            }
             const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
-              (key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
+              city?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
                 reviewedSheet(candidate,sheetReports.get(candidate.id+":"+candidate.cycle)??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
@@ -674,12 +696,12 @@ async function main() {
               status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
-            const sheet=learned?{...candidate, family:isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY",detectedBookingUrl:learned}:candidate;
+            const sheet=learned?{...candidate, family:city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY",detectedBookingUrl:learned}:candidate;
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result)) {
               courses.splice(i,1);
               continue;
             }
-            if ((sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
+            if ((sheet.family==="CHRONOGOLF" || sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
                 !await requestCalendarCheck(tx,candidate,createdAt,{
               family:sheet.family,url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
               courses.splice(i,1);
@@ -687,6 +709,8 @@ async function main() {
             }
             await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
+                ...(city?{website:city.website,detectedBookingUrl:city.url,detectedPlatform:"CHRONOGOLF" as const,
+                  providerFamilyKey:"CHRONOGOLF",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
                 ...(sheet.family==="NOTEEFY"||sheet.family==="PUBLIC_SHEET"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
                   providerFamilyKey:sheet.family,bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 ...(candidate.family==="TENFORE" || candidate.family==="CPS"?

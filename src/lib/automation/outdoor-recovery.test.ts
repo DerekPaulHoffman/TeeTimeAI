@@ -1,4 +1,5 @@
 import { describe,expect,it } from "vitest";
+import {citySheet,movedCityPage} from "./outdoor-recovery";
 import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -10,6 +11,23 @@ const rows=[course,...["b","c","d"].map(id=>({...course,id,family:"SOURCE_MISSIN
 const reports=rows.map(({id,cycle},i)=>({id,cycle,version:4,urls:[],checked:new Date(now).toISOString(),
   reason:["NEEDS_RENDERED_REVIEW","CHECK_PHONE","CHECK_COURSE_IDENTITY","NEEDS_RENDERED_REVIEW"][i]}));
 describe("outdoor recovery",()=>{
+  it("follows a city migration only with matching street, zip, club and dated openings",()=>{
+    const c={website:"http://nashville.gov/Parks-and-Recreation/Golf-Courses/Shelby-Golf-Course.aspx",
+      name:"Shelby Golf Course",address:"2021 Fatherland St, Nashville, TN 37206, USA"};
+    const link="https://www.chronogolf.com/club/shelby-golf-course";
+    const page={finalUrl:movedCityPage(c)!,html:'<title>Shelby Golf Course | Nashville.gov</title>2021 Fatherland Street,Nashville,TN,37206 <a href="'+link+'">Available Tee Times</a>'};
+    expect(citySheet(c,page)).toBe(link);
+    expect(citySheet({...c,address:null},page)).toBeNull();
+    expect(citySheet(c,{...page,html:page.html.replace("37206","37203")})).toBeNull();
+    expect(citySheet(c,{...page,html:page.html.replace("shelby-","other-")})).toBeNull();
+    const url=link+"?date=2026-12-23&step=teetimes";
+    const result={status:"AVAILABLE",slots:[{}],readerVersion:"chronogolf-rendered-v1",
+      pageTitle:"Book Shelby Golf Course Tee Times in Nashville, Tennessee",pageUrl:url};
+    const candidate={...c,family:"CHRONOGOLF",detectedBookingUrl:link};
+    expect(verifiedSheetIdentity(candidate,url,result)).toBe(true);
+    expect(verifiedSheetIdentity(candidate,url,{...result,slots:[]})).toBe(false);
+    expect(verifiedSheetIdentity(candidate,url,{...result,pageUrl:url.replace("23","24")})).toBe(false);
+  });
   it("keeps a running check after a lost launch reply but rejects an idle or expired test",()=>{
     const row={status:"ACTIVE",checkStatus:"CHECKING",scheduleVersion:1,workflowRunId:null,
       lastCheckedAt:null,checkLeaseExpiresAt:new Date(now+10000)};
