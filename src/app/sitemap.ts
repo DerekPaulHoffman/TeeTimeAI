@@ -40,10 +40,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     }
   });
   // Use one snapshot for the directory and all regions, regardless of the number of hubs.
-  const supported = profiles.filter(({ course }) => course.automationEligibility === "ALLOWED");
   const locations = Object.values(LOCATION_HUBS).flatMap(hub => {
-    const members = supported.filter(({ course }) => matchesLocation(hub, course));
-    if (members.length < LOCATION_HUB_MINIMUM_COURSES) return [];
+    const members = profiles.filter(({ course }) => matchesLocation(hub, course)
+      && (!hub.municipalities || course.automationEligibility === "ALLOWED"));
+    if (members.filter(({ course }) => course.automationEligibility === "ALLOWED").length < LOCATION_HUB_MINIMUM_COURSES) return [];
     const newest = members.reduce((a, b) => a.updatedAt > b.updatedAt ? a : b);
     return [{ url: absoluteUrl(hub.path), lastModified: newest.updatedAt }];
   });
