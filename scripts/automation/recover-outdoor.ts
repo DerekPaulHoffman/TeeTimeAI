@@ -43,7 +43,8 @@ async function main() {
     family:string;detectedBookingUrl:string|null;lateRead:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
       EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j.purpose='COURSE_VERIFICATION'
-        AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL AND j.players=2
+        AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL
+        AND (j.players=2 OR (c."providerFamilyKey"='SOURCE_MISSING' AND j.players BETWEEN 1 AND 4 AND j.result->>'status'='AVAILABLE'))
         AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
@@ -66,7 +67,7 @@ async function main() {
   const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
     Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
-  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:c.name==="Lakeside Village Golf & Athltc"?-9:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
+  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
   const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",

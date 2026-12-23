@@ -230,6 +230,8 @@
   }
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
+    failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
+      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v2",slots:[]}),
     countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,

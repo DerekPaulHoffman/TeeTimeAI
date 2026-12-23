@@ -151,7 +151,8 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     if (!r || !Array.isArray(r.urls) || !(Date.parse(r.checked)<=now &&
         Date.parse(r.checked)>now-86400000)) return [];
     // Late signed reads only change priority. Fresh proof is still required.
-    const lateRead=c.lateRead && readerCandidate(c);
+    const lateRead=c.lateRead && (readerCandidate(c) ||
+      (c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !!reviewedSheet(c,r.urls)));
     const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,
       ...(lateRead?["signed"]:[])]);
     const old=prior[c.id];
@@ -174,6 +175,6 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         reviewedSheet(c,r.urls)?-1.5:
       calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
-    return [{...c,rank:c.priority??rank,fingerprint,last:old?.checked??0,reason:r.reason}];
+    return [{...c,rank:lateRead && c.family==="SOURCE_MISSING"?-9:c.priority??rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
 }

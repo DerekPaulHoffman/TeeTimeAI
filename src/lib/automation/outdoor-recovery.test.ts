@@ -35,6 +35,23 @@ it("distinguishes access issues from a calendar that needs verification",()=>{
   expect(nextEvidence("members only",false)).toBe("VERIFY_PUBLIC_ACCESS");
   expect(nextEvidence("9-hole course",true)).toBe("CHECK_NEW_BOOKING_LINK");
 });
+it("revisits a missing course link once when signed evidence arrives after timeout",()=>{
+  const venue={name:"Lakeside Village Golf & Athltc",address:"200 Village Lake Dr, Fayetteville, AR 72703, USA",
+    website:"https://www.greensatlakeside.apartments/custompage.aspx",family:"SOURCE_MISSING",
+    detectedBookingUrl:null,cycle:1,id:"lake",priority:-4};
+  const now=Date.now();
+  const reports=[{cycle:1,id:"lake",reason:"RESEARCH_REQUIRED",checked:new Date(now).toISOString(),version:4,urls:[]}];
+  const work=(lateRead:boolean,fingerprint="",address=venue.address)=>chooseOutdoorWork([{...venue,address,lateRead}],
+    reports,{lake:{checked:now,fingerprint,outcome:"READER_UNCONFIRMED"}},"39",now);
+  const first=work(false)[0];
+  expect(work(false,first.fingerprint)).toEqual([]);
+  expect(work(true,first.fingerprint,"Other venue")).toEqual([]);
+  const retry=work(true,first.fingerprint)[0];
+  expect(retry.rank).toBe(-9);
+  expect(work(true,retry.fingerprint)).toEqual([]);
+  expect(work(false,retry.fingerprint)).toEqual([]);
+});
+
 it("requires the corrected Meadows reader before restarting monitoring",()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
   const c={name:"The Meadows",family:"PUBLIC_SHEET",detectedBookingUrl:url};
