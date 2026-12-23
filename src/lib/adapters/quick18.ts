@@ -195,7 +195,10 @@ function publicCalendar(html: string, date: string, courseId: string, name: stri
         haveCompatibleQuick18CourseNames(name, textContent(choices[1]).trim()) &&
         message.includes("Tee Times Are Sold Out") &&
         message.includes("There are no tee times currently available this day.") &&
-        !/closed for|temporarily unavailable|maintenance|unable to load|sign in to view|captcha|loading tee times/iu.test(message)) {
+        // Only a named seasonal banner alongside the independently verified
+        // dated sold-out result is compatible with a real empty sheet.
+        !/closed for|temporarily unavailable|maintenance|unable to load|sign in to view|captcha|loading tee times/iu.test(
+          message.replace(name + " IS CLOSED FOR THE SEASON!!", ""))) {
       return [];
     }
     throw schemaError("Quick18 empty calendar could not be verified");

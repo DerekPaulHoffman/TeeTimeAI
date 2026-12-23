@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
 import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
+import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
 
@@ -63,9 +64,9 @@ async function main() {
   const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
     Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
-  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:countyPortal(c)?-6:
+  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
-      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version);
+      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
   const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",
     fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version])}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=86400000);
@@ -106,7 +107,7 @@ async function main() {
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
     const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||
-      courses.some(v=>v.id===c.id && v.family==="TENFORE")) &&
+      courses.some(v=>v.id===c.id && (v.family==="TENFORE" || reviewedPublicCalendar(v)))) &&
       probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
       failed?"WORKER_FAILED":"READER_UNCONFIRMED";

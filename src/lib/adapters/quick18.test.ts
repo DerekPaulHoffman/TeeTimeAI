@@ -99,6 +99,10 @@ describe("Quick18 public read-only tee sheet", () => {
       status: 302, headers: { location: "/book?teedate=20260929" },
     })).mockResolvedValueOnce(new Response(body, { headers: { "content-type": "text/html" } })));
     await expect(run(html)).resolves.toMatchObject({ slots: [], targetDateStatus: "OPEN" });
+    const seasonal=html.replace("<h2>", "Solitude Links Golf Course &amp; Banquet Center IS CLOSED FOR THE SEASON!!<h2>");
+    await expect(run(seasonal)).resolves.toMatchObject({slots:[]});
+    await expect(run(seasonal.replace("Sold Out","Loading"))).rejects.toThrow();
+    await expect(run(seasonal.replace("1367","1369"))).rejects.toThrow();
     for (const changed of [html.replace("1367", "1368"), html.replace("Solitude Links", "Other Club"),
       html.replace("20260929", "20260928"), html.replace("Sold Out", "Loading"),
       html.replace("</select>", '<option value="7">Other</option></select>'),

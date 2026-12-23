@@ -16,7 +16,7 @@ export function countyPortal(c:Venue) {
 export function nextEvidence(text:string,booking:boolean) {
   if(booking) return "CHECK_NEW_BOOKING_LINK";
   if(/closed for (?:the |this )?(?:\d{4} )?(season|winter)|online (?:booking|reservations) (?:is |are )?(?:paused|temporarily unavailable)/i.test(text)) return "RECHECK_REOPENING";
-  if(/(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/i.test(text)) return "WALK_IN";
+  if(/no (?:need for )?tee times? (?:needed|required)|no need for tee times|(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/i.test(text)) return "WALK_IN";
   if(/call.{0,40}tee times?|contact us for tee times/i.test(text)) return "PHONE";
   if(/members only|private golf club|owner\/residents/i.test(text)) return "VERIFY_PUBLIC_ACCESS";
   if(/learning center|youth development/i.test(text)) return "VERIFY_PLAYABLE_COURSE";
@@ -39,6 +39,15 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>) {
     url=new URL("first-tee-greater-charlotte-learning-center-at-pineville/",url);
   const page=await readOfficialOutdoorPage(url.href,url.href);
   const facts=inspectPage(page.html,page.finalUrl,c.name);
+  const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
+  if(targets.length && targets.every(l=>/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(l.url))) return "SIGN_IN_LINK";
+  if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return "PHONE";
+  if(targets.length===1 && new URL(targets[0].url).origin===new URL(page.finalUrl).origin &&
+      /\/tee%20times\.html$/i.test(new URL(targets[0].url).pathname)) {
+    const detail=await readOfficialOutdoorPage(targets[0].url,page.finalUrl);
+    const text=inspectPage(detail.html,detail.finalUrl,c.name).text;
+    if(/please call .{0,30}to reserve/i.test(text)) return "PHONE";
+  }
   const booking=facts.links.some(l=>/^(book|reserve|find|view)?\s*(a |your |online )?tee times?$/i.test(l.label) &&
     l.url.startsWith("https://") && l.url!==page.finalUrl);
   return nextEvidence(facts.text,booking);

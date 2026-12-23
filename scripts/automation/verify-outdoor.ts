@@ -4,6 +4,7 @@ import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
+import {findPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
 import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
@@ -124,7 +125,9 @@ async function reviewCandidates(
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c."isPublic" AND ((c."monitoringMode"='AUTOMATIC'
-      AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
+      AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
+        AND c."automationReason"='OTHER' AND c."bookingAccessMode"='UNKNOWN')
+        OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
         AND c."automationReason"='CAPTCHA_OR_QUEUE' AND c."bookingAccessMode"='CAPTCHA_OR_QUEUE')))
         OR (c.id=ANY(${selected}::text[]) AND c."monitoringMode"='LOCAL_READER_ONLY'
           AND c."providerFamilyKey"='NOTEEFY' AND c."automationReason"='OTHER'
@@ -134,7 +137,10 @@ async function reviewCandidates(
               AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
               AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
-      AND ((c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey" IN ('TENFORE','NOTEEFY')
+      AND ((c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
+          AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='NEEDS_REVIEW'
+          AND i."humanReviewReason"='SOURCE_UNVERIFIED' AND i.status='NEEDS_HUMAN')
+        OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey" IN ('TENFORE','NOTEEFY')
           AND c."bookingMethod"='PUBLIC_ONLINE' AND c."automationEligibility"='NEEDS_REVIEW'
           AND c."bookingMetadata" IS NULL AND c."detectedBookingUrl" IS NOT NULL)
         OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL
@@ -175,7 +181,7 @@ async function reviewCandidates(
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
               AND (c."providerFamilyKey"='SOURCE_MISSING' OR
                 (c."providerFamilyKey"='GOLF_WITH_ACCESS' AND c.id=ANY(${savedCalendars}::text[])))))
-          AND c."providerFamilyKey" IN ('NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
+          AND c."providerFamilyKey" IN ('mountsnow.quick18.com','NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -202,7 +208,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
-  createdAt:Date, source:{family:"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean}) {
+  createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean}) {
   const repair=source.repair && candidate.incidentStatus==="AUTO_INVESTIGATING" && source.family==="PUBLIC_SHEET" && !!source.jobId;
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
@@ -211,7 +217,8 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
         !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
-        incident.humanReviewReason!=="AUTOMATION_STALLED" ||
+        (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
+          !(source.family==="QUICK18" && incident.humanReviewReason==="SOURCE_UNVERIFIED")) ||
         !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass)) ||
       !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
     return false;
@@ -220,7 +227,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
     providerFamilyKey:source.family,failureClass:"UNKNOWN",operation:"AVAILABILITY"});
   await tx.courseSupportIncident.update({where:{id:incident.id,revision:candidate.revision,
     cycle:candidate.cycle,activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
-    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:source.family==="CHRONOGOLF"?"CHRONOGOLF":"CUSTOM",
+    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:source.family==="TEEITUP"?"TEEITUP":source.family==="CHRONOGOLF"?"CHRONOGOLF":"CUSTOM",
       bookingUrlSnapshot:source.url,kind:"BLOCKED_TOOLING",failureFingerprint,
       failureClass:"UNKNOWN",cycle:{increment:1},revision:{increment:1},engineeringOnly:true,
       attemptCount:0,escalatedAt:null,humanReviewReason:null,nextReminderAt:null,
@@ -235,7 +242,8 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
     toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
     message:repair?"The updated reader confirmed the calendar. Monitoring proof is pending.":
       "A fresh public calendar replaced the missing source. Monitoring proof is pending.",
-    audit:{priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
+    audit:{...(source.family==="QUICK18" || source.family==="TEEITUP"?
+        {action:"verified_public_calendar",cycle:incident.cycle+1}:{}),priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
       monitoringProofRecorded:false}}});
   return true;
 }
@@ -254,6 +262,7 @@ async function main() {
     throw Error("Check database and arguments");
   const now = new Date();
   const approved = new Set<string>();
+  const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;day:string}>();
   const openingChecks=await dueOpeningChecks(prisma,selected);
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
   const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string }>();
@@ -306,6 +315,20 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
+      if(rotation && c.incidentStatus==="NEEDS_HUMAN" && c.bookingMethod==="UNKNOWN" && !m &&
+          (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")) {
+        const sheet=await findPublicCalendar(c).catch(()=>null);
+        if(sheet) {
+          const result=await fetchCourseTeeSheet({...c,detectedBookingUrl:sheet.metadata.bookingBaseUrl,
+            detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,
+            bookingMetadata:sheet.metadata},date,2,false).catch(()=>null);
+          if(result?.targetDateStatus==="OPEN") {
+            publicReads.set(c.id,{candidate:c,sheet,day:date.toISOString()});
+            approved.add(c.id);
+          }
+          continue;
+        }
+      }
       const lead=c.family==="SOURCE_MISSING" ? leads.get(c.id+":"+c.cycle) : undefined;
       if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
       const exact=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl?
@@ -715,6 +738,24 @@ async function main() {
             continue;
           }
           const candidate = ready.get(courses[i].courseId);
+          const read=publicReads.get(courses[i].courseId);
+          if(read) {
+            const {candidate:original,sheet}=read;
+            const url=sheet.metadata.bookingBaseUrl;
+            if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
+                candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
+                candidate.incidentStatus!=="NEEDS_HUMAN" || date.toISOString()!==read.day ||
+                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:now,jobId:null})) {
+              courses.splice(i,1);
+              continue;
+            }
+            await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
+              data:{detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,detectedBookingUrl:url,
+                bookingMetadata:sheet.metadata,bookingMethod:"PUBLIC_ONLINE",bookingAccessMode:"PUBLIC_SIGNED_OUT",
+                automationReason:"NONE",automationEligibility:"ALLOWED",intelligenceVerifiedAt:null,
+                intelligenceReviewAt:null,intelligenceConfidence:null}});
+            continue;
+          }
           const calendar=calendars.get(courses[i].courseId);
           if (calendar) {
             if (!candidate || !sameCalendarWrite(calendar,candidate) ||
