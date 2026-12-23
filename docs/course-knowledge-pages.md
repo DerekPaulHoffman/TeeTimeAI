@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Dover guide, December 23, 2026
+
+[Mount Snow Golf Club](https://teetimespot.com/courses/mount-snow-golf-club-dover-vt)
+starts in open country and finishes in the woods. [Vermont Tourism](https://vermontvacation.com/places-to-visit/vermont-regions/deerfield-valley/deerfield-valley-in-the-summer/)
+confirms 18 holes and par 72. [The club](https://mountsnow.quick18.com/book)
+describes seasonal play and practice facilities. [New England dot Golf](https://newengland.golf/mount-snow-golf-club/)
+identifies the Dover resort and Geoffrey Cornish design.
+
+The saved guide, layout, par and three source records matched the draft.
+At 390 and 1366 px the live page passed copy, title, description, canonical,
+GolfCourse markup, directory link and sitemap checks. All 62 focused tests passed.
+Published guides rose from 293 to 294 and visible guides from 318 to 319.
+Five actionable entries remain, down from six. Stratton's resort page returned
+no readable text and its booking page returned 403. Short Beach kept its
+previous guide because the town page failed the source check.
+
 ## Farmington guide, December 22, 2026
 
 [Tunxis Country Club](https://teetimespot.com/courses/tunxis-country-club-farmington-ct)
