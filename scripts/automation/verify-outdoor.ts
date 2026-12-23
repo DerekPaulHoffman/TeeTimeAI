@@ -13,7 +13,7 @@ import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar, discoverNamedReader } from "@/lib/automation/outdoor-calendar-verification";
 import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
@@ -262,6 +262,7 @@ async function main() {
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
   const calendarWrites=new Set<string>();
   const cityPages=new Map<string,{url:string;website:string}>();
+  const namedPages=new Map<string,{url:string;family:"TENFORE"|"CPS"}>();
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
@@ -315,7 +316,16 @@ async function main() {
         if(!url) continue;
         cityPages.set(c.id,{url,website});
       }
-      const discovered=cityPages.get(c.id)?.url??exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
+      if(rotation && c.website && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
+        try {
+          const home=new URL(c.website);
+          home.protocol="https:";
+          const page=await readOfficialOutdoorPage(home.href,c.website);
+          const named=discoverNamedReader(page.html,page.finalUrl,c.name);
+          if(named) namedPages.set(c.id,named);
+        } catch { /* Other supported calendars have separate proof paths. */ }
+      }
+      const discovered=cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
         ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null);
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
@@ -720,8 +730,9 @@ async function main() {
               courses.splice(i,1);
               continue;
             }
+            const named=namedPages.get(courses[i].courseId);
             const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
-              city?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
+              city?.url??named?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
                 reviewedSheet(candidate,sheetReports.get(candidate.id+":"+candidate.cycle)??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
@@ -734,7 +745,7 @@ async function main() {
               status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
-            const sheet=learned?{...candidate, family:city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY",detectedBookingUrl:learned}:candidate;
+            const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result)) {
               courses.splice(i,1);
               continue;
@@ -749,7 +760,7 @@ async function main() {
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
                 ...(city?{website:city.website,detectedBookingUrl:city.url,detectedPlatform:"CHRONOGOLF" as const,
                   providerFamilyKey:"CHRONOGOLF",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
-                ...(sheet.family==="NOTEEFY"||sheet.family==="PUBLIC_SHEET"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
+                ...(named||sheet.family==="NOTEEFY"||sheet.family==="PUBLIC_SHEET"?{detectedBookingUrl:sheet.detectedBookingUrl,detectedPlatform:"CUSTOM" as const,bookingMethod:"PUBLIC_ONLINE" as const,
                   providerFamilyKey:sheet.family,bookingAccessMode:"PUBLIC_SIGNED_OUT" as const}:{}),
                 ...(candidate.family==="TENFORE" || candidate.family==="CPS"?
                   {bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),

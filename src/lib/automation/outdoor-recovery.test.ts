@@ -1,10 +1,40 @@
 import { describe,expect,it } from "vitest";
+import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
 import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
-import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets } from "./outdoor-calendar-verification";
+import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
+it("selects a newly linked reader only from one matching official venue",()=>{
+  const page="https://club.example/",name="Whispering Woods Golf Club";
+  const url="https://fox.tenfore.golf/whisperingwoods";
+  const html='<title>'+name+'</title><a href="'+url+'">Tee Times</a>';
+  expect(discoverNamedReader(html,page,name)).toEqual({url,family:"TENFORE"});
+  expect(discoverNamedReader(html,page,"Other Course")).toBeNull();
+  expect(discoverNamedReader(html+'<a href="/other">Book Tee Times</a>',page,name)).toBeNull();
+  expect(discoverNamedReader(html.replace("Tee Times","Members Only"),page,name)).toBeNull();
+});
+it("scopes shared county checks and preserves ordinary course rotation after a failed read",()=>{
+  const venue={name:"Latah Creek Golf Course",website:"https://www.spokanecounty.org/1141/Hangman-Valley",
+    address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA"};
+  expect(countyPortal(venue)).toBe("https://spokanecounty.szenconnect.com/");
+  expect(countyPortal({...venue,address:null})).toBeNull();
+  const items=rows.map(c=>({...c,priority:c.id==="d"?-6:undefined}));
+  const pick=chooseOutdoorWork(items,reports,{},"35",now)[0];
+  expect(pick.id).toBe("d");
+  const prior={d:{fingerprint:pick.fingerprint,checked:now,outcome:"COUNTY_BOOKING_404"}};
+  expect(chooseOutdoorWork(items,reports,prior,"35",now)[0].id).not.toBe("d");
+  expect(chooseOutdoorWork(items,reports,prior,"35",now+21600000)[0].id).toBe("d");
+});
+it("distinguishes access issues from a calendar that needs verification",()=>{
+  expect(nextEvidence("Our learning center",false)).toBe("VERIFY_PLAYABLE_COURSE");
+  expect(nextEvidence("9-hole course",false)).toBe("COURSE_WITHOUT_VERIFIED_CALENDAR");
+  expect(nextEvidence("Call to reserve tee times",false)).toBe("PHONE");
+  expect(nextEvidence("Closed for the season",false)).toBe("RECHECK_REOPENING");
+  expect(nextEvidence("members only",false)).toBe("VERIFY_PUBLIC_ACCESS");
+  expect(nextEvidence("9-hole course",true)).toBe("CHECK_NEW_BOOKING_LINK");
+});
 it("requires the corrected Meadows reader before restarting monitoring",()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
   const c={name:"The Meadows",family:"PUBLIC_SHEET",detectedBookingUrl:url};

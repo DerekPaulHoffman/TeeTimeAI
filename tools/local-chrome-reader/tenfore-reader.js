@@ -254,6 +254,20 @@
     return dates.length === 1 && isRendered(dates[0]) && normalizeText(dates[0].textContent) === targetDateLabel(targetDate);
   }
 
+  // The single-course calendar reuses the empty heading across searches.
+  // Only inspect timing metadata for the page's own public full-day search.
+  function datedSearch(entries, since, date) {
+    const matches = entries.filter(entry => entry.startTime >= since &&
+      ["fetch","xmlhttprequest"].includes(entry.initiatorType) &&
+      /^https:\/\/swan\.tenfore\.golf\/api\/TeeTimes\/Search\?/i.test(entry.name));
+    if (matches.length !== 1) return false;
+    const entry=matches[0], params=new URL(entry.name).searchParams;
+    return entry.responseEnd > entry.startTime && entry.responseStatus===200 &&
+      params.getAll("dateFrom").length===1 && params.get("dateFrom")===date+"T00:00:00" &&
+      params.getAll("dateTo").length===1 && params.get("dateTo")===date+"T23:59:59" &&
+      params.getAll("golfCourseIds").length===1 && /^\d+$/.test(params.get("golfCourseIds"));
+  }
+
   // Some tenants ignore the date link on initial load. Use only the public
   // calendar controls, and require the previous results to disappear.
   async function selectCalendarDate(doc, job, currentUrl, deadline, delay) {
@@ -291,11 +305,16 @@
         if (cells.length!==1 || !cell || !isRendered(cell) || normalizeText(cell.textContent)!==String(day) ||
           cells[0].matches("[aria-disabled=true]") || cell.matches(".dp__cell_disabled,.dp__cell_offset") ||
           cell.closest("form,a,button")) throw Error("Day unavailable");
+        const clock=doc.defaultView?.performance;
+        const since=clock?.now();
         cell.click();
         while (Date.now()<deadline) {
           await delay(250);
           safe();
           if (prior.every(el=>!el.isConnected) && !cell.isConnected && isTargetDateVisible(doc,job.targetDate)) return;
+          if (old.length===1 && prior.length===1 && !cell.isConnected && clock &&
+              isTargetDateVisible(doc,job.targetDate) && !visible(CARD_SELECTOR).length &&
+              datedSearch(clock.getEntriesByType("resource"),since,job.targetDate)) return;
         }
         throw Error("No fresh dated calendar");
       }
@@ -433,6 +452,7 @@
   }
 
   root.TeeTimeSpotTenForeReader = {
+    datedSearch,
     READER_VERSION,
     WAIT_FOR_EXPLICIT_EMPTY_STATE: true,
     SKIP_PLAYER_SELECTION,

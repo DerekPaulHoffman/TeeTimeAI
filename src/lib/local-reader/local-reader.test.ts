@@ -320,6 +320,18 @@ function loadChronogolfReader() {
   return context.TeeTimeSpotChronogolfReader as Reader;
 }
 
+it("requires one successful full-day TenFore refresh before reusing an empty heading",()=>{
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/tenfore-reader.js","utf8")+"\nTeeTimeSpotTenForeReader",{URL});
+  const date="2026-12-24";
+  const name="https://swan.tenfore.golf/api/TeeTimes/Search?golfCourseIds=1&dateFrom="+date+"T00%3A00%3A00&dateTo="+date+"T23:59:59";
+  const entry={name,initiatorType:"fetch",responseStatus:200,startTime:4,responseEnd:7};
+  expect(reader.datedSearch([entry],3,date)).toBe(true);
+  for(const change of [{responseStatus:0},{responseStatus:403},{startTime:2},{responseEnd:0},
+    {name:name.replace("24T","23T")},{name:name+"&golfCourseIds=2"},{name:name.replace("swan","other")}])
+    expect(reader.datedSearch([{...entry,...change}],3,date)).toBe(false);
+  expect(reader.datedSearch([entry,entry],3,date)).toBe(false);
+});
+
 function loadTenForeReader() {
   const source = readFileSync(
     resolve(process.cwd(), "tools", "local-chrome-reader", "tenfore-reader.js"),
@@ -573,7 +585,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.34");
+    expect(manifest.version).toBe("1.13.35");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

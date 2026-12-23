@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -35,9 +36,9 @@ async function main() {
       return;
     }
   }
-  const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;cycle:number;
+  const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;
     family:string;detectedBookingUrl:string|null;lateRead:boolean}[]>`
-    SELECT c.id,c.name,c.website,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
+    SELECT c.id,c.name,c.website,c.address,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
       EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j.purpose='COURSE_VERIFICATION'
         AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL AND j.players=2
         AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
@@ -57,16 +58,23 @@ async function main() {
     AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
       AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
   `;
-  const work=chooseOutdoorWork(courses,report,prior,manifest.version);
+  // Missing/stale discovery cannot supply a link. Still run independent
+  // discovery against the current course, without reusing the expired URLs.
+  const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
+    Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
+    {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
+  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:countyPortal(c)?-6:
+    c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
+      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version);
   const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",
     fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version])}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=86400000);
-  const picks=follow.length?follow:work.filter((c,i)=>c.rank===work[0].rank &&
+  const picks=follow.length && !(work[0]?.rank < -3)?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});
   if(!picks.length||!apply||!enabled()) return;
   const before=new Date();
-  const run = (batch:typeof picks) => new Promise<void>((resolve,reject)=>{
+  const run = (batch:{id:string;name:string}[]) => new Promise<void>((resolve,reject)=>{
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:"inherit",
       env:{...process.env,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
@@ -74,8 +82,21 @@ async function main() {
     child.once("exit",(code,signal)=>signal?reject(Error("Verification interrupted")):
       code===0?resolve():reject(Error("Verification did not complete")));
   });
-  // The suppressed synthetic owner has room for one multi-course search.
-  await run(picks);
+  // A shared calendar or a non-golf listing cannot prove course identity.
+  const actionable=picks.filter(c=>{
+    const v=courses.find(x=>x.id===c.id);
+    return !(/\bFootGolf\b/i.test(c.name) || v?.website==="https://www.yourgolfpackage.com/");
+  });
+  let failed=false;
+  if(actionable.length) {
+    try { await run(actionable); }
+    catch {
+      if(await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",status:"ACTIVE",
+        user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) throw Error("Check synthetic cleanup");
+      failed=true;
+      console.warn("Outdoor verification failed. Retaining unresolved courses for retry.");
+    }
+  }
   for(const c of picks) {
     const probes=await prisma.courseProbe.findMany({where:{courseId:c.id,observedAt:{gte:before},
       teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
@@ -84,14 +105,31 @@ async function main() {
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
-    const stillEmpty=(follow.length || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses")) &&
+    const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||
+      courses.some(v=>v.id===c.id && v.family==="TENFORE")) &&
       probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
-    const outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":c.reason;
+    let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
+      failed?"WORKER_FAILED":"READER_UNCONFIRMED";
+    const venue=courses.find(v=>v.id===c.id);
+    if(!probes.length && venue && !failed) {
+      const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",
+        claimedAt:{gte:before}},select:{status:true},orderBy:{claimedAt:"desc"}});
+      if(!job) {
+        if(/\bFootGolf\b/i.test(c.name) || venue.website==="https://www.yourgolfpackage.com/") outcome="LISTING_MISMATCH";
+        else outcome=await checkOutdoorSource(venue,async()=>{
+          if(!venue.address) return false;
+          return !!await prisma.course.findFirst({where:{id:{not:venue.id},name:venue.name,address:venue.address,
+            website:{not:null},isPublic:true,offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},
+              none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
+        }).catch(()=>"SOURCE_UNAVAILABLE");
+      }
+    }
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));
+  if(failed) process.exitCode=1;
 }
 main().catch(e=>{console.error(e instanceof Error?e.message.split("\n")[0]:"Outdoor verification unavailable");process.exitCode=1})
   .finally(()=>prisma.$disconnect());

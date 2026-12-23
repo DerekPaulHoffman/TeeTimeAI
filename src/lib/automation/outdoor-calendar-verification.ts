@@ -38,7 +38,7 @@ export function exactPublicSheet(html: string, course: string, landing: URL) {
   return isGolfWithAccessMetadata(metadata) ? metadata : null;
 }
 
-function inspectPage(html: string, base: string, name: string) {
+export function inspectPage(html: string, base: string, name: string) {
   const headings: string[] = [],
     links: { url: string; label: string }[] = [];
   function visit(node: DefaultTreeAdapterMap["node"]): string {
@@ -96,6 +96,14 @@ export function facilitySheets(provider:string, landing:URL, course:Venue, offic
       !(" "+officialText+" ").includes(" "+providerText+" ")) return null;
   const metadata={provider:"GOLF_WITH_ACCESS",bookingBaseUrl:landing.origin+landing.pathname,courseIds:rows.map(r=>r[1])};
   return isGolfWithAccessMetadata(metadata)?metadata:null;
+}
+
+export function discoverNamedReader(html:string,page:string,name:string) {
+  const links=inspectPage(html,page,name).links.filter(l=>/^(?:book (?:a )?)?tee times?$/i.test(l.label));
+  const urls=[...new Set(links.map(l=>l.url))];
+  if(urls.length!==1 || !namedPublicCalendar(html,page,name,urls[0])) return null;
+  const url=urls[0];
+  return {url,family:url.startsWith("https://fox.tenfore.golf/")?"TENFORE" as const:"CPS" as const};
 }
 
 export function namedPublicCalendar(html:string,page:string,name:string,url:string) {

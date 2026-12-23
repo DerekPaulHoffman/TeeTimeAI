@@ -110,7 +110,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 }
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[]};
-type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean};
+type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number};
 export type Attempt = { fingerprint:string; checked:number; outcome:string };
 
 // A newly supported official link is a reason to investigate sooner. Never
@@ -148,7 +148,9 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
       ...(lateRead?["signed"]:[])]);
     const old=prior[c.id];
     const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,"signed"]);
-    if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<86400000) return [];
+    const retry=old?.outcome==="WORKER_FAILED"?3600000:
+      ["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"].includes(old?.outcome)?21600000:86400000;
+    if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<retry) return [];
     // Shared-site leads affect order only. Each course must independently
     // prove the official link and the dated page before it can be used.
     const calendar=c.website && courses.some(other=>other.website===c.website &&
@@ -164,6 +166,6 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
         reviewedSheet(c,r.urls)?-1.5:
       calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
-    return [{...c,rank,fingerprint,last:old?.checked??0,reason:r.reason}];
+    return [{...c,rank:c.priority??rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
 }
