@@ -153,10 +153,11 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     // Late signed reads only change priority. Fresh proof is still required.
     const lateRead=c.lateRead && (readerCandidate(c) ||
       (c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !!reviewedSheet(c,r.urls)));
+    const signal=c.family==="SOURCE_MISSING"?"signed-available-pair":"signed";
     const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,
-      ...(lateRead?["signed"]:[])]);
+      ...(lateRead?[signal]:[])]);
     const old=prior[c.id];
-    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,"signed"]);
+    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,signal]);
     const retry=old?.outcome==="WORKER_FAILED"?3600000:
       ["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"].includes(old?.outcome)?21600000:86400000;
     if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<retry) return [];

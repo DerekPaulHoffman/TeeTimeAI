@@ -44,7 +44,9 @@ async function main() {
     SELECT c.id,c.name,c.website,c.address,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
       EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j.purpose='COURSE_VERIFICATION'
         AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL
-        AND (j.players=2 OR (c."providerFamilyKey"='SOURCE_MISSING' AND j.players BETWEEN 1 AND 4 AND j.result->>'status'='AVAILABLE'))
+        AND j.players=2
+        AND (c."providerFamilyKey"<>'SOURCE_MISSING' OR (j."createdAt">c."updatedAt"
+          AND j."resultExpiresAt">now() AND j.result->>'status'='AVAILABLE'))
         AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id

@@ -366,6 +366,21 @@ async function main() {
             if (!namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
+          // A signed result can arrive between rotations. Preserve that evidence instead
+          // of resetting the verification row. Recheck it in the write transaction.
+          if(exact===bookingUrl && isPublicSheet(key)) {
+            const receipt=await prisma.localReaderJob.findFirst({where:{
+              courseId:c.id,courseKey:key,purpose:"COURSE_VERIFICATION",bookingUrl:url,targetDate,
+              players:2,status:"COMPLETED",teeSearchId:null,deviceId:{not:null},createdAt:{gt:c.updatedAt},
+              claimedAt:{gt:c.updatedAt},resultExpiresAt:{gt:since}
+            },orderBy:{completedAt:"desc"}});
+            if(receipt?.claimedAt && verifiedSheetIdentity({family:"PUBLIC_SHEET",name:c.name,
+              detectedBookingUrl:bookingUrl},url,receipt.result)) {
+              dated.set(c.id,{id:receipt.id,url,since:receipt.claimedAt,revision:c.revision,
+                updatedAt:c.updatedAt,cycle:c.cycle,incidentId:c.incidentId});
+              return;
+            }
+          }
           const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since };
           const job = await queueLocalReaderCourseVerification(req);
           if (!job || job.bookingUrl !== url) throw Error("Calendar changed");
