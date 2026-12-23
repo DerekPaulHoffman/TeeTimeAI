@@ -45,6 +45,11 @@ export function reviewedSheet(c:{website:string|null;name:string;address?:string
   for(const sheet of Object.values(publicSheets)) {
     // Papillion links to both Eagle Hills and Tara Hills. The city directory
     // /572/Book-a-Tee-Time identifies /363/Tee-Times as the Eagle Hills iframe.
+    if(sheet===publicSheets.lakeside) {
+      if(c.name===sheet.name && c.website==="https://www.greensatlakeside.apartments/custompage.aspx" &&
+        c.address==="200 Village Lake Dr, Fayetteville, AR 72703, USA") return sheet.url;
+      continue;
+    }
     if(sheet===publicSheets.papillion) {
       if (c.name===sheet.name && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses" &&
           c.address==="501 Eagle Hills Dr, Papillion, NE 68133, USA") return sheet.url;
@@ -78,6 +83,9 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
     result.pageTitle==="Book "+c.name+" Tee Times in Nashville, Tennessee" &&
     url.split("?")[0]===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}&step=teetimes$/.test(url) &&
     (result.pageUrl===url || result.pageUrl===url.replace("&step=teetimes",""));
+  if(c.family==="PUBLIC_SHEET" && c.detectedBookingUrl===publicSheets.lakeside.url)
+    return openings && getLocalReaderCourseKey(url)==="lakeside" && url.includes("#date=") &&
+      result.pageUrl===url && result.pageTitle===c.name && result.readerVersion==="public-sheet-v2";
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
     result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":

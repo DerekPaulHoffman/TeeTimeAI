@@ -252,6 +252,9 @@ function isPublicSheetJob(job) {
   return Array.isArray(job?.cardTextIncludes) && !job.cardTextIncludes.length &&
     /^\d{4}-\d{2}-\d{2}$/.test(job.targetDate) && (
     (job.courseKey==="falcon" && job.courseName==="Falcon Crest Golf Club" && job.bookingUrl==="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx") ||
+    (job.courseKey==="lakeside" && job.courseName==="Lakeside Village Golf & Athltc" &&
+      job.bookingUrl==="https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search#date="+new Date(job.targetDate+"T12:00Z")
+        .toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"}).replace(",","").replaceAll(" ","+")) ||
     (job.courseKey==="papillion" && job.courseName==="Eagle Hills Golf Course" && job.bookingUrl==="https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes") ||
     (job.courseKey==="trailhead" && job.courseName==="Trailhead Golf Course" && job.bookingUrl==="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1") ||
     (job.courseKey==="meadows" && job.courseName==="The Meadows" && job.bookingUrl==="https://moorheadgolf.activityreg.com/teeTimes"));
@@ -346,7 +349,7 @@ function isAllowlistedJob(job) {
     const expectedCapability = [
       [j => j.purpose==="OUTDOOR_DIRECTORY" && j.courseKey==="directory:"+j.directory &&
         ((j.directory==="albuquerque" && j.bookingUrl==="https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf") ||
-         (j.directory==="omaha" && j.bookingUrl==="https://parks.cityofomaha.org/golf")) &&
+         (j.directory==="omaha" && j.bookingUrl==="https://parks.omaha.gov/golf-course/")) &&
         Date.parse(j.expiresAt)>Date.now() && Date.parse(j.requestedAt)<=Date.now() &&
         Date.parse(j.expiresAt)-Date.parse(j.requestedAt)<=300000,"OFFICIAL_SOURCE_RENDERED",3],
       [isAllowlistedOfficialSourceJob, "OFFICIAL_SOURCE_RENDERED", 1, 2],

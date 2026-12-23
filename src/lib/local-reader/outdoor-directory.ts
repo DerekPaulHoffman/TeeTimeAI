@@ -3,7 +3,7 @@ import type {LocalReaderJob,Prisma} from "@prisma/client";
 
 export const directories={
   albuquerque:"https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf",
-  omaha:"https://parks.cityofomaha.org/golf"
+  omaha:"https://parks.omaha.gov/golf-course/"
 };
 export type Directory=keyof typeof directories;
 export function directoryFor(c:{website:string|null;address:string|null}) {

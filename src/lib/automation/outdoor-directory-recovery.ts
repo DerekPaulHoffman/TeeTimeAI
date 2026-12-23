@@ -26,7 +26,7 @@ async function readCity(db:Prisma.TransactionClient,city:Directory,c:Venue) {
     select:{updatedAt:true}});
   if(!current) return null;
   const now=new Date();
-  const verificationKey=key+":"+Math.floor(+now/3600000);
+  const verificationKey=key+":v2:"+Math.floor(+now/3600000);
   const job=await db.localReaderJob.upsert({where:{verificationKey},update:{},create:{
     courseId:c.id,courseKey:key,purpose:"OFFICIAL_SOURCE_DISCOVERY",verificationKey,
     bookingUrl:directories[city],targetDate:now.toISOString().slice(0,10),players:1,

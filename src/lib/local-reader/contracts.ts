@@ -136,6 +136,7 @@ export const localReaderJobSchema = z
       });
     }
     if (!isAllowedLocalReaderUrl(job.courseKey, job.bookingUrl) ||
+        (job.courseKey==="lakeside" && job.bookingUrl!==getLocalReaderJobUrl(job.courseKey,job.targetDate,job.players)) ||
         (rules?.kind === "prophet" && job.bookingUrl !== course.bookingUrl &&
           job.bookingUrl !== getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players)) ||
         (job.courseKey.startsWith("membersports:") && /\/\d{4}-\d{2}-\d{2}$/.test(job.bookingUrl)
@@ -256,7 +257,9 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
-  if (isPublicSheet(job.courseKey) && (result.pageUrl!==publicSheets[job.courseKey].url ||
+  if (isPublicSheet(job.courseKey) && (result.pageUrl!==job.bookingUrl ||
+      (job.courseKey==="lakeside" && (result.readerVersion!=="public-sheet-v2" ||
+        result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
       !(result.readerVersion==="public-sheet-v1" ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
         (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||

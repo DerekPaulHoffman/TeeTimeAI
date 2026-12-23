@@ -31,6 +31,27 @@ it("reads only available online times within The Meadows after a dated search",a
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
 });
 
+it("matches the exact Lakeside facility and dated nine-hole cards without counting promotions twice",()=>{
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotLakesideReader");
+  const url=getLocalReaderJobUrl("lakeside","2026-12-24",2);
+  expect(url).toBe("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search#date=Dec+24+2026");
+  const job={courseKey:"lakeside",targetDate:"2026-12-24",players:2,bookingUrl:url,courseName:"Lakeside Village Golf & Athltc"};
+  const name="Lakeside Village Golf & Athletic Club";
+  const cards=["9 / 1-4 /","DAILY DEAL","9 / 3-4 /"];
+  const doc={body:{innerText:"200 Village Lake Dr, Fayetteville, Arkansas, 72703"},
+    querySelector:()=>({innerText:name+" in Fayetteville, Arkansas"}),
+    querySelectorAll:(q:string)=>q==="time"?cards.map(innerText=>({innerText:"3:12PM",closest:()=>({innerText})})):
+      [{innerText:q==="h2"?"Showing Tee Times for: "+name+" on Thu, Dec 24":"Thursday, December 24, 2026"}]};
+  const result=reader.readSnapshot(doc,url,job);
+  expect(localReaderResultSchema.parse({...result,jobId:"trial"}).slots).toMatchObject([
+    {startsAtLocal:"2026-12-24T15:12:00",holes:[9],availableSpots:4}]);
+  expect(reader.isAllowedPageUrl(job,url+"x")).toBe(false);
+  cards.splice(0,3,"DAILY DEAL");
+  expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
+  doc.body.innerText="";
+  expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
+});
+
 it("requires a selectable GolfRev time with a visible capacity",()=>{
   const url="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1";
   const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
@@ -613,7 +634,9 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.38");
+    expect(manifest.version).toBe("1.13.39");
+    expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
+    expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

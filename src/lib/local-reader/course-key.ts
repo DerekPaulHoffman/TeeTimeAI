@@ -24,11 +24,16 @@ export type LocalReaderCourseKey =
   | `noteefy:${string}`;
 
 export const publicSheets = {
+  lakeside:{name:"Lakeside Village Golf & Athltc",url:"https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search",site:"www.greensatlakeside.apartments"},
   "papillion":{name:"Eagle Hills Golf Course",url:"https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes",site:"www.papillion.org"},
   "falcon":{name:"Falcon Crest Golf Club",url:"https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx",site:"www.falconcrestgolf.com"},
   "trailhead":{name:"Trailhead Golf Course",url:"https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1",site:"www.libertylakewa.gov"},
   "meadows":{name:"The Meadows",url:"https://moorheadgolf.activityreg.com/teeTimes",site:"www.cityofmoorhead.com"},
 } as const;
+function lakesideUrl(value:string) {
+  return value===publicSheets.lakeside.url || (value.startsWith(publicSheets.lakeside.url+"#date=") &&
+    /^#date=[A-Z][a-z]{2}\+\d{1,2}\+\d{4}$/.test(value.slice(publicSheets.lakeside.url.length)));
+}
 export function isPublicSheet(key:string):key is keyof typeof publicSheets {
   return Object.hasOwn(publicSheets,key);
 }
@@ -157,6 +162,7 @@ export function getLocalReaderCourseKey(
     if (memberSportsScope) {
       return `membersports:${memberSportsScope.clubId}:${memberSportsScope.courseId}`;
     }
+    if (bookingUrl && lakesideUrl(bookingUrl)) return "lakeside";
     const id=noteefyId(bookingUrl ?? "");
     for (const key of Object.keys(publicSheets)) {
       if (isPublicSheet(key) && publicSheets[key].url===bookingUrl) return key;
@@ -211,6 +217,7 @@ export function isLocalReaderCandidateUrl(bookingUrl: string | null | undefined)
 
 export function isAllowedLocalReaderUrl(courseKey: LocalReaderCourseKey, value: string) {
   if (isNoteefyKey(courseKey)) return noteefyId(value)===courseKey.slice(8);
+  if (courseKey==="lakeside") return lakesideUrl(value);
   if (isPublicSheet(courseKey)) return value===publicSheets[courseKey].url;
   try {
     if (isDynamicCpsCourseKey(courseKey)) {
@@ -389,6 +396,9 @@ export function getLocalReaderJobUrl(
   }
   if (isPublicSheet(courseKey)) {
     if (sourceBookingUrl && !isAllowedLocalReaderUrl(courseKey,sourceBookingUrl)) throw Error("Wrong public calendar");
+    if(courseKey==="lakeside" && targetDate) return publicSheets.lakeside.url+"#date="+
+      new Date(targetDate+"T12:00Z").toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"})
+        .replace(",","").replaceAll(" ","+");
     return publicSheets[courseKey].url;
   }
   if (isDynamicTeeItUpCourseKey(courseKey)) {

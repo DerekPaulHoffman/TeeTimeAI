@@ -190,6 +190,47 @@
     return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
       readerVersion:version(job),observedAt:new Date().toISOString(),slots:[]};
   }
+  const venue="Lakeside Village Golf & Athletic Club";
+  const lakeAllowed=(job,url)=>job?.courseKey==="lakeside" && job.courseName==="Lakeside Village Golf & Athltc" &&
+    url===job.bookingUrl && url==="https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search#date="+
+      dateText(job.targetDate,{month:"short",day:"numeric",year:"numeric"}).replace(",","").replaceAll(" ","+");
+  function lakeDated(doc,url,date,job) {
+    if(!lakeAllowed(job,url) || date!==job.targetDate) return false;
+    const text=doc.body.innerText.replace(/\s+/g," ");
+    const short=dateText(date,{weekday:"short",month:"short",day:"numeric"});
+    return !/verify you are human|sign out|log out|captcha/i.test(text) &&
+      text.includes("200 Village Lake Dr, Fayetteville, Arkansas, 72703") &&
+      doc.querySelector("h1")?.innerText.trim()===venue+" in Fayetteville, Arkansas" &&
+      [...doc.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(date))) &&
+      [...doc.querySelectorAll("h2")].some(e=>e.innerText.trim()==="Showing Tee Times for: "+venue+" on "+short);
+  }
+  function lakeSnapshot(doc,pageUrl,job) {
+    const result=(status,slots=[])=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
+      readerVersion:"public-sheet-v2",observedAt:new Date().toISOString(),slots});
+    if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
+    const seen=new Set(),offers=new Map(),promos=[];
+    for(const time of doc.querySelectorAll("time")) {
+      const parts=/^(1[012]|[1-9]):([0-5]\d)\s*(AM|PM)$/.exec(time.innerText.trim());
+      const card=time.closest("a")?.innerText.replace(/\s+/g," ");
+      if(!parts || !card) return result("READER_ERROR");
+      const [,hour,minute,period]=parts;
+      const hh=String(Number(hour)%12+(period==="PM"?12:0)).padStart(2,"0");
+      const startsAtLocal=job.targetDate+"T"+hh+":"+minute+":00";
+      const capacity=/\b9\s*\/\s*([1-4])\s*-\s*([1-4])\s*\//.exec(card);
+      if(!capacity && /daily deal/i.test(card)) {promos.push(startsAtLocal);continue;}
+      if(!capacity || capacity[1]>capacity[2]) return result("READER_ERROR");
+      seen.add(startsAtLocal);
+      const minimumPlayers=Number(capacity[1]),availableSpots=Number(capacity[2]);
+      if(minimumPlayers<=job.players && job.players<=availableSpots)
+        offers.set(startsAtLocal,{startsAtLocal,timeLabel:hour+":"+minute+" "+period,holes:[9],
+          minimumPlayers,availableSpots,priceCents:null,cartIncluded:false});
+    }
+    if(!seen.size || promos.some(t=>!seen.has(t))) return result("READER_ERROR");
+    return result(offers.size?"AVAILABLE":"NO_AVAILABILITY",[...offers.values()]);
+  }
+  root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
+    isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
+    countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
     hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows)||

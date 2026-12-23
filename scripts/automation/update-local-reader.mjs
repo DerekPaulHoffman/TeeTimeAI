@@ -44,6 +44,10 @@ function git(...args) {
 export function validateRelease(oldManifest, nextManifest, version, approve=false) {
   const {version:before,...original} = oldManifest;
   const {version:after,...next} = nextManifest;
+  if(before==="1.13.38" && version==="1.13.39") {
+    original.host_permissions=[...["https://parks.omaha.gov/*","https://www.golfnow.com/*"],...original.host_permissions];
+    original.content_scripts=[...[{"matches":["https://parks.omaha.gov/golf-course/"],"js":["official-source-content.js"],"run_at":"document_idle"},{"matches":["https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search"],"js":["public-sheet-reader.js","content.js"],"run_at":"document_idle"}],...original.content_scripts];
+  }
   if(before==="1.13.37" && version==="1.13.38" &&
       original.host_permissions.includes("https://*.myvscloud.com/*")) {
     original.content_scripts=[{

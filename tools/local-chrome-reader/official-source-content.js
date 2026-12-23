@@ -19,7 +19,7 @@
       if (job.purpose==="OUTDOOR_DIRECTORY") {
         const city=job.directory==="albuquerque";
         const here=location.href.replace(/\/$/,"");
-        if(here!==job.bookingUrl || Date.parse(job.expiresAt)<=Date.now() ||
+        if(here!==job.bookingUrl.replace(/\/$/,"") || Date.parse(job.expiresAt)<=Date.now() ||
             /captcha|security verification|verify you are human/i.test(document.body.innerText)) return;
         const entries=[];
         if(city) {
