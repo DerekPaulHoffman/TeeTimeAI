@@ -16,6 +16,36 @@
       const { pendingJobs = {} } = await chrome.storage.local.get("pendingJobs");
       const job = pendingJobs[String(tabId)]?.job;
       if (!job) { retry(); return; }
+      if (job.purpose==="OUTDOOR_DIRECTORY") {
+        const city=job.directory==="albuquerque";
+        const here=location.href.replace(/\/$/,"");
+        if(here!==job.bookingUrl || Date.parse(job.expiresAt)<=Date.now() ||
+            /captcha|security verification|verify you are human/i.test(document.body.innerText)) return;
+        const entries=[];
+        if(city) {
+          for(const a of document.querySelectorAll("a[href]")) {
+            const name=a.querySelector("h2")?.innerText.trim();
+            if(!name || !/book a tee time/i.test(a.innerText)) continue;
+            const u=new URL(a.href);
+            const code=u.searchParams.get("secondarycode");
+            const holes=Number(u.searchParams.get("numberofholes"));
+            if(u.origin!==location.origin || u.pathname!=="/webtrac/web/search.html" || u.username || u.password ||
+                u.searchParams.get("module")!=="GR" || !/^[1-9]\d{0,8}$/.test(code) ||
+                ![9,18].includes(holes) || !/^[a-zA-Z0-9 .&'/-]{2,100}$/.test(name) ||
+                ["secondarycode","numberofholes","module"].some(k=>u.searchParams.getAll(k).length!==1)) continue;
+            entries.push({name,code,holes});
+          }
+        }
+        const paused=!city && /online reservations will be temporarily unavailable/i.test(document.body.innerText);
+        if(city ? !entries.length : !/Omaha Parks & Recreation operates/i.test(document.body.innerText)) {retry();return;}
+        if(entries.length>60) return;
+        await chrome.runtime.sendMessage({type:"LOCAL_READER_RESULT",result:{
+          purpose:"OUTDOOR_DIRECTORY",directory:job.directory,jobId:job.id,observedAt:new Date().toISOString(),
+          readerVersion:"directory-v1",entries,paused
+        }});
+        finished=true;
+        return;
+      }
       if (job.purpose !== "OFFICIAL_SOURCE_DISCOVERY" || Date.parse(job.expiresAt) <= Date.now()) return;
       const page = globalThis.TeeTimeOfficialSourceReader.readPage(document, location.href, job.course);
       // A document_idle injection may see a redirect/intermediate document or

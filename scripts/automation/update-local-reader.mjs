@@ -44,6 +44,13 @@ function git(...args) {
 export function validateRelease(oldManifest, nextManifest, version, approve=false) {
   const {version:before,...original} = oldManifest;
   const {version:after,...next} = nextManifest;
+  if(before==="1.13.37" && version==="1.13.38" &&
+      original.host_permissions.includes("https://*.myvscloud.com/*")) {
+    original.content_scripts=[{
+      matches:["https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html*"],
+      js:["official-source-content.js"],run_at:"document_idle"
+    },...original.content_scripts];
+  }
   if (approve==="public-sheets" && before==="1.13.30" && version==="1.13.31") {
     original.host_permissions=[...original.host_permissions,...["https://valorclubs.com/*","https://www.golfrev.com/*","https://moorheadgolf.activityreg.com/*"]];
     original.content_scripts=[...original.content_scripts,{

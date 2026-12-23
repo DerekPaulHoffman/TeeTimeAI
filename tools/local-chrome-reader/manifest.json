@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tee Time Spot Local Reader",
-  "version": "1.13.37",
+  "version": "1.13.38",
   "description": "Reads allowlisted public tee-time pages for Tee Time Spot alerts.",
   "permissions": ["alarms", "storage", "tabs"],
   "host_permissions": [
@@ -28,6 +28,11 @@
     "default_title": "Tee Time Spot Local Reader"
   },
   "content_scripts": [
+    {
+      "matches": ["https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html*"],
+      "js": ["official-source-content.js"],
+      "run_at": "document_idle"
+    },
     {
       "matches": ["https://parks.cityofomaha.org/*"],
       "js": ["official-source-reader.js", "official-source-content.js"],

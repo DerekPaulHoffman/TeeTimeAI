@@ -6,7 +6,7 @@ const POLL_PERIOD_MINUTES = 0.5;
 const MAX_CONCURRENT_JOBS = 2;
 const BACKEND_FETCH_TIMEOUT_MS = 10_000;
 const READER_CAPABILITIES = Object.freeze([
-  ["OFFICIAL_SOURCE_RENDERED", 2],
+  ["OFFICIAL_SOURCE_RENDERED", 3],
   ["CPS_RENDERED", 2],
   ["CHRONOGOLF_RENDERED", 1],
   ["TENFORE_RENDERED", 2],
@@ -344,6 +344,11 @@ function isAllowlistedJob(job) {
       return false;
     }
     const expectedCapability = [
+      [j => j.purpose==="OUTDOOR_DIRECTORY" && j.courseKey==="directory:"+j.directory &&
+        ((j.directory==="albuquerque" && j.bookingUrl==="https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf") ||
+         (j.directory==="omaha" && j.bookingUrl==="https://parks.cityofomaha.org/golf")) &&
+        Date.parse(j.expiresAt)>Date.now() && Date.parse(j.requestedAt)<=Date.now() &&
+        Date.parse(j.expiresAt)-Date.parse(j.requestedAt)<=300000,"OFFICIAL_SOURCE_RENDERED",3],
       [isAllowlistedOfficialSourceJob, "OFFICIAL_SOURCE_RENDERED", 1, 2],
       [isAllowlistedCpsJob, "CPS_RENDERED", 1, 2],
       [isAllowlistedChronogolfJob, "CHRONOGOLF_RENDERED", 1],
@@ -601,7 +606,7 @@ async function submitPendingResult(tabId, pending) {
       await setLastStatus("RESULT_REJECTED", "Invalid calendar evidence. No times were recorded.");
       return true;
     }
-    const sourceResult = result.purpose === "OFFICIAL_SOURCE_DISCOVERY";
+    const sourceResult = result.purpose === "OFFICIAL_SOURCE_DISCOVERY" || result.purpose==="OUTDOOR_DIRECTORY";
     const resultDetail = sourceResult ? "Official course source observation submitted." :
       result.status === "AVAILABLE" || result.status === "NO_AVAILABILITY"
         ? `${pending.job.courseKey} ${pending.job.targetDate}: ${result.slots.length} slots`

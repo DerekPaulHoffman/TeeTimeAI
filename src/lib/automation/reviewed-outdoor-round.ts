@@ -1,3 +1,4 @@
+import {directoryLink,directoryResult,directories} from "../local-reader/outdoor-directory";
 import type { Prisma } from "@prisma/client";
 import {
   getLocalReaderCourseKey,
@@ -46,10 +47,12 @@ export async function reviewedCalendars(
 ) {
   const events = await db.courseMonitoringEvent.findMany({
     where: {
-      source: "OPERATOR_CLI",
+      OR:[{source:"OPERATOR_CLI",audit:{path:["action"],equals:"reviewed_outdoor_calendar"}},
+          {source:"COURSE_SUPPORT_RESPONDER",occurredAt:{gt:new Date(Date.now()-3600000)},
+           OR:[{audit:{path:["action"],equals:"directory_outdoor_calendar"}},{audit:{path:["action"],equals:"linked_outdoor_calendar"}}]}],
       eventType: "REVALIDATION_REQUESTED",
       occurredAt: { gt: since },
-      audit: { path: ["action"], equals: "reviewed_outdoor_calendar" },
+
       course: {
         ...(names.length ? { name: { in: names } } : {}),
         isPublic: true,
@@ -107,6 +110,17 @@ export async function reviewedCalendars(
       c.offerings[0].bookingUrl
     )
       continue;
+    if(event.source==="COURSE_SUPPORT_RESPONDER" && audit.action==="linked_outdoor_calendar") {
+      if(audit.address!==c.address || c.detectedBookingUrl || c.providerFamilyKey!=="SOURCE_MISSING") continue;
+    } else if(event.source==="COURSE_SUPPORT_RESPONDER") {
+      if(typeof audit.directoryJob!=="string" || audit.address!==c.address || c.detectedBookingUrl ||
+          c.providerFamilyKey!=="SOURCE_MISSING") continue;
+      const job=await db.localReaderJob.findFirst({where:{id:audit.directoryJob,status:"COMPLETED",
+        deviceId:{not:null},purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:albuquerque",
+        bookingUrl:directories.albuquerque,createdAt:{gt:new Date(Date.now()-3600000)}}});
+      const parsed=directoryResult.safeParse(job?.result);
+      if(!job || !parsed.success || parsed.data.jobId!==job.id || directoryLink(c,parsed.data)!==bookingUrl) continue;
+    }
     const round = reviewedRound(
       bookingUrl,
       c.detectedBookingUrl,

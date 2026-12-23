@@ -4,6 +4,7 @@ import { consumeSearchScheduleQueueMessage } from "@/lib/automation/search-sched
 import { hasDatabaseConfig } from "@/lib/env";
 import { assertLocalReaderRequest } from "@/lib/local-reader/auth";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
+import {directoryResult} from "@/lib/local-reader/outdoor-directory";
 import { officialSourceResultSchema } from "@/lib/local-reader/official-source-contracts";
 import { completeLocalReaderJob } from "@/lib/local-reader/service";
 
@@ -25,7 +26,7 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
-  const parsed = localReaderResultSchema.or(officialSourceResultSchema).safeParse(payload);
+  const parsed = localReaderResultSchema.or(officialSourceResultSchema).or(directoryResult).safeParse(payload);
   if (!parsed.success) {
     // A retry of the same signed payload cannot repair invalid evidence.
     // Do not expose the submitted URL or treat it as a completed observation.

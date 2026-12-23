@@ -4,6 +4,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
 import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
+import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
+import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
@@ -64,7 +66,7 @@ async function main() {
   const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
     Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
-  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
+  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
   const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",
@@ -88,6 +90,7 @@ async function main() {
     const v=courses.find(x=>x.id===c.id);
     return !(/\bFootGolf\b/i.test(c.name) || v?.website==="https://www.yourgolfpackage.com/");
   });
+  const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id)));
   let failed=false;
   if(actionable.length) {
     try { await run(actionable); }
@@ -125,6 +128,9 @@ async function main() {
         }).catch(()=>"SOURCE_UNAVAILABLE");
       }
     }
+    const finding=directory.get(c.id);
+    if(finding && !failed && !probes.length && (finding!=="DIRECTORY_UNAVAILABLE" || outcome==="SOURCE_UNAVAILABLE"))
+      outcome=finding;
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
   }

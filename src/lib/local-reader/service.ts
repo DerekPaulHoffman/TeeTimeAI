@@ -25,6 +25,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { createLocalReaderCourseVerificationKey } from "./course-verification-key";
 import { buildOwnedOfficialSourceClaim, assertOwnedOfficialSourceJobInTransaction, expireInvalidOfficialSourceClaim } from "./official-source-jobs";
+import {assertDirectory,type DirectoryResult} from "./outdoor-directory";
 import { validateOfficialSourceResult, type OfficialSourceResult, OFFICIAL_SOURCE_CAPABILITY } from "./official-source-contracts";
 import { revalidateForOfficialSourceReader } from "./official-source-revalidation";
 import type { TeeTimeSlot } from "@/lib/tee-times/matching";
@@ -1182,6 +1183,13 @@ export async function claimNextLocalReaderJob(
   const { candidate, leaseToken, leaseExpiresAt, observationLease } = claimed;
   try {
     if (candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY") {
+      if(candidate.courseKey.startsWith("directory:")) {
+        const {directory}=await runSerializedCourseMonitoringWrite(candidate.courseId,tx=>assertDirectory(tx,candidate));
+        return {id:candidate.id,purpose:"OUTDOOR_DIRECTORY",directory,courseKey:candidate.courseKey,
+          bookingUrl:candidate.bookingUrl,leaseToken,leaseExpiresAt:leaseExpiresAt.toISOString(),
+          requestedAt:candidate.createdAt.toISOString(),expiresAt:candidate.jobExpiresAt.toISOString(),
+          requiredCapability:{key:OFFICIAL_SOURCE_CAPABILITY,parserVersion:3}};
+      }
       return await buildOwnedOfficialSourceClaim(candidate, leaseToken, leaseExpiresAt);
     }
     const courseKey = localReaderCourseKeySchema.parse(candidate.courseKey);
@@ -1273,7 +1281,7 @@ async function returnUnstartedLocalReaderClaim(
 export async function completeLocalReaderJob(input: {
   jobId: string;
   leaseToken: string;
-  result: LocalReaderResult | OfficialSourceResult;
+  result: LocalReaderResult | OfficialSourceResult | DirectoryResult;
   receivedAt: Date;
   deviceRequestAt: Date;
 }) {
@@ -1662,7 +1670,7 @@ export async function completeLocalReaderJob(input: {
 }
 
 async function completeOfficialSourceJob(input: {
-  jobId: string; leaseToken: string; result: OfficialSourceResult; receivedAt: Date; deviceRequestAt: Date;
+  jobId: string; leaseToken: string; result: OfficialSourceResult | DirectoryResult; receivedAt: Date; deviceRequestAt: Date;
 }, current: LocalReaderJob) {
   const completedAt = await runSerializedCourseMonitoringWrite(current.courseId, async transaction => {
     const row = await transaction.localReaderJob.findUnique({ where: { id: current.id } });
@@ -1670,13 +1678,21 @@ async function completeOfficialSourceJob(input: {
       !row.claimedAt || !row.leaseExpiresAt || row.claimedAt.getTime() !== current.claimedAt?.getTime()) {
       throw new Error("Official source reader lease changed");
     }
-    const { job, now } = await assertOwnedOfficialSourceJobInTransaction(transaction, row);
+    const assignment=row.courseKey.startsWith("directory:") ? await assertDirectory(transaction,row):
+      await assertOwnedOfficialSourceJobInTransaction(transaction, row);
+    const {now}=assignment;
     if (row.leaseExpiresAt <= now || !hasCausallyValidAuthenticatedLocalReaderObservation({
       observedAtValue: input.result.observedAt, deviceRequestAt: input.deviceRequestAt,
       claimedAt: row.claimedAt, databaseCompletedAt: now,
     })) throw new Error("Official source result has invalid authenticated timing");
-    const normalized: OfficialSourceResult = { ...input.result, observedAt: row.claimedAt.toISOString() };
-    validateOfficialSourceResult(job, normalized, now);
+    const normalized: OfficialSourceResult | DirectoryResult = { ...input.result, observedAt: row.claimedAt.toISOString() };
+    if("directory" in assignment) {
+      if(normalized.purpose!=="OUTDOOR_DIRECTORY" || normalized.directory!==assignment.directory ||
+         normalized.jobId!==row.id) throw Error("Directory result mismatch");
+    } else {
+      if(normalized.purpose!=="OFFICIAL_SOURCE_DISCOVERY") throw Error("Source result mismatch");
+      validateOfficialSourceResult(assignment.job, normalized, now);
+    }
     const observationLease: CourseProviderObservationLease = {
       courseId: row.courseId, leaseToken: input.leaseToken, observationStartedAt: row.claimedAt,
       leaseExpiresAt: row.leaseExpiresAt, ttlMs: Math.max(1, row.leaseExpiresAt.getTime() - row.claimedAt.getTime()),

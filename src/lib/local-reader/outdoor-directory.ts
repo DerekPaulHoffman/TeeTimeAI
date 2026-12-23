@@ -1,0 +1,50 @@
+import {z} from "zod";
+import type {LocalReaderJob,Prisma} from "@prisma/client";
+
+export const directories={
+  albuquerque:"https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf",
+  omaha:"https://parks.cityofomaha.org/golf"
+};
+export type Directory=keyof typeof directories;
+export function directoryFor(c:{website:string|null;address:string|null}) {
+  if(!c.address || !c.website || !URL.canParse(c.website)) return null;
+  if(/, Albuquerque, NM 87\d{3}, USA$/.test(c.address)) return "albuquerque" as const;
+  if(/, Omaha, NE 68\d{3}, USA$/.test(c.address) && new URL(c.website).hostname==="parks.cityofomaha.org") return "omaha" as const;
+  return null;
+}
+
+export const directoryResult=z.object({
+  purpose:z.literal("OUTDOOR_DIRECTORY"),jobId:z.string().min(1).max(128),
+  observedAt:z.string().datetime(),readerVersion:z.literal("directory-v1"),
+  directory:z.enum(["albuquerque","omaha"]),paused:z.boolean(),
+  entries:z.array(z.object({
+    name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{2,100}$/),
+    code:z.string().regex(/^[1-9]\d{0,8}$/),holes:z.union([z.literal(9),z.literal(18)])
+  }).strict()).max(60)
+}).strict().refine(r=>r.directory==="omaha"?r.entries.length===0:!r.paused && r.entries.length>0);
+export type DirectoryResult=z.infer<typeof directoryResult>;
+
+export function directoryLink(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {
+  if(directoryFor(c)!==r.directory || r.directory!=="albuquerque" || r.paused) return null;
+  const name=c.name.replace(/ golf (course|club)( and learning center)?$/i,"").trim().toLowerCase();
+  const hits=r.entries.filter(e=>e.name.toLowerCase()===name);
+  if(hits.length!==1 || r.entries.filter(e=>e.code===hits[0].code).length!==1) return null;
+  return new URL("/webtrac/web/search.html?module=GR&secondarycode="+hits[0].code+"&numberofholes="+hits[0].holes,directories.albuquerque).href;
+}
+
+export async function assertDirectory(tx:Prisma.TransactionClient,row:LocalReaderJob) {
+  const c=await tx.course.findFirst({where:{id:row.courseId,isPublic:true,activeAccessRecipeId:null,
+    offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
+    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+    supportIncident:{status:"NEEDS_HUMAN",activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null}},
+    select:{website:true,address:true,updatedAt:true,supportIncident:{select:{cycle:true}}}});
+  const directory=c && directoryFor(c);
+  const [{now}]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS now`;
+  const snapshot=row.sourceContext as Prisma.JsonObject|null;
+  if(!directory || !c || snapshot?.cycle!==c.supportIncident?.cycle || snapshot?.updatedAt!==c.updatedAt.toISOString() ||
+     row.courseKey!=="directory:"+directory || row.purpose!=="OFFICIAL_SOURCE_DISCOVERY" ||
+     row.bookingUrl!==directories[directory] || row.teeSearchId || row.jobExpiresAt<=now ||
+     +row.jobExpiresAt-+row.createdAt>300000 || row.requiredParserVersion!==3)
+    throw Error("Directory assignment changed");
+  return {now,directory};
+}
