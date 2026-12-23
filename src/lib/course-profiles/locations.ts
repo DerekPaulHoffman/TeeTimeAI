@@ -1,9 +1,55 @@
+import { cache } from "react";
 import { prisma } from "@/lib/prisma";
 import { PUBLIC_COURSE_PROFILE_STATUSES } from "@/lib/course-profiles/service";
 
 export const LOCATION_HUB_MINIMUM_COURSES = 5;
 
 export const LOCATION_HUBS = {
+  "mid-atlantic": {
+    slug: "mid-atlantic",
+    path: "/locations/mid-atlantic",
+    name: "the Mid-Atlantic",
+    shortName: "Mid-Atlantic",
+    stateCode: null,
+    stateCodes: ["DC", "MD", "NJ", "PA"],
+    county: null,
+    municipalities: null,
+    description: "Compare public golf courses in Baltimore, Washington, DC, New Jersey and Pennsylvania. Find official booking links and set free tee time alerts where available.",
+    considerations: [
+      "In Baltimore, compare Forest Park, Clifton Park and Mount Pleasant for the same morning. Check the drive to each before choosing your earliest start.",
+      "Playing near Philadelphia? Check which side of the Delaware River the course is on before adding a New Jersey option to your list."
+    ]
+  },
+  "virginia-and-the-carolinas": {
+    slug: "virginia-and-the-carolinas",
+    path: "/locations/virginia-and-the-carolinas",
+    name: "Virginia and the Carolinas",
+    shortName: "Virginia and the Carolinas",
+    stateCode: null,
+    stateCodes: ["VA", "NC", "SC"],
+    county: null,
+    municipalities: null,
+    description: "Find public golf near Richmond, Raleigh and Charleston. Compare course guides, official booking options and free alerts for your travel dates.",
+    considerations: [
+      "For a Charleston trip, compare the drive to Shadowmoss, Mount Pleasant and Isle of Palms. Leave time for the bridge crossing if you are staying downtown.",
+      "In the Raleigh area, check the starting location for courses in Raleigh, Apex and Clayton before setting an early tee time."
+    ]
+  },
+  "pacific-northwest": {
+    slug: "pacific-northwest",
+    path: "/locations/pacific-northwest",
+    name: "the Pacific Northwest",
+    shortName: "Pacific Northwest",
+    stateCode: null,
+    stateCodes: ["OR", "WA", "ID"],
+    county: null,
+    municipalities: null,
+    description: "Explore public golf in Oregon, Washington and Idaho. Find course guides, official booking pages and free alerts for tee times that fit your trip.",
+    considerations: [
+      "In the Willamette Valley, check the drive to Woodburn before choosing an early start at OGA Golf Course.",
+      "Spokane and Boise use different time zones. Check each course’s local start time if you are planning rounds in both cities."
+    ]
+  },
   connecticut: {
     slug: "connecticut",
     path: "/locations/connecticut",
@@ -257,12 +303,33 @@ export const LOCATION_HUBS = {
 
 export type LocationHub = (typeof LOCATION_HUBS)[keyof typeof LOCATION_HUBS];
 
+function includesState(hub: LocationHub, state: string | null) {
+  return hub.stateCode === null ? hub.stateCodes.some(code => code === state) : hub.stateCode === state;
+}
+
+export async function getCourseRegion(state: string | null) {
+  const region = Object.values(LOCATION_HUBS).find(hub => !hub.slug.includes("/") && includesState(hub, state));
+  if (region?.stateCode === null) {
+    // Smaller markets may dip below the publishing threshold as alert coverage changes.
+    const supported = await prisma.course.count({
+      where: {
+        stateCode: { in: [...region.stateCodes] },
+        isPublic: true,
+        automationEligibility: "ALLOWED",
+        profile: { status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] } }
+      }
+    });
+    if (supported < LOCATION_HUB_MINIMUM_COURSES) return undefined;
+  }
+  return region;
+}
+
 export function matchesLocation(hub: LocationHub, course: {
   stateCode: string | null;
   city: string | null;
   county: string | null;
 }) {
-  if (course.stateCode !== hub.stateCode) return false;
+  if (!includesState(hub, course.stateCode)) return false;
   if (!hub.municipalities) return true;
   return (hub.county !== null && course.county === hub.county)
     || hub.municipalities.some(city => course.city === city);
@@ -281,10 +348,10 @@ export function getChildLocationHubs(parent: LocationHub) {
   });
 }
 
-export async function loadQualifiedLocationHub(hub: LocationHub) {
-  const courses = await prisma.course.findMany({
+export const loadQualifiedLocationHub = cache(async (hub: LocationHub) => {
+  const profiles = await prisma.course.findMany({
     where: {
-      stateCode: hub.stateCode,
+      stateCode: hub.stateCode ?? { in: [...hub.stateCodes] },
       ...(hub.county
         ? {
             OR: [
@@ -294,10 +361,11 @@ export async function loadQualifiedLocationHub(hub: LocationHub) {
           }
         : hub.municipalities ? { city: hub.municipalities[0] } : {}),
       isPublic: true,
-      automationEligibility: "ALLOWED",
+      // Only top-level regions include a separate directory of direct-only guides.
+      ...(hub.municipalities ? { automationEligibility: "ALLOWED" as const } : {}),
       profile: { status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] } }
     },
-    orderBy: [{ city: "asc" }, { name: "asc" }],
+    orderBy: [{ stateCode: "asc" }, { city: "asc" }, { name: "asc" }],
     select: {
       id: true,
       name: true,
@@ -311,14 +379,17 @@ export async function loadQualifiedLocationHub(hub: LocationHub) {
       profile: { select: { canonicalSlug: true, accessSummary: true, profileVerifiedAt: true, updatedAt: true } }
     }
   });
+  const courses = hub.municipalities ? profiles : profiles.filter(course => course.automationEligibility === "ALLOWED");
   if (courses.length < LOCATION_HUB_MINIMUM_COURSES) return null;
+  const guides = hub.municipalities ? [] : profiles.filter(course => course.automationEligibility !== "ALLOWED");
   const verifiedDates = courses.map((course) => course.profile?.profileVerifiedAt).filter((date): date is Date => Boolean(date));
-  const updatedDates = courses.map((course) => course.profile?.updatedAt).filter((date): date is Date => Boolean(date));
+  const updatedDates = profiles.map((course) => course.profile?.updatedAt).filter((date): date is Date => Boolean(date));
   return {
     hub,
     courses,
+    guides,
     lastVerifiedAt: verifiedDates.sort((left, right) => left.getTime() - right.getTime())[0] ?? null,
     lastModifiedAt: updatedDates.sort((left, right) => right.getTime() - left.getTime())[0] ?? null,
     knownBookingWindowCount: courses.filter((course) => course.bookingWindowDaysAhead !== null).length
   };
-}
+});

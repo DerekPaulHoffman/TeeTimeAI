@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 export const siteName = "Tee Time Spot";
 export const siteDescription =
-  "Find public golf courses and indoor golf simulators. Get free email alerts for matching openings at supported venues, then book on the official course site or venue booking page.";
+  "Find public golf courses and indoor golf simulators. Get free email alerts at supported venues and book on the official course site or with the venue.";
 export const siteDefinition =
   "Choose up to five public golf courses or simulator venues and a time window. Get email alerts for matching openings where supported, then book directly on the official site.";
 export const socialTitle = "Free tee time and golf simulator alerts";

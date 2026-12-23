@@ -10,9 +10,9 @@ import {
 } from "@/components/editorial-page";
 import { buildPageMetadata, buildPageStructuredData } from "@/lib/seo";
 
-const title = "When Do Golf Courses Release Tee Times?";
+const title = "When Do Tee Times Open? A Saturday Booking Guide";
 const description =
-  "Learn when public golf courses release tee times, how booking windows work, and when cancellation alerts can help with high-demand rounds.";
+  "Playing Saturday? See when to check for a 7-, 8- or 14-day booking window, how rolling releases work and what to do if the tee sheet fills up.";
 const path = "/guides/public-golf-booking-windows";
 
 export const metadata = buildPageMetadata({ title, description, path, type: "article" });
@@ -23,7 +23,7 @@ const structuredData = buildPageStructuredData({
   path,
   type: "Article",
   datePublished: "2026-07-13",
-  dateModified: "2026-12-16",
+  dateModified: "2026-12-23",
   breadcrumbs: [
     { name: "Home", path: "/" },
     { name: "Guides", path: "/guides" },
@@ -36,9 +36,9 @@ export default function BookingWindowsGuide() {
     <EditorialPage
       eyebrow="Booking windows"
       title="When do golf courses release tee times?"
-      intro="A public golf booking window determines how far in advance a golfer can reserve a tee time. Knowing the course's exact rule gives you the best first chance at a high-demand round."
+      intro="If a course opens its tee sheet seven days ahead, check on the previous Saturday for a Saturday round. An eight-day window moves that check to Friday. The exact hour depends on the course."
       summary="Booking windows vary by course, player status, season, and booking channel. Confirm the official rule, calculate the release moment in the course's local time, and use alerts as a second chance after the initial inventory is gone."
-      updated="December 16, 2026"
+      updated="December 23, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
         { href: "/guides", label: "Guides" }

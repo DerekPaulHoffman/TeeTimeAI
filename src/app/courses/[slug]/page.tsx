@@ -18,7 +18,8 @@ import {
   saturdayBookingExample
 } from "@/lib/course-profiles/presentation";
 import { getPublishedCourseProfile, getRelatedSupportedCourses } from "@/lib/course-profiles/service";
-import { LOCATION_HUBS } from "@/lib/course-profiles/locations";
+import { getCourseRegion } from "@/lib/course-profiles/locations";
+import { getRoundTip } from "@/lib/course-profiles/round-tips";
 import { absoluteUrl, buildPageMetadata } from "@/lib/seo";
 import {
   buildCoursePriceEstimate,
@@ -36,16 +37,24 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { slug } = await params;
   const result = await getPublishedCourseProfile(slug);
   if (!result) return {};
-  const { course, overview } = result.profile;
+  const { course, canonicalSlug } = result.profile;
   const place = [course.city, course.stateCode].filter(Boolean).join(", ");
+  const supported = course.automationEligibility === "ALLOWED";
+  const tip = supported ? getRoundTip(canonicalSlug) : undefined;
+  const direct = getInPersonOrContactGuidance(course);
+  const days = course.bookingWindowDaysAhead;
+  const windowHint = days && days > 0
+    ? `Public tee times open up to ${days} ${days === 1 ? "day" : "days"} ahead.`
+    : "Check the official tee sheet for your group.";
+  const where = place ? ` in ${place}` : "";
   return buildPageMetadata({
-    title: course.automationEligibility === "ALLOWED"
-      ? `${course.name} Tee Time Alerts${place ? ` in ${place}` : ""}`
-      : `${getCourseGuideTitle(course.name)}${place ? ` in ${place}` : ""}`,
-    description: course.automationEligibility === "ALLOWED"
-      ? `Get free email alerts when public tee times open at ${course.name}${place ? ` in ${place}` : ""}. Choose your time window, then book on the official course site.`
-      : overview?.slice(0, 155) ?? `Public-access and tee-time details for ${course.name}.`,
-    path: `/courses/${result.profile.canonicalSlug}`
+    title: tip?.title ?? (supported
+      ? `${course.name} Tee Times${where}`
+      : `${getCourseGuideTitle(course.name)}${where}`),
+    description: tip?.description ?? (supported
+      ? `${windowHint} Get a free email when a time opens at ${course.name}${where}. Book directly with the course.`
+      : `Planning a round at ${course.name}${where}? ${direct?.copy ?? "Check public access and how to arrange your round directly with the course."}`),
+    path: `/courses/${canonicalSlug}`
   });
 }
 
@@ -57,17 +66,16 @@ export default async function CourseProfilePage({ params }: PageProps) {
 
   const { profile } = result;
   const { course } = profile;
-  const [related, history] = await Promise.all([
+  const [related, history, stateHub] = await Promise.all([
     getRelatedSupportedCourses(course),
-    getCourseHistory(course)
+    getCourseHistory(course),
+    getCourseRegion(course.stateCode)
   ]);
   const supported = course.automationEligibility === "ALLOWED";
+  const tip = getRoundTip(profile.canonicalSlug);
   const heading = supported ? `${course.name} tee time alerts` : getCourseGuideTitle(course.name);
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
-  const stateHub = Object.values(LOCATION_HUBS).find(
-    hub => hub.stateCode === course.stateCode && !hub.slug.includes("/")
-  );
   const verifiedLabel = formatDate(profile.profileVerifiedAt);
   const directVisit = getInPersonOrContactGuidance(course);
   const bookingWindow = directVisit ?? getBookingWindowPresentation(course);
@@ -79,6 +87,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
   const publicNotableFacts = getPublicFacilityFacts(profile.notableFacts);
   const saturday = saturdayBookingExample(course);
   const alertFaqs = [
+    ...(tip ? [{ question: tip.question, answer: tip.answer }] : []),
     ...(profile.accessSummary?.trim() ? [{
       question: `Who can play at ${course.name}?`,
       answer: profile.accessSummary
@@ -237,7 +246,7 @@ export default async function CourseProfilePage({ params }: PageProps) {
             <p className="eyebrow">{supported ? "Public golf tee time alerts" : "Course guide only · Alerts unavailable"}</p>
             <h1>{heading}</h1>
             <p className="knowledge-location"><MapPin aria-hidden="true" size={17} />{location}</p>
-            <p className="knowledge-lede">{supported
+            <p className="knowledge-lede">{supported && tip ? tip.description : supported
               ? `Get a free email when a public tee time matches your date, time window, and group size. You book directly with ${course.name}.`
               : profile.accessSummary}</p>
             <div className="knowledge-pills">
@@ -322,6 +331,11 @@ export default async function CourseProfilePage({ params }: PageProps) {
                 <div key={faq.question}>
                   <h3>{faq.question}</h3>
                   <p>{faq.answer}</p>
+                  {tip && faq.question === tip.question && (
+                    <a href={tip.source} target="_blank" rel="noreferrer">
+                      See official course details <ExternalLink aria-hidden="true" size={14} />
+                    </a>
+                  )}
                 </div>
               ))}
             </div>
