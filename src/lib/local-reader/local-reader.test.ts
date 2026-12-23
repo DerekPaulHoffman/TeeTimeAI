@@ -330,6 +330,9 @@ it("requires one successful full-day TenFore refresh before reusing an empty hea
     {name:name.replace("24T","23T")},{name:name+"&golfCourseIds=2"},{name:name.replace("swan","other")}])
     expect(reader.datedSearch([{...entry,...change}],3,date)).toBe(false);
   expect(reader.datedSearch([entry,entry],3,date)).toBe(false);
+  const initial={...entry,startTime:1,responseEnd:2,name:name.replaceAll("12-24","12-23")};
+  expect(reader.datedSearch([initial,entry],3,date)).toBe(true);
+  expect(reader.datedSearch([{...initial,name:initial.name.replace("Ids=1","Ids=2")},entry],3,date)).toBe(false);
 });
 
 function loadTenForeReader() {
@@ -585,7 +588,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.35");
+    expect(manifest.version).toBe("1.13.36");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");

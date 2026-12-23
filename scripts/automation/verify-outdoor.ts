@@ -768,7 +768,8 @@ async function main() {
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,
               message:"Chrome verified the named public calendar for the requested date. Checking normal monitoring.",
-              audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle,jobId:receipt.id}}});
+              audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle+
+                (candidate.incidentStatus==="NEEDS_HUMAN" && sheet.family==="TENFORE"?1:0),jobId:receipt.id}}});
             continue;
           }
           const proof = verifiedReaders.get(courses[i].courseId);

@@ -256,12 +256,18 @@
 
   // The single-course calendar reuses the empty heading across searches.
   // Only inspect timing metadata for the page's own public full-day search.
-  function datedSearch(entries, since, date) {
-    const matches = entries.filter(entry => entry.startTime >= since &&
+  function searches(entries) {
+    return entries.filter(entry =>
       ["fetch","xmlhttprequest"].includes(entry.initiatorType) &&
       /^https:\/\/swan\.tenfore\.golf\/api\/TeeTimes\/Search\?/i.test(entry.name));
+  }
+  function datedSearch(entries, since, date) {
+    const history=searches(entries);
+    const initial=history.filter(entry=>entry.responseEnd<=since).at(-1);
+    const matches=history.filter(entry=>entry.startTime>=since);
     if (matches.length !== 1) return false;
     const entry=matches[0], params=new URL(entry.name).searchParams;
+    if(initial && new URL(initial.name).searchParams.getAll("golfCourseIds").join()!==params.get("golfCourseIds")) return false;
     return entry.responseEnd > entry.startTime && entry.responseStatus===200 &&
       params.getAll("dateFrom").length===1 && params.get("dateFrom")===date+"T00:00:00" &&
       params.getAll("dateTo").length===1 && params.get("dateTo")===date+"T23:59:59" &&
@@ -288,9 +294,17 @@
       const dayButtons=visible("button[type='button'] > span.date-button").filter(el=>
         /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(normalizeText(el.textContent)));
       if (dayButtons.length===1) {
+        const clock=doc.defaultView?.performance;
         const title=visible("nav.breadcrumb a.breadcrumb-link");
         const old=visible("h3").filter(el=>normalizeText(el.textContent)==="NO TEE TIMES FOUND");
         const prior=[...old,...visible(CARD_SELECTOR)];
+        // The empty placeholder can appear before the page starts its first
+        // search. Avoid racing it and replacing the requested day.
+        if(clock && old.length && !searches(clock.getEntriesByType("resource")).length &&
+            deadline-Date.now()>14000) {
+          await delay(250);
+          continue;
+        }
         if (title.length!==1 || normalizeText(title[0].textContent)!==job.courseName || !prior.length) {
           await delay(250);
           continue;
@@ -305,7 +319,6 @@
         if (cells.length!==1 || !cell || !isRendered(cell) || normalizeText(cell.textContent)!==String(day) ||
           cells[0].matches("[aria-disabled=true]") || cell.matches(".dp__cell_disabled,.dp__cell_offset") ||
           cell.closest("form,a,button")) throw Error("Day unavailable");
-        const clock=doc.defaultView?.performance;
         const since=clock?.now();
         cell.click();
         while (Date.now()<deadline) {
@@ -316,7 +329,11 @@
               isTargetDateVisible(doc,job.targetDate) && !visible(CARD_SELECTOR).length &&
               datedSearch(clock.getEntriesByType("resource"),since,job.targetDate)) return;
         }
-        throw Error("No fresh dated calendar");
+        const requests=clock ? searches(clock.getEntriesByType("resource")).filter(e=>e.startTime>=since):[];
+        const last=requests.at(-1);
+        const full=last && datedSearch([last],since,job.targetDate);
+        throw Error("No fresh dated calendar: "+[requests.length,last?.responseStatus,!!full,
+          old.length,prior.length,cell.isConnected,isTargetDateVisible(doc,job.targetDate)].join("/"));
       }
       const filters = visible(".filter-section[data-filter-key='selectedDate']");
       const previous = visible(".results-grid, .empty-state");
