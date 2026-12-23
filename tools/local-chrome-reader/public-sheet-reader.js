@@ -231,6 +231,10 @@
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
     failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
+      renderFlags:[document.hidden,!!document.querySelector("h1"),document.body.innerText.includes("200 Village Lake Dr"),
+        [...document.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(job.targetDate))),
+        [...document.querySelectorAll("h2")].some(e=>e.innerText.includes("Showing Tee Times for: "+venue)),
+        !!document.querySelector("time"),lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
       observedAt:new Date().toISOString(),readerVersion:"public-sheet-v4",slots:[]}),
     countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,

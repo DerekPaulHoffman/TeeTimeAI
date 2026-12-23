@@ -208,11 +208,15 @@ export const localReaderResultSchema = z
     observedAt: z.string().datetime(),
     pageUrl: z.string().url(),
     pageTitle: z.string().min(1).max(200),
+    renderFlags: z.string().regex(/^[01]{7}$/).optional(),
     slots: z.array(localReaderSlotSchema).max(200),
     readerVersion: z.string().min(1).max(64)
   })
   .strict()
   .superRefine((result, context) => {
+    if (result.renderFlags!==undefined && (result.courseKey!=="lakeside" ||
+        !["ACCESS_CHALLENGE","READER_ERROR","PAGE_MISMATCH"].includes(result.status)))
+      context.addIssue({code:"custom",path:["renderFlags"],message:"Unexpected calendar diagnostics"});
     if (result.courseKey!=="trailhead" && result.courseKey!=="papillion" && result.courseKey!=="meadows" &&
         result.slots.some(slot=>!slot.holes.length)) {
       context.addIssue({code:"custom",path:["slots"],message:"Missing round length"});

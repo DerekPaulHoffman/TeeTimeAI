@@ -820,15 +820,10 @@ async function poll() {
       const reusableTab = await findReusableEzLinksTab(payload.job);
       const tab =
         reusableTab ||
-        // GolfNow defers the calendar in an inactive tab. Give it a selected tab
-        // without switching the user's active window. Existing tab cleanup closes it.
-        (payload.job.courseKey==="lakeside" ?
-          (await chrome.windows.create({url:payload.job.bookingUrl,type:"popup",focused:false,
-            width:1080,height:760})).tabs?.[0] :
         (await chrome.tabs.create({
           url: payload.job.bookingUrl,
           active: false
-        })));
+        }));
       if (!tab?.id) throw new Error("Chrome did not create a worker tab.");
       try {
         await mutatePendingJobs((currentJobs) => {
