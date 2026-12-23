@@ -325,15 +325,15 @@
           await delay(250);
           safe();
           if (prior.every(el=>!el.isConnected) && !cell.isConnected && isTargetDateVisible(doc,job.targetDate)) return;
-          if (old.length===1 && prior.length===1 && !cell.isConnected && clock &&
-              isTargetDateVisible(doc,job.targetDate) && !visible(CARD_SELECTOR).length &&
+          // This picker can keep both the selected cell and the empty heading
+          // mounted. Require a completed search and the selected day's UI.
+          if (old.length===1 && prior.length===1 && clock &&
+              isTargetDateVisible(doc,job.targetDate) &&
+              visible("h3").filter(el=>normalizeText(el.textContent)==="NO TEE TIMES FOUND").length===1 &&
+              !visible(CARD_SELECTOR).length &&
               datedSearch(clock.getEntriesByType("resource"),since,job.targetDate)) return;
         }
-        const requests=clock ? searches(clock.getEntriesByType("resource")).filter(e=>e.startTime>=since):[];
-        const last=requests.at(-1);
-        const full=last && datedSearch([last],since,job.targetDate);
-        throw Error("No fresh dated calendar: "+[requests.length,last?.responseStatus,!!full,
-          old.length,prior.length,cell.isConnected,isTargetDateVisible(doc,job.targetDate)].join("/"));
+        throw Error("No fresh dated calendar");
       }
       const filters = visible(".filter-section[data-filter-key='selectedDate']");
       const previous = visible(".results-grid, .empty-state");

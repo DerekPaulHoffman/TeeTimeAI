@@ -335,6 +335,31 @@ it("requires one successful full-day TenFore refresh before reusing an empty hea
   expect(reader.datedSearch([{...initial,name:initial.name.replace("Ids=1","Ids=2")},entry],3,date)).toBe(false);
 });
 
+it("confirms a dated search when the picker and empty heading remain mounted",async()=>{
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/tenfore-reader.js","utf8")+"\nTeeTimeSpotTenForeReader",{URL});
+  const targetDate="2026-12-24",courseName="Whispering Woods Golf Club";
+  const url="https://fox.tenfore.golf/whisperingwoods?date="+targetDate;
+  const job={targetDate,courseName,courseKey:"tenfore:whisperingwoods",bookingUrl:url};
+  const entry={initiatorType:"fetch",responseStatus:200,startTime:1,responseEnd:2,
+    name:"https://swan.tenfore.golf/api/TeeTimes/Search?golfCourseIds=1&dateFrom=2026-12-23T11:00:00&dateTo=2026-12-23T23:59:59"};
+  const entries=[entry];
+  const el={closest:()=>null,isConnected:true,matches:()=>false};
+  let open=false;
+  const date={...el,textContent:"Dec 23, 2026",parentElement:{click:()=>{open=true}}};
+  const cell={...el,textContent:"24",click:()=>{
+    date.textContent="Dec 24, 2026";
+    entries.push({...entry,name:entry.name.replaceAll("12-23","12-24").replace("11:","00:"),startTime:5,responseEnd:6});
+  }};
+  const doc={body:{innerText:"NO TEE TIMES FOUND"},defaultView:{performance:{now:()=>4,getEntriesByType:()=>entries}},
+    querySelectorAll:(s:string)=>s.includes("date-button")?[date]:s==="h3"?[{...el,textContent:"NO TEE TIMES FOUND"}]:
+      s.includes("breadcrumb")?[{...el,textContent:courseName}]:open && s.includes("gridcell")?
+        [{...el,id:targetDate,querySelector:()=>cell}]:[]};
+  let polls=0;
+  await reader.selectCalendarDate(doc,job,()=>url,Date.now()+20000,async()=>{if(++polls>3)throw Error("stale");});
+  expect(date.textContent).toBe("Dec 24, 2026");
+  expect(entries).toHaveLength(2);
+});
+
 function loadTenForeReader() {
   const source = readFileSync(
     resolve(process.cwd(), "tools", "local-chrome-reader", "tenfore-reader.js"),
@@ -588,7 +613,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.36");
+    expect(manifest.version).toBe("1.13.37");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
     expect(contentMatches).toContain("https://secure.east.prophetservices.com/*V3/*");
     expect(backgroundSource).toContain("const POLL_PERIOD_MINUTES = 0.5;");
