@@ -27,7 +27,7 @@ export default async function CourseAlertsPage() {
   ]);
   const destinations = Object.values(LOCATION_HUBS).filter(hub =>
     profiles.filter(({ course }) => matchesLocation(hub, course)).length >= LOCATION_HUB_MINIMUM_COURSES
-  ).sort((a, b) => a.stateCode.localeCompare(b.stateCode) || a.slug.localeCompare(b.slug));
+  ).sort((a, b) => a.slug.localeCompare(b.slug));
   const listedProfiles = [
     ...profiles.map((profile) => ({ profile, supportsAlerts: true })),
     ...directProfiles.map((profile) => ({ profile, supportsAlerts: false }))
@@ -92,7 +92,7 @@ export default async function CourseAlertsPage() {
 
       {destinations.length > 0 && (
         <section className="location-course-section">
-          <h2>Browse by state, county or city</h2>
+          <h2>Browse by region, state, county or city</h2>
           <div className="location-region-list">
             {destinations.map((hub) => (
               <Link href={hub.path} key={hub.slug}>
