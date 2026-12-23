@@ -258,9 +258,9 @@ export function validateLocalReaderResultForJob(
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
   if (isPublicSheet(job.courseKey) && (result.pageUrl!==job.bookingUrl ||
-      (job.courseKey==="lakeside" && (result.readerVersion!=="public-sheet-v2" ||
+      (job.courseKey==="lakeside" && (!["public-sheet-v2","public-sheet-v4"].includes(result.readerVersion) ||
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
-      !(result.readerVersion==="public-sheet-v1" ||
+      !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && result.readerVersion==="public-sheet-v4") ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
         (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||
       result.pageTitle!==publicSheets[job.courseKey].name ||

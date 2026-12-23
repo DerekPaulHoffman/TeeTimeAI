@@ -284,13 +284,14 @@ async function main() {
         const since=new Date();
         const req={courseId:c.id,targetDate:date.toISOString().slice(0,10),players:2,bookingUrl:c.url,notBefore:since};
         const job=await queueLocalReaderCourseVerification(req);
-        if(!job || job.bookingUrl!==c.url) throw Error("Calendar changed");
+        const key=getLocalReaderCourseKey(c.url);
+        if(!job || !key || job.bookingUrl!==getLocalReaderJobUrl(key,req.targetDate,2,c.url)) throw Error("Calendar changed");
         for(let n=0;n<36;n++) {
           await wait(2500);
           const read=await getLocalReaderCourseVerification(req);
           if(!read || read.status==="PENDING") continue;
           if(read.status!=="COMPLETED") break;
-          dated.set(c.id,{...c,id:job.id,since,updatedAt:since});
+          dated.set(c.id,{...c,id:job.id,url:job.bookingUrl,since,updatedAt:since});
           return;
         }
         throw Error("Updated reader did not confirm calendar");
@@ -735,11 +736,11 @@ async function main() {
             if(check.incidentStatus==="AUTO_INVESTIGATING") {
               const receipt=dated.get(check.id);
               const job=receipt && await tx.localReaderJob.findFirst({where:{
-                id:receipt.id,courseId:check.id,bookingUrl:check.url,purpose:"COURSE_VERIFICATION",
+                id:receipt.id,courseId:check.id,bookingUrl:receipt.url,purpose:"COURSE_VERIFICATION",
                 status:"COMPLETED",deviceId:{not:null},teeSearchId:null,players:2,
                 claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
               if(!receipt || !job || !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
-                detectedBookingUrl:check.url},check.url,job.result) ||
+                detectedBookingUrl:check.url},receipt.url,job.result) ||
                 !await requestCalendarCheck(tx,{...check,incidentStatus:"AUTO_INVESTIGATING"},createdAt,
                   {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true})) courses.splice(i,1);
             }

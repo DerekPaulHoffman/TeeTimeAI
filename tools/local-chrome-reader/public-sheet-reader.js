@@ -206,7 +206,7 @@
   }
   function lakeSnapshot(doc,pageUrl,job) {
     const result=(status,slots=[])=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:"public-sheet-v2",observedAt:new Date().toISOString(),slots});
+      readerVersion:"public-sheet-v4",observedAt:new Date().toISOString(),slots});
     if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     const seen=new Set(),offers=new Map(),promos=[];
     for(const time of doc.querySelectorAll("time")) {
@@ -231,7 +231,7 @@
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
     failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
-      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v2",slots:[]}),
+      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v4",slots:[]}),
     countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
