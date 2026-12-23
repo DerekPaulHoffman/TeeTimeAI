@@ -69,13 +69,17 @@ async function main() {
   const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
     Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
-  const work=chooseOutdoorWork(courses.map(c=>({...c,priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
+  const openings=await dueOpeningChecks(prisma,ids);
+  const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
-  const follow=(await dueOpeningChecks(prisma,ids)).map(c=>({...c,reason:"awaiting_openings",
+  const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version])}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=86400000);
-  const picks=follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
+  // Only attempt a previously broken reader once per build before looking
+  // for more links. Do not let a duplicate work item bypass its cooldown.
+  const repairs=follow.filter(c=>c.incidentStatus==="AUTO_INVESTIGATING");
+  const picks=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});
   if(!picks.length||!apply||!enabled()) return;

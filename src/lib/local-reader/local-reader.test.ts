@@ -46,6 +46,12 @@ it("matches the exact Lakeside facility and dated nine-hole cards without counti
   expect(localReaderResultSchema.parse({...result,jobId:"trial"}).slots).toMatchObject([
     {startsAtLocal:"2026-12-24T15:12:00",holes:[9],availableSpots:4}]);
   expect(reader.isAllowedPageUrl(job,url+"x")).toBe(false);
+  const compact={...doc,title:name+" Tee Times - Fayetteville, AR | GolfNow",body:{innerText:""},
+    querySelectorAll:(q:string)=>q==="h2"?[]:doc.querySelectorAll(q)};
+  expect(reader.readSnapshot(compact,url,job).status).toBe("AVAILABLE");
+  expect(reader.readSnapshot({...compact,title:"Other course"},url,job).status).toBe("PAGE_MISMATCH");
+  compact.body.innerText="501 Other Rd, Fayetteville, AR 72703";
+  expect(reader.readSnapshot(compact,url,job).status).toBe("PAGE_MISMATCH");
   cards.splice(0,3,"DAILY DEAL");
   expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
   doc.body.innerText="";
@@ -634,7 +640,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.42");
+    expect(manifest.version).toBe("1.13.43");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

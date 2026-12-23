@@ -196,22 +196,33 @@
       dateText(job.targetDate,{month:"short",day:"numeric",year:"numeric"}).replace(",","").replaceAll(" ","+");
   function lakeDated(doc,url,date,job) {
     if(!lakeAllowed(job,url) || date!==job.targetDate) return false;
-    const text=doc.body.innerText.replace(/\s+/g," ");
-    const short=dateText(date,{weekday:"short",month:"short",day:"numeric"});
-    return !/verify you are human|sign out|log out|captcha/i.test(text) &&
-      text.includes("200 Village Lake Dr, Fayetteville, Arkansas, 72703") &&
-      doc.querySelector("h1")?.innerText.trim()===venue+" in Fayetteville, Arkansas" &&
-      [...doc.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(date))) &&
-      [...doc.querySelectorAll("h2")].some(e=>e.innerText.trim()==="Showing Tee Times for: "+venue+" on "+short);
+    const clean=value=>(value??"").replace(/\s+/g," ").trim();
+    const body=clean(doc.body.innerText);
+    if(/verify you are human|sign out|log out|captcha/i.test(body)) return false;
+    const title=venue+" Tee Times - Fayetteville, AR | GolfNow";
+    const header=clean(doc.querySelector("h1")?.innerText);
+    const expected="Showing Tee Times for: "+venue+" on "+dateText(date,{weekday:"short",month:"short",day:"numeric"});
+    const headings=[...doc.querySelectorAll("h2")].map(e=>clean(e.innerText)).filter(t=>/^Showing Tee Times for:/i.test(t));
+    if(headings.some(t=>t!==expected)) return false;
+    const address="200 Village Lake Dr, Fayetteville, Arkansas, 72703";
+    // In the compact layout the facility header and selected date remain,
+    // while the address panel and summary heading may be collapsed.
+    const compact=doc.title===title && !headings.length &&
+      !/\b\d{1,5} [^,]{1,55}, Fayetteville, (?:AR|Arkansas),? \d{5}\b/.test(body);
+    return (header===venue+" in Fayetteville, Arkansas" || (doc.title===title && header===venue)) &&
+      (body.includes(address) || compact) &&
+      [...doc.querySelectorAll("button.fed-search-input")].some(e=>clean(e.innerText).includes(full(date))) &&
+      (headings.length>0 || doc.title===title);
   }
   function lakeSnapshot(doc,pageUrl,job) {
     const result=(status,slots=[])=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:"public-sheet-v4",observedAt:new Date().toISOString(),slots});
+      readerVersion:"public-sheet-v5",observedAt:new Date().toISOString(),slots});
     if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     const seen=new Set(),offers=new Map(),promos=[];
     for(const time of doc.querySelectorAll("time")) {
       const parts=/^(1[012]|[1-9]):([0-5]\d)\s*(AM|PM)$/.exec(time.innerText.trim());
-      const card=time.closest("a")?.innerText.replace(/\s+/g," ");
+      const link=time.closest("a");
+      const card=link?.innerText.replace(/\s+/g," ");
       if(!parts || !card) return result("READER_ERROR");
       const [,hour,minute,period]=parts;
       const hh=String(Number(hour)%12+(period==="PM"?12:0)).padStart(2,"0");
@@ -235,7 +246,7 @@
         [...document.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(job.targetDate))),
         [...document.querySelectorAll("h2")].some(e=>e.innerText.includes("Showing Tee Times for: "+venue)),
         !!document.querySelector("time"),lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
-      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v4",slots:[]}),
+      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v5",slots:[]}),
     countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,

@@ -42,7 +42,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
             (c."monitoringMode"='AUTOMATIC' OR t."createdAt">now()-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
-                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v4'
+                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v5'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v3' ELSE 'public-sheet-v2' END)))))
       AND NOT EXISTS (SELECT FROM "CourseProbe" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND t.mode='OUTDOOR' AND t."trafficClass"='TEST'
@@ -51,7 +51,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
             AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j.result->>'status'='AVAILABLE'
             AND ((c."providerFamilyKey"='TENFORE' AND j.result->>'readerVersion'='tenfore-rendered-v5'
               AND j."bookingUrl"=c."detectedBookingUrl"||'?date='||j."targetDate")
-              OR (j."courseKey"='lakeside' AND j.result->>'readerVersion'='public-sheet-v4'
+              OR (j."courseKey"='lakeside' AND j.result->>'readerVersion'='public-sheet-v5'
                 AND starts_with(j."bookingUrl",c."detectedBookingUrl"||'#date='))
               OR (j."bookingUrl"=c."detectedBookingUrl" AND j.result->>'readerVersion' IN ('public-sheet-v2','public-sheet-v3')))))
         GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2)
