@@ -10,9 +10,9 @@ import {
 } from "@/components/editorial-page";
 import { buildPageMetadata, buildPageStructuredData } from "@/lib/seo";
 
-const title = "How Golf Tee Time Cancellation Alerts Work";
+const title = "Tee Time Cancellation Alerts for Sold-Out Courses";
 const description =
-  "Learn why public golf tee times reopen after cancellations, how tee time cancellation alerts detect matching openings, and how to respond.";
+  "Your favorite course looks full. Set a free cancellation alert for your group, then use the email link to book directly if a tee time opens.";
 const path = "/guides/tee-time-cancellation-alerts";
 
 export const metadata = buildPageMetadata({ title, description, path, type: "article" });
@@ -23,7 +23,7 @@ const structuredData = buildPageStructuredData({
   path,
   type: "Article",
   datePublished: "2026-07-13",
-  dateModified: "2026-12-16",
+  dateModified: "2026-12-23",
   breadcrumbs: [
     { name: "Home", path: "/" },
     { name: "Guides", path: "/guides" },
@@ -36,9 +36,9 @@ export default function CancellationAlertsGuide() {
     <EditorialPage
       eyebrow="Cancellation alerts"
       title="How golf tee time cancellation alerts work."
-      intro="A full tee sheet is a snapshot, not always the final answer. Plans change, groups shrink, and individual openings can return to the public booking page."
+      intro="When a foursome drops to two players, a pair of spots can reopen on the course’s calendar. Set an alert for two and we’ll email you if we find an opening in your time window."
       summary="A cancellation alert checks public booking pages for your date, time, courses, and group size. When a match appears, it sends the official link. It cannot reserve the opening or guarantee you will get it."
-      updated="December 16, 2026"
+      updated="December 23, 2026"
       breadcrumbs={[
         { href: "/", label: "Home" },
         { href: "/guides", label: "Guides" }

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import CourseProfilePage from "./[slug]/page";
+import CourseProfilePage, { generateMetadata } from "./[slug]/page";
 import { getPublishedCourseProfile } from "@/lib/course-profiles/service";
 
 vi.mock("@/components/course-profile-actions", () => ({ CourseProfileActions: () => null }));
@@ -10,6 +10,37 @@ vi.mock("@/lib/course-profiles/service", () => ({
   getRelatedSupportedCourses: async () => [],
   PUBLIC_COURSE_PROFILE_STATUSES: ["PUBLISHED", "STALE"]
 }));
+
+it.each([
+  ["widow-s-walk-golf-course-scituate-ma", "cart fees"],
+  ["the-bay-pointe-club-buzzards-bay-ma", "hilliest"],
+  ["kings-way-golf-course-yarmouth-port-ma", "rental sets"],
+  ["quaboag-valley-golf-course-monson-ma", "Route 32"],
+  ["chicopee-country-club-chicopee-ma", "par-71"],
+  ["waubeeka-williamstown-ma", "holidays"],
+  ["the-snake-golf-course-scottsdale-az", "40-yard putting hole"]
+])("shows the sourced answer and matching search preview for %s", async (slug, detail) => {
+  const date = new Date("2026-12-16");
+  const profile = {
+    canonicalSlug: slug, sources: [], notableFacts: [], updatedAt: date, profileVerifiedAt: date,
+    course: {
+      id: slug, name: "Test Club", city: "Town", stateCode: slug.endsWith("-ma") ? "MA" : "AZ",
+      isPublic: true, automationEligibility: "ALLOWED", layoutHoleCounts: [], bookingWindowDaysAhead: null, bookingFacts: []
+    }
+  };
+  vi.mocked(getPublishedCourseProfile).mockResolvedValue({ profile } as never);
+  const props = { params: Promise.resolve({ slug }) };
+  const metadata = await generateMetadata(props);
+  const html = renderToStaticMarkup(await CourseProfilePage(props));
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  expect(doc.querySelector(".knowledge-lede")?.textContent).toEqual(metadata.description);
+  expect(metadata.description?.length).toBeLessThanOrEqual(160);
+  expect(doc.querySelector(".knowledge-faq-list p")?.textContent).toContain(detail);
+  expect(doc.querySelector(".knowledge-faq-list a")?.getAttribute("href")).toMatch(/^https:\/\//);
+  expect(doc.querySelector('script[type="application/ld+json"]')?.textContent).toContain(detail);
+  profile.course.automationEligibility = "UNSUPPORTED";
+  expect((await generateMetadata(props)).description).not.toMatch(/alert/i);
+});
 
 it.each([true, false])("matches course answers and structured data when evidence is available: %s", async known => {
   const date = new Date("2026-12-10T12:00:00Z");

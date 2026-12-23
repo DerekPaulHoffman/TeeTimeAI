@@ -11,7 +11,7 @@ import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 
 export const metadata: Metadata = {
   title: {
-    absolute: "Tee Time Spot | Free Tee Time & Golf Simulator Alerts"
+    absolute: "Free Tee Time Alerts for Golf Courses & Simulators | Tee Time Spot"
   },
   description: siteDescription,
   alternates: {

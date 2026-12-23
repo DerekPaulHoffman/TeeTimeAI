@@ -11,9 +11,9 @@ import {
 } from "@/components/editorial-page";
 import { buildPageMetadata, buildPageStructuredData } from "@/lib/seo";
 
-const title = "How Golf Tee Time Alerts Work";
+const title = "How Free Tee Time Alerts Work for Your Group";
 const description =
-  "Learn how golf tee time alerts watch public booking pages, match your playing window, and email official booking links without booking for you.";
+  "Choose up to five courses, your date and your group size. Get a free email if a tee time opens in your window, then book on the course’s official site.";
 const path = "/how-it-works";
 
 export const metadata = buildPageMetadata({ title, description, path });
@@ -22,7 +22,7 @@ const structuredData = buildPageStructuredData({
   name: title,
   description,
   path,
-  dateModified: "2026-07-29"
+  dateModified: "2026-12-23"
 });
 
 export default function HowItWorksPage() {
@@ -30,9 +30,9 @@ export default function HowItWorksPage() {
     <EditorialPage
       eyebrow="How it works"
       title="How golf tee time alerts work."
-      intro="Tell us which public courses you prefer and when your group can play. Tee Time Spot checks available public booking pages and emails you when a matching opening appears."
+      intro="Looking for four spots on Saturday morning? Choose up to five public courses and the hours you can play. If we find a match, we’ll email you the course’s official booking link."
       summary="You set the preferences once. We send an alert when there is a match. The link opens the course's official booking surface, where you review and complete the booking yourself."
-      updated="July 29, 2026"
+      updated="December 23, 2026"
       toc={[
         { id: "setup", label: "Set up an alert" },
         { id: "monitoring", label: "What we monitor" },
