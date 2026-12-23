@@ -18,7 +18,11 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
         AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
         AND e.audit->>'action'='verified_public_calendar' AND e.audit->>'cycle'=i.cycle::text))
       OR (c."monitoringMode"='LOCAL_READER_ONLY'
-      AND (c."providerFamilyKey"='PUBLIC_SHEET' OR (c."providerFamilyKey"='TENFORE' AND i.status='RESOLVED'
+      AND (c."providerFamilyKey"='PUBLIC_SHEET' OR
+        (c."providerFamilyKey"='GOLFNOW' AND c."detectedBookingUrl"=${publicSheets.lakeside.url}
+          AND c."bookingMetadata"->>'facilityId'='15905'
+          AND c."bookingMetadata"->>'bookingBaseUrl'=c."detectedBookingUrl")
+        OR (c."providerFamilyKey"='TENFORE' AND i.status='RESOLVED'
         AND c."detectedBookingUrl" ~ '^https://fox[.]tenfore[.]golf/[a-z0-9-]+$'
         AND EXISTS(SELECT FROM "CourseMonitoringEvent" e WHERE e."courseId"=c.id AND e."incidentId"=i.id
           AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'

@@ -209,7 +209,10 @@
     // while the address panel and summary heading may be collapsed.
     const compact=doc.title===title && !headings.length &&
       !/\b\d{1,5} [^,]{1,55}, Fayetteville, (?:AR|Arkansas),? \d{5}\b/.test(body);
-    return (header===venue+" in Fayetteville, Arkansas" || (doc.title===title && header===venue)) &&
+    const selected=clean(doc.querySelector("#fed-search-big")?.value);
+    const identified=header===venue+" in Fayetteville, Arkansas" || (doc.title===title && header===venue) ||
+      (compact && selected===venue && (!header || header.includes(venue)));
+    return identified &&
       (body.includes(address) || compact) &&
       [...doc.querySelectorAll("button.fed-search-input")].some(e=>clean(e.innerText).includes(full(date))) &&
       (headings.length>0 || doc.title===title);
@@ -242,10 +245,12 @@
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
     failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
-      renderFlags:[document.hidden,!!document.querySelector("h1"),document.body.innerText.includes("200 Village Lake Dr"),
+      renderFlags:[document.hidden,document.querySelector("h1")?.innerText.includes(venue)===true,
+        document.title===venue+" Tee Times - Fayetteville, AR | GolfNow",
         [...document.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(job.targetDate))),
-        [...document.querySelectorAll("h2")].some(e=>e.innerText.includes("Showing Tee Times for: "+venue)),
-        !!document.querySelector("time"),lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
+        document.querySelector("#fed-search-big")?.value===venue,
+        [...document.querySelectorAll("time")].some(e=>/\b9\s*\/\s*[1-4]\s*-\s*[1-4]/.test(e.closest("a")?.innerText??"")),
+        lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
       observedAt:new Date().toISOString(),readerVersion:"public-sheet-v5",slots:[]}),
     countRenderedSlots:doc=>doc.querySelectorAll("time").length};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,

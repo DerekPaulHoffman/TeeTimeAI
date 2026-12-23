@@ -50,6 +50,9 @@ it("matches the exact Lakeside facility and dated nine-hole cards without counti
     querySelectorAll:(q:string)=>q==="h2"?[]:doc.querySelectorAll(q)};
   expect(reader.readSnapshot(compact,url,job).status).toBe("AVAILABLE");
   expect(reader.readSnapshot({...compact,title:"Other course"},url,job).status).toBe("PAGE_MISMATCH");
+  const collapsed={...compact,querySelector:(q:string)=>q==="h1"?{innerText:""}:{value:name}};
+  expect(reader.readSnapshot(collapsed,url,job).status).toBe("AVAILABLE");
+  expect(reader.readSnapshot({...collapsed,querySelector:()=>({innerText:"",value:"Other"})},url,job).status).toBe("PAGE_MISMATCH");
   compact.body.innerText="501 Other Rd, Fayetteville, AR 72703";
   expect(reader.readSnapshot(compact,url,job).status).toBe("PAGE_MISMATCH");
   cards.splice(0,3,"DAILY DEAL");
@@ -640,7 +643,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.43");
+    expect(manifest.version).toBe("1.13.44");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

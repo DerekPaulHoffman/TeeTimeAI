@@ -223,11 +223,13 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
       !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
     return false;
   }
+  const family=repair && incident.providerFamilyKey==="GOLFNOW" && getLocalReaderCourseKey(source.url)==="lakeside"
+    ? "GOLFNOW" : source.family;
   const failureFingerprint=buildProviderFailureFingerprint({
-    providerFamilyKey:source.family,failureClass:"UNKNOWN",operation:"AVAILABILITY"});
+    providerFamilyKey:family,failureClass:"UNKNOWN",operation:"AVAILABILITY"});
   await tx.courseSupportIncident.update({where:{id:incident.id,revision:candidate.revision,
     cycle:candidate.cycle,activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
-    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:source.family,platformSnapshot:source.family==="TEEITUP"?"TEEITUP":source.family==="CHRONOGOLF"?"CHRONOGOLF":"CUSTOM",
+    data:{status:"AUTO_INVESTIGATING",providerFamilyKey:family,platformSnapshot:family==="GOLFNOW"?"GOLFNOW":source.family==="TEEITUP"?"TEEITUP":source.family==="CHRONOGOLF"?"CHRONOGOLF":"CUSTOM",
       bookingUrlSnapshot:source.url,kind:"BLOCKED_TOOLING",failureFingerprint,
       failureClass:"UNKNOWN",cycle:{increment:1},revision:{increment:1},engineeringOnly:true,
       attemptCount:0,escalatedAt:null,humanReviewReason:null,nextReminderAt:null,
