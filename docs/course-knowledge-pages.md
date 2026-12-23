@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Farmington guide, December 22, 2026
+
+[Tunxis Country Club](https://teetimespot.com/courses/tunxis-country-club-farmington-ct)
+helps golfers choose between White, Green and Red. The [club's course tour](https://www.tunxisgolf.com/our-courses)
+confirms the island greens, narrow fairways and separate nine. Its page exceeded
+the reader limit. The saved sources cover [public access and scorecards](https://www.chronogolf.com/club/tunxis-country-club),
+[play on White](https://csgalinks.org/news/sarah-daggett-played-108-nine-hole-rounds-in-2025/)
+and the [river setting](https://www.wfsb.com/2023/12/19/excess-water-rivers-causes-flooding-avon-farmington/).
+
+The published text and all three source records matched the draft. At 390 and
+1366 px the live guide passed copy, title, description, canonical URL, GolfCourse
+markup, directory links and sitemap checks. All 64 focused tests passed.
+Published guides rose from 292 to 293 and visible guides from 317 to 318.
+Actionable entries fell from five to four. Short Beach remained visible while
+its town pages exceeded the reader limit. The Wild Oaks site timed out.
+
 ## Stuart, Lexington and Eagle guides, December 22, 2026
 
 - [Sailfish Sands](https://teetimespot.com/courses/sailfish-sands-golf-course-stuart-fl) has a [reversible nine with visitor rates](https://www.martin.fl.us/SSGC/sands-9-course) and a [par-72 eighteen](https://www.martin.fl.us/SSGC/sailfish-18-course). Both layouts were recorded. Par applies only to the eighteen.
