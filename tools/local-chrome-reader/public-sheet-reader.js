@@ -222,24 +222,32 @@
       readerVersion:"public-sheet-v5",observedAt:new Date().toISOString(),slots});
     if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     const seen=new Set(),offers=new Map(),promos=[];
-    for(const time of doc.querySelectorAll("time")) {
-      const parts=/^(1[012]|[1-9]):([0-5]\d)\s*(AM|PM)$/.exec(time.innerText.trim());
+    const times=[...doc.querySelectorAll("time")];
+    const flags=[!!doc.hidden,times.length>4,times.length>20,false,false,false,false];
+    const error=()=>({...result("READER_ERROR"),renderFlags:flags.map(Number).join("")});
+    let incomplete=false;
+    for(const time of times) {
+      const parts=/^(1[012]|0?[1-9]):([0-5]\d)\s*(AM|PM)$/i.exec((time.innerText||time.textContent||"").trim());
       const link=time.closest("a");
       const card=link?.innerText.replace(/\s+/g," ");
-      if(!parts || !card) return result("READER_ERROR");
-      const [,hour,minute,period]=parts;
+      if(!parts || !card) {incomplete=true;continue;}
+      flags[3]=true;
+      const [,hour,minute]=parts,period=parts[3].toUpperCase();
       const hh=String(Number(hour)%12+(period==="PM"?12:0)).padStart(2,"0");
       const startsAtLocal=job.targetDate+"T"+hh+":"+minute+":00";
-      const capacity=/\b9\s*\/\s*([1-4])\s*-\s*([1-4])\s*\//.exec(card);
-      if(!capacity && /daily deal/i.test(card)) {promos.push(startsAtLocal);continue;}
-      if(!capacity || capacity[1]>capacity[2]) return result("READER_ERROR");
+      const limits=/\b9\s*\/\s*([1-4])\s*[-–]\s*([1-4])\s*\//;
+      const capacity=limits.exec(card)??limits.exec(link.textContent??"");
+      if(!capacity && /daily deal/i.test(card)) {promos.push(startsAtLocal);flags[4]=true;continue;}
+      if(!capacity || capacity[1]>capacity[2]) {incomplete=true;continue;}
+      flags[5]=true;
       seen.add(startsAtLocal);
       const minimumPlayers=Number(capacity[1]),availableSpots=Number(capacity[2]);
       if(minimumPlayers<=job.players && job.players<=availableSpots)
         offers.set(startsAtLocal,{startsAtLocal,timeLabel:hour+":"+minute+" "+period,holes:[9],
           minimumPlayers,availableSpots,priceCents:null,cartIncluded:false});
     }
-    if(!seen.size || promos.some(t=>!seen.has(t))) return result("READER_ERROR");
+    flags[6]=incomplete;
+    if(!seen.size || incomplete || promos.some(t=>!seen.has(t))) return error();
     return result(offers.size?"AVAILABLE":"NO_AVAILABILITY",[...offers.values()]);
   }
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
@@ -252,7 +260,12 @@
         [...document.querySelectorAll("time")].some(e=>/\b9\s*\/\s*[1-4]\s*-\s*[1-4]/.test(e.closest("a")?.innerText??"")),
         lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
       observedAt:new Date().toISOString(),readerVersion:"public-sheet-v5",slots:[]}),
-    countRenderedSlots:doc=>doc.querySelectorAll("time").length};
+    countRenderedSlots:doc=>doc.querySelectorAll("time").length,
+    async prepareRenderedResults(doc) {
+      const times=doc.querySelectorAll("time");
+      // Reveal the main results below the promotional carousel in this worker tab.
+      times[times.length-1]?.scrollIntoView?.({block:"center",behavior:"instant"});
+    }};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
     hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows)||
