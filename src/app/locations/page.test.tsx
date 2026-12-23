@@ -2,9 +2,26 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { readSearchPrefillFromUrl } from "@/lib/searches/search-prefill";
-import LocationHubPage from "./[...slug]/page";
+import LocationHubPage, { generateMetadata } from "./[...slug]/page";
 
 vi.mock("@/lib/prisma", () => ({ prisma: { course: { findMany: vi.fn() } } }));
+
+it("links guide-only courses separately without advertising alerts or increasing coverage", async () => {
+  const profiles = Array.from({ length: 6 }, (_, id) => ({
+    id, name: "Course " + id, city: "Charleston", stateCode: "SC", bookingWindowDaysAhead: null,
+    automationEligibility: id === 5 ? "UNSUPPORTED" : "ALLOWED",
+    profile: { canonicalSlug: "course-" + id, profileVerifiedAt: null, updatedAt: new Date() }
+  }));
+  vi.mocked(prisma.course.findMany).mockResolvedValue(profiles as never);
+  const props = { params: Promise.resolve({ slug: ["virginia-and-the-carolinas"] }) };
+  const html = renderToStaticMarkup(await LocationHubPage(props));
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  expect(doc.querySelector('a[href="/courses/course-5"]')?.textContent).toContain("Guide only");
+  expect(doc.querySelector('a[href="/courses/course-4"]')?.textContent).toContain("Alerts available");
+  expect(doc.querySelectorAll(".location-course-list a")).toHaveLength(6);
+  expect(doc.querySelector(".knowledge-pills")?.textContent).toContain("5 public courses covered");
+  expect((await generateMetadata(props)).title).toContain("Free Alerts at 5 Courses");
+});
 
 it.each([["Phoenix", "arizona", "AZ"], ["Scottsdale", "arizona", "AZ"], ["Cincinnati", "ohio", "OH"]])(
   "links %s to its state and prefills both alert forms", async (city, state, stateCode) => {

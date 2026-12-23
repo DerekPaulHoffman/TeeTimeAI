@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "../../knowledge.css";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowRight, Bell, CalendarClock, MapPin } from "lucide-react";
+import { ArrowRight, Bell, BookOpen, CalendarClock, MapPin } from "lucide-react";
 
 import { KnowledgePageTracker } from "@/components/knowledge-page-tracker";
 import { StructuredData } from "@/components/structured-data";
@@ -21,7 +21,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   if (!hub) return {};
   const data = await loadQualifiedLocationHub(hub);
   if (!data) return {};
-  return buildPageMetadata({ title: `Public Golf Tee Time Alerts in ${hub.name}`, description: hub.description, path: hub.path });
+  const area = hub.county ? `${hub.shortName}, ${hub.stateCode}` : hub.shortName;
+  return buildPageMetadata({
+    title: `${area} Tee Times & Free Alerts at ${data.courses.length} Courses`,
+    description: hub.description,
+    path: hub.path
+  });
 }
 
 export default async function LocationHubPage({ params }: PageProps) {
@@ -144,6 +149,31 @@ export default async function LocationHubPage({ params }: PageProps) {
           ))}
         </div>
       </section>
+
+      {data.guides.length > 0 && (
+        <section className="location-course-section">
+          <div className="location-section-heading">
+            <div>
+              <p className="knowledge-kicker">More places to play</p>
+              <h2>Public course guides without alerts</h2>
+            </div>
+            <p>Check how to play each course and where to contact the golf shop. These courses don’t currently offer Tee Time Spot alerts.</p>
+          </div>
+          <div className="location-course-list">
+            {data.guides.map(course => (
+              <Link href={`/courses/${course.profile?.canonicalSlug}`} key={course.id}>
+                <BookOpen aria-hidden="true" size={20} />
+                <div>
+                  <small>{course.city}, {course.stateCode}</small>
+                  <strong>{course.name}</strong>
+                </div>
+                <span className="location-course-status">Guide only</span>
+                <ArrowRight aria-hidden="true" size={18} />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="location-considerations">
         <div>

@@ -2,13 +2,13 @@ import Link from "next/link";
 import { EditorialCta, EditorialPage, EditorialSection } from "@/components/editorial-page";
 import { buildPageMetadata, buildPageStructuredData } from "@/lib/seo";
 
-const title = "How to find last-minute golf tee times";
+const title = "Last-Minute Tee Times for Singles and Groups";
 const path = "/guides/last-minute-tee-times";
-const description = "Find a last-minute tee time for one player or a group. Plan a Saturday round, check for cancellations and compare nearby public courses.";
+const description = "Need a tee time today? Check the official course calendar for your group. Playing tomorrow? Set a free alert for cancellations at up to five courses.";
 export const metadata = buildPageMetadata({ title, description, path, type: "article" });
 const structuredData = buildPageStructuredData({
   name: title, description, path, type: "Article",
-  datePublished: "2026-12-16", dateModified: "2026-12-16",
+  datePublished: "2026-12-16", dateModified: "2026-12-23",
   breadcrumbs: [{ name: "Home", path: "/" }, { name: "Guides", path: "/guides" }, { name: title, path }]
 });
 
@@ -17,9 +17,9 @@ export default function LastMinuteGuide() {
     <EditorialPage
       eyebrow="Last-minute golf"
       title={title}
-      intro="It’s Friday afternoon and your favorite course is full. Before you start refreshing five different calendars, decide which start times your group could actually make."
-      summary="Check the official tee sheet with your real group size. Try a nearby course or a shorter round. For a future date, set an email alert for openings you can use."
-      updated="December 16, 2026"
+      intro="Need a tee time today? Search the course’s official calendar for your exact group size, then call the golf shop about walk-ups if the calendar looks full."
+      summary="For tomorrow or later, choose up to five courses and set a free email alert. When an opening fits your group, follow the link and book directly with the course."
+      updated="December 23, 2026"
       breadcrumbs={[{ href: "/", label: "Home" }, { href: "/guides", label: "Guides" }]}
       toc={[
         { id: "today", label: "Playing today" },

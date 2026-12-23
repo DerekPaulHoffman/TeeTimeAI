@@ -3,19 +3,46 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import {
   getChildLocationHubs,
+  getCourseRegion,
   getLocationHub,
   loadQualifiedLocationHub,
+  matchesLocation,
   LOCATION_HUB_MINIMUM_COURSES
 } from "./locations";
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { course: { findMany: vi.fn() } }
+  prisma: { course: { findMany: vi.fn(), count: vi.fn() } }
 }));
 
 const mockedPrisma = vi.mocked(prisma, { deep: true });
 
 describe("location hub registry", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["mid-atlantic", ["MD", "NJ", "DC", "PA"]],
+    ["virginia-and-the-carolinas", ["VA", "NC", "SC"]],
+    ["pacific-northwest", ["WA", "ID", "OR"]]
+  ] as const)("keeps %s directory membership, queries and course links in sync", async (slug, states) => {
+    const hub = getLocationHub([slug])!;
+    mockedPrisma.course.count.mockResolvedValue(5);
+    for (const stateCode of states) {
+      expect(matchesLocation(hub, { stateCode, city: null, county: null })).toBe(true);
+      expect(await getCourseRegion(stateCode)).toBe(hub);
+    }
+    expect(matchesLocation(hub, { stateCode: null, city: null, county: null })).toBe(false);
+    expect(matchesLocation(hub, { stateCode: "CT", city: null, county: null })).toBe(false);
+    mockedPrisma.course.count.mockResolvedValue(4);
+    expect(await getCourseRegion(states[0])).toBeUndefined();
+    mockedPrisma.course.findMany.mockResolvedValueOnce([
+      ...makeCourses(4), { ...makeCourses(1)[0], automationEligibility: "UNSUPPORTED" }
+    ] as never);
+    expect(await loadQualifiedLocationHub(hub)).toBeNull();
+    expect(mockedPrisma.course.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { stateCode: { in: expect.arrayContaining([...states]) }, isPublic: true,
+        profile: { status: { in: ["PUBLISHED", "STALE"] } } }
+    }));
+  });
 
   it("allows the registered Connecticut routes", () => {
     const connecticut = getLocationHub(["connecticut"]);
