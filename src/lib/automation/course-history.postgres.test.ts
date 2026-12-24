@@ -163,9 +163,23 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     try {
       expect(await claimNextLocalReaderJob(reader)).toBeNull();
     } finally { await releaseProviderRequestLease(lock!); }
+    // A history job that lost early polls to contention still has room for
+    // its full 65-second lease. Alerts and verification need 90 seconds.
+    const delayed = await db.localReaderJob.findFirstOrThrow({ where: {
+      courseId, purpose: "COURSE_HISTORY", status: "PENDING",
+    } });
+    const shortDeadline = new Date(Date.now() + 80_000);
+    await db.localReaderJob.update({ where: { id: delayed.id }, data: { jobExpiresAt: shortDeadline } });
     const complete = async (stale: boolean) => {
       const job = await claimNextLocalReaderJob(reader);
       if (!job || "purpose" in job) throw new Error("Missing signed calendar job");
+      if (!stale) {
+        expect(job.id).toBe(delayed.id);
+        expect(job.expiresAt).toBe(shortDeadline.toISOString());
+        const claimed = await db.localReaderJob.findUniqueOrThrow({ where: { id: job.id } });
+        expect(+claimed.leaseExpiresAt! - +claimed.claimedAt!).toBe(65_000);
+        expect(+claimed.leaseExpiresAt!).toBeLessThan(+shortDeadline);
+      }
       expect(await claimProviderRequestLease("CHRONOGOLF")).toBeNull();
       if (stale) await db.course.update({ where: { id: courseId }, data: { isPublic: false } });
       const now = new Date();

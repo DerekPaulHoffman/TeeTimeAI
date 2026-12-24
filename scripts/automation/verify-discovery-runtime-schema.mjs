@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseEnv } from "node:util";
 import pg from "pg";
 
@@ -43,8 +43,51 @@ export function verifyRuntimeFiles(before, after, changes, readMigration, applie
   return schema && migrations > 0;
 }
 
-async function verify(oldHead, version, envPath) {
+// Operator-only Search Console rollout. No other lockfile pair, migration or
+// extension change can use this path. No credentials or database are needed.
+const reviewedBlobs = [
+  "b18c04f0c2541032ff4a9e1f10d979973b43be50", "550ce37c78f9633c948e8e84aef2d156816a37bf",
+  "d432f1e0174ebbc22d8ddb980b8a974ed0473993", "ff23ef57b310688b264ee6620d15eb00d1742bdc",
+];
+const core = ["@openai/codex", "@browserbasehq/stagehand", "@playwright/test", "playwright", "playwright-core",
+  "tsx", "esbuild", "zod", "ajv", "acorn", "ws", "parse5", "@prisma/client", "pg"];
+
+export function reviewedSearchPackages({ changes, blobs, before, after, installed }) {
+  return isDeepStrictEqual(changes, ["M\tpackage-lock.json", "M\tpackage.json"]) &&
+    isDeepStrictEqual(blobs, reviewedBlobs) && core.every(name => {
+      const key = "node_modules/" + name, entry = installed(name);
+      return !!before[key]?.version && isDeepStrictEqual(before[key], after[key]) &&
+        entry?.name === name && entry.version === after[key].version;
+    });
+}
+
+export function verifySearchPackages(oldHead, version, runtimeRoot) {
+  if (![oldHead, version].every(sha => typeof sha === "string" && /^[a-f0-9]{40}$/u.test(sha)) ||
+      !runtimeRoot || !isAbsolute(runtimeRoot)) return false;
+  const source = fileURLToPath(new URL("../../", import.meta.url));
+  const git = (cwd, ...args) => execFileSync("git", ["--no-optional-locks", ...args], {
+    cwd, encoding:"utf8", windowsHide:true, maxBuffer: 8 * 1024 * 1024, stdio:["ignore", "pipe", "pipe"],
+  }).trimEnd();
+  const clean = (cwd, head) => relative(cwd, git(cwd, "rev-parse", "--show-toplevel")) === "" &&
+    git(cwd, "rev-parse", "HEAD") === head && !git(cwd, "status", "--porcelain", "--untracked-files=all");
+  if (!clean(source, version) || !clean(runtimeRoot, oldHead) ||
+      git(source, "remote", "get-url", "origin") !== git(runtimeRoot, "remote", "get-url", "origin")) return false;
+  git(source, "merge-base", "--is-ancestor", oldHead, version);
+  const changes = git(source, "diff", "--name-status", "--no-renames", oldHead, version, "--",
+    "package.json", "package-lock.json", "prisma", "tools/local-chrome-reader").split(/\r?\n/u);
+  const blobs = git(source, "rev-parse", ...[oldHead, version].flatMap(sha =>
+    [sha + ":package.json", sha + ":package-lock.json"])).split(/\r?\n/u);
+  const packages = head => JSON.parse(git(source, "show", head + ":package-lock.json")).packages;
+  return reviewedSearchPackages({ changes, blobs, before:packages(oldHead), after:packages(version), installed(name) {
+    const file = resolve(runtimeRoot, "node_modules", name, "package.json");
+    if (relative(file, realpathSync.native(file))) return null;
+    return JSON.parse(readFileSync(file, "utf8"));
+  } });
+}
+
+async function verify(oldHead, version, envPath, runtimeRoot, ...extra) {
   if (![oldHead, version].every(sha => /^[a-f0-9]{40}$/u.test(sha))) return false;
+  if (envPath === "--reviewed-search-packages") return !extra.length && verifySearchPackages(oldHead, version, runtimeRoot);
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", windowsHide: true });
   if (envPath === "--commands-only") {
     // The operator checks the installed reader separately. No database access
@@ -76,7 +119,8 @@ async function verify(oldHead, version, envPath) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   verify(...process.argv.slice(2)).then(ok => {
-    if (ok) console.log(process.argv[4] === "--commands-only" ? "COMMANDS_VERIFIED" : "MIGRATIONS_VERIFIED");
+    if (ok) console.log(process.argv[4] === "--reviewed-search-packages" ? "SEARCH_PACKAGES_VERIFIED" :
+      process.argv[4] === "--commands-only" ? "COMMANDS_VERIFIED" : "MIGRATIONS_VERIFIED");
     else process.exitCode = 1;
   }).catch(() => { process.exitCode = 1; });
 }

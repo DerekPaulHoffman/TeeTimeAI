@@ -1705,9 +1705,17 @@ describe("local reader job service", () => {
     );
   });
 
-  it.each([21_000, 55_000, 90_000])(
-    "does not hand an availability reader only %i ms before its deadline",
-    async (remainingMs) => {
+  it.each([
+    ["COURSE_VERIFICATION", 21_000],
+    ["COURSE_VERIFICATION", 55_000],
+    ["COURSE_VERIFICATION", 90_000],
+    ["ALERT_CHECK", 80_000],
+    ["ALERT_CHECK", 90_000],
+    ["COURSE_HISTORY", 64_999],
+    ["COURSE_HISTORY", 65_000],
+  ] as const)(
+    "does not claim %s with only %i ms left before its deadline",
+    async (purpose, remainingMs) => {
       const expiresAt = new Date(
         new Date("2026-07-24T16:00:00.000Z").getTime() + remainingMs,
       );
@@ -1716,8 +1724,9 @@ describe("local reader job service", () => {
         .mockResolvedValueOnce([
           {
             id: "job-too-late",
-            teeSearchId: null,
-            purpose: "COURSE_VERIFICATION",
+            teeSearchId: purpose === "ALERT_CHECK" ? "live-search" : null,
+            ...(purpose === "ALERT_CHECK" ? { scheduleVersion: 1, teeSearch: { scheduleVersion: 1 } } : {}),
+            purpose,
             courseId: "course-1",
             courseKey: "cps:grassyhill.cps.golf",
             requiredCapabilityKey: "CPS_RENDERED",
@@ -1746,10 +1755,14 @@ describe("local reader job service", () => {
               expect.objectContaining({
                 OR: expect.arrayContaining([
                   expect.objectContaining({
-                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
+                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION"] },
                     jobExpiresAt: {
                       gt: new Date("2026-07-24T16:01:30.000Z"),
                     },
+                  }),
+                  expect.objectContaining({
+                    purpose: "COURSE_HISTORY",
+                    jobExpiresAt: { gt: new Date("2026-07-24T16:01:05.000Z") },
                   }),
                 ]),
               }),
@@ -1759,6 +1772,33 @@ describe("local reader job service", () => {
       );
     },
   );
+
+  it("requires the entire history lease to fit even after waiting for a course lock", async () => {
+    const history = await import("@/lib/automation/course-history-reader");
+    const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValue(true);
+    try {
+      const expires = new Date("2026-07-24T16:01:08Z");
+      prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{
+        id: "delayed-history", courseId: "course-1", purpose: "COURSE_HISTORY", teeSearchId: null,
+        courseKey: "chronogolf:crestbrook-park-golf-course", requiredCapabilityKey: "CHRONOGOLF_RENDERED",
+        targetDate: "2026-07-25", players: 2, bookingUrl: chronogolfBookingUrl,
+        createdAt: new Date(+expires - 300_000), jobExpiresAt: expires,
+      }]);
+      // Three seconds at the lock turn a safe 68 seconds into exactly 65.
+      providerObservationMocks.beginCourseProviderObservationInTransaction.mockResolvedValueOnce({
+        courseId: "course-1", observationStartedAt: new Date("2026-07-24T16:00:03Z"),
+        leaseExpiresAt: expires, ttlMs: 65_000, supersededUnresolvedObservationStartedAt: null,
+      });
+      prismaMocks.localReaderJob.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(claimNextLocalReaderJob("chrome-home")).resolves.toBeNull();
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(prismaMocks.localReaderJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({
+          id: "delayed-history", purpose: "COURSE_HISTORY", jobExpiresAt: { gt: expires },
+        }),
+      }));
+    } finally { reserve.mockRestore(); }
+  });
 
   it("skips obsolete alerts and releases a busy course before trying the next one", async () => {
     const job = {

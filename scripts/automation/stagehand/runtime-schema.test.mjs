@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { verifyAddedCommands, verifyRuntimeFiles } from "../verify-discovery-runtime-schema.mjs";
+import { reviewedSearchPackages, verifySearchPackages, verifyAddedCommands, verifyRuntimeFiles } from "../verify-discovery-runtime-schema.mjs";
 
 const before = { scripts: { start: "run" }, dependencies: { lib: "2" } };
 const after = { ...before, scripts: { ...before.scripts, "automation:audit": "audit" } };
@@ -11,6 +11,29 @@ const sql = "ALTER TABLE example ADD COLUMN extra text;\n";
 const checksum = text => createHash("sha256").update(text).digest("hex");
 const record = { migration_name: migration, finished_at: new Date(), rolled_back_at: null, checksum: checksum(sql) };
 const verify = (files = entries, rows = [record], pkg = after) => verifyRuntimeFiles(before, pkg, files, () => sql, rows);
+
+test("reviewed search additions require four pinned blobs and unchanged installed reader packages", () => {
+  const blobs = ["b18c04f0c2541032ff4a9e1f10d979973b43be50", "550ce37c78f9633c948e8e84aef2d156816a37bf",
+    "d432f1e0174ebbc22d8ddb980b8a974ed0473993", "ff23ef57b310688b264ee6620d15eb00d1742bdc"];
+  const changes = ["M\tpackage-lock.json", "M\tpackage.json"];
+  const lock = new Proxy({}, { get: () => ({ version: "1.0.0" }) });
+  const installed = name => ({ name, version:"1.0.0" });
+  const evidence = { changes, blobs, before: lock, after: lock, installed };
+  assert.equal(reviewedSearchPackages(evidence), true);
+  for (const index of blobs.keys()) {
+    assert.equal(reviewedSearchPackages({ ...evidence, blobs: blobs.with(index, "a".repeat(40)) }), false);
+  }
+  for (const files of [changes.slice(1), [...changes, "M\tprisma/schema.prisma"],
+    [...changes, "M\ttools/local-chrome-reader/manifest.json"]]) {
+    assert.equal(reviewedSearchPackages({ ...evidence, changes:files }), false);
+  }
+  for (const change of [{after:{}}, {before:{}}, {installed:()=>null}, {installed:name=>({name,version:"2.0.0"})},
+    {installed:name=>name==="@openai/codex"?{name:"alias", version:"1.0.0"}:installed(name)}]) {
+    assert.equal(reviewedSearchPackages({ ...evidence, ...change }), false);
+  }
+  assert.equal(verifySearchPackages("a".repeat(40), "b".repeat(40), "relative"), false);
+  assert.equal(verifySearchPackages("HEAD", "b".repeat(40), process.cwd()), false);
+});
 
 test("new operator commands alone require no migration and cannot authorize other changes", () => {
   const files = ["M\tpackage.json"];

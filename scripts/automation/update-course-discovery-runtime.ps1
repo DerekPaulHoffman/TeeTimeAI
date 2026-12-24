@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9-]{36}$')][string]$OwnerThreadId,
   [ValidateRange(1,16)][int]$DrainMinutes = 15,
   [string]$ProductionSchemaEnvFile,
+  [switch]$ReviewedSearchPackages,
   [ValidatePattern('^\d+\.\d+\.\d+$')][string]$InstalledReaderVersion,
   [switch]$Apply
 )
@@ -176,7 +177,15 @@ try {
     AssertInstalledReader (Join-Path $sourceRoot 'tools\local-chrome-reader') 'C:\dev\TeeTimeAI\tools\local-chrome-reader' $InstalledReaderVersion $readerChanges
   }
   $packageChanges=@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/)'})
-  if($packageChanges.Count -eq 1 -and $packageChanges[0] -ceq 'package.json'){
+  if($ReviewedSearchPackages -and $packageChanges.Count){
+    # This is a one-time operator rollout. No unattended caller sets the flag.
+    $phase='VERIFY_REVIEWED_SEARCH_PACKAGES'
+    if($ProductionSchemaEnvFile -or $readerChanges.Count){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
+    $packageInstaller=Join-Path $PSScriptRoot 'install-reviewed-search-packages.mjs'
+    if((NativeText $node @($packageInstaller,$oldHead,$RuntimeVersion,$runtimeRoot,'--inspect')) -cne 'REVIEWED_PACKAGE_TREE_READY'){
+      throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'
+    }
+  } elseif($packageChanges.Count -eq 1 -and $packageChanges[0] -ceq 'package.json'){
     $phase='VERIFY_ADDED_COMMANDS'
     Push-Location -LiteralPath $sourceRoot
     try {
@@ -226,6 +235,12 @@ try {
     $until=[DateTimeOffset]::UtcNow.AddSeconds(30)
     while(@(Supervisors).Count -and [DateTimeOffset]::UtcNow -lt $until){Start-Sleep -Milliseconds 500}
     if(@(Supervisors).Count){throw 'OLD_SUPERVISOR_STILL_RUNNING'}
+    if($ReviewedSearchPackages -and $packageChanges.Count){
+      $phase='INSTALL_REVIEWED_SEARCH_PACKAGES'
+      if((NativeText $node @($packageInstaller,$oldHead,$RuntimeVersion,$runtimeRoot,'--apply')) -cne 'REVIEWED_PACKAGE_TREE_READY'){
+        throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'
+      }
+    }
     $phase='UPDATE_RUNTIME';$runtimeUpdateAttempted=$true
     [void](GitText $runtimeRoot @('merge','--ff-only',$RuntimeVersion));$changed=$true
     if((GitText $runtimeRoot @('rev-parse','HEAD')) -cne $RuntimeVersion -or (GitText $runtimeRoot @('status','--porcelain'))){throw 'EXACT_RUNTIME_UPDATE_FAILED'}

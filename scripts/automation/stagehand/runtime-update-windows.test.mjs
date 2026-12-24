@@ -2,9 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { checkPackageTree } from '../install-reviewed-search-packages.mjs';
 import { tmpdir } from 'node:os';
 import { courseSupportWorkerRuntimeEnvironment } from '../course-support-worker-runtime.mjs';
+
+test('reviewed additions leave existing reader packages intact and refuse mismatched bytes', () => {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'reader-dependency-test-'));
+  const source=join(root,'source'), target=join(root,'target');
+  try {
+    mkdirSync(source);
+    writeFileSync(join(source,'package.json'),'{}');
+    checkPackageTree(source,target,false);
+    assert.equal(existsSync(target),false);
+    checkPackageTree(source,target,true);
+    checkPackageTree(source,target,true);
+    writeFileSync(join(target,'package.json'),'changed');
+    assert.throws(()=>checkPackageTree(source,target,true));
+    assert.equal(readFileSync(join(target,'package.json'),'utf8'),'changed');
+    writeFileSync(join(target,'package.json'),'{}');
+    writeFileSync(join(target,'other.js'),'unexpected');
+    assert.throws(()=>checkPackageTree(source,target,false));
+  } finally { rmSync(root, {recursive:true,force:true}); }
+});
 
 test('operator rollout requires a matching previously installed reader and only declared runtime changes', { skip: process.platform !== 'win32' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'reader-proof-'));

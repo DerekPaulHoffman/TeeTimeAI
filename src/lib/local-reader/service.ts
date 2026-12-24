@@ -68,9 +68,8 @@ const LEASE_LIFETIME_MS = 3 * 60_000;
 // Leave time for a passive page check and signed report, while bounding how
 // long an abandoned history tab can delay a live calendar's next refresh.
 const HISTORY_LEASE_MS = 65_000;
-// The browser may spend 45 seconds waiting for a passive provider challenge.
-// Do not assign an availability job so late that it cannot report a signed
-// result before the original job deadline.
+// Alerts and verification leave extra time for a passive provider challenge.
+// Background history can use the last poll that fits its entire shorter lease.
 const MIN_AVAILABILITY_CLAIM_WINDOW_MS = 90_000;
 const RESULT_LIFETIME_MS = 10 * 60_000;
 const DEFERRED_RESULT_LIFETIME_MS = 20 * 60_000;
@@ -1036,8 +1035,12 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                 OR: [
                   { purpose: "OFFICIAL_SOURCE_DISCOVERY" },
                   {
-                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION", "COURSE_HISTORY"] },
+                    purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION"] },
                     jobExpiresAt: { gt: minimumAvailabilityExpiresAt },
+                  },
+                  {
+                    purpose: "COURSE_HISTORY",
+                    jobExpiresAt: { gt: new Date(databaseNow.getTime() + HISTORY_LEASE_MS) },
                   },
                 ],
               },
@@ -1081,14 +1084,9 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           const leaseToken = randomUUID();
           const remainingJobLifetimeMs =
             candidate.jobExpiresAt.getTime() - databaseNow.getTime();
-          if (
-            remainingJobLifetimeMs <=
-            (candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY"
-              ? 0
-              : MIN_AVAILABILITY_CLAIM_WINDOW_MS)
-          ) {
-            return null;
-          }
+          const minimumWindowMs = candidate.purpose === "COURSE_HISTORY" ? HISTORY_LEASE_MS
+            : candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY" ? 0 : MIN_AVAILABILITY_CLAIM_WINDOW_MS;
+          if (remainingJobLifetimeMs <= minimumWindowMs) return null;
           await acquireCourseMonitoringWriteLockInTransaction(
             transaction,
             candidate.courseId,
@@ -1129,16 +1127,13 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           const claimed = await transaction.localReaderJob.updateMany({
             where: {
               id: candidate.id,
+              purpose: candidate.purpose,
               ...(candidate.purpose === "ALERT_CHECK" ? {
                 teeSearch: { is: { status: "ACTIVE", scheduleVersion: candidate.scheduleVersion ?? -1 } },
               } : {}),
               jobExpiresAt: {
-                gt: new Date(
-                  observationLease.observationStartedAt.getTime() +
-                    (candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY"
-                      ? 0
-                      : MIN_AVAILABILITY_CLAIM_WINDOW_MS),
-                ),
+                // A wait for the course lock can consume the last safe poll.
+                gt: new Date(observationLease.observationStartedAt.getTime() + minimumWindowMs),
               },
               OR: [
                 { status: "PENDING" },
