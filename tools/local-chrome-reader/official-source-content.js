@@ -36,12 +36,32 @@
             entries.push({name,code,holes});
           }
         }
-        const paused=!city && /online reservations will be temporarily unavailable/i.test(document.body.innerText);
+        const paused=!city && /online (?:reservations?|booking)\b.{0,35}(?:temporarily unavailable|paused|suspended)/i.test(document.body.innerText);
+        const bookingLinks=[];
+        if(!city && job.directory==="omaha" && here==="https://parks.omaha.gov/golf-course") {
+          // Only public booking links explicitly labeled with a course.
+          // Never send page text, session parameters, or an unscoped button.
+          for(const a of document.querySelectorAll("a[href]")) {
+            const label=(a.innerText||a.getAttribute?.("aria-label")||"").replace(/\s+/g," ").trim();
+            if(!/\btee times?\b/i.test(label)) continue;
+            const name=label.replace(/^(?:book |reserve |view )?(?:a )?tee times?(?: at| for)?[ :–-]+/i,"")
+              .replace(/[ :–-]+(?:(?:book|reserve|view) )?(?:a )?tee times?$/i,"").trim();
+            if(name===label || /^(?:book|view|reserve|find|online|public|available|check)(?: a)?$/i.test(name) ||
+                !/^[a-zA-Z0-9 .&'/-]{4,100}$/.test(name)) continue;
+            let u;
+            try {u=new URL(a.href);} catch {continue;}
+            if(u.protocol!=="https:" || u.username || u.password || u.port ||
+                (u.hash && u.hash!=="#teetimes") || (u.search && !/^\?course=[1-9]\d{0,8}$/.test(u.search))) continue;
+            if(!/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(u.href)) continue;
+            bookingLinks.push({name,url:u.href});
+            if(bookingLinks.length>40) return;
+          }
+        }
         if(city ? !entries.length : !/Omaha Parks & Recreation operates/i.test(document.body.innerText)) {retry();return;}
         if(entries.length>60) return;
         await chrome.runtime.sendMessage({type:"LOCAL_READER_RESULT",result:{
           purpose:"OUTDOOR_DIRECTORY",directory:job.directory,jobId:job.id,observedAt:new Date().toISOString(),
-          readerVersion:"directory-v1",entries,paused
+          readerVersion:"directory-v1",entries,paused,...(bookingLinks.length?{bookingLinks}:{})
         }});
         finished=true;
         return;

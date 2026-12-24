@@ -1,10 +1,42 @@
 import {setTimeout as wait} from "node:timers/promises";
 import type {Prisma} from "@prisma/client";
-import {directories,directoryFor,directoryLink,directoryResult,type Directory} from "../local-reader/outdoor-directory";
+import {directories,directoryFor,directoryLink,directoryResult,omahaDirectoryHint,type Directory} from "../local-reader/outdoor-directory";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
 
 type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null};
+
+// A signed city result supplies an investigation lead only. The ordinary
+// admission transaction still checks current incident ownership and demand.
+export async function cityReviewLeads(db:Prisma.TransactionClient, roster: unknown, now = new Date()) {
+  if(!Array.isArray(roster) || roster.length>100) return [];
+  const since = new Date(+now-3600000);
+  const job = await db.localReaderJob.findFirst({
+    where:{purpose:"OFFICIAL_SOURCE_DISCOVERY", courseKey:"directory:omaha", teeSearchId:null,
+      bookingUrl:directories.omaha,status:"COMPLETED",deviceId:{not:null},createdAt:{gt:since,lte:now}},
+    select:{id:true,result:true,claimedAt:true},orderBy:[{createdAt:"desc"},{id:"desc"}],
+  });
+  const parsed=directoryResult.safeParse(job?.result);
+  if(!job?.claimedAt || !parsed.success || parsed.data.jobId!==job.id || parsed.data.directory!=="omaha" ||
+     !parsed.data.bookingLinks?.length || Date.parse(parsed.data.observedAt)!==+job.claimedAt ||
+     job.claimedAt<=since || job.claimedAt>now) return [];
+  const directory=parsed.data;
+  const ids=roster.flatMap(r=>typeof r?.id==="string" && /^c[a-z0-9]{20,32}$/.test(r.id)?[r.id]:[]);
+  const courses=await db.course.findMany({where:{id:{in:ids},isPublic:true,detectedBookingUrl:null,
+    activeAccessRecipeId:null,providerFamilyKey:"SOURCE_MISSING",supportIncident:{status:"NEEDS_HUMAN",
+      decisionAt:null,resolution:null,activeBatchId:null,activeRealSearchCount:0}},
+    select:{id:true,name:true,address:true,website:true,supportIncident:{select:{cycle:true}}}});
+  return outdoorReviewLeads(courses.flatMap(c=>{
+    const url=omahaDirectoryHint(c,directory);
+    if(!url || !c.supportIncident || !roster.some(r=>r?.id===c.id && r.cycle===c.supportIncident?.cycle &&
+      r.sourceWebsite===c.website && r.name===c.name)) return [];
+    const hints={reason:"CHECK_COURSE_IDENTITY",urls:[url]};
+    return [{...hints,id:c.id,name:c.name,cycle:c.supportIncident.cycle,sourceWebsite:c.website,
+      version:4,navigationVersion:2,evidenceKey:outdoorEvidenceKey(hints),
+      checked:directory.observedAt,changedAt:directory.observedAt}];
+  }),+now);
+}
 
 async function readCity(db:Prisma.TransactionClient,city:Directory,c:Venue) {
   const key="directory:"+city;
@@ -112,6 +144,10 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
       }
       const url=directoryLink(c,parsed.data);
       if(!url) {
+        if(omahaDirectoryHint(c,parsed.data)) {
+          notes.set(c.id,"CHECK_NEW_BOOKING_LINK");
+          continue;
+        }
         notes.set(c.id,parsed.data.paused?"CITY_BOOKING_PAUSED":city==="omaha"?"CHECK_CITY_REOPENING":"NO_DIRECTORY_MATCH");
         continue;
       }

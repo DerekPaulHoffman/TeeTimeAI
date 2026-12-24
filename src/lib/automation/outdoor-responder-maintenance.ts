@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
+import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
 
 const action = "outdoor_scheduled_review_v1";
 const batchSize = 3;
@@ -82,25 +83,96 @@ export async function findExpiredOutdoorAssignment() {
   return row?.id;
 }
 type Review = { id: string; courseId: string; name: string; cycle: number; revision: number;
-  monitoringRevision: number; reason: string; now: Date; lead: string | null; evidenceKey:string|null };
+  monitoringRevision: number; reason: string; now: Date; lead: string | null; evidenceKey:string|null;
+  semanticKey:string|null; changedAt:Date|null; newSourceSignal:boolean|null };
+type OutdoorReviewLead = {id:string; name:string; cycle:number; url:string; evidenceKey?:string;
+  semanticKey?:string; changedAt?:string|null; sourceWebsite?:string};
+type ReviewConsumption = {courseId:string; evidenceUrl:string|null; occurredAt:Date; audit:unknown};
+const signalHistoryLimit = 1000;
+function canonicalSemanticKey(value:unknown) {
+  if(!validOutdoorSemanticKey(value)) return null;
+  const keys=Object.keys(outdoorSourceFacts({observedUrls:[]}));
+  return JSON.stringify([...new Set((JSON.parse(value) as string[]).map(row=>{
+    const fact=JSON.parse(row) as Record<string,boolean>;
+    return JSON.stringify(Object.fromEntries(keys.map(key=>[key,fact[key]])));
+  }))].sort());
+}
+
+/** A signal is consumed by its source facts, not by a later incident note or
+ * unrelated review. This grants selection only, never provider-read authority. */
+export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:readonly ReviewConsumption[], now:Date) {
+  const changed = Date.parse(lead.changedAt ?? "");
+  if (!lead.sourceWebsite || !lead.evidenceKey || !Number.isFinite(changed) || changed > +now || +now-changed > 86400000 ||
+      lead.evidenceKey !== JSON.stringify(["CHECK_COURSE_IDENTITY", [lead.url]]) ||
+      (lead.semanticKey !== undefined && canonicalSemanticKey(lead.semanticKey)!==lead.semanticKey)) return false;
+  return !events.some(event => {
+    if(event.courseId!==lead.id || event.evidenceUrl!==lead.url) return false;
+    const audit=event.audit && typeof event.audit==="object" && !Array.isArray(event.audit)
+      ? event.audit as Record<string,unknown> : {};
+    if(![action,"reviewed_outdoor_calendar"].includes(String(audit.action))) return false;
+    const evidence=typeof audit.sourceEvidenceKey==="string" ? audit.sourceEvidenceKey : null;
+    if(evidence && evidence!==lead.evidenceKey) return false;
+    const semantic=canonicalSemanticKey(audit.sourceSemanticKey);
+    if(semantic && lead.semanticKey!==undefined) return semantic===lead.semanticKey;
+    // Legacy keyed signals cannot gain another allowance merely by changing
+    // the timestamp. Unknown old semantic facts stay conservative after a read.
+    if(evidence && lead.semanticKey===undefined) return true;
+    return !(event.occurredAt instanceof Date) || !Number.isFinite(+event.occurredAt) || +event.occurredAt>=changed;
+  });
+}
+
+function reviewLeads(leads:readonly OutdoorReviewLead[]) {
+  if(leads.length>100) return [];
+  const counts=new Map<string,number>();
+  for(const lead of leads) counts.set(lead.id,(counts.get(lead.id)??0)+1);
+  return leads.filter(lead => {
+    if(counts.get(lead.id)!==1 || !/^c[a-z0-9]{20,32}$/.test(lead.id) || typeof lead.name!=="string" ||
+      !lead.name || lead.name.length>200 || !Number.isSafeInteger(lead.cycle) || lead.cycle<1 ||
+      typeof lead.url!=="string" || lead.url.length>2048 ||
+      (lead.changedAt!=null && (!Number.isFinite(Date.parse(lead.changedAt)) || new Date(lead.changedAt).toISOString()!==lead.changedAt)) ||
+      (lead.evidenceKey!==undefined && (typeof lead.evidenceKey!=="string" || lead.evidenceKey.length>4096)) ||
+      (lead.semanticKey!==undefined && canonicalSemanticKey(lead.semanticKey)!==lead.semanticKey)) return false;
+    try {
+      const url=new URL(lead.url), website=lead.sourceWebsite && new URL(lead.sourceWebsite);
+      return url.protocol==="https:" && !url.username && !url.password && !url.port &&
+        (!website || ["https:","http:"].includes(website.protocol) && !website.username && !website.password && !website.port) &&
+        outdoorSourceHints({observedUrls:[],linkCandidates:[{url:lead.url,label:"Book Tee Times"}]}).urls.includes(lead.url);
+    } catch { return false; }
+  });
+}
 
 // Background reviews never restart searches. Retain old attempts in their own
 // cycle. The time window is per course, independent of deploys and worker IDs.
 export async function scheduleOutdoorReviews(apply = false,
-  leads: {id:string; name:string; cycle:number; url:string; evidenceKey?:string; changedAt?:string|null; sourceWebsite?:string}[] = []) {
+  leads: OutdoorReviewLead[] = []) {
   return prisma.$transaction(async tx => {
     if (apply) {
       const [lock] = await tx.$queryRaw<{ok:boolean}[]>`select pg_try_advisory_xact_lock(833509, 1) as ok`;
       if (!lock.ok) return [];
     }
+    const validated=reviewLeads(leads);
+    let hints=validated.map(lead=>({...lead,unprocessed:false}));
+    if(validated.some(lead=>lead.changedAt && lead.evidenceKey && lead.sourceWebsite)) {
+      const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;
+      if(!(clock?.now instanceof Date) || !Number.isFinite(+clock.now)) throw Error("Outdoor review clock unavailable");
+      const history=await tx.courseMonitoringEvent.findMany({where:{courseId:{in:validated.map(lead=>lead.id)},
+        AND:[{OR:validated.map(lead=>({courseId:lead.id,evidenceUrl:lead.url}))},
+          {OR:[{audit:{path:["action"],equals:action}},{audit:{path:["action"],equals:"reviewed_outdoor_calendar"}}]}]},
+        select:{courseId:true,evidenceUrl:true,occurredAt:true,audit:true},
+        orderBy:[{occurredAt:"desc"},{id:"desc"}],take:signalHistoryLimit+1});
+      if(history.length<=signalHistoryLimit) hints=validated.map(lead=>({...lead,
+        unprocessed:isUnprocessedOutdoorReviewSignal(lead,history,clock.now)}));
+    }
     const rows = await tx.$queryRaw<Review[]>`
       with stamp as (select now() at time zone 'utc' as ts)
       select i.id, c.id as "courseId", c.name, i.cycle, i.revision, m.revision as "monitoringRevision",
-        i."humanReviewReason"::text as reason, stamp.ts as now, hint.url as lead, hint."evidenceKey"
+        i."humanReviewReason"::text as reason, stamp.ts as now, hint.url as lead, hint."evidenceKey",
+        hint."semanticKey", hint."changedAt", hint.unprocessed as "newSourceSignal"
       from "CourseSupportIncident" i join "Course" c on c.id=i."courseId"
         join "CourseMonitoringStatus" m on m."courseId"=c.id cross join stamp
-        left join jsonb_to_recordset(${JSON.stringify(leads)}::jsonb)
-          as hint(id text, name text, cycle integer, url text, "evidenceKey" text, "changedAt" timestamp, "sourceWebsite" text)
+        left join jsonb_to_recordset(${JSON.stringify(hints)}::jsonb)
+          as hint(id text, name text, cycle integer, url text, "evidenceKey" text, "semanticKey" text,
+            "changedAt" timestamp, "sourceWebsite" text, unprocessed boolean)
           on hint.id=c.id and hint.name=c.name and hint.cycle=i.cycle
           and c.website is not null
           and (hint."sourceWebsite" is null or c.website=hint."sourceWebsite")
@@ -109,7 +181,7 @@ export async function scheduleOutdoorReviews(apply = false,
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
         and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
-        and (i."nextAttemptAt" is null or i."nextAttemptAt" <= stamp.ts or hint."changedAt">i."updatedAt")
+        and (i."nextAttemptAt" is null or i."nextAttemptAt" <= stamp.ts or hint.unprocessed)
         and exists(select from "CourseOffering" o where o."courseId"=c.id and o.active
           and o.kind='OUTDOOR' and o."publicAccessStatus"='PUBLIC')
         and not exists(select from "CourseOffering" o where o."courseId"=c.id and o.active and o.kind!='OUTDOOR')
@@ -118,17 +190,18 @@ export async function scheduleOutdoorReviews(apply = false,
           and not (t.status='PAUSED' and t."trafficClass"='TEST' and t.date < stamp.ts - interval '2 days'))
         and not exists(select from "AutomationRun" r where r.status='RUNNING'
           and r."promptVersion"='course-support-course-dispatch-v1' and r.audit->'target'->>'courseId'=c.id)
-        and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
+        and (hint.unprocessed or (not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
           and e."occurredAt" > stamp.ts - interval '30 days' and e.audit->>'action'=${action}
           and (hint.url is null or (e."evidenceUrl"=hint.url and
             (hint."evidenceKey" is null or (e.audit->>'sourceEvidenceKey'=hint."evidenceKey" and
-                (hint."changedAt" is null or e."occurredAt">=hint."changedAt")) or
+                (hint."semanticKey" is null or e.audit->>'sourceSemanticKey'=hint."semanticKey" or
+                  (e.audit->>'sourceSemanticKey' is null and (hint."changedAt" is null or e."occurredAt">=hint."changedAt")))) or
               (e.audit->>'sourceEvidenceKey' is null and
                 (hint."changedAt" is null or e."occurredAt">=hint."changedAt"))))))
         and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
           and e."occurredAt" > stamp.ts - interval '7 days' and e.audit->>'action'='reviewed_outdoor_calendar'
           and e.audit->>'cycle'=i.cycle::text
-          and (hint."changedAt" is null or e."occurredAt">=hint."changedAt"))
+          and (hint."changedAt" is null or e."occurredAt">=hint."changedAt"))))
         and not exists(select from "CourseMonitoringEvent" e where e."occurredAt" >=
           date_bin(interval '10 minutes',stamp.ts,timestamp '2000-01-01') and e.audit->>'action'=${action})
       order by (c."stateCode"='CT') desc nulls last, i."updatedAt", c.id limit ${batchSize}
@@ -155,7 +228,10 @@ export async function scheduleOutdoorReviews(apply = false,
         idempotencyKey:`outdoor-review-${r.id}-${cycle}`,
         evidenceUrl:r.lead,
         audit:{action,cycle,priorCycle:r.cycle,priorReason:r.reason,
-          ...(r.evidenceKey?{sourceEvidenceKey:r.evidenceKey}:{}),customerDataIncluded:false}}});
+          ...(r.evidenceKey?{sourceEvidenceKey:r.evidenceKey}:{}),
+          ...(r.semanticKey?{sourceSemanticKey:r.semanticKey}:{}),
+          ...(r.changedAt?{sourceChangedAt:r.changedAt.toISOString()}:{}),
+          ...(r.newSourceSignal?{newSourceSignal:true}:{}),customerDataIncluded:false}}});
     }
     return rows;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable, timeout:15000});

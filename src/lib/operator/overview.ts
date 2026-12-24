@@ -262,6 +262,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         id: true,
         reference: true,
         courseId: true,
+        revision: true,
         status: true,
         kind: true,
         providerFamilyKey: true,
@@ -485,7 +486,10 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
   const byId = new Map(courseFleet.courses.map(c => [c.id,c]));
   const openIncidents = recordedIncidents.filter(i => byId.has(i.courseId)).map(i => {
     const activeRealSearchCount = byId.get(i.courseId)?.activeAlertCount ?? 0;
-    return { ...i, activeRealSearchCount, earliestTargetDate: activeRealSearchCount ? i.earliestTargetDate : null };
+    const course = byId.get(i.courseId);
+    const sourceWatch = course?.incident?.id === i.id && course.incident.revision === i.revision
+      && i.status === "NEEDS_HUMAN" && !i.activeBatchId ? course.sourceWatch : undefined;
+    return { ...i, sourceWatch, activeRealSearchCount, earliestTargetDate: activeRealSearchCount ? i.earliestTargetDate : null };
   }).sort((a,b) => b.activeRealSearchCount - a.activeRealSearchCount);
   const operatorWorkIncidents = filterOperatorWorkIncidents(openIncidents, courseFleet.courses);
 

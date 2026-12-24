@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const mocks = vi.hoisted(() => ({ transaction: vi.fn(), lock: vi.fn(), due: vi.fn(), history: vi.fn(),
+  incident: vi.fn(), monitoring: vi.fn(), event: vi.fn(), writeLock: vi.fn() }));
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: mocks.transaction } }));
+vi.mock("./course-monitoring", () => ({ acquireCourseMonitoringWriteLockInTransaction: mocks.writeLock,
+  getCourseMonitoringEscalationDeadline: (now: Date) => new Date(+now + 3600000) }));
+import { isUnprocessedOutdoorReviewSignal, scheduleOutdoorReviews } from "./outdoor-responder-maintenance";
+import { outdoorSemanticObservation, outdoorSourceFacts } from "./outdoor-source-report";
+
+const now = new Date("2030-01-01T12:00:00.000Z"), changedAt = "2030-01-01T11:30:00.000Z";
+const id = "c123456789012345678901234", url = "https://example.cps.golf/";
+const semantic = (paused=false) => outdoorSemanticObservation([
+  outdoorSourceFacts({observedUrls:[],visibleText:paused ? "Online booking is paused" : "Open to the public"}),
+],undefined,now.toISOString()).semanticKey;
+const lead = () => ({ id, name: "Example Golf", cycle: 3, url, sourceWebsite: "https://example.org/",
+  evidenceKey: JSON.stringify(["CHECK_COURSE_IDENTITY", [url]]), semanticKey: semantic(), changedAt });
+const event = (audit: Record<string, unknown> = {}) => ({ courseId: id, evidenceUrl: url, occurredAt: new Date("2030-01-01T11:40:00.000Z"),
+  audit: { action: "outdoor_scheduled_review_v1", sourceEvidenceKey: lead().evidenceKey, sourceSemanticKey: lead().semanticKey, ...audit } });
+
+beforeEach(() => {
+  vi.clearAllMocks(); mocks.history.mockResolvedValue([]); mocks.due.mockResolvedValue([]); mocks.lock.mockResolvedValue([{ ok: true }]);
+  mocks.transaction.mockImplementation(async work => work({
+    $queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = parts.join("?");
+      if (sql.includes("pg_try_advisory")) return mocks.lock();
+      if (sql.includes("SELECT now() at time zone")) return [{ now }];
+      return mocks.due(sql, values);
+    },
+    courseMonitoringEvent: { findMany: mocks.history, create: mocks.event },
+    courseSupportIncident: { update: mocks.incident }, courseMonitoringStatus: { update: mocks.monitoring },
+  }));
+});
+
+describe("unconsumed official booking signals", () => {
+  it("does not mistake a later incident note for consumption of a fresh signal", () => {
+    const laterNote = new Date("2030-01-01T11:55:00.000Z");
+    expect(+laterNote).toBeGreaterThan(Date.parse(changedAt));
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [], now)).toBe(true);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [{ ...event(), evidenceUrl: "https://other.cps.golf/" }], now)).toBe(true);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [{ ...event(), courseId: "other-course" }], now)).toBe(true);
+  });
+  it("consumes exact source facts across cycles without trusting a refreshed timestamp", () => {
+    const consumed = event({ cycle: 2 });
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [consumed], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal({ ...lead(), changedAt: "2030-01-01T11:59:00.000Z" }, [consumed], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal({ ...lead(), semanticKey: semantic(true) }, [consumed], now)).toBe(true);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [event({ action: "unrelated_note" })], now)).toBe(true);
+  });
+  it("does not turn cosmetic semantic-key serialization into a new signal", () => {
+    const fact=JSON.parse(JSON.parse(lead().semanticKey)[0]);
+    const reordered=JSON.stringify([JSON.stringify(Object.fromEntries(Object.entries(fact).reverse()))]);
+    expect(isUnprocessedOutdoorReviewSignal({...lead(),semanticKey:reordered},[],now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal({...lead(),changedAt:"2030-01-01T11:59:00.000Z"},
+      [event({sourceSemanticKey:reordered})],now)).toBe(false);
+  });
+  it("recognizes processed matching calendar reviews and ignores unrelated calendar evidence", () => {
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [event({ action: "reviewed_outdoor_calendar" })], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [{ ...event({ action: "reviewed_outdoor_calendar" }), evidenceUrl: null }], now)).toBe(true);
+  });
+  it("keeps legacy consumed keys closed and does not treat semantic-key migration as new evidence", () => {
+    const legacy = event({ sourceSemanticKey: undefined });
+    const withoutSemantic = { ...lead(), semanticKey: undefined };
+    expect(isUnprocessedOutdoorReviewSignal(withoutSemantic, [legacy], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal({ ...withoutSemantic, changedAt: "2030-01-01T11:59:00.000Z" }, [legacy], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [legacy], now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal(lead(), [{ ...legacy, occurredAt: new Date("2030-01-01T11:20:00.000Z") }], now)).toBe(true);
+  });
+  it.each([{ changedAt: null }, { changedAt: "invalid" }, { changedAt: "2030-01-01T12:00:00.001Z" },
+    { changedAt: "2029-12-30T12:00:00.000Z" }, { evidenceKey: "unverified" }, { sourceWebsite: undefined }])
+    ("does not grant a cooldown bypass for missing, stale or invalid evidence: %j", change => {
+      expect(isUnprocessedOutdoorReviewSignal({ ...lead(), ...change }, [], now)).toBe(false);
+    });
+});
+
+describe("scheduled outdoor signal handoff", () => {
+  it("passes only an unprocessed validated hint to the guarded selector and records its consumption", async () => {
+    const signal = lead();
+    mocks.due.mockImplementation(async (_sql: string, values: unknown[]) => {
+      const hints = values.filter(value => typeof value === "string" && value.startsWith("[{")).map(value => JSON.parse(value as string))[0];
+      expect(hints).toEqual([{ ...signal, unprocessed: true }]);
+      return [{ id: "incident", courseId: id, name: signal.name, cycle: signal.cycle, revision: 8, monitoringRevision: 9,
+        reason: "AUTOMATION_STALLED", now, lead: url, evidenceKey: signal.evidenceKey, semanticKey: signal.semanticKey,
+        changedAt: new Date(changedAt), newSourceSignal: true }];
+    });
+    expect(await scheduleOutdoorReviews(true, [signal])).toHaveLength(1);
+    expect(mocks.incident).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ revision: 8, cycle: 3,
+      activeBatchId: null, activeRealSearchCount: 0, status: "NEEDS_HUMAN" }), data: expect.objectContaining({ cycle: 4 }) }));
+    expect(mocks.event).toHaveBeenCalledWith({ data: expect.objectContaining({ eventType: "REVALIDATION_REQUESTED", evidenceUrl: url,
+      audit: expect.objectContaining({ sourceEvidenceKey: signal.evidenceKey, sourceSemanticKey: signal.semanticKey,
+        sourceChangedAt: changedAt, newSourceSignal: true, customerDataIncluded: false }) }) });
+    const sql = mocks.due.mock.calls[0][0] as string;
+    for (const guard of ['i."activeBatchId" is null', 'i."decisionAt" is null', 'i."resolvedAt" is null',
+      'i.resolution is null', "t.status in ('ACTIVE','PAUSED')", "r.status='RUNNING'", "date_bin(interval '10 minutes'", "limit ?"])
+      expect(sql).toContain(guard);
+    expect(sql).not.toContain('hint."changedAt">i."updatedAt"');
+    let balance=0;
+    for(const token of sql.replace(/'(?:''|[^'])*'/gu,"''").match(/[()]/gu)??[]) {
+      balance+=token==="("?1:-1;
+      expect(balance).toBeGreaterThanOrEqual(0);
+    }
+    expect(balance).toBe(0);
+  });
+  it("does not repeat a consumed hint or bypass the batch admission lock", async () => {
+    mocks.history.mockResolvedValue([event()]);
+    await scheduleOutdoorReviews(false, [lead()]);
+    const hints = JSON.parse(mocks.due.mock.calls[0][1][0]);
+    expect(hints[0].unprocessed).toBe(false);
+    expect(mocks.incident).not.toHaveBeenCalled(); expect(mocks.event).not.toHaveBeenCalled();
+    mocks.lock.mockResolvedValue([{ ok: false }]);
+    const before = mocks.due.mock.calls.length;
+    expect(await scheduleOutdoorReviews(true, [lead()])).toEqual([]);
+    expect(mocks.due).toHaveBeenCalledTimes(before);
+  });
+  it("fails closed on bounded history overflow without creating another fast signal", async () => {
+    mocks.history.mockResolvedValue(Array.from({ length: 1001 }, () => ({ ...event(), evidenceUrl: "https://other.cps.golf/" })));
+    await scheduleOutdoorReviews(false, [lead()]);
+    const hints = JSON.parse(mocks.due.mock.calls[0][1][0]);
+    expect(hints[0].unprocessed).toBe(false);
+    expect(mocks.history).toHaveBeenCalledWith(expect.objectContaining({ take: 1001 }));
+  });
+  it("drops duplicate or unsafe hints instead of granting ambiguous source authority", async () => {
+    await scheduleOutdoorReviews(false, [lead(), lead(), { ...lead(), id: "c999999999999999999999999", url: "https://user:private@example.cps.golf/" }]);
+    expect(JSON.parse(mocks.due.mock.calls[0][1][0])).toEqual([]);
+    expect(mocks.history).not.toHaveBeenCalled();
+  });
+});

@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { countRecoveries, maxSampleGap, measure, rosterSchema, sampleWindow } from "./responder-progress";
+import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, rosterSchema, sampleWindow } from "./responder-progress";
+import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
+import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
+import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 
 const t=Date.parse("2026-12-24T03:00:00Z");
 it("keeps successive scheduled runs distinct when the first one is slightly late",()=>{
@@ -8,7 +11,7 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
 });
 function tick(checked=t) {
   return {cohort:"original",checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
-    freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,
+    freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
 it("measures elapsed coverage and restarts on lost samples or roster changes",()=>{
@@ -21,10 +24,54 @@ it("measures elapsed coverage and restarts on lost samples or roster changes",()
   expect(streak.checked-streak.since!).toBe(7*86400000);
 });
 it.each([{chrome:0},{calendars:0},{dispatch:t-17*60000},{dispatch:t+600001},{complete:false},
-  {freeGB:119},{worktrees:56},{paused:true},{intervention:true}])("breaks the streak on %j",patch=>{
+  {freeGB:119},{worktrees:56},{paused:true},{intervention:true},{healthy:false},{unhealthyGap:true},
+  {calendars:t-300001}])("breaks the streak on %j",patch=>{
   const bad=measure({...tick(t+600000),...patch},measure(tick(),null));
   expect(bad.since).toBeNull();
   expect(measure(tick(t+1200000),bad).samples).toBe(1);
+});
+it("starts new evidence continuity instead of inheriting an old heartbeat-only streak",()=>{
+  const old={...measure(tick(),null),evidenceVersion:undefined};
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:2,
+    priorObservation:{since:t,checked:t,samples:1}});
+});
+it("allows unattended continuity while never-repaired venues remain unverified or classified",()=>{
+  const a=measure({...tick(),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},null);
+  expect(measure({...tick(t+600000),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},a)).toMatchObject({since:t,samples:2});
+  expect(countRecoveries([{kind:"outdoor",proof:null,healthy:false}],t).regressions).toBe(0);
+  expect(countRecoveries([{kind:"outdoor",proof:null,firstRepair:t-1000,healthy:true}],t).regressions).toBe(1);
+});
+it("counts restoration dates rather than today's re-verification and retains historical regressions",()=>{
+  expect(countRecoveries([
+    {kind:"outdoor",proof:t,firstRepair:t-8*86400000,healthy:true},
+    {kind:"simulator",proof:null,firstRepair:t-1000,healthy:false},
+    {kind:"simulator",proof:null,firstRepair:t+1,healthy:false},
+  ],t)).toMatchObject({outdoor:1,today:0,week:0,regressions:1});
+});
+it("requires each calendar's current source, clock, read result and consumer verification binding",()=>{
+  const at=new Date(t-100000);
+  const row={kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
+    monitoringState:"HEALTHY",automationEligibility:"ALLOWED",verifiedAt:new Date(t-86400000),
+    monitoringVerifiedAt:at,providerFamilyKey:"PUBLIC_BROWSER_SIMULATOR",providerMetadata:{calendar:"berlin"},
+    bookingUrl:calendars.berlin.booking,evidenceUrl:calendars.berlin.booking,supportedDurationsMinutes:[60],
+    activeAccessRecipeId:null,observationToken:null} as unknown as CourseOffering;
+  const state={observedAt:at,readerVersion:"a".repeat(40),failure:null,
+    sourceFingerprint:getSimulatorOfferingSourceFingerprint(row),days:[{date:"2026-12-24",starts:[]}]} as unknown as SimulatorCalendar;
+  expect(healthyProgressCalendar(row,state,venueClock,t)).toBe(true);
+  for(const patch of [{observedAt:new Date(t+1)},{observedAt:new Date(t-300001)},
+    {failure:"PAGE"},{sourceFingerprint:"old"},{readerVersion:null},{days:[]},
+    {days:[{date:"2026-12-24",starts:[{time:"10:00",resource:"1119"}]}]}])
+    expect(healthyProgressCalendar(row,{...state,...patch},venueClock,t)).toBe(false);
+  expect(healthyProgressCalendar({...row,monitoringVerifiedAt:new Date(t)},state,venueClock,t)).toBe(false);
+  expect(healthyProgressCalendar({...row,lastFailureAt:at},state,venueClock,t)).toBe(false);
+  const offering={...row,course:{timeZone:venueClock}};
+  const good={offering,calendar:state};
+  expect(progressCalendarStatus([good],t)).toMatchObject({healthy:true,calendars:+at});
+  expect(progressCalendarStatus([good,{offering,calendar:{...state,failure:"PAGE"}}],t))
+    .toMatchObject({healthy:false,calendars:0});
+  expect(progressCalendarStatus([good,{offering,calendar:null}],t)).toMatchObject({healthy:false,calendars:0});
+  const recovered={offering:{...offering,lastFailureAt:new Date(t-200000)},calendar:state};
+  expect(progressCalendarStatus([good,recovered],t,t-600000)).toMatchObject({healthy:true,unhealthyGap:true});
 });
 it("rejects missing or duplicate IDs in the frozen list",()=>{
   const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));

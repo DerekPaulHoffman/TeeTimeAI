@@ -120,7 +120,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[];
   evidenceKey?:string; changedAt?:string|null};
-type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number};
+type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number };
 
 const deferredSources = new Set(["SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
@@ -136,15 +136,26 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
     ? Math.min(7*86400000,base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
 }
 
-// Recheck a stalled source cheaply first. Another negative source observation
-// cannot justify repeating synthetic verification, regardless of its age.
+// Changes between two inaccessible pages are still not calendar proof.
+// A city removing its pause, however, warrants a new investigation.
 export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined) {
-  return !!previous && deferredSources.has(previous.outcome) && deferredSources.has(observation??"");
+  if (!previous || !deferredSources.has(previous.outcome)) return false;
+  if (observation==="CHECK_CITY_REOPENING" && previous.outcome!=="CHECK_CITY_REOPENING") return false;
+  return deferredSources.has(observation??"");
+}
+
+export function preferredSourceFinding(directory:string|undefined, site:string) {
+  if (!directory) return site;
+  if (directory==="DIRECTORY_UNAVAILABLE" || directory==="NO_DIRECTORY_MATCH") {
+    return ["SOURCE_UNAVAILABLE","NO_VERIFIED_CALENDAR","READER_UNCONFIRMED"].includes(site) ? directory : site;
+  }
+  return directory;
 }
 
 export function changedOutdoorSource(previous:Attempt|undefined, report:Review|undefined) {
-  if (!previous || !report || report.reason!=="CHECK_COURSE_IDENTITY") return false;
+  if (!previous || !report) return false;
   if (Date.parse(report.changedAt??"")>previous.checked && Date.parse(report.changedAt!)<=Date.parse(report.checked)) return true;
+  if (report.reason!=="CHECK_COURSE_IDENTITY") return false;
   try {
     const old=JSON.parse(previous.fingerprint);
     return old[4]!==report.reason || JSON.stringify([...new Set(old[5] as string[])].sort())!==
@@ -181,7 +192,8 @@ export function sameCalendarWrite(before:Snapshot & {url:string},after:Snapshot 
 }
 
 export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record<string,Attempt>,
-  build:string, now=Date.now()) {
+  build:string, now=Date.now(),
+  onCooldown?:(id:string,attempt:Attempt,next:number)=>void) {
   return courses.flatMap(c=>{
     const r=reports.find(x=>x.id===c.id && x.cycle===c.cycle && x.version===4);
     if (!r || !Array.isArray(r.urls) || !(Date.parse(r.checked)<=now &&
@@ -192,12 +204,17 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     const signal=c.family==="SOURCE_MISSING"?"signed-available-pair":"signed";
     const sourceSignal=r.evidenceKey?[r.evidenceKey,r.changedAt??null]:[];
     const urls=[...new Set(r.urls)].sort();
-    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,build,...sourceSignal,
+    const version=c.strategyVersion??build;
+    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,version,...sourceSignal,
       ...(lateRead?[signal]:[])]);
     const old=prior[c.id];
-    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,build,...sourceSignal,signal]);
+    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,version,...sourceSignal,signal]);
     const retry=outdoorRetryDelay(old);
-    if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<retry) return [];
+    if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) &&
+        old.checked<=now && now-old.checked<retry) {
+      onCooldown?.(c.id,old,old.checked+retry);
+      return [];
+    }
     // Shared-site leads affect order only. Each course must independently
     // prove the official link and the dated page before it can be used.
     const calendar=c.website && courses.some(other=>other.website===c.website &&

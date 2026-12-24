@@ -1,6 +1,6 @@
 // Selection only. A worker must rediscover the link on the official site
 // before it can propose a binding, and still needs independent proof.
-import { outdoorSourceHints } from "./outdoor-source-report";
+import { outdoorSourceHints,validOutdoorSemanticKey } from "./outdoor-source-report";
 export function outdoorEvidenceKey(report: {reason:string; urls:string[]}) {
   return JSON.stringify([report.reason, [...new Set(report.urls)].sort()]);
 }
@@ -41,6 +41,7 @@ export function outdoorReviewLeads(input: unknown, now = Date.now()) {
       ? {evidenceKey, changedAt:Number.isFinite(changed) && changed<=checked ? r.changedAt as string : null}
       : {};
     leads.push({id:String(r.id), name:String(r.name), cycle:Number(r.cycle), url:String(url), ...observation,
+      ...(validOutdoorSemanticKey(r.semanticKey)?{semanticKey:r.semanticKey}:{}),
       ...(currentSource?{sourceWebsite:r.sourceWebsite as string}:{})});
   }
   return leads;

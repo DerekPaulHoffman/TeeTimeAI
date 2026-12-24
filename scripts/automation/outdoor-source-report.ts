@@ -2,7 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prisma } from "@/lib/prisma";
 import { collectOfficialSiteEvidence } from "@/lib/automation/search-monitoring-discovery";
-import { followOutdoorSourceHints } from "@/lib/automation/outdoor-source-report";
+import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
@@ -27,6 +27,9 @@ type Result = Omit<Row, "website" | "metadata" | "timeZone"> & {
   sourceWebsite?: string|null;
   evidenceKey?: string;
   changedAt?: string|null;
+  semanticVersion?:number;
+  semanticKey?:string;
+  sourceFacts?:OutdoorSourceFacts[];
 };
 const dir = join(
   process.env.USERPROFILE!,
@@ -83,8 +86,7 @@ async function main() {
   const pending = rows
     .filter(
       (c) =>
-        cache.get(c.id)?.navigationVersion !== 2 ||
-        Date.parse(cache.get(c.id)!.checked) < Date.now() - 24 * 3600000,
+        outdoorSourceReportDue(cache.get(c.id)),
     )
     .slice(0, process.argv.includes("--initial") ? 100 : 5);
   const pages = new Map(),
@@ -109,6 +111,7 @@ async function main() {
         reason: "NO_SITE",
         urls: [],
       };
+      const facts:OutdoorSourceFacts[]=[];
       if (website)
         try {
           const evidence = await collectOfficialSiteEvidence(
@@ -119,7 +122,8 @@ async function main() {
             wp,
             website,
           );
-          hints = await followOutdoorSourceHints(website, course.name, evidence);
+          hints = await followOutdoorSourceHints(website, course.name, evidence,undefined,
+            page=>facts.push(outdoorSourceFacts(page,course.name)));
         } catch (e) {
           const msg = e instanceof Error ? e.message : "";
           hints.reason = /403|429|waiting room|challenge/i.test(msg)
@@ -148,13 +152,16 @@ async function main() {
       }
       stats[hints.reason] = (stats[hints.reason] ?? 0) + 1;
       const checked = new Date().toISOString();
+      const previous=observations.get(course.id),observation=outdoorEvidenceObservation(hints,previous,checked);
       cache.set(course.id, {
         ...course,
         version: 4,
         navigationVersion: 2,
         sourceWebsite: website,
         ...hints,
-        ...outdoorEvidenceObservation(hints, observations.get(course.id), checked),
+        ...observation,
+        ...outdoorSemanticObservation(facts,previous,checked,observation.changedAt),
+        semanticVersion:1,sourceFacts:facts,
         checked,
       });
       save();

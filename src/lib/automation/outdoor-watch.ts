@@ -1,0 +1,75 @@
+import { z } from "zod";
+
+export const outdoorWatchVersion = "outdoor-source-watch-v1";
+const maxAge = 16 * 60_000;
+const maxDelay = 7 * 86_400_000;
+const reason = z.enum([
+  "CITY_BOOKING_PAUSED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
+  "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
+]);
+const plan = z.object({
+  courseId: z.string().min(1).max(64),
+  incidentId: z.string().min(1).max(64),
+  cycle: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative(),
+  reason,
+  checked: z.number().int().positive(),
+  next: z.number().int().positive(),
+}).strict();
+
+export type WatchPlan = z.infer<typeof plan>;
+export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date };
+const messages: Record<WatchPlan["reason"], string> = {
+  CITY_BOOKING_PAUSED: "The city has paused online reservations.",
+  COUNTY_BOOKING_404: "The county booking page returned a 404.",
+  SIGN_IN_LINK: "The booking link opens a sign-in page. No public calendar was verified.",
+  PHONE: "The course directs golfers to call for tee times.",
+  WALK_IN: "The course describes walk-in play.",
+  RECHECK_REOPENING: "The course reports a closure or reservation pause.",
+  RESERVATIONS_PAUSED: "Online reservations are paused.",
+};
+
+export function sourceWatchPlan(candidate: unknown, now: number) {
+  const result = plan.safeParse(candidate);
+  if (!result.success) return null;
+  const row = result.data;
+  if (row.checked > now || row.next <= now || row.next - row.checked > maxDelay) return null;
+  return row;
+}
+
+// A scheduled watch describes the next opportunity to inspect a source.
+// It never changes incident state, technical eligibility or recovery counts.
+export function readSourceWatches(report: { completedAt: Date | null; audit: unknown } | null, now: Date) {
+  const watches = new Map<string, WatchPlan>();
+  const stamp = report?.completedAt;
+  if (!stamp || !(+stamp <= +now && +stamp > +now - maxAge)) return watches;
+  const parsed = z.object({ rows: z.array(plan).max(100) }).strict().safeParse(report.audit);
+  if (!parsed.success) return watches;
+  const seen = new Set<string>();
+  for (const row of parsed.data.rows) {
+    if (seen.has(row.courseId)) return new Map<string, WatchPlan>();
+    seen.add(row.courseId);
+    if (sourceWatchPlan(row, +stamp) && row.next > +now) watches.set(row.courseId, row);
+  }
+  return watches;
+}
+
+export function currentSourceWatch(
+  row: WatchPlan | undefined,
+  course: { id: string; isPublic: boolean | null; monitoringStatus: {state: string} | null;
+    supportIncident: {id: string; status: string; cycle: number; revision: number; activeRealSearchCount: number;
+      decisionAt: Date | null; resolvedAt: Date | null; resolution: string | null; activeBatchId: string | null;
+      failureClass: string | null; humanReviewReason: string | null; nextAttemptAt: Date | null} | null },
+  activeAlerts: number,
+): SourceWatch | undefined {
+  const i = course.supportIncident;
+  if (!row || course.id !== row.courseId || !course.isPublic || activeAlerts !== 0 ||
+      course.monitoringStatus?.state !== "ENGINEERING_VERIFICATION_NEEDED" ||
+      !i || i.status !== "NEEDS_HUMAN" || i.id !== row.incidentId || i.cycle !== row.cycle ||
+      i.revision !== row.revision || i.activeRealSearchCount !== 0 || i.decisionAt !== null ||
+      i.resolution !== null || i.resolvedAt !== null || i.activeBatchId !== null ||
+      (i.nextAttemptAt && +i.nextAttemptAt > row.next) ||
+      !["MISSING_SOURCE","MISSING_METADATA"].includes(i.failureClass ?? "") ||
+      !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "")) return;
+  return { message: messages[row.reason], checkedAt: new Date(row.checked), nextAt: new Date(row.next) };
+}

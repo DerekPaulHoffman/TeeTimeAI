@@ -1,7 +1,7 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
-import { changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
+import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
@@ -17,6 +17,18 @@ it("backs off unchanged failures while fresh changed source evidence bypasses th
   expect(unchangedOutdoorSource(repeated,"SIGN_IN_LINK")).toBe(true);
   expect(unchangedOutdoorSource(repeated,"SOURCE_UNAVAILABLE")).toBe(true);
   expect(unchangedOutdoorSource(repeated,"CHECK_NEW_BOOKING_LINK")).toBe(false);
+  expect(unchangedOutdoorSource({...repeated,outcome:"CITY_BOOKING_PAUSED"},"CHECK_CITY_REOPENING")).toBe(false);
+  expect(unchangedOutdoorSource({...repeated,outcome:"CHECK_CITY_REOPENING"},"CHECK_CITY_REOPENING")).toBe(true);
+  expect(preferredSourceFinding("NO_DIRECTORY_MATCH","RECHECK_REOPENING")).toBe("RECHECK_REOPENING");
+  expect(preferredSourceFinding("NO_DIRECTORY_MATCH","CHECK_NEW_BOOKING_LINK")).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(preferredSourceFinding("NO_DIRECTORY_MATCH","SOURCE_UNAVAILABLE")).toBe("NO_DIRECTORY_MATCH");
+  expect(chooseOutdoorWork([{...item,strategyVersion:"2"}],[report],{a:repeated},"1",now)).toHaveLength(1);
+  const delays:number[]=[];
+  chooseOutdoorWork([item],[report],{a:repeated},"1",now+1,(_id,_attempt,next)=>delays.push(next));
+  expect(delays).toEqual([now+2*86400000]);
+  expect(chooseOutdoorWork([item],[report],{a:{...repeated,checked:now+10000}},"1",now)).toHaveLength(1);
+  expect(changedOutdoorSource(repeated,{...report,reason:"RECHECK_REOPENING",
+    changedAt:new Date(now+1000).toISOString(),checked:new Date(now+1100).toISOString()})).toBe(true);
   expect(unchangedOutdoorSource(repeated,"VERIFY_REOPENED_COUNTY_PORTAL")).toBe(false);
   expect(chooseOutdoorWork([item],[report],{a:repeated},"1",now+86400000-1)).toEqual([]);
   expect(changedOutdoorSource(repeated,report)).toBe(false);

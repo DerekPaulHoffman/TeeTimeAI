@@ -111,9 +111,9 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
 }
 
 function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
-  if (!sample) return <p>Waiting for the first responder report.</p>;
+  if (!sample) return <p>No verified responder report is available. Check worker health below.</p>;
   const age=Math.max(0,Math.floor((now-sample.checked)/60000));
-  const stale=now-sample.checked>maxSampleGap;
+  const stale=sample.checked>now || now-sample.checked>maxSampleGap;
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
   const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
     minutes>=60?Math.floor(minutes/60)+"h "+minutes%60+"m":minutes+"m";
@@ -124,7 +124,7 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
     <div><strong>{sample.today} today · {sample.week} in 7 days</strong>
       <span>Verified repairs still working</span></div>
-    <div><strong>{stale?"Report overdue":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
+    <div><strong>{stale?"Report overdue":sample.evidenceVersion!==2?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{sample.interruptions.join(" · ") || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;
 }
@@ -158,6 +158,9 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   });
 
   const page=pageIndex(params,filteredCourses.length);
+  const watches=overview.incidents.filter(i=>i.sourceWatch)
+    .sort((a,b)=>+a.sourceWatch!.nextAt - +b.sourceWatch!.nextAt);
+  const openWork=overview.incidents.filter(i=>!i.sourceWatch);
   return (
     <main className={`operator-page ops-workspace ops-${tab}`}>
       <header className="operator-header">
@@ -214,6 +217,20 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
         />
         <ResponderProgress sample={progress} now={checkedAt} />
         <CourseFleetSummary overview={overview} />
+        {watches.length>0 && <details>
+          <summary>{watches.length} automatic source rechecks · Next due {formatDateTime(watches[0].sourceWatch!.nextAt)}</summary>
+          <div className="operator-table-wrap">
+            <table>
+              <thead><tr><th>Course</th><th>Last finding</th><th>Source checked</th><th>Recheck due</th></tr></thead>
+              <tbody>{watches.map(i=><tr key={i.id}>
+                <td data-label="Course"><Link href={`/operator/courses/${i.reference}` as Route}>{i.course.name}</Link></td>
+                <td data-label="Last finding">{i.sourceWatch!.message}</td>
+                <td data-label="Source checked">{formatDateTime(i.sourceWatch!.checkedAt)}</td>
+                <td data-label="Recheck due">{formatDateTime(i.sourceWatch!.nextAt)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </details>}
         <CourseSupportCampaignSummary
           campaign={overview.operations.courseSupportCampaign}
         />
@@ -367,12 +384,12 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
         <SectionHeading
           eyebrow="Course coverage"
           id="incidents-heading"
-          title="Open incidents"
-          supporting="Active work is ordered by real demand, nearest date, and oldest evidence. Courses waiting for new evidence remain visible in the complete inventory and course history without appearing as queued work."
+          title="Open incidents awaiting work"
+          supporting="Active alerts come first. Automatic source rechecks are listed separately above. Courses waiting for new evidence remain in the complete inventory."
         />
-        {overview.incidents.length > 0 ? (
+        {openWork.length > 0 ? (
           <div className="operator-incident-list">
-            {overview.incidents.map((incident) => (
+            {openWork.map((incident) => (
               <article className="operator-incident-row" key={incident.id}>
                 <div className="operator-incident-main">
                   <div className="operator-incident-title">
@@ -428,7 +445,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
             ))}
           </div>
         ) : (
-          <EmptyState>No open course-support incidents.</EmptyState>
+          <EmptyState>No other course incidents are awaiting work.</EmptyState>
         )}
       </section>
 
@@ -963,7 +980,7 @@ function CourseDiagnosticBreakdown({
 
 function CourseWorkQueue({ courses }: { courses: OperatorOverview["courseFleet"]["courses"] }) {
   const work = courses
-    .filter((course) => course.priorityGroup === "ACTION" || course.priorityGroup === "WATCH")
+    .filter((course) => !course.sourceWatch && (course.priorityGroup === "ACTION" || course.priorityGroup === "WATCH"))
     .slice(0, 15);
 
   if (work.length === 0) {
@@ -1028,7 +1045,9 @@ function CourseWorkQueue({ courses }: { courses: OperatorOverview["courseFleet"]
                 </p>
               ) : null}
               <p className="operator-course-next-action">
-                <strong>Next:</strong> {course.recommendedAction}
+                <strong>Next:</strong> {course.sourceWatch
+                    ? `Source checked ${formatDateTime(course.sourceWatch.checkedAt)} · Automatic recheck due ${formatDateTime(course.sourceWatch.nextAt)}`
+                    : course.recommendedAction}
               </p>
             </div>
             <CourseDeepLinks course={course} />
@@ -1193,7 +1212,9 @@ function CourseInventoryTable({ courses }: { courses: CourseInventoryItem[] }) {
                 <p className="operator-course-meaning">{course.statusMeaning}</p>
                 {course.priorityGroup !== "WORKING" ? (
                   <p className="operator-course-table-action">
-                    <strong>Next:</strong> {course.recommendedAction}
+                    <strong>Next:</strong> {course.sourceWatch
+                    ? `Source checked ${formatDateTime(course.sourceWatch.checkedAt)} · Automatic recheck due ${formatDateTime(course.sourceWatch.nextAt)}`
+                    : course.recommendedAction}
                   </p>
                 ) : null}
               </td>

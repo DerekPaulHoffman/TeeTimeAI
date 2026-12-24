@@ -1,5 +1,6 @@
-import { Prisma, type WebsiteTrafficClass } from "@prisma/client";
+import { Prisma, type CourseProbe, type WebsiteTrafficClass } from "@prisma/client";
 
+import { currentSourceWatch, outdoorWatchVersion, readSourceWatches } from "@/lib/automation/outdoor-watch";
 import { classifyProviderCoverage } from "@/lib/automation/provider-coverage";
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
@@ -75,6 +76,8 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           kind: true,
           activeRealSearchCount: true,
           cycle: true,
+          revision: true,
+          decisionAt: true,
           firstSeenAt: true,
           resolvedAt: true,
           resolution: true,
@@ -139,22 +142,21 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     selectionCounts,
     activeAlertCounts,
     activeSyntheticAlertCounts,
+    report,
   ] = await Promise.all([
     allCourseIds.length > 0
-      ? prisma.courseProbe.findMany({
-          where: {
-            courseId: { in: allCourseIds }, teeSearch: { mode: "OUTDOOR" },
-          },
-          orderBy: { observedAt: "desc" },
-          distinct: ["courseId"],
-          select: {
-            courseId: true,
-            outcome: true,
-            observedAt: true,
-            message: true,
-            evidenceUrl: true,
-          },
-        })
+      ? prisma.$queryRaw<Pick<CourseProbe, "courseId" | "outcome" | "observedAt" | "message" | "evidenceUrl">[]>`
+          SELECT latest.*
+          FROM unnest(${allCourseIds}::text[]) AS course(id)
+          CROSS JOIN LATERAL (
+            SELECT p."courseId", p.outcome, p."observedAt", p.message, p."evidenceUrl"
+            FROM "CourseProbe" p
+            JOIN "TeeSearch" s ON s.id=p."teeSearchId" AND s.mode='OUTDOOR'
+            WHERE p."courseId"=course.id
+            ORDER BY p."observedAt" DESC, p.id DESC
+            LIMIT 1
+          ) latest
+        `
       : [],
     prisma.coursePreference.groupBy({
       by: ["courseId"],
@@ -195,7 +197,13 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
         _all: true,
       },
     }),
+    prisma.automationRun.findFirst({
+      where: { promptVersion: outdoorWatchVersion, status: "COMPLETED", outcome: "source_watch_planned" },
+      orderBy: { startedAt: "desc" },
+      select: { completedAt: true, audit: true },
+    }).catch(() => null),
   ]);
+  const watches = readSourceWatches(report, now);
   const allLatestProbeByCourse = new Map(
     allLatestProbes.map((probe) => [probe.courseId, probe]),
   );
@@ -277,6 +285,8 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: selectionCountByCourse.get(course.id) ?? 0,
         monitoringStatus: course.monitoringStatus,
+        sourceWatch: currentSourceWatch(watches.get(course.id), course,
+          (activeAlertCountByCourse.get(course.id) ?? 0) + (activeSyntheticAlertCountByCourse.get(course.id) ?? 0)),
         incident: course.supportIncident ? { ...course.supportIncident, activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0 } : null,
         latestProbe: latestProbe
           ? {

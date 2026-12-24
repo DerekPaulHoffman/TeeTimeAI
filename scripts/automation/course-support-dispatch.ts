@@ -1,4 +1,5 @@
 import "./load-local-env";
+import { cityReviewLeads } from "@/lib/automation/outdoor-directory-recovery";
 import { outdoorReviewLeads } from "@/lib/automation/outdoor-review-leads";
 
 import { execFileSync } from "node:child_process";
@@ -239,9 +240,15 @@ async function main() {
           let leads: ReturnType<typeof outdoorReviewLeads> = [];
           if (input.allCourses || input.outdoorAlerts || input.outdoorBackground) {
             try {
-              if (process.env.USERPROFILE) leads = outdoorReviewLeads(JSON.parse(readFileSync(
-                resolve(process.env.USERPROFILE, ".codex", "automations",
-                  "tee-time-spot-course-support-responder", "outdoor-sources.json"), "utf8")));
+              if (process.env.USERPROFILE) {
+                const report: unknown = JSON.parse(readFileSync(
+                  resolve(process.env.USERPROFILE, ".codex", "automations",
+                    "tee-time-spot-course-support-responder", "outdoor-sources.json"), "utf8"));
+                leads = outdoorReviewLeads(report);
+                const city = await cityReviewLeads(prisma, report);
+                // Let validation reject conflicting candidates for the same course.
+                leads.push(...city.filter(c => !leads.some(l => l.id === c.id && l.url === c.url)));
+              }
             } catch { /* Optional hints cannot block scheduled work. */ }
           }
           await scheduleOutdoorReviews(true, leads);

@@ -156,6 +156,7 @@ export type CourseAutomationQueueState =
   | "NEEDS_HUMAN";
 
 export type CourseStatusInput = {
+  sourceWatch?: import("@/lib/automation/outdoor-watch").SourceWatch;
   id: string;
   name: string;
   address: string | null;
@@ -197,6 +198,7 @@ export type CourseStatusInput = {
     nextAttemptAt?: Date | null;
     activeBatchId?: string | null;
     cycle?: number;
+    revision?: number;
     humanReviewReason?: string | null;
     escalatedAt?: Date | null;
     escalationDeadlineAt?: Date | null;
@@ -473,6 +475,21 @@ function classifyCourseStatus(
       actionOverride:
         "No immediate action is required. Open the history only if you have new information or want to request a fresh AI recheck."
     });
+  }
+  if (course.sourceWatch && course.incident?.status === "NEEDS_HUMAN") {
+    const message = course.sourceWatch.message;
+    return {
+      ...withStatus(course, "REVIEW_REQUIRED", {
+        priorityGroup: "WATCH",
+        priorityScore: 2,
+        tone: "neutral",
+        labelOverride: "Automatic source recheck",
+        meaningOverride: message,
+        actionOverride: "The responder will check for a public calendar and verify any change before resuming monitoring."
+      }),
+      discoveryStatusLabel: "Waiting for a source change",
+      problemSummary: message
+    };
   }
   if (course.incident?.status === "NEEDS_HUMAN") {
     const discoveryCopy = getLatestDiscoveryOperatorCopy(course);
@@ -1326,6 +1343,7 @@ function deriveAutomationQueueState(
   ) {
     return null;
   }
+  if (course.sourceWatch && course.incident?.status === "NEEDS_HUMAN") return "SCHEDULED_RETRY";
   if (
     course.incident?.status === "NEEDS_HUMAN" &&
     course.incident.failureClass === "READER_PARSER_MISSING" &&

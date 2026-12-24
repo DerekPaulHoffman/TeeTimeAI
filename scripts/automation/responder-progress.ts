@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
-import { backgroundVersion } from "@/lib/automation/simulator-background-check";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
-import { countRecoveries, measure, outdoorProofVersion, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { countRecoveries, healthyProgressCalendar, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
+import { browserFamily } from "@/lib/simulators/browser-calendar";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const home=join(process.env.USERPROFILE!, ".codex");
@@ -61,46 +62,57 @@ async function main(){
   const runtimeVersion=apply ? await checkRelease() : "preview";
   const roster=rosterSchema.parse(JSON.parse(read("responder-cohort.json")));
   const start=new Date(roster.since);
+  const proofUntil=new Date();
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
-  const [worker,reader,calendar,outdoor,rentals,last,proofs]=await Promise.all([
+  const [worker,reader,calendars,outdoor,rentals,last,proofs]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
     prisma.localReaderAgent.findFirst({where:{buildId:"chrome-extension-"+manifest.version},orderBy:{lastSeenAt:"desc"},select:{lastSeenAt:true}}),
-    prisma.simulatorCalendar.findFirst({where:{observedAt:{not:null},failure:null},orderBy:{observedAt:"desc"},select:{observedAt:true}}),
-    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,monitoringStatus:{select:{state:true}},
+    prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
+      OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
+      include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
+    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,monitoringStatus:{select:{state:true,lastFailureAt:true}},
       supportIncident:{select:{status:true,resolution:true,cycle:true,decisionActorId:true,decisionAt:true}}}}),
-    prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},select:{
-      id:true,monitoringState:true,monitoringRevision:true,simulatorSupportIncident:{select:{status:true}},
-      publicCalendar:{select:{observedAt:true,failure:true}}}}),
+    prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
+      course:{select:{timeZone:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion},orderBy:{startedAt:"desc"},select:{audit:true}}),
-    prisma.automationRun.findMany({where:{startedAt:{gte:start},status:"COMPLETED",
-      promptVersion:{in:[outdoorProofVersion,calendarRecoveryVersion,backgroundVersion]},
-      outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified"]}},
-      orderBy:{startedAt:"desc"},take:256,select:{audit:true,completedAt:true,promptVersion:true,runtimeVersion:true}}),
+    loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
+      promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified"]},
+      OR:[...roster.outdoor.map(id=>({audit:{path:["courseId"],equals:id}})),
+        ...roster.simulators.map(id=>({audit:{path:["offeringId"],equals:id}}))]},
+      orderBy:{id:"asc"},take:128,...(cursor?{cursor:{id:cursor},skip:1}:{}),
+      select:{id:true,startedAt:true,outcome:true,audit:true,completedAt:true,promptVersion:true,runtimeVersion:true}})),
   ]);
   const checked=Date.now();
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
-  const receipts=proofs.flatMap(p=>{
-    if(!p.completedAt || !/^[a-f0-9]{40}$/.test(p.runtimeVersion??"")) return [];
-    const a=z.object({scheduled:z.boolean().optional(),courseId:z.string().optional(),offeringId:z.string().optional(),cycle:z.number().optional(),
-      revision:z.number().optional(),version:z.string().optional(),observations:z.array(z.unknown()).length(2).optional(),
-      previous:z.iso.datetime().optional(),current:z.iso.datetime().optional()}).safeParse(p.audit);
-    if(!a.success || p.promptVersion===backgroundVersion && !a.data.scheduled) return [];
-    if(p.promptVersion===calendarRecoveryVersion) {
-      if(!a.data.previous || !a.data.current || a.data.previous>=a.data.current || a.data.version!==p.runtimeVersion) return [];
-    } else if(!a.data.observations) return [];
-    return [{...a.data,version:p.promptVersion,at:+p.completedAt}];
-  });
+  const searchIds=[...new Set(proofs.flatMap(p=>{
+    const a=z.object({searchId:z.string()}).safeParse(p.audit);
+    return p.promptVersion===recoveryProofVersions[0] && a.success?[a.data.searchId]:[];
+  }))];
+  const probes=searchIds.length?await prisma.courseProbe.findMany({where:{courseId:{in:roster.outdoor},
+    teeSearchId:{in:searchIds},observedAt:{gte:start,lte:new Date(checked)},
+    teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
+      user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},select:{courseId:true,teeSearchId:true,
+      observedAt:true,outcome:true,message:true,runtimeVersion:true,automationRunId:true,
+      automationRun:{select:{status:true,runtimeVersion:true}}}}):[];
+  const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
+  const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
+  const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
+  const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
+    rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
+    calendarStatus.unhealthyGap ||
+    !!await prisma.courseMonitoringEvent.findFirst({where:{courseId:{in:verifiedOutdoor.map(o=>o.id)},occurredAt:{gt:new Date(previous.checked),lte:new Date(checked)},
+      toState:{not:"HEALTHY"}},select:{id:true}}));
   const totals=countRecoveries([
     ...outdoor.map(o=>({kind:"outdoor" as const,
-      proof:receipts.find(p=>p.courseId===o.id && p.cycle===o.supportIncident?.cycle)?.at??null,
+      ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
       healthy:o.monitoringStatus?.state==="HEALTHY" && o.supportIncident?.status==="RESOLVED" &&
         o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
-    ...rentals.map(o=>({kind:"simulator" as const,proof:receipts.find(p=>p.offeringId===o.id &&
-      (p.revision??-2)+(p.version===backgroundVersion?1:0)===o.monitoringRevision)?.at??null,
+    ...rentals.map(o=>({kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
+      ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),
       healthy:o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED" &&
-        (!o.publicCalendar || !!o.publicCalendar.observedAt && !o.publicCalendar.failure &&
-          checked-+o.publicCalendar.observedAt<=300000)})),
+        (o.providerFamilyKey!==browserFamily && !o.publicCalendar || !!o.publicCalendar &&
+          healthyProgressCalendar(o,o.publicCalendar,o.course.timeZone,checked))})),
   ],checked);
   const root=join(home,"worktrees"),disk=statfsSync(root);
   const reviewed=(name:string,ids:string[])=>{
@@ -108,11 +120,16 @@ async function main(){
     const rows=z.array(z.object({id:z.string(),checked:z.iso.datetime()})).max(150).parse(JSON.parse(read(name)));
     return ids.filter(id=>rows.some(r=>r.id===id && Date.parse(r.checked)>=+start && Date.parse(r.checked)<=checked)).length;
   };
+  const classifiedOutdoor=outdoor.filter(o=>o.supportIncident?.status==="RESOLVED" &&
+    ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
+      .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,complete:outdoor.length===27 && rentals.length===8,
+    healthy:totals.regressions===0,unhealthyGap,
+    classifiedOutdoor,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor,
     intervention:outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch:worker?.lastOutcome==="all_courses_dispatch_complete"?+(worker.lastCompletedAt??0):0,
-    chrome:+(reader?.lastSeenAt??0),calendars:+(calendar?.observedAt??0),
+    chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),
     removed:read("storage.log").split(/\r?\n/).filter(line=>line.endsWith(" removed") &&

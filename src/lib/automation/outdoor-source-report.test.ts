@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildBrowserDiscovery } from "./browser-discovery";
 import { collectOfficialSiteEvidence } from "./search-monitoring-discovery";
-import { outdoorSourceHints, followOutdoorSourceHints } from "./outdoor-source-report";
+import { outdoorSourceHints, followOutdoorSourceHints, outdoorSourceFacts, outdoorSemanticObservation, outdoorSourceReportDue } from "./outdoor-source-report";
+import { outdoorEvidenceObservation,outdoorReviewLeads } from "./outdoor-review-leads";
 
 const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
 it("keeps explicit public booking calendars without stale dates, waitlists or extra parameters", () => {
@@ -28,9 +29,13 @@ describe("bounded official booking navigation", () => {
       .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
     expect(outdoorSourceHints({...linked,visibleText:"Tee times are not currently available for the selected date."}))
       .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
-    await followOutdoorSourceHints(home,"Town Golf Course",{...initial(),visibleText:linked.visibleText},async()=>{
-      throw Error("Paused sources should not trigger additional navigation");
-    });
+    const observations:ReturnType<typeof outdoorSourceFacts>[]=[];
+    expect(await followOutdoorSourceHints(home,"Town Golf Course",{...initial(),visibleText:linked.visibleText},async(finalUrl)=>({
+      finalUrl,html:`<h1>Town Golf Course</h1><a href="${calendar}">Book Tee Times</a>`,
+    }),evidence=>observations.push(outdoorSourceFacts(evidence,"Town Golf Course"))))
+      .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+    expect(observations.some(fact=>fact.paused)).toBe(true);
+    expect(await followOutdoorSourceHints(home,"Town Golf Course",linked)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
   });
 
   it.each(["Gift Card", "Gift Cards", "Join Waitlist"])("keeps account evidence when %s shares the official booking URL", label => {
@@ -99,6 +104,39 @@ describe("bounded official booking navigation", () => {
       finalUrl: "https://other.example/tee-times/", html: `<a href="${calendar}">Book Tee Times</a>`,
     }))).toEqual(outdoorSourceHints(initial()));
   });
+});
+
+it("refreshes invalid, future and obsolete cache rows without repeatedly refreshing current observations",()=>{
+  const now=Date.parse("2026-12-24T12:00Z"),fresh={navigationVersion:2,semanticVersion:1,semanticKey:"[]",checked:new Date(now).toISOString()};
+  expect(outdoorSourceReportDue(fresh,now)).toBe(false);
+  for(const row of [undefined,{...fresh,checked:"invalid"},{...fresh,checked:new Date(now+1000).toISOString()},
+    {...fresh,checked:new Date(now-86400000).toISOString()},{...fresh,semanticVersion:undefined},{...fresh,navigationVersion:1},
+    {...fresh,semanticKey:'["PRIVATE_VALUE"]'}])
+    expect(outdoorSourceReportDue(row,now)).toBe(true);
+});
+it("baselines all migrated reports without a retry storm and dates only later stable semantic changes",()=>{
+  const checked="2026-12-24T12:00:00Z",oldChange="2026-12-01T12:00:00Z";
+  const privateFacts=outdoorSourceFacts({observedUrls:[],visibleText:"Town Golf Course is a private golf club and learning center."},"Town Golf Course");
+  const publicFacts=outdoorSourceFacts({observedUrls:[],visibleText:"Town Golf Course is a public golf course. 18-hole play. Visitors welcome."},"Town Golf Course");
+  for(let index=0;index<27;index++)expect(outdoorSemanticObservation([privateFacts],{changedAt:oldChange},checked,oldChange).changedAt).toBe(oldChange);
+  const baseline=outdoorSemanticObservation([privateFacts],undefined,checked);
+  expect(baseline.changedAt).toBeNull();
+  expect(outdoorSemanticObservation([privateFacts,privateFacts],baseline,checked)).toEqual(baseline);
+  const changed=outdoorSemanticObservation([publicFacts],baseline,checked);
+  expect(changed.changedAt).toBe(checked);expect(changed.semanticKey).not.toBe(baseline.semanticKey);
+  const later="2026-12-25T12:00:00Z";
+  expect(outdoorSemanticObservation([publicFacts],changed,later,changed.changedAt)).toEqual(changed);
+  expect(outdoorSourceFacts({observedUrls:[],visibleText:"Town Golf Course is a public golf course. 18-hole play. Visitors welcome. Weather advertisement updated."},"Town Golf Course")).toEqual(publicFacts);
+});
+it("passes only validated stable semantics to the existing generic lead handoff",()=>{
+  const checked=new Date().toISOString(),hints={reason:"CHECK_COURSE_IDENTITY",urls:["https://town.cps.golf/"]};
+  const facts=[outdoorSourceFacts({observedUrls:[],visibleText:"Town Golf Course is a public golf course."},"Town Golf Course")];
+  const row={id:"c"+"a".repeat(24),name:"Town Golf Course",cycle:1,version:4,navigationVersion:2,
+    sourceWebsite:"https://town.example/",checked,...hints,...outdoorEvidenceObservation(hints,undefined,checked),
+    ...outdoorSemanticObservation(facts,undefined,checked)};
+  expect(outdoorReviewLeads([row])[0]).toMatchObject({semanticKey:row.semanticKey,changedAt:null});
+  const invalid=outdoorReviewLeads([{...row,semanticKey:'["PRIVATE_VALUE"]'}])[0];
+  expect(invalid).not.toHaveProperty("semanticKey");expect(JSON.stringify(invalid)).not.toContain("PRIVATE_VALUE");
 });
 it("retains an official WebTimes facility code without accepting arbitrary query strings", () => {
   const url = "https://book.cgsteetimes.com/asp/default.asp?abc";

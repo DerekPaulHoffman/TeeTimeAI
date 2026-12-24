@@ -9,7 +9,7 @@ export type Directory=keyof typeof directories;
 export function directoryFor(c:{website:string|null;address:string|null}) {
   if(!c.address || !c.website || !URL.canParse(c.website)) return null;
   if(/, Albuquerque, NM 87\d{3}, USA$/.test(c.address)) return "albuquerque" as const;
-  if(/, Omaha, NE 68\d{3}, USA$/.test(c.address) && new URL(c.website).hostname==="parks.cityofomaha.org") return "omaha" as const;
+  if(/, Omaha, NE 68\d{3}, USA$/.test(c.address) && ["parks.cityofomaha.org","parks.omaha.gov"].includes(new URL(c.website).hostname)) return "omaha" as const;
   return null;
 }
 
@@ -17,12 +17,28 @@ export const directoryResult=z.object({
   purpose:z.literal("OUTDOOR_DIRECTORY"),jobId:z.string().min(1).max(128),
   observedAt:z.string().datetime(),readerVersion:z.literal("directory-v1"),
   directory:z.enum(["albuquerque","omaha"]),paused:z.boolean(),
+  bookingLinks:z.array(z.object({
+    name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{4,100}$/),
+    url:z.string().max(250).regex(/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/),
+  }).strict()).max(40).optional(),
   entries:z.array(z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{2,100}$/),
     code:z.string().regex(/^[1-9]\d{0,8}$/),holes:z.union([z.literal(9),z.literal(18)])
   }).strict()).max(60)
-}).strict().refine(r=>r.directory==="omaha"?r.entries.length===0:!r.paused && r.entries.length>0);
+}).strict().refine(r=>r.directory==="omaha"?r.entries.length===0:!r.bookingLinks && !r.paused && r.entries.length>0);
 export type DirectoryResult=z.infer<typeof directoryResult>;
+
+// Research only. Never a WebTrac binding or a successful availability read.
+export function omahaDirectoryHint(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {
+  if(directoryFor(c)!=="omaha" || r.directory!=="omaha" || !r.bookingLinks?.length) return null;
+  const normalize=(value:string)=>value.trim().toLowerCase().replace(/ golf (?:club|course)$/,"").trim();
+  const name=normalize(c.name);
+  if(name.length<4) return null;
+  const urls=new Set(r.bookingLinks.filter(link=>normalize(link.name)===name).map(link=>link.url));
+  if(urls.size!==1) return null;
+  const url=[...urls][0];
+  return r.bookingLinks.some(link=>link.url===url && normalize(link.name)!==name)?null:url;
+}
 
 export function directoryLink(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {
   if(directoryFor(c)!==r.directory || r.directory!=="albuquerque" || r.paused) return null;

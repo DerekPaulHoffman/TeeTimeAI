@@ -4,12 +4,48 @@ import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 import { inspectPage } from "./outdoor-calendar-verification";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 
-type SourceEvidence = {
+export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
   visibleText?: string;
   observedUrls: string[];
   finalUrl?: string;
 };
+
+const pausedSource = (text:string) => /online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)|closed for (?:the |this )?(?:\d{4} )?(?:season|winter)/i.test(text);
+export function outdoorSourceFacts(evidence:SourceEvidence,courseName="") {
+  const text=(evidence.visibleText??"").replace(/\s+/gu," ").trim().toLowerCase();
+  return {paused:pausedSource(text),publicPlay:/\b(?:public golf (?:course|club)|open to (?:the )?public|public play|visitors? welcome)\b/iu.test(text),
+    privateMention:/\b(?:members? only|private golf (?:course|club)|owner\/residents)\b/iu.test(text),
+    trainingMention:/\b(?:learning center|youth development|golf academy|practice facility)\b/iu.test(text),
+    nineHoles:/\b9[- ]hole\b/u.test(text),eighteenHoles:/\b18[- ]hole\b/u.test(text),
+    walkIn:/(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/iu.test(text),
+    phone:/call.{0,35}tee times?|contact us for tee times/iu.test(text),
+    signInLink:(evidence.linkCandidates??[]).some(link=>/\btee times?\b/iu.test(link.label)&&URL.canParse(link.url)&&
+      /(?:^|\/)(?:sign[-_]?in|log[-_]?in|account)(?:\/|$)/iu.test(new URL(link.url).pathname)),
+    namedCourse:!!courseName&&text.includes(courseName.replace(/\s+/gu," ").trim().toLowerCase())};
+}
+export type OutdoorSourceFacts=ReturnType<typeof outdoorSourceFacts>;
+export function validOutdoorSemanticKey(value:unknown):value is string{
+  if(typeof value!=="string"||value.length>4096)return false;
+  try{const rows=JSON.parse(value),keys=Object.keys(outdoorSourceFacts({observedUrls:[]}));
+    return Array.isArray(rows)&&rows.length<=3&&rows.every(row=>{
+      if(typeof row!=="string")return false;const fact=JSON.parse(row);
+      return fact&&typeof fact==="object"&&!Array.isArray(fact)&&Object.keys(fact).length===keys.length&&
+        keys.every(key=>typeof fact[key]==="boolean");
+    });
+  }catch{return false;}
+}
+export function outdoorSemanticObservation(facts:readonly OutdoorSourceFacts[],prior:{semanticKey?:string;changedAt?:string|null}|undefined,
+  checked:string,baseChangedAt:string|null=null){
+  const semanticKey=JSON.stringify([...new Set(facts.map(value=>JSON.stringify(value)))].sort());
+  const changed=validOutdoorSemanticKey(prior?.semanticKey)&&prior!.semanticKey!==semanticKey;
+  const previous=Date.parse(baseChangedAt??"");
+  return {semanticKey,changedAt:changed?checked:Number.isFinite(previous)&&previous<=Date.parse(checked)?baseChangedAt:null};
+}
+export function outdoorSourceReportDue(row:{navigationVersion?:number;semanticVersion?:number;semanticKey?:string;checked?:string}|undefined,now=Date.now()){
+  const checked=Date.parse(row?.checked??"");
+  return row?.navigationVersion!==2||row?.semanticVersion!==1||!validOutdoorSemanticKey(row?.semanticKey)||!Number.isFinite(checked)||checked>now||now-checked>=86400000;
+}
 
 // Research hints from the public collector only. No inferred links, navigation,
 // provider configuration, promotion or customer-facing data.
@@ -102,6 +138,8 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
       !webTimes && [...u.searchParams].some(
         ([k, v]) =>
           !/^utm_(?:source|medium|campaign|content)$/i.test(k) &&
+          !(/^[a-z0-9-]+\.book\.teeitup\.(?:golf|com)$/.test(u.hostname) &&
+            u.pathname==="/" && /^\?course=[1-9]\d{0,8}$/.test(u.search)) &&
           !(webTrac && ((/^numberofplayers$/i.test(k) && /^[1-4]$/.test(v)) ||
             (/^numberofholes$/i.test(k) && /^(9|18)$/.test(v)))) &&
           !(
@@ -127,7 +165,7 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     .slice(0, 4)
     .map(([url]) => url);
   const text = evidence.visibleText ?? "";
-  const paused = /online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)|closed for (?:the |this )?(?:\d{4} )?(?:season|winter)/i.test(text);
+  const paused = pausedSource(text);
   const reason = paused
     ? "RESERVATIONS_PAUSED"
     : urls.length
@@ -151,9 +189,10 @@ export async function followOutdoorSourceHints(
   courseName: string,
   initial: SourceEvidence,
   read: (url: string, website: string) => Promise<{ html: string; finalUrl: string }> = readOfficialOutdoorPage,
+  observe?: (evidence:SourceEvidence)=>void,
 ) {
+  observe?.(initial);
   const first = outdoorSourceHints(initial);
-  if (first.reason === "RESERVATIONS_PAUSED") return first;
   if (!URL.canParse(website) || !URL.canParse(initial.finalUrl ?? website)) return first;
   const home = new URL(website);
   const root = new URL(initial.finalUrl ?? website);
@@ -168,8 +207,11 @@ export async function followOutdoorSourceHints(
       !/\.(?:pdf|json|xml|js|css|png|jpe?g|svg)$/i.test(u.pathname);
   };
   const visited = new Set([root.href]);
+  const retainLead=(hints:ReturnType<typeof outdoorSourceHints>)=>hints.reason==="RESERVATIONS_PAUSED"&&hints.urls.length===1&&
+    new URL(hints.urls[0]).protocol==="https:"&&new URL(hints.urls[0]).origin!==root.origin?
+    {...hints,reason:"CHECK_COURSE_IDENTITY"}:hints;
   let evidence = initial;
-  let result = first;
+  let result = retainLead(first);
   for (let depth = 0; depth < 2; depth++) {
     const navigation = [...new Set((evidence.linkCandidates ?? [])
       .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()))
@@ -195,9 +237,10 @@ export async function followOutdoorSourceHints(
     };
     visit(parse(page.html));
     evidence = { linkCandidates: facts.links, observedUrls: frames, visibleText: facts.text, finalUrl: page.finalUrl };
+    observe?.(evidence);
     const next = outdoorSourceHints(evidence);
     if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
-    result = next;
+    result = retainLead(next);
   }
   return result;
 }

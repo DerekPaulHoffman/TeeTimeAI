@@ -1,4 +1,8 @@
 import { z } from "zod";
+import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
+import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
+import { calendarDays, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
+import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 
 export const progressVersion = "responder-progress-v1";
 export const outdoorProofVersion = "responder-outdoor-proof-v1";
@@ -18,37 +22,69 @@ export const sampleSchema = z.object({
   worktrees:z.number().int(), freeGB:z.number(), removed:z.number().int(),
   interruptions:z.array(z.string()), outdoor:z.number(), simulators:z.number(), today:z.number(), week:z.number(),
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
+  evidenceVersion:z.literal(2).optional(),
+  classifiedOutdoor:z.number().int().nonnegative().optional(),
+  unverifiedOutdoor:z.number().int().nonnegative().optional(),
+  priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
 export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"> & {
   paused:boolean; complete:boolean; intervention:boolean;
+  healthy:boolean; unhealthyGap:boolean;
 }, previous: Progress | null): Progress {
-  const {paused,complete,intervention,...sample} = input;
+  const {paused,complete,intervention,healthy,unhealthyGap,...sample} = input;
   const {checked,dispatch,chrome,calendars,worktrees,freeGB} = sample;
   const interruptions:string[] = [];
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
   if (paused || !fresh(dispatch,maxSampleGap)) interruptions.push("Responder dispatch overdue");
   if (!fresh(chrome,5*minute)) interruptions.push("Chrome reader overdue");
-  if (!fresh(calendars,10*minute)) interruptions.push("Calendar reader overdue");
+  if (!fresh(calendars,5*minute)) interruptions.push("Calendar reader overdue");
   if (worktrees+5>60 || freeGB<120) interruptions.push("Storage guard");
   if (!complete) interruptions.push("Incomplete venue list");
   if (intervention) interruptions.push("Manual intervention");
-  const continuous = previous && previous.cohort===sample.cohort && previous.since &&
+  if (!healthy) interruptions.push("Verified monitoring regressed");
+  if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
+  const continuous = previous && previous.evidenceVersion===2 && previous.cohort===sample.cohort && previous.since &&
     checked>previous.checked && checked-previous.checked<=maxSampleGap &&
     dispatch>=previous.dispatch && dispatch-previous.dispatch<=maxSampleGap;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
-  return { ...sample, interruptions, since, samples: since ? (continuous ? previous.samples+1 : 1) : 0 };
+  const priorObservation=previous?.evidenceVersion===2?previous.priorObservation:
+    previous?{since:previous.since,checked:previous.checked,samples:previous.samples}:undefined;
+  return { ...sample, evidenceVersion:2, ...(priorObservation?{priorObservation}:{}),
+    interruptions, since, samples: since ? (continuous ? previous.samples+1 : 1) : 0 };
 }
 
-type Entry = { kind:"outdoor"|"simulator"; proof:number|null; healthy:boolean };
+type Entry = { kind:"outdoor"|"simulator"; proof:number|null; firstRepair?:number|null; healthy:boolean };
 export function countRecoveries(entries: Entry[], checked:number) {
   const confirmed=entries.filter(e=>e.healthy && e.proof && e.proof<=checked);
   const date = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"}).format;
   return {
     outdoor:confirmed.filter(e=>e.kind==="outdoor").length,
     simulators:confirmed.filter(e=>e.kind==="simulator").length,
-    today:confirmed.filter(e=>date(e.proof!)===date(checked)).length,
-    week:confirmed.filter(e=>checked-e.proof!<7*86400000).length,
-    regressions:entries.filter(e=>!!e.proof && !e.healthy).length,
+    today:confirmed.filter(e=>date(e.firstRepair??e.proof!)===date(checked)).length,
+    week:confirmed.filter(e=>checked-(e.firstRepair??e.proof!)<7*86400000).length,
+    regressions:entries.filter(e=>{
+      const repaired=e.firstRepair??e.proof;
+      return repaired!==null && repaired<=checked && (!e.healthy || e.proof===null);
+    }).length,
   };
+}
+
+/** Same availability binding and five-minute TTL as the public consumer. */
+export function healthyProgressCalendar(row:CourseOffering,state:SimulatorCalendar,zone:string,checked:number) {
+  const key=eligibleCalendar(row,zone,new Date(checked)), at=state.observedAt;
+  if (!key || row.monitoringState!=="HEALTHY" || row.automationEligibility!=="ALLOWED" || !at ||
+      !row.monitoringVerifiedAt || +row.monitoringVerifiedAt!==+at || state.failure || !state.readerVersion ||
+      state.sourceFingerprint!==getSimulatorOfferingSourceFingerprint(row) || +at>checked || checked-+at>calendarMaxAge ||
+      (row.lastFailureAt && row.lastFailureAt>=at)) return false;
+  const days=calendarDays.safeParse(state.days);
+  return days.success && validCalendarDays(key,days.data.map(d=>d.date),days.data);
+}
+
+export function progressCalendarStatus(rows:readonly {offering:CourseOffering & {course:{timeZone:string}};
+  calendar:SimulatorCalendar|null}[],checked:number,previousChecked?:number) {
+  const healthy=rows.length>0 && rows.every(({offering,calendar})=>
+    !!calendar && healthyProgressCalendar(offering,calendar,offering.course.timeZone,checked));
+  return {healthy,calendars:healthy?Math.min(...rows.map(r=>+r.calendar!.observedAt!)):0,
+    unhealthyGap:previousChecked!==undefined && rows.some(r=>+(r.offering.lastFailureAt??0)>previousChecked)};
 }

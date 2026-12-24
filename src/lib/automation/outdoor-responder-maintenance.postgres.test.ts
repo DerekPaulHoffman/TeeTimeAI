@@ -64,5 +64,42 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await retireStaleOutdoorVerification(true)).toBeUndefined();
     expect(await client.courseSupportIncident.findUnique({where:{id:target.id}})).toMatchObject({
       activeBatchId:null,status:"AUTO_INVESTIGATING",resolution:null});
+
+    // Only this test's own fixtures are aged to leave the global burst gate
+    // free. A new source signal must survive later notes and unrelated events.
+    await client.courseMonitoringEvent.updateMany({where,data:{occurredAt:new Date(Date.now()-3600000)}});
+    const fresh=await client.course.create({data:{googlePlaceId:randomUUID(),name:"Fresh official source",website:"https://fresh.example.org/",
+      latitude:41,longitude:-73,timeZone:"America/New_York",stateCode:"CT",isPublic:true,
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Fresh official source",platformSnapshot:"UNKNOWN",
+        status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED",nextAttemptAt:new Date(Date.now()+86400000)}}},
+      include:{supportIncident:true}});
+    await client.courseOffering.create({data:{courseId:fresh.id,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}});
+    const {outdoorSemanticObservation,outdoorSourceFacts}=await import("./outdoor-source-report");
+    const semantic=(paused:boolean)=>outdoorSemanticObservation([outdoorSourceFacts({observedUrls:[],
+      visibleText:paused?"Online booking is paused":"Open to the public"})],undefined,new Date().toISOString()).semanticKey;
+    const changedAt=new Date(Date.now()-120000).toISOString(), leadUrl="https://fresh.cps.golf/";
+    const hint={id:fresh.id,name:fresh.name,cycle:fresh.supportIncident!.cycle,url:leadUrl,sourceWebsite:fresh.website!,
+      evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[leadUrl]]),semanticKey:semantic(false),changedAt};
+    expect(+fresh.supportIncident!.updatedAt).toBeGreaterThan(Date.parse(changedAt));
+    await client.courseMonitoringEvent.create({data:{courseId:fresh.id,incidentId:fresh.supportIncident!.id,eventType:"TOOLING_INCIDENT",
+      source:"COURSE_SUPPORT_RESPONDER",occurredAt:new Date(Date.now()-60000),evidenceUrl:"https://other.cps.golf/",
+      message:"Unrelated previous calendar",audit:{action:"reviewed_outdoor_calendar",cycle:hint.cycle}}});
+    expect((await scheduleOutdoorReviews(false,[hint])).map(row=>row.courseId)).toEqual([fresh.id]);
+    expect((await scheduleOutdoorReviews(true,[hint])).map(row=>row.courseId)).toEqual([fresh.id]);
+    expect(await client.courseMonitoringEvent.findFirst({where:{courseId:fresh.id,eventType:"REVALIDATION_REQUESTED"}}))
+      .toMatchObject({evidenceUrl:leadUrl,audit:expect.objectContaining({sourceEvidenceKey:hint.evidenceKey,
+        sourceSemanticKey:hint.semanticKey,sourceChangedAt:changedAt,newSourceSignal:true})});
+    await client.courseSupportIncident.update({where:{id:fresh.supportIncident!.id},data:{status:"NEEDS_HUMAN",
+      humanReviewReason:"AUTOMATION_STALLED",nextAttemptAt:new Date(Date.now()+86400000)}});
+    await client.courseMonitoringStatus.update({where:{courseId:fresh.id},data:{state:"ENGINEERING_VERIFICATION_NEEDED"}});
+    await client.courseMonitoringEvent.updateMany({where:{courseId:fresh.id,eventType:"REVALIDATION_REQUESTED"},
+      data:{occurredAt:new Date(Date.now()-3600000)}});
+    const repeated={...hint,cycle:hint.cycle+1,changedAt:new Date(Date.now()-10000).toISOString()};
+    expect(await scheduleOutdoorReviews(false,[repeated])).toEqual([]);
+    const changed={...repeated,semanticKey:semantic(true)};
+    expect((await scheduleOutdoorReviews(false,[changed])).map(row=>row.courseId)).toEqual([fresh.id]);
+    await client.courseSupportIncident.update({where:{id:fresh.supportIncident!.id},data:{decisionAt:new Date()}});
+    expect(await scheduleOutdoorReviews(false,[changed])).toEqual([]);
   } finally {await client.$disconnect();}
 },30000);
