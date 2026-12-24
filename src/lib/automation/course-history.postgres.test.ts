@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -6,8 +6,9 @@ import { GET } from "@/app/api/cron/course-history/route";
 import { getCourseHistory } from "@/lib/course-profiles/history";
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { claimProviderRequestLease, releaseProviderRequestLease } from "./provider-request-lease";
-import { claimNextLocalReaderJob, completeLocalReaderJob } from "@/lib/local-reader/service";
+import { claimNextLocalReaderJob, completeLocalReaderJob, expireOverdueLocalReaderJobs } from "@/lib/local-reader/service";
 import { settleInvalidHistoryResult } from "@/lib/local-reader/invalid-history-result";
+import { queueHistoryRead } from "./course-history-reader";
 
 const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
 let db: PrismaClient;
@@ -239,4 +240,193 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     expect(await db.courseAvailabilityDay.findFirst({ where: { courseId: teeId, outcome: "READER_TIMEOUT" } }))
       .toMatchObject({ successfulReads: 0 });
   }, 30000);
+
+  async function detachedHistoryFixture(expiryOffset = -3_600_000) {
+    vi.useRealTimers();
+    vi.stubEnv("COURSE_HISTORY_ENABLED", "true");
+    const courseId = id + "-detached-" + randomUUID();
+    const deviceId = courseId + "-reader";
+    const link = "https://www.chronogolf.com/club/sample-golf-club";
+    const reader = { deviceId, readerVersion: "1.13.8", buildId: "history-fence-test",
+      capabilities: [{ key: "CHRONOGOLF_RENDERED" as const, parserVersion: 1 }] };
+    const current = await db.course.create({ data: { ...course, id: courseId, detectedBookingUrl: link,
+      bookingWindowDaysAhead: 7, providerFamilyKey: "CHRONOGOLF", detectedPlatform: "CHRONOGOLF",
+      monitoringMode: "AUTOMATIC", bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: link },
+      monitoringStatus: { create: { reference: courseId, state: "HEALTHY" } },
+    }, include: { monitoringStatus: true } });
+    await db.localReaderAgent.create({ data: { ...reader, lastSeenAt: new Date() } });
+    const queuedAt = new Date();
+    const date = new Date(+queuedAt + 86_400_000).toISOString().slice(0, 10);
+    const hash = "f".repeat(64);
+    await db.$transaction(async tx => {
+      expect(await queueHistoryRead(tx, current, "CHRONOGOLF", date, hash, 30, queuedAt)).toBe(true);
+      await tx.courseAvailabilityDay.create({ data: { courseId, playDate: new Date(date), providerFamily: "CHRONOGOLF",
+        sourceHash: hash, lastAttemptAt: queuedAt, nextCheckAt: new Date(+queuedAt + 360_000),
+        outcome: "READER_PENDING", observations: [] } });
+    });
+    const job = await db.localReaderJob.findFirstOrThrow({ where: { courseId, purpose: "COURSE_HISTORY" } });
+    const markerKey = "__COURSE_PROVIDER_OBSERVATION__:" + createHash("sha256").update(courseId).digest("hex");
+    const markerWhere = { providerFamilyKey_slot: { providerFamilyKey: markerKey, slot: 0 } };
+    const claimedTokens = new Set<string>();
+    const original = await db.providerRequestLease.create({ data: { providerFamilyKey: markerKey, slot: 0,
+      leaseToken: "unknown-original-" + randomUUID(), updatedAt: new Date(+queuedAt - 7_200_000),
+      leaseExpiresAt: new Date(+queuedAt + expiryOffset) } });
+    const marker = () => db.providerRequestLease.findUniqueOrThrow({ where: markerWhere });
+    const history = () => db.courseAvailabilityDay.findUniqueOrThrow({ where: {
+      courseId_playDate: { courseId, playDate: new Date(date) },
+    } });
+    const claim = async () => {
+      const claimed = await claimNextLocalReaderJob(reader);
+      if (!claimed || "purpose" in claimed || claimed.id !== job.id) throw new Error("Expected exact detached history claim");
+      claimedTokens.add(claimed.leaseToken);
+      const leased = await db.localReaderJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(leased.claimedAt).not.toEqual(original.updatedAt);
+      expect(+leased.claimedAt!).toBeGreaterThanOrEqual(+job.createdAt);
+      expect((await marker()).updatedAt).toEqual(original.updatedAt);
+      return claimed;
+    };
+    const report = (claimed: Awaited<ReturnType<typeof claim>>) => {
+      const at = new Date();
+      return { jobId: claimed.id, leaseToken: claimed.leaseToken, receivedAt: at, deviceRequestAt: at,
+        result: { jobId: claimed.id, courseKey: claimed.courseKey, pageUrl: claimed.bookingUrl,
+          pageTitle: "Sample Club", readerVersion: reader.readerVersion, observedAt: at.toISOString(),
+          status: "AVAILABLE" as const, slots: [{ startsAtLocal: date + "T23:55:00", holes: [18 as const],
+            minimumPlayers: 1, availableSpots: 4, timeLabel: "11:55 PM", priceCents: 4100, cartIncluded: true }] } };
+    };
+    const unchangedProduct = async () => {
+      expect(await db.course.findUniqueOrThrow({ where: { id: courseId }, include: { monitoringStatus: true } })).toEqual(current);
+      for (const count of [await db.courseProbe.count({ where: { courseId } }),
+        await db.teeTimeMatch.count({ where: { courseId } }), await db.courseMonitoringEvent.count({ where: { courseId } }),
+        await db.courseSupportIncident.count({ where: { courseId } }), await db.coursePreference.count({ where: { courseId } })])
+        expect(count).toBe(0);
+    };
+    const cleanup = async () => {
+      const jobs = await db.localReaderJob.findMany({ where: { courseId }, select: { leaseToken: true } });
+      await db.providerRequestLease.deleteMany({ where: { OR: [{ providerFamilyKey: markerKey },
+        { leaseToken: { in: [...claimedTokens, ...jobs.flatMap(row => row.leaseToken ? [row.leaseToken] : [])] } }] } });
+      await db.course.delete({ where: { id: courseId } });
+      await db.localReaderAgent.delete({ where: { deviceId } });
+      await db.user.deleteMany({ where: { clerkUserId: courseId } });
+    };
+    return { courseId, reader, date, job, original, markerWhere, marker, history, claim, report, unchangedProduct, cleanup };
+  }
+
+  it.each(["success", "invalid"] as const)("restores an unknown terminal fence after signed history %s without reconciling product state", async outcome => {
+    const f = await detachedHistoryFixture();
+    try {
+      const claimed = await f.claim();
+      const receipt = f.report(claimed);
+      if (outcome === "success") {
+        await expect(completeLocalReaderJob(receipt)).resolves.toMatchObject({ searchId: null });
+        expect(await f.history()).toMatchObject({ outcome: "CHECKED", successfulReads: 1 });
+        expect((await f.history()).observations).toHaveLength(1);
+      } else {
+        expect(await settleInvalidHistoryResult({ ...receipt,
+          payload: { jobId: claimed.id, courseKey: claimed.courseKey, slots: "invalid" } })).toBe(true);
+        expect(await f.history()).toMatchObject({ outcome: "READER_ERROR", successfulReads: 0, observations: [] });
+      }
+      expect(await f.marker()).toMatchObject({ updatedAt: f.original.updatedAt, leaseExpiresAt: f.original.leaseExpiresAt });
+      expect(await db.localReaderJob.findUniqueOrThrow({ where: { id: f.job.id } })).toMatchObject({
+        status: outcome === "success" ? "COMPLETED" : "FAILED", result: null, resultExpiresAt: null, teeSearchId: null,
+      });
+      await f.unchangedProduct();
+    } finally { await f.cleanup(); }
+  });
+
+  it.each([{ name: "active", expiry: 60_000 }, { name: "retryable", expiry: -60_000 }])(
+    "does not borrow an unknown $name predecessor", async ({ expiry }) => {
+      const f = await detachedHistoryFixture(expiry);
+      try {
+        expect(await claimNextLocalReaderJob(f.reader)).toBeNull();
+        expect(await f.marker()).toEqual(f.original);
+        expect(await db.localReaderJob.findUniqueOrThrow({ where: { id: f.job.id } })).toMatchObject({
+          status: "PENDING", claimedAt: null, leaseToken: null,
+        });
+        expect(await f.history()).toMatchObject({ outcome: "READER_PENDING", successfulReads: 0 });
+        await f.unchangedProduct();
+      } finally { await f.cleanup(); }
+    },
+  );
+
+  it("retains the original ambiguity timestamp after a borrowed history worker crashes", async () => {
+    const f = await detachedHistoryFixture();
+    try {
+      const claimed = await f.claim();
+      const receipt = f.report(claimed);
+      const expired = new Date(Date.now() - 1);
+      await db.localReaderJob.update({ where: { id: f.job.id }, data: { jobExpiresAt: expired, leaseExpiresAt: expired } });
+      await db.providerRequestLease.update({ where: f.markerWhere,
+        data: { leaseExpiresAt: expired, updatedAt: f.original.updatedAt } });
+      await expireOverdueLocalReaderJobs();
+      expect((await f.marker()).updatedAt).toEqual(f.original.updatedAt);
+      await expect(completeLocalReaderJob(receipt)).rejects.toThrow();
+      expect(await f.history()).toMatchObject({ successfulReads: 0, observations: [] });
+      await f.unchangedProduct();
+    } finally { await f.cleanup(); }
+  });
+
+  it("does not let stale signed success or invalid-result cleanup clear a successor's marker", async () => {
+    const f = await detachedHistoryFixture();
+    try {
+      const claimed = await f.claim();
+      const receipt = f.report(claimed);
+      const successor = await db.providerRequestLease.update({ where: f.markerWhere, data: {
+        leaseToken: "successor-" + randomUUID(), updatedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 120_000),
+      } });
+      await expect(completeLocalReaderJob(receipt)).rejects.toThrow();
+      expect(await f.marker()).toEqual(successor);
+      expect(await settleInvalidHistoryResult({ ...receipt,
+        payload: { jobId: claimed.id, courseKey: claimed.courseKey, slots: "invalid" } })).toBe(false);
+      expect(await f.marker()).toEqual(successor);
+      expect(await f.history()).toMatchObject({ outcome: "READER_PENDING", successfulReads: 0 });
+      await f.unchangedProduct();
+    } finally { await f.cleanup(); }
+  });
+
+  it("returns the original source context and lock when reader setup fails, then allows a fresh claim", async () => {
+    const f = await detachedHistoryFixture();
+    try {
+      const failure = vi.spyOn(db.course, "findUnique").mockRejectedValueOnce(new Error("reader setup failed"));
+      try {
+        await expect(claimNextLocalReaderJob(f.reader)).rejects.toThrow("reader setup failed");
+      } finally { failure.mockRestore(); }
+      expect(await f.marker()).toMatchObject({ updatedAt: f.original.updatedAt, leaseExpiresAt: f.original.leaseExpiresAt });
+      expect(await db.localReaderJob.findUniqueOrThrow({ where: { id: f.job.id } })).toMatchObject({
+        status: "PENDING", claimedAt: null, leaseToken: null, sourceContext: f.job.sourceContext,
+      });
+      await completeLocalReaderJob(f.report(await f.claim()));
+      expect(await f.history()).toMatchObject({ outcome: "CHECKED", successfulReads: 1 });
+      await f.unchangedProduct();
+    } finally { await f.cleanup(); }
+  });
+
+  it("discards the background observation if demand arrives during the read", async () => {
+    const f = await detachedHistoryFixture();
+    try {
+      const claimed = await f.claim();
+      const search = await db.teeSearch.create({ data: { date: new Date(f.date), startTime: "09:00", endTime: "12:00",
+        players: 2, status: "ACTIVE", checkStatus: "WAITING", trafficClass: "PUBLIC", user: { create: {
+          clerkUserId: f.courseId, email: "history-fixture@example.invalid" } },
+        preferences: { create: { courseId: f.courseId, rank: 1 } } } });
+      await completeLocalReaderJob(f.report(claimed));
+      expect(await f.history()).toMatchObject({ outcome: "READER_PENDING", successfulReads: 0, observations: [] });
+      expect(await db.teeSearch.findUnique({ where: { id: search.id } })).toEqual(search);
+      expect(await f.marker()).toMatchObject({ updatedAt: f.original.updatedAt, leaseExpiresAt: f.original.leaseExpiresAt });
+    } finally { await f.cleanup(); }
+  });
+
+  it.each(["ACTIVE", "PAUSED"] as const)("does not borrow an unknown terminal marker after %s demand arrives", async status => {
+    const f = await detachedHistoryFixture();
+    try {
+      await db.teeSearch.create({ data: { date: new Date(f.date), startTime: "09:00", endTime: "12:00", players: 2,
+        status, checkStatus: "IDLE", trafficClass: "PUBLIC", user: { create: { clerkUserId: f.courseId,
+          email: "history-fixture@example.invalid" } }, preferences: { create: { courseId: f.courseId, rank: 1 } } } });
+      expect(await claimNextLocalReaderJob(f.reader)).toBeNull();
+      expect(await f.marker()).toEqual(f.original);
+      expect(await db.localReaderJob.findUniqueOrThrow({ where: { id: f.job.id } })).toMatchObject({
+        status: "PENDING", claimedAt: null, leaseToken: null,
+      });
+      expect(await f.history()).toMatchObject({ successfulReads: 0, observations: [] });
+    } finally { await f.cleanup(); }
+  });
 });

@@ -29,6 +29,7 @@ export type CourseProviderObservationLease = {
   leaseExpiresAt: Date;
   ttlMs: number;
   supersededUnresolvedObservationStartedAt: Date | null;
+  supersededLeaseExpiresAt?: Date;
 };
 
 export type CourseProviderObservationFence = {
@@ -91,10 +92,11 @@ export async function beginCourseProviderObservationInTransaction(
       observationStartedAt: Date;
       leaseExpiresAt: Date;
       supersededUnresolvedObservationStartedAt: Date | null;
+      supersededLeaseExpiresAt: Date | null;
     }>
   >(Prisma.sql`
       WITH prior AS MATERIALIZED (
-        SELECT "updatedAt" AS "observationStartedAt"
+        SELECT "updatedAt" AS "observationStartedAt", "leaseExpiresAt"
         FROM "ProviderRequestLease"
         WHERE
           "providerFamilyKey" = ${getCourseProviderObservationKey(courseId)}
@@ -128,7 +130,8 @@ export async function beginCourseProviderObservationInTransaction(
         upserted."leaseToken",
         upserted."observationStartedAt",
         upserted."leaseExpiresAt",
-        prior."observationStartedAt" AS "supersededUnresolvedObservationStartedAt"
+        prior."observationStartedAt" AS "supersededUnresolvedObservationStartedAt",
+        prior."leaseExpiresAt" AS "supersededLeaseExpiresAt"
       FROM upserted
       LEFT JOIN prior ON TRUE
     `);
@@ -141,6 +144,7 @@ export async function beginCourseProviderObservationInTransaction(
     ttlMs,
     supersededUnresolvedObservationStartedAt:
       rows[0].supersededUnresolvedObservationStartedAt,
+    ...(rows[0].supersededLeaseExpiresAt ? { supersededLeaseExpiresAt: rows[0].supersededLeaseExpiresAt } : {}),
   };
 }
 
@@ -486,7 +490,7 @@ function waitForCourseProviderObservationHeartbeat(signal: AbortSignal) {
   });
 }
 
-function getCourseProviderObservationKey(courseId: string) {
+export function getCourseProviderObservationKey(courseId: string) {
   return `${COURSE_PROVIDER_OBSERVATION_KEY_PREFIX}${createHash("sha256")
     .update(courseId)
     .digest("hex")}`;

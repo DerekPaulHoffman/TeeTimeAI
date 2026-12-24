@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, readerSupportsCapability } from "@/lib/local-reader/capabilities";
 import type { LocalReaderResult } from "@/lib/local-reader/contracts";
+import { detachedHistoryOnly, historyPredecessor } from "@/lib/local-reader/history-observation";
 import { minute, observations, updateOpenings } from "@/lib/course-profiles/sampling";
 import { claimProviderSlot } from "./provider-request-lease";
 import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
@@ -98,7 +99,8 @@ async function currentRead(tx: Prisma.TransactionClient, job: LocalReaderJob) {
   const where = { courseId: job.courseId, playDate: new Date(job.targetDate), providerFamily: family,
     sourceHash, lastAttemptAt: new Date(queuedAt), outcome: "READER_PENDING" };
   const row = await tx.courseAvailabilityDay.findFirst({ where: {
-    ...where, course: { ...historyEligible, monitoringMode: "AUTOMATIC", updatedAt: new Date(updatedAt),
+    ...where, course: { ...historyEligible, ...(historyPredecessor(job.sourceContext) ? detachedHistoryOnly : {}),
+      monitoringMode: "AUTOMATIC", updatedAt: new Date(updatedAt),
       monitoringStatus: { ...historyEligible.monitoringStatus, revision } }
   }, select: { observations: true, course: { select: { id: true, timeZone: true, detectedBookingUrl: true,
     activeAccessRecipeId: true, bookingMetadata: true } } } });

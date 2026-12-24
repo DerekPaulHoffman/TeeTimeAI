@@ -5,6 +5,7 @@ import { finishHistoryReader } from "@/lib/automation/course-history-reader";
 import { releaseHistorySlots } from "@/lib/automation/provider-request-lease";
 import { releaseCourseProviderObservationInTransaction } from "@/lib/automation/provider-execution-marker";
 import { LOCAL_READER_MAX_CLOCK_SKEW_MS, localReaderResultSchema } from "./contracts";
+import { historyPredecessor, restoreHistoryPredecessor } from "./history-observation";
 
 // Called only after request authentication and invalid calendar-schema detection.
 // The rejected body is never an observation. Only the stored, detached history
@@ -43,6 +44,8 @@ export async function settleInvalidHistoryResult(input: {
       pageTitle: "Invalid calendar evidence", slots: [], readerVersion: "server-invalid-history-v1",
     });
     if (!failure.success) return false;
+    const prior = historyPredecessor(job.sourceContext);
+    if (prior && !await restoreHistoryPredecessor(transaction, job.courseId, input.leaseToken, prior)) return false;
     const updated = await transaction.localReaderJob.updateMany({
       where: { id: job.id, courseId: job.courseId, purpose: "COURSE_HISTORY", teeSearchId: null,
         status: "LEASED", leaseToken: input.leaseToken, deviceId: job.deviceId,
@@ -51,10 +54,13 @@ export async function settleInvalidHistoryResult(input: {
         completedAt: now, leaseToken: null, leaseExpiresAt: null,
         readerVersion: failure.data.readerVersion },
     });
-    if (updated.count !== 1) return false;
+    if (updated.count !== 1) {
+      if (prior) throw new Error("The history claim changed during settlement");
+      return false;
+    }
     await finishHistoryReader(transaction, job, failure.data, now);
     await releaseHistorySlots(transaction, input.leaseToken);
-    await releaseCourseProviderObservationInTransaction(transaction, {
+    if (!prior) await releaseCourseProviderObservationInTransaction(transaction, {
       courseId: job.courseId, leaseToken: input.leaseToken, observationStartedAt: job.claimedAt,
       leaseExpiresAt: job.leaseExpiresAt, ttlMs: +job.leaseExpiresAt - +job.claimedAt,
       supersededUnresolvedObservationStartedAt: null,

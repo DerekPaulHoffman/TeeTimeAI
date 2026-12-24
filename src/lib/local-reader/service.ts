@@ -4,6 +4,7 @@ import { Prisma, type LocalReaderJob } from "@prisma/client";
 
 import { readerRefreshAfterMs } from "./cadence";
 import { acknowledgeReaderActivity } from "./heartbeat-gap";
+import { historyPredecessor, preserveHistoryPredecessor, restoreHistoryPredecessor } from "./history-observation";
 import { finishHistoryReader, reserveHistoryReader } from "@/lib/automation/course-history-reader";
 import { releaseHistorySlots } from "@/lib/automation/provider-request-lease";
 import {
@@ -1105,12 +1106,16 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               observationLease.leaseExpiresAt.getTime(),
             ),
           );
+          let historyContext: Awaited<ReturnType<typeof preserveHistoryPredecessor>> = null;
           if (candidate.purpose === "COURSE_HISTORY") {
             // A background read cannot reconcile an abandoned customer check.
             const prior = observationLease.supersededUnresolvedObservationStartedAt;
             if (prior && !await transaction.localReaderJob.findFirst({ where: {
-              courseId: candidate.courseId, purpose: "COURSE_HISTORY", claimedAt: prior
-            }, select: { id: true } })) throw new LocalReaderClaimRollbackError();
+              courseId: candidate.courseId, purpose: "COURSE_HISTORY", teeSearchId: null, claimedAt: prior
+            }, select: { id: true } })) {
+              historyContext = await preserveHistoryPredecessor(transaction, candidate, observationLease);
+              if (!historyContext) throw new BusyReaderCourse(candidate.courseId);
+            }
             if (!await reserveHistoryReader(transaction, candidate, leaseToken, databaseNow, leaseExpiresAt)) {
               throw new LocalReaderClaimRollbackError();
             }
@@ -1146,6 +1151,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               leaseExpiresAt,
               claimedAt: observationLease.observationStartedAt,
               deviceId: handshake.deviceId,
+              ...(historyContext ? { sourceContext: historyContext } : {}),
             },
           });
           if (claimed.count !== 1) {
@@ -1155,6 +1161,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           }
           return {
             candidate,
+            historyContext,
             leaseToken,
             leaseExpiresAt,
             observationLease,
@@ -1241,6 +1248,7 @@ export async function claimNextLocalReaderJob(
       leaseToken,
       observationLease,
       candidate.purpose === "COURSE_HISTORY",
+      claimed.historyContext ? { original: candidate.sourceContext, prior: claimed.historyContext.historyFence } : null,
     );
     if (candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY") {
       await expireInvalidOfficialSourceClaim(candidate.id);
@@ -1254,6 +1262,7 @@ async function returnUnstartedLocalReaderClaim(
   leaseToken: string,
   observationLease: CourseProviderObservationLease,
   history: boolean,
+  borrowed: { original: Prisma.JsonValue; prior: { started: string; expired: string } } | null,
 ) {
   await runSerializedCourseMonitoringWrite(
     observationLease.courseId,
@@ -1261,6 +1270,7 @@ async function returnUnstartedLocalReaderClaim(
       await transaction.localReaderJob.updateMany({
         where: { id: jobId, status: "LEASED", leaseToken },
         data: {
+          ...(borrowed && borrowed.original ? { sourceContext: borrowed.original } : {}),
           status: "PENDING",
           leaseToken: null,
           leaseExpiresAt: null,
@@ -1269,7 +1279,9 @@ async function returnUnstartedLocalReaderClaim(
         },
       });
       if (history) await releaseHistorySlots(transaction, leaseToken);
-      if (observationLease.supersededUnresolvedObservationStartedAt) {
+      if (borrowed) {
+        await restoreHistoryPredecessor(transaction, observationLease.courseId, leaseToken, borrowed.prior);
+      } else if (observationLease.supersededUnresolvedObservationStartedAt) {
         await markCourseProviderObservationUnreconciledInTransaction(
           transaction,
           observationLease,
@@ -1636,10 +1648,12 @@ export async function completeLocalReaderJob(input: {
       // course-locked commit. A current search also receives a generation-fenced
       // QUEUED row in this commit, so deployed recovery can resume it even if the
       // result request process exits before performing any follow-up work.
-      await releaseCourseProviderObservationInTransaction(
-        transaction,
-        observationLease,
-      );
+      const prior = lockedCurrent.purpose === "COURSE_HISTORY" ? historyPredecessor(lockedCurrent.sourceContext) : null;
+      if (prior) {
+        if (!await restoreHistoryPredecessor(transaction, lockedCurrent.courseId, input.leaseToken, prior)) {
+          throw new Error("The history observation changed during settlement");
+        }
+      } else await releaseCourseProviderObservationInTransaction(transaction, observationLease);
       return { completedAt: databaseNow, resumeScheduleVersion };
     },
   );
