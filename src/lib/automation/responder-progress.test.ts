@@ -14,6 +14,23 @@ function tick(checked=t) {
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
+it("uses the intervening completion when dispatch and progress change order",()=>{
+  const first=Date.parse("2026-12-24T07:49:38.815Z");
+  const second=Date.parse("2026-12-24T07:59:39.274Z");
+  const dispatch=Date.parse("2026-12-24T07:59:33.494Z");
+  const between=Date.parse("2026-12-24T07:49:39.893Z");
+  const previous=measure({...tick(first),dispatch:Date.parse("2026-12-24T07:40:49.030Z")},null);
+  const next={...tick(second),dispatch};
+  const recovered=measure({...next,interveningDispatches:[between]},previous);
+  expect(sampleSchema.parse(recovered)).toMatchObject({since:first,samples:2,interveningDispatches:[between]});
+  for (const evidence of [[],[previous.dispatch-1],[previous.dispatch+1],[dispatch-1],[dispatch+1],[between,between-1]]) {
+    expect(measure({...next,interveningDispatches:evidence},previous))
+      .toMatchObject({since:second,samples:1,restartReason:"Missing dispatch evidence"});
+  }
+  expect(measure({...tick(first+maxSampleGap+1),dispatch,interveningDispatches:[between]},previous))
+    .toMatchObject({samples:1,restartReason:"Missed progress report"});
+  expect(measure({...next,readerGap:true,interveningDispatches:[between]},previous).since).toBeNull();
+});
 it("measures elapsed coverage and restarts on lost samples or roster changes",()=>{
   const a=measure(tick(),null);
   expect(measure(tick(t+600000),a)).toMatchObject({since:t,samples:2});

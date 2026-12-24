@@ -6,7 +6,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
-import { countRecoveries, healthyProgressCalendar, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { hasCalendarCoverageGapSince } from "@/lib/simulators/calendar-coverage-gap";
@@ -87,6 +88,9 @@ async function main(){
   const checked=Date.now();
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
+  const dispatch=worker?.lastOutcome===completedDispatch?+(worker.lastCompletedAt??0):0;
+  const completions=previous?.since && checked-previous.checked<=maxSampleGap && dispatch<=checked
+    ? await interveningDispatches(prisma,previous.dispatch,dispatch,maxSampleGap).catch(()=>[]) : [];
   const searchIds=[...new Set(proofs.flatMap(p=>{
     const a=z.object({searchId:z.string()}).safeParse(p.audit);
     return p.promptVersion===recoveryProofVersions[0] && a.success?[a.data.searchId]:[];
@@ -135,7 +139,7 @@ async function main(){
     classifiedOutdoor,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor,
     intervention:outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
-    dispatch:worker?.lastOutcome==="all_courses_dispatch_complete"?+(worker.lastCompletedAt??0):0,
+    dispatch,...(completions.length?{interveningDispatches:completions}:{}),
     chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),

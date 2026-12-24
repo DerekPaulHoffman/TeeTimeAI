@@ -1,6 +1,7 @@
 import "./load-local-env";
 import { cityReviewLeads } from "@/lib/automation/outdoor-directory-recovery";
 import { outdoorReviewLeads } from "@/lib/automation/outdoor-review-leads";
+import { completedDispatch, saveDispatchCompletion } from "@/lib/automation/responder-dispatch-evidence";
 
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
@@ -278,8 +279,14 @@ async function main() {
     } else {
       result = await getCourseSupportCourseDispatchAssignment({ assignmentRef: input.assignmentRef!, childThreadId: ownerThreadId });
     }
-    if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
-      input.allCourses ? "all_courses_dispatch_complete" : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
+    if (scheduled) {
+      const worker = await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
+        input.allCourses ? completedDispatch : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
+      // Missing evidence may reset the observation period. It must never drop
+      // the launch plan or cause the dispatcher to claim the same work again.
+      if (input.allCourses) await saveDispatchCompletion(prisma, worker, baseSha)
+        .catch(() => console.warn("Dispatch history unavailable. Preserving the completed plan."));
+    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, "course_dispatch_failed").catch(() => {});
