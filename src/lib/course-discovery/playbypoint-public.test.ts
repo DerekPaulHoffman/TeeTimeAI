@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PLAYBYPOINT_QUERY, PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, playbyPointClientHash, parsePlaybyPointWidget, playbyPointReadInput, playbyPointReadDiagnostic, playbyPointResourceSelection,
-  playbyPointOptionsDiagnostic,type PlaybyPointOptions } from "./playbypoint-public";
+  playbyPointHourLabel,playbyPointOptionsDiagnostic,type PlaybyPointOptions } from "./playbypoint-public";
 import { playbyPointRouteAllowed, playbyPointFailureCode } from "./playbypoint-reader";
 
 it("pairs each public script with its own digest and rejects lookalikes", () => {
@@ -59,7 +59,7 @@ describe("PlaybyPoint public full-hour availability", () => {
     const result=playbyPointOptionsDiagnostic({data:{whiteLabelFacility:value}});
     expect(result.schemaMatches).toBe(false);
     expect(result.issues).toEqual(expect.arrayContaining([expect.objectContaining({
-      path:["data","whiteLabelFacility","bookingOptions","location","courts","options","ITEM","surface"],
+      path:["data","whiteLabelFacility","id"],
     })]));
     expect(result.courtSurfaces).toEqual(["GOLF","SIMULATOR"]);
     expect(result.resourceNames).toEqual(["OTHER","SIMULATOR_NUMBERED"]);
@@ -124,14 +124,42 @@ describe("PlaybyPoint public full-hour availability", () => {
   });
   it("requires simulator surfaces and bays under the exact selected GOLF sport",()=>{
     const value=options();value.bookingOptions.location.sports[0].value="GOLF";
-    value.bookingOptions.location.surfaces[0].sport="GOLF";
+    value.bookingOptions.location.surfaces[0].sport="GOLF";value.bookingOptions.location.surfaces[0].value="golf";
+    value.bookingOptions.location.courts.options.forEach((resource,index)=>{resource.surface="golf";resource.name=`Golf Bay ${index+1}`;});
     expect(()=>playbyPointResourceSelection(value,expected)).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
-    expect(playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toHaveLength(2);
+    expect(()=>playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toThrow("PLAYBYPOINT_SIMULATOR_BAYS_UNVERIFIED");
+    expect(playbyPointResourceSelection(value,{...expected,sport:"GOLF",simulatorBayCount:2})).toHaveLength(2);
     value.bookingOptions.location.courts.options[0].surface="tennis" as "simulator";
     expect(()=>playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
-    value.bookingOptions.location.courts.options[0].surface="simulator";
-    value.bookingOptions.location.surfaces[0].value="golf";
+    value.bookingOptions.location.courts.options[0].surface="golf";
+    value.bookingOptions.location.surfaces[0].value="simulator";
     expect(()=>playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
+  });
+  it("uses exact whole-hour labels across noon and rejects half-hour guesses",()=>{
+    expect(playbyPointHourLabel(36000,39600)).toBe("10-11 AM");
+    expect(playbyPointHourLabel(39600,43200)).toBe("11-12 PM");
+    expect(()=>playbyPointHourLabel(37800,41400)).toThrow("PLAYBYPOINT_TIME_LABEL_UNVERIFIED");
+  });
+  it("binds every numbered Golf Bay to the official count and rejects mixed resources or changed identities",()=>{
+    const value=options();value.bookingOptions.location.sports=[{value:"GOLF",text:"Golf",available:true}];
+    value.bookingOptions.location.surfaces=[{value:"golf",text:"Golf",sport:"GOLF",available:true}];
+    value.bookingOptions.location.courts.options.forEach((resource,index)=>{resource.surface="golf";resource.name=`Golf Bay ${index+1}`;});
+    const context={...expected,sport:"GOLF" as const,simulatorBayCount:2};
+    const boundResources=playbyPointResourceSelection(value,context);
+    const interval=structuredClone(value);interval.bookingOptions.location.courts.options.pop();
+    expect(playbyPointResourceSelection(interval,{...context,boundResources})).toHaveLength(1);
+    interval.bookingOptions.location.courts.options=[];
+    expect(playbyPointResourceSelection(interval,{...context,boundResources})).toEqual([]);
+    for(const scenario of ["count","generic","mixed","duplicate-name","renumbered","new-id"]){
+      const current=structuredClone(value);
+      if(scenario==="generic")current.bookingOptions.location.courts.options[0].name="Golf Course";
+      if(scenario==="mixed")current.bookingOptions.location.courts.options[0].surface="simulator";
+      if(scenario==="duplicate-name")current.bookingOptions.location.courts.options[0].name="Golf Bay 2";
+      if(scenario==="renumbered")current.bookingOptions.location.courts.options[0].name="Golf Bay 3";
+      if(scenario==="new-id")current.bookingOptions.location.courts.options[0].id="999";
+      expect(()=>playbyPointResourceSelection(current,{...context,simulatorBayCount:scenario==="count"?3:2,
+        ...(scenario==="new-id"?{boundResources}:{})})).toThrow();
+    }
   });
   it("keeps every available bay for the exact one-hour interval", () => {
     expect(playbyPointResourceSelection(options(), expected).map(resource => resource.id)).toEqual(["4642", "4643"]);

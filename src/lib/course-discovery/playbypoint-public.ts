@@ -107,7 +107,7 @@ export const playbyPointOptionsSchema = z.object({
     location: z.object({ sports: z.array(z.object({ value: z.string(), text: z.string(), available: z.boolean() })).max(20),
       surfaces: z.array(z.object({ value: z.string(), text: z.string(), sport: z.string(), available: z.boolean() })).max(20),
       courts: z.object({ mode: z.literal("MANUAL"), options: z.array(z.object({ id, name: z.string().min(1).max(100),
-        surface: z.literal("simulator") })).max(12), candidateCourtId: id.nullable() }) }),
+        surface: z.enum(["simulator","golf"]) })).max(12), candidateCourtId: id.nullable() }) }),
     selection: z.object({ status: z.enum(["INCOMPLETE", "COMPLETE", "CONFLICTING", "INVALID"]), conflictingFields: z.array(z.string()).max(20) }),
   }) }) }), errors: z.array(z.never()).max(0).optional(),
 });
@@ -158,6 +158,7 @@ export function playbyPointPublicHeader(headers: Record<string, string>) {
 }
 export function playbyPointResourceSelection(value: PlaybyPointOptions, expected: {
   facilityId?: string; date: string; timeZone: string; start?: number; end?: number; sport?: "SIMULATOR"|"GOLF";
+  simulatorBayCount?:number; boundResources?:readonly {id:string;name:string}[];
 }) {
   const options = value.bookingOptions;
   const sport = expected.sport ?? "SIMULATOR";
@@ -168,13 +169,34 @@ export function playbyPointResourceSelection(value: PlaybyPointOptions, expected
     options.schedule.startOptions.some(option => new Set(option.hourEnds).size !== option.hourEnds.length ||
       option.hourEnds.some(end => end <= option.hourStart)) ||
     !options.location.sports.some(item => item.value === sport && item.available) ||
-    options.location.surfaces.length !== 1 || options.location.surfaces[0].value !== "simulator" ||
+    options.location.surfaces.length !== 1 || options.location.surfaces[0].value !== (sport==="GOLF"?"golf":"simulator") ||
     options.location.surfaces[0].sport !== sport || !options.location.surfaces[0].available ||
-    options.location.courts.options.some(court => court.surface !== "simulator") ||
+    options.location.courts.options.some(court => court.surface !== (sport==="GOLF"?"golf":"simulator")) ||
     new Set(options.location.courts.options.map(court => court.id)).size !== options.location.courts.options.length)
     throw Error("PLAYBYPOINT_SCOPE_UNVERIFIED");
+  if(sport==="GOLF"){
+    const count=expected.simulatorBayCount,resources=options.location.courts.options;
+    if(!Number.isInteger(count)||count!<1||count!>12 || resources.some(resource=>{
+      const number=/^Golf Bay ([1-9]\d?)$/u.exec(resource.name);
+      return !number || Number(number[1])>count!;
+    }) || new Set(resources.map(resource=>resource.name)).size!==resources.length)
+      throw Error("PLAYBYPOINT_SIMULATOR_BAYS_UNVERIFIED");
+    if(expected.boundResources){
+      if(expected.boundResources.length!==count || resources.some(resource=>
+        !expected.boundResources!.some(bound=>bound.id===resource.id&&bound.name===resource.name)))
+        throw Error("PLAYBYPOINT_RESOURCES_CHANGED");
+    }else if(resources.length!==count || Array.from({length:count!},(_,index)=>`Golf Bay ${index+1}`)
+      .some(name=>!resources.some(resource=>resource.name===name)))throw Error("PLAYBYPOINT_SIMULATOR_BAYS_UNVERIFIED");
+  }
   if (expected.start !== undefined && !options.schedule.startOptions.some(option =>
     option.hourStart === expected.start && option.hourEnds.includes(expected.end!)))
     throw Error("PLAYBYPOINT_DURATION_UNVERIFIED");
   return options.location.courts.options.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function playbyPointHourLabel(start:number,end:number){
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>86400||end-start!==3600||start%3600||end%3600)
+    throw Error("PLAYBYPOINT_TIME_LABEL_UNVERIFIED");
+  const hour=(seconds:number)=>String(Math.floor(seconds/3600)%12||12);
+  return `${hour(start)}-${hour(end)} ${end>=43200&&end<86400?"PM":"AM"}`;
 }

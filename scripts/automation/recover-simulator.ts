@@ -4,6 +4,7 @@ import {join} from "node:path";
 import {z} from "zod";
 import {prisma} from "@/lib/prisma";
 import {backgroundScope,backgroundTarget,backgroundVersion,verificationWindow,checkDay,canChangeWindow,verifiedRentalPair,type BackgroundTarget,type RentalProof} from "@/lib/automation/simulator-background-check";
+import {bayScope,baySource,bayTarget,readyBayReader,observeBays,saveBayRecipe,confirmSavedBays} from "@/lib/automation/simulator-bay-recovery";
 import {transitionPlan,transitionScope,transitionTarget} from "@/lib/automation/simulator-calendar-transition";
 import {acuityCalendarRecoveryObservationSchema} from "@/lib/automation/acuity-calendar-recovery";
 import {verifyAcuityCalendarRecoveryContact} from "@/lib/automation/acuity-calendar-recovery-local";
@@ -131,6 +132,12 @@ async function main(){
     "tee-time-spot-course-support-responder","responder-cohort.json"),"utf8")));
   const leads=await prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",publicAccessStatus:"UNVERIFIED"},
     select:{id:true,bookingUrl:true,course:{select:{name:true,website:true,address:true,timeZone:true}}}});
+  const bays=new Set<string>();
+  if(process.env.SCHEDULED_VERIFICATION==="1" && await readyBayReader(prisma,runtime,new Date())) {
+    const entries=await prisma.courseOffering.findMany({where:{...bayScope(new Date()),id:{in:roster.simulators}},
+      select:{id:true,bookingUrl:true,evidenceUrl:true,course:{select:{website:true}}}});
+    for(const entry of entries) if(baySource(entry)) bays.add(entry.id);
+  }
   const hosted=new Set(leads.filter(hostedSource).map(o=>o.id));
   const freshIds=[...newRentalIds(),...hosted,...leads.filter(o=>poolSource(o)||isFiveIronSource(o.bookingUrl??"")).map(o=>o.id)];
   const legacy=new Set(targets.filter(o=>o.providerFamilyKey==="ACUITY").map(o=>o.id));
@@ -141,13 +148,15 @@ async function main(){
     [...new Set([...legacy,...freshIds.filter(id=>!brand.has(id) && !hosted.has(id))])],
     [...brand],
     [...hosted],
+    [...bays],
     targets.map(o=>o.id).filter(id=>!legacy.has(id) && !freshIds.includes(id)),
   ];
   const write=rentalWrites();
   const runGroup=async (ids:string[])=>{
     for(const id of ids){
-      const target=legacy.has(id)?transitionTarget:freshIds.includes(id)?unverifiedRental:backgroundTarget;
-      const o=await target(prisma,id);
+      const target=bays.has(id)?bayTarget:legacy.has(id)?transitionTarget:freshIds.includes(id)?unverifiedRental:backgroundTarget;
+      const candidate=bays.has(id)?await bayTarget(prisma,id):null;
+      const o=bays.has(id)?candidate:await target(prisma,id);
       if(!o) continue;
       // Server calendar reads choose their own future day. When the venue
       // is about to roll over, align both reads to the new local date.
@@ -160,7 +169,7 @@ async function main(){
       // Keep a single date across both proofs even when the venue crosses midnight.
       const window=verificationWindow(o.bookingUrl,o.course.timeZone);
       const audit={scheduled:process.env.SCHEDULED_VERIFICATION==="1",offeringId:id,incidentId:o.incident.id,revision:o.monitoringRevision,
-        strategy:isTransition(o)?"named-calendars-db-time-v1":window.strategy,startTime:window.startTime,endTime:window.endTime};
+        strategy:candidate?"numbered-bays-v1":isTransition(o)?"named-calendars-db-time-v1":window.strategy,startTime:candidate?"10:00":window.startTime,endTime:candidate?"12:00":window.endTime};
       const recent={promptVersion:backgroundVersion,startedAt:{gte:since},audit:{path:["offeringId"],equals:id}};
       const existing=await prisma.automationRun.findFirst({where:recent,orderBy:{startedAt:"desc"},
         select:{id:true,startedAt:true,completedAt:true,audit:true,outcome:true}});
@@ -193,12 +202,13 @@ async function main(){
         const contact=isTransition(o) ? await verifyAcuityCalendarRecoveryContact({
           offering:o,storedRecipe:o.storedRecipe,deadlineAt:new Date(Date.now()+30000),
         },{nativeDependencies:{requestLease}}) : undefined;
-        const a=await read(o,runtime,window);
-        const b=await read(o,runtime,window);
+        const bayReads=candidate ? await observeBays(candidate,runtime,window.date) : null;
+        const a:Awaited<ReturnType<typeof read>>=bayReads?.first??await read(o,runtime,window);
+        const b:Awaited<ReturnType<typeof read>>=bayReads?.second??await read(o,runtime,window);
         if(await release()!==runtime) throw Error("Proof changed");
         await write(()=>prisma.$transaction(async tx=>{
           const now=await verificationTime(tx);
-          if(!verifiedRentalPair(a.proof,b.proof,+now)) throw Error("Proof changed");
+          if(!bayReads && !verifiedRentalPair(a.proof,b.proof,+now)) throw Error("Proof changed");
           if(pool && (!attestation || !b.rental || b.rental.calendarId!=="any" ||
             !(Date.parse(attestation.observedAt)>=+now-300000 && Date.parse(attestation.observedAt)<=Date.parse(a.proof.observedAt))))
             throw Error("Stale identity");
@@ -208,10 +218,12 @@ async function main(){
           const fresh=switchPlan ? o : await target(tx,id);
           if(!fresh || +fresh.updatedAt!==+o.updatedAt || +fresh.course.updatedAt!==+o.course.updatedAt ||
              +fresh.incident.updatedAt!==+o.incident.updatedAt || fresh.incident.id!==o.incident.id) throw Error("Ownership changed");
+          const bayData=candidate && bayReads ? await saveBayRecipe(tx,candidate,bayReads,run.id,runtime,now) : null;
+          if(!!bayReads!==!!bayData) throw Error("Bay proof changed");
           await tx.courseOffering.update({where:{id,updatedAt:o.updatedAt,monitoringRevision:o.monitoringRevision,observationToken:null,
             activeAccessRecipeId:o.activeAccessRecipeId},
             data:{monitoringRevision:{increment:1},monitoringState:"HEALTHY",monitoringVerifiedAt:now,
-              ...(switchPlan?.data ?? (b.hosted?{providerFamilyKey:"USCHEDULE",bookingUrl:b.hosted.bookingUrl,
+              ...(bayData ?? switchPlan?.data ?? (b.hosted?{providerFamilyKey:"USCHEDULE",bookingUrl:b.hosted.bookingUrl,
                 evidenceUrl:b.hosted.officialUrl,verifiedAt:now,publicAccessStatus:"PUBLIC",automationEligibility:"ALLOWED",
                 maxPartySize:null,supportedDurationsMinutes:[60],providerMetadata:{tenant:b.hosted.tenant,
                   serviceId:b.hosted.serviceId,serviceName:b.hosted.serviceName}}:b.five?{providerFamilyKey:"FIVE_IRON",providerMetadata:b.five,maxPartySize:6,
@@ -220,6 +232,7 @@ async function main(){
                 verifiedAt:now,publicAccessStatus:"PUBLIC",automationEligibility:"ALLOWED",supportedDurationsMinutes:[60],
                 providerMetadata:{ownerKey:b.rental.tenant,rentalProductIds:[b.rental.serviceId]}}:
                 b.metadata?{providerFamilyKey:"USCHEDULE_SIM_BOOKING",providerMetadata:b.metadata,maxPartySize:1}:{}))}});
+          if(candidate && bayReads) await confirmSavedBays(tx,candidate,bayReads);
           await tx.simulatorSupportIncident.update({where:{id:o.incident.id,updatedAt:o.incident.updatedAt,status:"AUTO_INVESTIGATING"},
             data:{status:"RESOLVED",resolvedAt:now,retryAt:null}});
           await tx.automationRun.update({where:{id:run.id,outcome:"verification_reserved"},data:{outcome:"public_rental_verified",completedAt:now,
@@ -230,7 +243,7 @@ async function main(){
         console.log({verified:o.course.name,date:a.proof.date,starts:[a.proof.starts,b.proof.starts]});
       } catch (error) {
         const diagnostic=error instanceof IncompleteRead?{reason:error.reason,stage:error.stage}:{reason:
-          error instanceof Error && /^(?:ACUITY_CALENDAR_RECOVERY_|XGOLF_)[A-Z_]{1,70}$/.test(error.message)
+          error instanceof Error && /^(?:ACUITY_CALENDAR_RECOVERY_|XGOLF_|BAY_|PLAYBYPOINT_)[A-Z_]{1,70}$/.test(error.message)
             ? error.message:"PUBLIC_CHECK_UNAVAILABLE"};
         await prisma.automationRun.updateMany({where:{id:run.id,outcome:"verification_reserved"},
           data:{status:"FAILED",completedAt:new Date(),outcome:"public_rental_unconfirmed",audit:{...audit,diagnostic}}});

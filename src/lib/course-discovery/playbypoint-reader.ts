@@ -9,7 +9,7 @@ import { createNativePublicBrowserProxy } from "./native-public-browser";
 import { isSafeBrowserAssetUrl, isSafeRecipeUrl, type AccessExecutionInput } from "./recipe";
 import { teeItUpCompleteStreetAddress } from "./teeitup-official-booking-source";
 import { playbyPointClientHash, parsePlaybyPointWidget, playbyPointMetadataSchema,
-  playbyPointOptionsSchema, playbyPointOptionsDiagnostic, playbyPointPublicHeader, playbyPointReadInput, playbyPointReadDiagnostic, playbyPointResourceSelection, isPlaybyPointPublicFacilityRead,
+  playbyPointOptionsSchema, playbyPointOptionsDiagnostic, playbyPointHourLabel, playbyPointPublicHeader, playbyPointReadInput, playbyPointReadDiagnostic, playbyPointResourceSelection, isPlaybyPointPublicFacilityRead,
   type PlaybyPointMetadata, type PlaybyPointOptions, type PlaybyPointSource } from "./playbypoint-public";
 
 type Dependencies = { deadlineAt?: Date; localCapabilities?: readonly "LOCAL_CHROME"[];
@@ -51,12 +51,44 @@ function officialBookingLinks(html: string, officialUrl: string) {
   parse(html).childNodes.forEach(walk);
   return [...roots];
 }
+export function playbyPointOfficialSimulatorBayCount(html:string,officialUrl:string,bookingRoot:string){
+  const official=new URL(officialUrl);
+  if(official.protocol!=="https:"||official.username||official.password||official.port||official.search||official.hash||
+    !/^\/golf-simulators?\/?$/u.test(official.pathname))return null;
+  const texts:string[]=[],links:string[]=[];
+  const walk=(node:DefaultTreeAdapterMap["node"]):string=>{
+    if("tagName" in node){
+      const attr=(key:string)=>node.attrs.find(row=>row.name===key)?.value;
+      if(["script","style","template","noscript"].includes(node.tagName)||attr("hidden")!==undefined||attr("inert")!==undefined||
+        attr("aria-hidden")==="true"||/display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:[;\s]|$)/iu.test(attr("style")??""))return "";
+    }
+    if("value" in node)return node.value;
+    const content="childNodes" in node?node.childNodes.map(walk).join(" ").replace(/\s+/gu," ").trim():"";
+    if("tagName" in node&&node.tagName==="a"){
+      const href=node.attrs.find(row=>row.name==="href")?.value;
+      if(href&&/\bsimulators?\b/iu.test(content)&&/\b(?:book|booking|reserve)\b/iu.test(content)){
+        try{if(new URL(href,official).href===bookingRoot)links.push(bookingRoot);}catch{/* Not evidence. */}
+      }
+    }
+    return content;
+  };
+  texts.push(walk(parse(html)));
+  const counts=[...texts.join(" ").matchAll(/\b([1-9]|1[0-2])\s+(?:TrackMan\s+)?simulator bays?\b/giu)].map(match=>Number(match[1]));
+  return links.length>0&&new Set(counts).size===1?counts[0]:null;
+}
 export function isPlaybyPointCandidate(source: PlaybyPointSource) {
   try {
     return Boolean(source.officialUrl && source.venueAddress && isSafeRecipeUrl(source.bookingUrl) &&
-      (source.bookingUrl === source.officialUrl || new URL(source.bookingUrl).hostname ===
+      (source.bookingUrl === source.officialUrl || dedicatedSimulatorSource(source) || new URL(source.bookingUrl).hostname ===
         "book." + new URL(source.officialUrl).hostname.replace(/^www\./u, "")));
   } catch { return false; }
+}
+function dedicatedSimulatorSource(source:PlaybyPointSource){
+  try{const booking=new URL(source.bookingUrl),official=new URL(source.officialUrl!);
+    return booking.protocol==="https:"&&official.protocol==="https:"&&!booking.username&&!booking.password&&!booking.port&&!booking.search&&!booking.hash&&
+      !official.username&&!official.password&&!official.port&&!official.search&&!official.hash&&booking.origin===official.origin&&
+      /^\/golf-simulators?\/?$/u.test(booking.pathname);
+  }catch{return false;}
 }
 export function playbyPointRouteAllowed(request: {
   url: string; method: string; type: string; body: string | null; headers: Record<string, string>;
@@ -101,7 +133,7 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
   if (remaining <= 0) fail("DEADLINE_EXCEEDED");
   const controller = new AbortController(), signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)]);
   const queue = createSimulatorBrowserRequestQueue(deps.requestLease ?? runWithProviderRequestLease, signal);
-  const officialUrl = source.officialUrl!;
+  const officialUrl = dedicatedSimulatorSource(source)?source.bookingUrl:source.officialUrl!;
   const transport = createAddressPinnedPublicFetchTransport({ parseUrl: value => {
     if (value !== officialUrl) fail("UNSCOPED_ADAPTER_REQUEST"); return new URL(value);
   }, maxResponseBytes: 2_000_000, timeoutMs: 12_000, redirectLimit: 0 });
@@ -109,12 +141,13 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
     const response = await transport(officialUrl, { method: "GET", credentials: "omit", redirect: "manual", signal });
     try {
       if (response.status !== 200 || !/text\/html/iu.test(response.headers.get("content-type") ?? "")) fail("PLAYBYPOINT_OFFICIAL_SOURCE_UNVERIFIED");
-      return officialBookingLinks(await response.text(), officialUrl);
+      const html=await response.text(),links=officialBookingLinks(html,officialUrl);
+      return {links,bayCount:links.length===1?playbyPointOfficialSimulatorBayCount(html,officialUrl,links[0]):null};
     } finally { await response.body?.cancel().catch(() => {}); }
   }).catch(error => { controller.abort(); queue.dispose(); throw error; });
-  if (roots.length !== 1 || source.bookingUrl !== officialUrl && new URL(source.bookingUrl).origin !== new URL(roots[0]).origin)
+  if (roots.links.length !== 1 || source.bookingUrl !== officialUrl && new URL(source.bookingUrl).origin !== new URL(roots.links[0]).origin)
     { controller.abort(); queue.dispose(); fail("PLAYBYPOINT_OFFICIAL_SOURCE_UNVERIFIED"); }
-  const root = roots[0], scope = { root, widget: null as string | null, date: input.date, golfControlBound:false };
+  const root = roots.links[0], scope = { root, widget: null as string | null, date: input.date, golfControlBound:false };
   const proxy = await createNativePublicBrowserProxy({ signal, maxBytes: 24_000_000, maxConnections: 200 })
     .catch(error => { controller.abort(); queue.dispose(); throw error; });
   let browser: Browser | undefined;
@@ -239,7 +272,8 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       const sport=playbyPointReadInput(publicResponse.request().postData(),scope.golfControlBound)?.sport;
       if(sport!=="SIMULATOR" && sport!=="GOLF") fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");
       const options = await readResponse(publicResponse);
-      const resources = playbyPointResourceSelection(options, { date: input.date, timeZone: source.timeZone,sport });
+      const simulatorBayCount=roots.bayCount??undefined;
+      const resources = playbyPointResourceSelection(options, { date: input.date, timeZone: source.timeZone,sport,simulatorBayCount });
       if (!resources.length) fail("PLAYBYPOINT_RESOURCES_UNVERIFIED");
       const metadata = playbyPointMetadataSchema.parse({ family: "PLAYBYPOINT", entryUrl: source.bookingUrl,
         warmTransport: "NATIVE_CHROME", requiredCapability: "LOCAL_CHROME",
@@ -255,18 +289,18 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       for (const start of starts) {
         signal.throwIfAborted();
         const end = start.hourStart + 3600;
+        const button = playbyPointHourLabel(start.hourStart,end),timeControl=ui.getByRole("button",{name:button,exact:true});
+        if(await timeControl.count()!==1||!await timeControl.isVisible()||!await timeControl.isEnabled())fail("PLAYBYPOINT_TIME_LABEL_UNVERIFIED");
         const reply = responseFor(value => value.date === input.date && value.sport === sport &&
           value.hourStart === start.hourStart && value.hourEnd === end);
-        const dateFormat = (seconds: number) => { const hours = Math.floor(seconds / 3600), minutes = seconds % 3600 / 60;
-          return `${hours % 12 || 12}${minutes ? ":" + String(minutes).padStart(2,"0") : ""}`; };
-        const firstEnd = start.hourStart + 1800;
-        const button = `${dateFormat(start.hourStart)}-${dateFormat(firstEnd)} ${firstEnd < 43200 ? "AM" : "PM"}`;
-        await ui.getByRole("button", { name: button, exact: true }).click();
+        await timeControl.click();
         const current = await readResponse(await reply);
         const available = playbyPointResourceSelection(current, { facilityId: metadata.facilityId, date: input.date,
-          timeZone: input.timeZone, start: start.hourStart, end,sport });
+          timeZone: input.timeZone, start: start.hourStart, end,sport,simulatorBayCount,boundResources:metadata.resources });
         for (const resource of available) {
           if (!metadata.resources.some(value => value.id === resource.id && value.name === resource.name)) fail("PLAYBYPOINT_RESOURCES_CHANGED");
+          const bayControl=ui.getByRole("button",{name:resource.name,exact:true});
+          if(await bayControl.count()!==1||!await bayControl.isVisible()||!await bayControl.isEnabled())fail("PLAYBYPOINT_SIMULATOR_BAYS_UNVERIFIED");
           const clock = (seconds: number) => String(Math.floor(seconds / 3600)).padStart(2,"0") + ":" + String(seconds % 3600 / 60).padStart(2,"0");
           const startsAt = deps.toInstant(`${input.date}T${clock(start.hourStart)}:00`, input).toISOString();
           const endsAt = deps.toInstant(`${input.date}T${clock(end)}:00`, input).toISOString();
@@ -274,10 +308,13 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
           slots.push({ sourceId: `playbypoint-${metadata.facilityId}-${resource.id}-${startsAt}`, startsAt, endsAt,
             availableSpots: 1, capacity: null, bookingUrl: source.bookingUrl, resourceId: resource.id });
         }
+        const resetControl=ui.getByRole("button",{name:button,exact:true});
+        if(await resetControl.count()!==1||!await resetControl.isVisible()||!await resetControl.isEnabled())fail("PLAYBYPOINT_TIME_LABEL_UNVERIFIED");
         const cleared = responseFor(value => value.date === input.date && value.sport === sport && value.hourStart === undefined);
-        await ui.getByRole("button", { name: button, exact: true }).click();
+        await resetControl.click();
         const reset = await readResponse(await cleared);
-        playbyPointResourceSelection(reset, { facilityId: metadata.facilityId, date: input.date, timeZone: input.timeZone,sport });
+        const resetResources=playbyPointResourceSelection(reset, { facilityId: metadata.facilityId, date: input.date, timeZone: input.timeZone,sport,simulatorBayCount });
+        if(JSON.stringify(resetResources)!==JSON.stringify(metadata.resources))fail("PLAYBYPOINT_RESOURCES_CHANGED");
       }
       return { metadata, slots };
     } finally { signal.removeEventListener("abort", abort); }

@@ -2,7 +2,7 @@ import type { Browser } from "@playwright/test";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/automation/address-pinned-public-fetch", () => ({
-  createAddressPinnedPublicFetchTransport: () => async () => new Response('<a href="https://book.example.org/">Public booking</a>',
+  createAddressPinnedPublicFetchTransport: () => async () => new Response('<p>7 championship pickleball courts and 2 TrackMan simulator bays.</p><a href="https://book.example.org/">Book a simulator</a>',
     { headers: { "content-type": "text/html" } }),
   resolvePinnedPublicAddress: vi.fn(async () => {}),
 }));
@@ -16,7 +16,7 @@ vi.mock("./playbypoint-public", async importOriginal => {
     ? createHash("sha256").update("fixture-client").digest("hex") : null,
     playbyPointPublicHeader:(headers:Record<string,string>)=>headers.authorization==="fixture-public" && headers.fooly==="cooly" || actual.playbyPointPublicHeader(headers) };
 });
-import { playbyPointStreetAddress, readPlaybyPoint } from "./playbypoint-reader";
+import { isPlaybyPointCandidate,playbyPointOfficialSimulatorBayCount,playbyPointStreetAddress, readPlaybyPoint } from "./playbypoint-reader";
 import { PLAYBYPOINT_CLIENT_URL, PLAYBYPOINT_QUERY } from "./playbypoint-public";
 
 function fixture(label: string, hourly = false, identity?: {
@@ -37,8 +37,10 @@ function fixture(label: string, hourly = false, identity?: {
       date: input.date, suggestedDate: input.date, maximumDuration: 21600,
       startOptions: [{ hourStart: 36000, hourEnds: [39600] }] },
     location: { sports: [{ value: behavior.sport??"SIMULATOR", text: label, available: true }],
-      surfaces: [{ value: "simulator", text: label, sport: behavior.sport??"SIMULATOR", available: true }],
-      courts: { mode: "MANUAL", options: interval && !behavior.availableBays ? [] : [{ id: "4642", name: "Golf Bay", surface: behavior.courtSurface??"simulator" }], candidateCourtId: null } },
+      surfaces: [{ value: behavior.sport==="GOLF"?"golf":"simulator", text: label, sport: behavior.sport??"SIMULATOR", available: true }],
+      courts: { mode: "MANUAL", options: interval && !behavior.availableBays ? [] : behavior.sport==="GOLF"?
+        [{id:"4642",name:"Golf Bay 1",surface:behavior.courtSurface??"golf"},...(!interval?[{id:"4643",name:"Golf Bay 2",surface:"golf"}]:[])]:
+        [{ id: "4642", name: "Golf Bay", surface: behavior.courtSurface??"simulator" }], candidateCourtId: null } },
     selection: { status: "INCOMPLETE", conflictingFields: [] },
   } } } });
   const page = {
@@ -110,6 +112,28 @@ function fixture(label: string, hourly = false, identity?: {
 }
 
 describe("fixed PlayByPoint public reader", () => {
+  it("reads the canonical same-origin dedicated simulator page and its complete bay-count witness",async()=>{
+    const f=fixture("Golf",true,undefined,{sport:"GOLF",availableBays:true});
+    f.source.officialUrl="https://example.org/";f.source.bookingUrl="https://example.org/golf-simulator";
+    expect(isPlaybyPointCandidate(f.source)).toBe(true);
+    const result=await readPlaybyPoint(f.source,f.input,{...f.deps,toInstant:value=>new Date(String(value)+"Z")});
+    expect(result.metadata.resources).toHaveLength(2);expect(result.slots).toHaveLength(1);
+    expect(f.clicked).toContain("10-11 AM");
+    for(const bookingUrl of ["http://example.org/golf-simulator","https://other.org/golf-simulator",
+      "https://example.org/golf-simulator?session=private","https://example.org/golf-simulator#private","https://example.org/golf"])
+      expect(isPlaybyPointCandidate({...f.source,bookingUrl})).toBe(false);
+  });
+  it("requires an explicit public simulator count and directly labeled simulator link",()=>{
+    const page="https://example.org/golf-simulator",root="https://book.example.org/";
+    const text='<p>7 championship pickleball courts and 2 TrackMan simulator bays.</p>';
+    const link=`<a href="${root}">Book a simulator</a>`;
+    expect(playbyPointOfficialSimulatorBayCount(text+link,page,root)).toBe(2);
+    for(const html of [text,link,text+link.replace("Book a simulator","Book golf"),
+      text.replace("2 TrackMan simulator bays","2 golf bays")+link,
+      '<div hidden>'+text+'</div>'+link,text+'<p>3 simulator bays</p>'+link,
+      text+link.replace(root,"https://other.org/")])expect(playbyPointOfficialSimulatorBayCount(html,page,root)).toBeNull();
+    expect(playbyPointOfficialSimulatorBayCount(text+link,"https://example.org/",root)).toBeNull();
+  });
   it("binds a visible Golf control to GOLF options and exact full-hour simulator bays",async()=>{
     const f=fixture("Golf",true,undefined,{sport:"GOLF",availableBays:true});
     const result=await readPlaybyPoint(f.source,f.input,{...f.deps,toInstant:value=>new Date(String(value)+"Z")});
@@ -136,7 +160,7 @@ describe("fixed PlayByPoint public reader", () => {
     const f=fixture("Golf",false,undefined,{sport:"GOLF",courtSurface:"PRIVATE_SURFACE"});
     const error=await readPlaybyPoint(f.source,f.input,f.deps).catch(error=>error);
     expect(error.message).toBe("PLAYBYPOINT_RESPONSE_SHAPE_UNVERIFIED");
-    expect(error.details.response).toMatchObject({schemaMatches:false,courtMode:"MANUAL",sports:["GOLF"],courtSurfaces:["OTHER"]});
+    expect(error.details.response).toMatchObject({schemaMatches:false,courtMode:"MANUAL",sports:["GOLF"],courtSurfaces:["OTHER","GOLF"]});
     expect(JSON.stringify(error.details)).not.toMatch(/PRIVATE_SURFACE|Golf Bay|4642|2035-01-02|https/u);
     expect(f.close).toHaveBeenCalledOnce();
   });
@@ -206,14 +230,14 @@ describe("fixed PlayByPoint public reader", () => {
     expect(result.metadata.resources).toEqual([{ id: "4642", name: "Golf Bay" }]);
     expect(result.slots).toEqual([]);
     expect(f.clicked).toContain(label);
-    expect(f.clicked).not.toContain("10-10:30 AM");
+    expect(f.clicked).not.toContain("10-11 AM");
     expect(f.close).toHaveBeenCalledOnce();
   });
   it("does not emit a full-hour slot when interval-specific evidence has no eligible bay", async () => {
     const f = fixture("Golf", true);
     const result = await readPlaybyPoint(f.source, f.input, { ...f.deps,
       toInstant: (value: unknown) => new Date(String(value) + "Z") });
-    expect(f.clicked).toEqual(expect.arrayContaining(["Golf", "10-10:30 AM"]));
+    expect(f.clicked).toEqual(expect.arrayContaining(["Golf", "10-11 AM"]));
     expect(f.requests.some(body => JSON.parse(body).variables.input.hourEnd === 39600)).toBe(true);
     expect(result.slots).toEqual([]);
     expect(f.close).toHaveBeenCalledOnce();
