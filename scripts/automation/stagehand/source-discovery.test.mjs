@@ -515,7 +515,8 @@ test('normal supervisor does not claim cold work when the actual generated clien
  const cwd=generatedClientWorkspace(),events=[];let cold=0,workers=0,failed=0;
  const supervisor=createCourseDiscoverySupervisor({client:{nextExecution:async()=>({job:null}),next:async()=>{cold++;return{job:null};},fail:async()=>{failed++;}},
   prepareWorker:()=>prepareSourceDiscovery({cwd,...readinessMocks()}),startWorker:async()=>{workers++;},executeRecipe:async()=>{throw Error('NO_EXECUTION');},
-  timers:{setInterval:()=>1,clearInterval:()=>{}},onEvent:event=>events.push(event)});
+  // Suppress recurring polls while keeping the real one-shot watchdog active.
+  timers:{setInterval:()=>1,clearInterval:()=>{},setTimeout,clearTimeout},onEvent:event=>events.push(event)});
  try{await supervisor.start();assert.equal(cold,0);assert.equal(workers,0);assert.equal(failed,0);
   assert.ok(events.some(e=>e.event==='poll_failed'&&e.code==='LOCAL_GENERATED_PRISMA_CLIENT_UNAVAILABLE'));
  }finally{await supervisor.stop();rmSync(cwd,{recursive:true,force:true});}
