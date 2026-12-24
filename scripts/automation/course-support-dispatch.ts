@@ -233,7 +233,7 @@ async function main() {
   const ownerThreadId = resolveCodexOwnerThreadId({ environmentOwnerThreadId: process.env.CODEX_THREAD_ID });
   // Binding an already-created child must survive another worker's legitimate
   // main advance. The durable assignment still supplies its own exact fences.
-  const { baseSha, branch } = readDispatchGitState(["plan", "continue"].includes(input.command));
+  const { baseSha, branch } = readDispatchGitState(["plan", "start", "continue"].includes(input.command));
   let scheduled = false;
   try {
     if (input.scheduledCycle) {
@@ -294,7 +294,7 @@ async function main() {
         allCourses: input.allCourses,
       });
     } else if (input.command === "start") {
-      result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef! });
+      result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef!, baseSha });
     } else if (input.command === "bind") {
       result = await bindCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef!, childThreadId: input.childThreadId!, launcherReceiptPath: input.launcherReceiptPath });
     } else if (input.command === "cancel") {

@@ -277,7 +277,7 @@ describe.skipIf(!url)("engineering handoff in isolated Postgres", () => {
     const plan = await dispatcher.planCourseSupportCourseDispatch({ ownerThreadId: parent, baseSha, maxStarts: 1 });
     if (!plan.acquired || plan.value.launchItems.length !== 1) throw new Error("Expected one real fixture dispatch");
     const assignmentRef = plan.value.launchItems[0].assignmentRef;
-    await dispatcher.beginCourseSupportCourseDispatch({ ownerThreadId: parent, assignmentRef });
+    await dispatcher.beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: parent, assignmentRef });
     await dispatcher.bindCourseSupportCourseDispatch({ ownerThreadId: parent, assignmentRef, childThreadId: owner,
       launcherReceiptPath: join(tmpdir(), randomUUID(), "launcher.receipt.private.json") });
     vi.stubEnv("CODEX_THREAD_ID", owner);
@@ -888,7 +888,7 @@ describe.skipIf(!url)("engineering handoff in isolated Postgres", () => {
     const plan = await dispatcher.planCourseSupportCourseDispatch({ ownerThreadId: parent, baseSha, maxStarts: 1 });
     if (!plan.acquired || plan.value.launchItems.length !== 1) throw new Error("Expected one real fixture dispatch");
     const assignmentRef = plan.value.launchItems[0].assignmentRef;
-    await dispatcher.beginCourseSupportCourseDispatch({ ownerThreadId: parent, assignmentRef });
+    await dispatcher.beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: parent, assignmentRef });
     await dispatcher.bindCourseSupportCourseDispatch({ ownerThreadId: parent, assignmentRef, childThreadId: owner,
       launcherReceiptPath: join(tmpdir(), randomUUID(), "launcher.receipt.private.json") });
     // This process models the bound child's test session, rather than the

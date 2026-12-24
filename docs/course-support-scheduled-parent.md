@@ -94,6 +94,10 @@ $common = foreach ($checkout in @($sourceRoot, $preflightContext.selectedCheckou
   (Resolve-Path -LiteralPath $path).Path
 }
 if ($common.Count -ne 2 -or $common[0] -ne $common[1]) { throw 'Mismatched repositories' }
+$selectedHead = git -C $preflightContext.selectedCheckout rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $selectedHead -cne $launchItem.baseSha) { throw 'Reservation release changed' }
+$currentMain = git -C $preflightContext.selectedCheckout rev-parse origin/main
+if ($LASTEXITCODE -ne 0 -or $currentMain -cne $selectedHead) { throw 'Main advanced during planning' }
 $workspace = Join-Path "$HOME\.codex\worktrees" ('support-' + $launchItem.assignmentRef.Substring('course-assignment-'.Length))
 if (Test-Path -LiteralPath $workspace) { throw 'Preserve the existing workspace' }
 $workerCheckout = Join-Path $workspace 'TeeTimeAI'
@@ -103,6 +107,12 @@ $workerCheckout = (Resolve-Path -LiteralPath $workerCheckout).Path
 $registered = git -C $sourceRoot worktree list --porcelain
 if ($LASTEXITCODE -ne 0 -or $registered -notcontains ('worktree ' + $workerCheckout.Replace('\','/'))) { throw 'Worker checkout registration failed' }
 ```
+
+Complete one handoff before preparing the next checkout. Check the reserved
+commit again immediately before starting each supervisor. Let acknowledged
+workers run concurrently. If the shared commit changes, stop preparing new
+folders and leave untouched reservations to the next scheduled reconciliation.
+Preserve earlier handoffs, their original deadlines and all ownership records.
 
 Pass the absolute path to Desktop `attach_worktree` and follow any pending
 operation to its result. Report a missing sidebar link separately. If Desktop

@@ -54,6 +54,7 @@ export function validateSupervisorInput(input, dependencies = {}) {
       approved.cliVersion !== context.workerCli.cliVersion) fail("PINNED_CLI_CONTEXT_CHANGED");
   const selectedHead = (dependencies.git ?? git)(selected, ["rev-parse", "HEAD"]);
   const selectedMain = (dependencies.git ?? git)(selected, ["rev-parse", "origin/main"]);
+  if (assignment.baseSha !== undefined && assignment.baseSha !== selectedHead) fail("RESERVATION_BASE_CHANGED");
   if (!SHA.test(selectedHead) || selectedHead !== selectedMain ||
       (dependencies.git ?? git)(selected, ["status", "--porcelain"])) fail("SELECTED_CHECKOUT_CHANGED");
   const inspectWorker = dependencies.inspectWorker ?? ((cwd, root) => assertOwnedWorkerCheckout(cwd, root, execFileSync, { allowDetached: executionMode === "DESKTOP" }));

@@ -847,6 +847,7 @@ export async function planCourseSupportCourseDispatch(input: {
           Boolean(retryTarget) : !run.parsed.controlledRetryOf) &&
         run.status === "RUNNING" && ["RESERVED", "STARTING", "BOUND"].includes(run.parsed.state))
         .map((run) => ({ assignmentRef: run.parsed!.assignmentRef, state: run.parsed!.state,
+          ...(run.parsed!.state === "RESERVED" ? { baseSha: run.parsed!.baseSha } : {}),
           ...(run.parsed!.target.mode === "SIMULATOR" ? { mode: "SIMULATOR" as const } : {}) })),
     };
   }));
@@ -1156,7 +1157,7 @@ export async function closeExpiredCourseSupportDemand(input: {
   }, writerLease), { timeout }));
 }
 
-async function transition(input: { ownerThreadId: string; assignmentRef: string; childThreadId?: string; launcherReceiptPath?: string; confirmedNotCreated?: boolean; next: DispatchState }) {
+async function transition(input: { ownerThreadId: string; assignmentRef: string; baseSha?: string; childThreadId?: string; launcherReceiptPath?: string; confirmedNotCreated?: boolean; next: DispatchState }) {
   assertIdentity(input.ownerThreadId);
   return retryCourseSupportWriterAdmission((timeout) => runWithCourseSupportWriterTransitionLease(async writerLease => transaction(async (tx) => {
     const transitionNow = await getCourseDispatchDatabaseNow(tx);
@@ -1168,6 +1169,11 @@ async function transition(input: { ownerThreadId: string; assignmentRef: string;
     }
     if (input.next !== "CANCELLED" && !isCourseSupportLaunchAuthorityCurrent(audit, transitionNow)) {
       throw new Error("Course dispatch launch authority expired.");
+    }
+    // The selected checkout may have advanced after planning. Leave the
+    // reservation untouched for expireUnlaunched on the next normal tick.
+    if (input.next === "STARTING" && input.baseSha !== audit.baseSha) {
+      throw new Error("Course dispatch reservation belongs to an earlier release.");
     }
     if (input.next === "BOUND" && audit.state === "BOUND" &&
         audit.childThreadId === input.childThreadId) {
@@ -1211,7 +1217,7 @@ async function transition(input: { ownerThreadId: string; assignmentRef: string;
   }, writerLease), { timeout }));
 }
 
-export function beginCourseSupportCourseDispatch(input: { ownerThreadId: string; assignmentRef: string }) {
+export function beginCourseSupportCourseDispatch(input: { ownerThreadId: string; assignmentRef: string; baseSha: string }) {
   return transition({ ...input, next: "STARTING" });
 }
 

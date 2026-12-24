@@ -235,7 +235,7 @@ describe.skipIf(!url)("simulator support ownership in isolated Postgres", () => 
     const assignment = plan.value.launchItems.find(item => item.state === "RESERVED");
     if (!assignment) throw new Error("Historical engineering incident was not admitted.");
     const child = `engineering-child-${randomUUID()}`;
-    await dispatcher.beginCourseSupportCourseDispatch({ ownerThreadId: "engineering-parent", assignmentRef: assignment.assignmentRef });
+    await dispatcher.beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "engineering-parent", assignmentRef: assignment.assignmentRef });
     await dispatcher.bindCourseSupportCourseDispatch({ ownerThreadId: "engineering-parent", assignmentRef: assignment.assignmentRef, childThreadId: child });
     const run = await client.automationRun.findFirstOrThrow({ where: { promptVersion: dispatcher.COURSE_DISPATCH_PROMPT_VERSION,
       audit: { path: ["assignmentRef"], equals: assignment.assignmentRef } } }); ids.runs.push(run.id);
@@ -1002,7 +1002,7 @@ describe.skipIf(!url)("simulator support ownership in isolated Postgres", () => 
     expect(plan.value.launchItems.every(item => item.mode === "SIMULATOR")).toBe(true);
     expect(plan.value.reservedCount).toBeGreaterThanOrEqual(2);
     const assignmentRef = plan.value.launchItems[0].assignmentRef, remaining = plan.value.launchItems[1].assignmentRef;
-    await dispatcher.beginCourseSupportCourseDispatch({ ownerThreadId: "mixed-parent", assignmentRef });
+    await dispatcher.beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "mixed-parent", assignmentRef });
     await dispatcher.bindCourseSupportCourseDispatch({ ownerThreadId: "mixed-parent", assignmentRef, childThreadId: "mixed-child" });
     expect(await dispatcher.getCourseSupportCourseDispatchAssignment({ assignmentRef, childThreadId: "mixed-child" })).toMatchObject({ outcome: "bound", mode: "SIMULATOR" });
     await expect(dispatcher.loadBoundCourseSupportDispatchAssignment({ assignmentRef, childThreadId: "mixed-child" })).rejects.toThrow();

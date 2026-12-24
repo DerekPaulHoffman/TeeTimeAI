@@ -63,6 +63,15 @@ function fixture(mode?: "SIMULATOR") {
 }
 
 describe("course worker launch supervisor", () => {
+  it("rejects a stale reservation before branch preparation or dispatch", async () => {
+    const f = fixture();
+    const input = { ...f.input, assignment: { ...f.input.assignment, baseSha: "b".repeat(40) } };
+    await expect(superviseCourseSupportWorker(input, f.deps)).rejects.toMatchObject({ code: "RESERVATION_BASE_CHANGED" });
+    expect(f.deps.prepareWorkerBranch).not.toHaveBeenCalled();
+    expect(f.deps.spawn).not.toHaveBeenCalled();
+    expect(f.deps.prepare).not.toHaveBeenCalled();
+  });
+
   it("names a clean detached Desktop checkout before production start and preserves exact branch proof", async () => {
     const f = fixture();
     f.deps.inspectWorker.mockReturnValueOnce({ cwd: f.worker, branch: "", baseSha: SHA });

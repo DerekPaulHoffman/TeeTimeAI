@@ -292,7 +292,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     const original = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     expect(original.launchItems).toEqual(first.launchItems);
     const assignmentRef = first.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     const observer = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha, now });
     expect(observer.launchItems).toEqual([{ assignmentRef, state: "STARTING" }]);
     await expect(bindCourseSupportCourseDispatch({ ownerThreadId: "parent-b", assignmentRef, childThreadId: "child-b" }))
@@ -383,7 +383,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     store.denyTransitions(2);
     const updateCount = store.tx.automationRun.update.mock.calls.length;
     const binding = bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "child-a" });
@@ -398,7 +398,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     store.runs[0].audit.launchStartedAt = new Date(now.getTime() - 15 * 60_000 + 50).toISOString();
     store.denyTransitions(1);
     const binding = bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "late-child" });
@@ -416,7 +416,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
       store.runs.find(run => run.audit.target.searchRefs[0].id === id)!);
     expect(historical.every(Boolean)).toBe(true);
     for (const run of historical) {
-      await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: run.audit.assignmentRef });
+      await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: run.audit.assignmentRef });
       run.audit.tickRef = "previous";
       run.startedAt = new Date(now.getTime() - 10 * 60_000);
     }
@@ -446,7 +446,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     vi.setSystemTime(new Date(now.getTime() + 10 * 60_000));
-    await expect(beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: plan.launchItems[0].assignmentRef })).rejects.toThrow();
+    await expect(beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: plan.launchItems[0].assignmentRef })).rejects.toThrow();
     expect(store.runs[0].audit.state).toBe("RESERVED");
   });
 
@@ -460,7 +460,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     const later = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha, now: new Date(now.getTime() + 20 * 60_000) });
     expect(store.runs).toHaveLength(2);
     expect(store.runs[0].audit.state).toBe("EXPIRED");
@@ -476,7 +476,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const first = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = first.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "child-a" });
     const later = new Date(now.getTime() + 10 * 60_000);
     vi.setSystemTime(later);
@@ -495,11 +495,31 @@ describe("durable course dispatch state and transaction boundaries", () => {
     await expect(loadBoundCourseSupportDispatchAssignment({ assignmentRef, childThreadId: "child-a" })).rejects.toThrow();
   });
 
+  it("leaves an old reservation intact until reconciliation without disturbing a bound sibling", async () => {
+    populate(2);
+    const ownerThreadId = "parent-a";
+    const plan = await planCourseSupportCourseDispatch({ ownerThreadId, baseSha, now });
+    const [first, second] = store.runs.map(run => run.audit);
+    expect(plan).toMatchObject({launchItems: expect.arrayContaining([first, second].map(({assignmentRef}) =>
+      ({assignmentRef, state:"RESERVED", baseSha})))});
+    await beginCourseSupportCourseDispatch({ ownerThreadId, baseSha, assignmentRef: first.assignmentRef });
+    await bindCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: first.assignmentRef, childThreadId: "child-a" });
+    const before = structuredClone(store.runs);
+    const newBase = "b".repeat(40);
+    await expect(beginCourseSupportCourseDispatch({ ownerThreadId, baseSha: newBase, assignmentRef: second.assignmentRef }))
+      .rejects.toThrow("earlier release");
+    expect(store.runs).toEqual(before);
+    await planCourseSupportCourseDispatch({ownerThreadId:"parent-b",baseSha:newBase,now:new Date(+now+60_000)});
+    expect(store.runs.find(r=>r.audit.assignmentRef===second.assignmentRef)?.audit.state).toBe("EXPIRED");
+    expect(store.runs.find(r=>r.audit.assignmentRef===first.assignmentRef)?.audit)
+      .toMatchObject({state:"BOUND",childThreadId:"child-a",baseSha});
+  });
+
   it("revokes unclaimed startup authority when the base advances while retaining its audit", async () => {
     populate(1);
     const first = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = first.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     const later = new Date(now.getTime() + 10 * 60_000);
     const next = await planCourseSupportCourseDispatch({
       ownerThreadId: "parent-b", baseSha: "b".repeat(40), now: later,
@@ -515,8 +535,8 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(2);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const [starting, bound] = plan.launchItems;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: starting.assignmentRef });
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: bound.assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: starting.assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: bound.assignmentRef });
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: bound.assignmentRef, childThreadId: "child-a" });
     const deadline = new Date(now.getTime() + 15 * 60_000);
     vi.setSystemTime(deadline);
@@ -546,12 +566,12 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(2);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const [first, second] = plan.launchItems;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: first.assignmentRef });
-    await expect(beginCourseSupportCourseDispatch({ ownerThreadId: "wrong-parent", assignmentRef: second.assignmentRef })).rejects.toThrow();
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: first.assignmentRef });
+    await expect(beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "wrong-parent", assignmentRef: second.assignmentRef })).rejects.toThrow();
     expect(() => bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: first.assignmentRef, childThreadId: "parent-a" })).toThrow();
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: first.assignmentRef, childThreadId: "child-a" });
     await expect(loadBoundCourseSupportDispatchAssignment({ assignmentRef: first.assignmentRef, childThreadId: "wrong-child" })).rejects.toThrow();
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: second.assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef: second.assignmentRef });
     await expect(bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef: second.assignmentRef, childThreadId: "child-a" })).rejects.toThrow();
     expect(store.runs.find(run => run.audit.assignmentRef === second.assignmentRef)?.audit.state).toBe("STARTING");
   });
@@ -560,7 +580,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "child-a" });
     await expect(store.transaction(async tx => {
       await consumeBoundCourseSupportDispatchAssignment(tx as never, { assignmentRef, childThreadId: "child-a", baseSha, now });
@@ -577,7 +597,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     populate(1);
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "child-a" });
     store.sources.get("course-0")!.alertGeneration += 1;
     await planCourseSupportCourseDispatch({ ownerThreadId: "parent-b", baseSha, now });
@@ -590,7 +610,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     store.sources.get("course-0")!.scheduleVersion = 2;
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now });
     const assignmentRef = plan.launchItems[0].assignmentRef;
-    await beginCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef });
+    await beginCourseSupportCourseDispatch({ baseSha, ownerThreadId: "parent-a", assignmentRef });
     await bindCourseSupportCourseDispatch({ ownerThreadId: "parent-a", assignmentRef, childThreadId: "child-a" });
     store.sources.get("course-0")!.scheduleVersion = 4;
     const later = new Date(now.getTime() + 10 * 60_000);
