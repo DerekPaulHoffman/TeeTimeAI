@@ -1,5 +1,20 @@
 # Course knowledge page operations
 
+## Regional course links, December 23, 2026
+
+California, Colorado and New Mexico, New England, the Dakotas, the Midwest
+and the Central U.S. cover the 54 course guides missing regional links in
+the December 23 audit. New England links to the existing Connecticut and
+Massachusetts pages and lists the other four states directly.
+
+Each page needs five public courses with published or stale profiles and
+active alert support. Guide-only courses appear separately and do not count
+toward the minimum. The California page and the combined Colorado and New
+Mexico page each had exactly five alert courses at the audit. Recheck both
+after coverage changes.
+Use `npm run --silent seo:audit` to check the live sitemap, incoming links
+and technical issues. Google Search Console reports indexing separately.
+
 ## Dover guide, December 23, 2026
 
 [Mount Snow Golf Club](https://teetimespot.com/courses/mount-snow-golf-club-dover-vt)

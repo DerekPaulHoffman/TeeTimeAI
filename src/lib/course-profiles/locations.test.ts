@@ -20,6 +20,12 @@ describe("location hub registry", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it.each([
+    ["california", ["CA"]],
+    ["colorado-and-new-mexico", ["CO", "NM"]],
+    ["new-england", ["ME", "NH", "RI", "VT"]],
+    ["dakotas", ["ND", "SD"]],
+    ["midwest", ["IA", "IL", "MI", "WI"]],
+    ["central-us", ["KS", "MO", "OK", "TN"]],
     ["mid-atlantic", ["MD", "NJ", "DC", "PA"]],
     ["virginia-and-the-carolinas", ["VA", "NC", "SC"]],
     ["pacific-northwest", ["WA", "ID", "OR"]]
@@ -32,6 +38,13 @@ describe("location hub registry", () => {
     }
     expect(matchesLocation(hub, { stateCode: null, city: null, county: null })).toBe(false);
     expect(matchesLocation(hub, { stateCode: "CT", city: null, county: null })).toBe(false);
+    expect(mockedPrisma.course.count).toHaveBeenLastCalledWith({
+      where: {
+        stateCode: { in: expect.arrayContaining([...states]) },
+        automationEligibility: "ALLOWED", isPublic: true,
+        profile: { status: { in: ["PUBLISHED", "STALE"] } }
+      }
+    });
     mockedPrisma.course.count.mockResolvedValue(4);
     expect(await getCourseRegion(states[0])).toBeUndefined();
     mockedPrisma.course.findMany.mockResolvedValueOnce([
@@ -42,6 +55,17 @@ describe("location hub registry", () => {
       where: { stateCode: { in: expect.arrayContaining([...states]) }, isPublic: true,
         profile: { status: { in: ["PUBLISHED", "STALE"] } } }
     }));
+  });
+
+  it("links existing New England state pages and preserves their course breadcrumbs", async () => {
+    const region = getLocationHub(["new-england"])!;
+    expect(getChildLocationHubs(region).map(hub => hub.path)).toEqual([
+      "/locations/connecticut", "/locations/massachusetts"
+    ]);
+    for (const stateCode of ["CT", "MA"]) {
+      expect(matchesLocation(region, { stateCode, city: null, county: null })).toBe(false);
+      expect((await getCourseRegion(stateCode))?.stateCode).toBe(stateCode);
+    }
   });
 
   it("allows the registered Connecticut routes", () => {
