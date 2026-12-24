@@ -91,6 +91,36 @@ describe("bounded official booking navigation", () => {
       .toEqual({ reason: "NEEDS_RENDERED_REVIEW", urls: [] });
   });
 
+  it.each(["tel:5555551212", "https://www.driverpos.io/fixture/sign-in", home + "account/tee-times/"])(
+    "retains one public calendar beside an old non-calendar destination %s without fetching either", async old => {
+      let reads = 0;
+      const result = await followOutdoorSourceHints(home, "Town Golf Course", initial([old, calendar]), async () => {
+        reads++; throw Error("No provider or account reads allowed");
+      });
+      expect(result).toEqual({ reason: "CHECK_COURSE_IDENTITY", urls: [calendar] });
+      expect(reads).toBe(0);
+      const row = {version:4,navigationVersion:2,id:"c"+"a".repeat(24),name:"Town Golf Course",cycle:2,
+        sourceWebsite:home,checked:"2030-01-01T12:00:00.000Z",...result,
+        ...outdoorEvidenceObservation(result,undefined,"2030-01-01T12:00:00.000Z")};
+      expect(outdoorReviewLeads([row], Date.parse(row.checked))).toEqual([
+        expect.objectContaining({url:calendar,sourceWebsite:home}),
+      ]);
+    },
+  );
+
+  it("follows a single official intermediate page beside a phone link and keeps real calendar competition unresolved", async () => {
+    const reads: string[] = [];
+    const result = await followOutdoorSourceHints(home, "Town Golf Course", initial(["tel:5555551212", home+"tee-times/"]), async url => {
+      reads.push(url);
+      return {finalUrl:url,html:`<a href="https://www.driverpos.io/fixture/sign-in">Book Tee Times</a><a href="${calendar}">Book Tee Times</a>`};
+    });
+    expect(reads).toEqual([home+"tee-times/"]);
+    expect(result).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+    expect(await followOutdoorSourceHints(home,"Town Golf Course",initial([
+      "tel:5555551212",calendar,"https://other.cps.golf/",
+    ]))).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+  });
+
   it("bounds cycles and failed reads, and rejects redirected evidence", async () => {
     let reads = 0;
     await followOutdoorSourceHints(home, "Town Golf Course", initial(), async url => {

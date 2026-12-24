@@ -37,7 +37,12 @@ course-support-desktop-continuation.mjs --context-file <actual-context-file> --i
 ```
 
 Retain its process handle through terminal success. `original_worker_active`,
-`unchanged_runtime` and `already_requested` require no message. Only
+`unchanged_runtime`, `original_recovery_unconfirmed`, `original_recovery_completed`
+and `already_requested` require no message. For an expired background handoff,
+the helper can record that the original worker ended with a clean checkout.
+The next scheduled plan checks ownership and outstanding work again before
+releasing an idle assignment. Keep the original receipts and do not send a
+second wake. Neither observation nor release counts as monitoring. Only
 `desktop_continuation_message_required` permits passing the returned exact
 threadId/prompt/model/thinking to supported `send_message_to_thread` on local.
 Save the actual acknowledgement privately. Never replay a failed/ambiguous send

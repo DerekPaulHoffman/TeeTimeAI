@@ -88,6 +88,71 @@ describe("source reconciliation observes current canonical deployments", () => {
 });
 
 describe("original Desktop full-repair continuation", () => {
+  async function expiredRecoveryFixture() {
+    const f = fixture();
+    const pending = { ...f.item, releaseSha: null, continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR" };
+    const wake = await prepareOwnedDesktopContinuation({ context: f.context, item: pending }, f.deps);
+    expect(wake).toMatchObject({ outcome: "desktop_continuation_message_required", messageRequired: true });
+    const wakeBytes = readFileSync(wake.receiptPath, "utf8"), launcherBytes = readFileSync(f.launcherPath, "utf8");
+    const endedAt = Date.parse("2030-01-01T00:04:00.000Z") / 1000;
+    const endedTurn = "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa";
+    f.deps.now = () => Date.parse("2030-01-01T00:20:00.000Z");
+    const request = f.client.request.getMockImplementation()!;
+    f.client.request.mockImplementation(async method => method === "thread/turns/list" ? { data: [{
+      id: endedTurn, status: "completed", error: null, itemsView: "notLoaded", items: [], completedAt: endedAt,
+    }] } : request(method));
+    const item = { ...pending, observeExpiredRecovery: { revision: 1, leaseExpiresAt: "2030-01-01T00:16:00.000Z" } };
+    const observation = join(f.selected, ".codex-artifacts", `desktop-recovery-observed-${REF}.private.json`);
+    return { ...f, item, wake, wakeBytes, launcherBytes, endedAt, endedTurn, observation };
+  }
+
+  it("receipts an expired same-owner recovery only after a different completed native turn without waking it again", async () => {
+    const f = await expiredRecoveryFixture();
+    expect(await prepareOwnedDesktopContinuation({ context: f.context, item: f.item }, f.deps))
+      .toEqual({ outcome: "original_recovery_completed", messageRequired: false, monitoringVerified: false });
+    expect(JSON.parse(readFileSync(f.observation, "utf8"))).toEqual({
+      kind: "ENDED_IDLE_RECOVERY", assignmentRef: REF, owner: CHILD, batch: f.item.batchReference,
+      base: BEFORE, runtime: CURRENT, expires: f.item.observeExpiredRecovery.leaseExpiresAt,
+      priorTurn: TURN, turn: f.endedTurn, prepared: "2030-01-01T00:00:00.000Z",
+      completed: f.endedAt, observed: f.deps.now(),
+    });
+    expect(readFileSync(f.wake.receiptPath, "utf8")).toBe(f.wakeBytes);
+    expect(readFileSync(f.launcherPath, "utf8")).toBe(f.launcherBytes);
+    expect(f.client.request.mock.calls.some(([method]) => /start|resume|send|steer/u.test(method))).toBe(false);
+    expect(f.client.close).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["same-turn", "active", "failed", "duplicate-turns", "before-wake", "future-completion", "unexpired", "wrong-revision"])(
+    "does not create an ended recovery receipt for %s evidence", async scenario => {
+      const f = await expiredRecoveryFixture(), request = f.client.request.getMockImplementation()!;
+      if (scenario === "unexpired") f.item.observeExpiredRecovery.leaseExpiresAt = "2030-01-01T00:21:00.000Z";
+      if (scenario === "wrong-revision") f.item.observeExpiredRecovery.revision = 2;
+      f.client.request.mockImplementation(async method => {
+        if (scenario === "active" && method === "thread/read")
+          return { thread: { id: CHILD, cwd: f.worker, status: { type: "active" } } };
+        if (method === "thread/turns/list") {
+          const turn = { id: scenario === "same-turn" ? TURN : f.endedTurn,
+            status: scenario === "failed" ? "failed" : "completed", error: null,
+            itemsView: "notLoaded", items: [], completedAt: scenario === "before-wake"
+              ? Date.parse("2029-12-31T23:59:00.000Z") / 1000 : scenario === "future-completion"
+              ? Date.parse("2030-01-01T00:21:00.000Z") / 1000 : f.endedAt };
+          return { data: scenario === "duplicate-turns" ? [turn, turn] : [turn] };
+        }
+        return request(method);
+      });
+      const operation = prepareOwnedDesktopContinuation({ context: f.context, item: f.item }, f.deps);
+      if (["failed", "duplicate-turns"].includes(scenario))
+        await expect(operation).rejects.toThrow("ORIGINAL_TERMINAL_TURN_REQUIRED");
+      else await expect(operation).resolves.toMatchObject({ messageRequired: false,
+        outcome: scenario === "active" ? "original_worker_active" : scenario === "same-turn"
+          ? "prior_continuation_not_observed" : "original_recovery_unconfirmed" });
+      expect(existsSync(f.observation)).toBe(false);
+      expect(readFileSync(f.wake.receiptPath, "utf8")).toBe(f.wakeBytes);
+      expect(readFileSync(f.launcherPath, "utf8")).toBe(f.launcherBytes);
+      expect(f.client.request.mock.calls.some(([method]) => /start|resume|send|steer/u.test(method))).toBe(false);
+    },
+  );
+
   it("returns one expired unstarted implementation to its exact original owner without broadening its actions", async () => {
     const f = fixture();
     const item = { ...f.item, releaseSha: null, continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR" };

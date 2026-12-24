@@ -1,0 +1,254 @@
+import {randomUUID} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
+import {Prisma} from "@prisma/client";
+import {z} from "zod";
+import {prisma} from "@/lib/prisma";
+import {getSimulatorOfferingSourceFingerprint as fingerprint} from "@/lib/simulators/source-fingerprint";
+import {browserFamily} from "@/lib/simulators/browser-calendar";
+import {fetchSimulatorAvailability,SimulatorAvailabilityError} from "@/lib/simulators/providers";
+import {readAcuityPublicConfiguration} from "@/lib/simulators/providers/acuity";
+import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/providers/uschedule";
+import {read as readJson} from "@/lib/simulators/providers/public-bay-calendars";
+import {getActiveAccessRecipeInTransaction} from "@/lib/course-discovery/service";
+import {getCourseLocalDate,addIsoDateDays} from "@/lib/courses/inventory-horizon";
+import {tryBackgroundProviderRead} from "./provider-request-lease";
+import {hasSimulatorSupportOwnership,reconcileSimulatorSupportIncidentFailure} from "./simulator-support-incidents";
+import {verificationTime} from "./rental-verification-writes";
+import {verificationWindow} from "./simulator-background-check";
+import {rentalVenueMatches,hostedEvidence,hostedSource} from "./hosted-simulator-rental";
+import {isFiveIronSource,fiveIronEvidence} from "./five-iron-recovery";
+import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {executeAccessRecipe} from "@/lib/course-discovery/executor";
+import {accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
+import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
+import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-appointment-grid";
+import {revalidationVersion,revalidationIntervalMs,revalidationLeaseMs,revalidationReservationSchema,
+  revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,
+  type RevalidationReservation,type RevalidationObservation} from "./simulator-revalidation-observation";
+export * from "./simulator-revalidation-observation";
+
+const reserved="revalidation_reserved";
+const include={course:true,publicCalendar:true,simulatorSupportIncident:true} as const;
+export function simulatorRevalidationScope(ids:readonly string[],now:Date):Prisma.CourseOfferingWhereInput {
+  if (!ids.length || ids.length>8 || new Set(ids).size!==ids.length) throw Error("SIMULATOR_REVALIDATION_ROSTER");
+  return {id:{in:[...ids]},active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",publicAccessStatus:"PUBLIC",
+    verifiedAt:{lte:now},automationEligibility:"ALLOWED",monitoringState:"HEALTHY",supportedDurationsMinutes:{has:60},
+    observationToken:null,observationExpiresAt:null,publicCalendar:null,providerFamilyKey:{not:browserFamily},
+    simulatorSupportIncident:{status:"RESOLVED",resolvedAt:{not:null}},
+    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},discoveryJobs:{none:{activeTargetKey:{not:null}}}};
+}
+// Null provider families can carry a verified immutable native method.
+const familyScope=(ids:readonly string[],now:Date):Prisma.CourseOfferingWhereInput=>({
+  ...simulatorRevalidationScope(ids,now),providerFamilyKey:undefined,
+  OR:[{providerFamilyKey:{not:browserFamily}},{providerFamilyKey:null,activeAccessRecipeId:{not:null}}],
+});
+async function target(tx:Prisma.TransactionClient,id:string,now:Date) {
+  const offering=await tx.courseOffering.findFirst({where:familyScope([id],now),include});
+  if (!offering?.bookingUrl || !offering.evidenceUrl || !offering.course.website || !offering.course.address ||
+      !offering.simulatorSupportIncident || await hasSimulatorSupportOwnership(tx,id)) return null;
+  const active=offering.activeAccessRecipeId?await getActiveAccessRecipeInTransaction(tx,{courseId:offering.courseId,offeringId:id}):null;
+  if (offering.activeAccessRecipeId && (!active || active.recipe.engine!=="EXISTING_ADAPTER" ||
+      !["PLAYBYPOINT","USCHEDULE","MINDBODY"].includes(active.recipe.adapter.family))) return null;
+  if (active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="MINDBODY") {
+    const source=parseMindbodyAppointmentSource(offering.bookingUrl);
+    if (!source || active.recipe.adapter.protocol!=="CLASSIC_APPOINTMENT_GRID" ||
+        active.recipe.adapter.studioId!==source.studioId || active.recipe.adapter.durationMinutes!==60) return null;
+  }
+  return {offering,active};
+}
+export type SimulatorRevalidationTarget=NonNullable<Awaited<ReturnType<typeof target>>>;
+const latest=(id:string)=>({promptVersion:revalidationVersion,audit:{path:["offeringId"],equals:id}});
+const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering.id===r.offeringId &&
+  o.offering.monitoringRevision===r.revision && fingerprint(o.offering)===r.sourceFingerprint &&
+  o.offering.course.updatedAt.toISOString()===r.courseUpdatedAt && (o.active?.record.id??null)===r.recipeId &&
+  (o.active?.record.hash??null)===r.recipeHash;
+
+export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true) {
+  if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
+  const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],select:{id:true},take:8});
+  for(const candidate of candidates) {
+    if (!mayStart()) return null;
+    const claimed=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`;
+      const now=await verificationTime(tx),current=await target(tx,candidate.id,now);
+      if (!current) return null;
+      const prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true,status:true,audit:true}});
+      const old=prior && revalidationReservationSchema.safeParse(prior.audit);
+      const receipt=prior && revalidationReceiptSchema.safeParse(prior.audit);
+      if (prior?.status==="RUNNING") {
+        if (!old || !old.success) return null;
+        if (Date.parse(old.data.deadlineAt)>+now) return null;
+        const failures=Math.min(6,old.data.failureCount+1),next=new Date(+now+revalidationBackoff(failures));
+        await tx.automationRun.update({where:{id:prior.id,status:"RUNNING"},data:{status:"COMPLETED",completedAt:now,
+          outcome:revalidationOutcomes.UNCONFIRMED,audit:{...old.data,checkedAt:now.toISOString(),nextCheckAt:next.toISOString(),
+            failureCount:failures,outcome:"UNCONFIRMED",reason:"RESERVATION_EXPIRED",observations:[]}}});
+        return null;
+      }
+      if (prior && (!receipt || !receipt.success || Date.parse(receipt.data.nextCheckAt)>+now)) return null;
+      if (!prior && current.offering.monitoringVerifiedAt && +now-+current.offering.monitoringVerifiedAt<revalidationIntervalMs) return null;
+      if (!mayStart()) return null;
+      const {offering:o,active}=current,window=verificationWindow(o.bookingUrl!,o.course.timeZone,now);
+      const id="simulator-revalidation-"+randomUUID();
+      const audit=revalidationReservationSchema.parse({kind:"SIMULATOR_REVALIDATION_V1",scheduled:true,offeringId:o.id,
+        reservationId:id,runtime,revision:o.monitoringRevision,sourceFingerprint:fingerprint(o),courseUpdatedAt:o.course.updatedAt.toISOString(),
+        recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,date:window.date,
+        deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
+        transport:active?"LOCAL_RECIPE":"DIRECT_PUBLIC",adjacentDays:active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="PLAYBYPOINT",
+        failureCount:receipt?.success?receipt.data.failureCount:0});
+      await tx.automationRun.create({data:{id,promptVersion:revalidationVersion,runtimeVersion:runtime,auditSchemaVersion:1,
+        status:"RUNNING",outcome:reserved,startedAt:now,heartbeatAt:now,audit}});
+      return {reservation:audit,...current};
+    },{timeout:10000,isolationLevel:"Serializable"});
+    if (claimed) return claimed;
+  }
+  return null;
+}
+
+/** Exact current reservation only. No body-supplied URL, catalog or identity. */
+export async function currentSimulatorRevalidationTarget(tx:Prisma.TransactionClient,input:{id:string;reservationId:string;revision:number;runtime:string}) {
+  const now=await verificationTime(tx),run=await tx.automationRun.findFirst({where:{id:input.reservationId,promptVersion:revalidationVersion,
+    runtimeVersion:input.runtime,status:"RUNNING",outcome:reserved},select:{audit:true}});
+  const parsed=revalidationReservationSchema.safeParse(run?.audit);
+  if (!parsed.success || parsed.data.offeringId!==input.id || parsed.data.revision!==input.revision ||
+      parsed.data.runtime!==input.runtime || parsed.data.reservationId!==input.reservationId || Date.parse(parsed.data.deadlineAt)<=+now) return null;
+  const current=await target(tx,input.id,now);
+  return current && same(current,parsed.data)?{...current,reservation:parsed.data}:null;
+}
+export function unconfirmedRevalidation(reservation:RevalidationReservation,date:string,reason:RevalidationObservation["reason"],now=new Date()):RevalidationObservation {
+  return revalidationObservationSchema.parse({...Object.fromEntries(["offeringId","revision","sourceFingerprint","courseUpdatedAt","recipeId","recipeHash","runtime","reservationId"]
+    .map(k=>[k,reservation[k as keyof RevalidationReservation]])),kind:"SIMULATOR_REVALIDATION_OBSERVATION_V1",observationId:randomUUID(),
+    date,observedAt:now.toISOString(),status:"UNCONFIRMED",starts:0,reason});
+}
+function rejected(r:RevalidationReservation,date:string,reason:"PROVIDER_CONFIG_CHANGED"|"PUBLIC_ACCESS_CHANGED",now=new Date()):RevalidationObservation {
+  return {...unconfirmedRevalidation(r,date,reason,now),status:"REJECTED"};
+}
+const locationSchema=z.object({id:z.uuid(),name:z.string(),urlSlug:z.string(),address:z.string(),timezone:z.string(),bookingEnabled:z.boolean(),experiences:z.array(z.string())});
+const address=(s:string)=>s.trim().replace(/, USA$/," ").replace(/\s+/g," ").trim();
+class RevalidationIdentityChanged extends Error {}
+async function verifyDirectIdentity(current:SimulatorRevalidationTarget,fetchImpl:typeof fetch) {
+  const o=current.offering,booking=o.bookingUrl!;
+  if (o.providerFamilyKey==="ACUITY") {
+    const meta=z.object({ownerKey:z.string(),rentalProductIds:z.array(z.string()).min(1).max(20)}).strict().parse(o.providerMetadata);
+    const cfg=await readAcuityPublicConfiguration({bookingUrl:booking,fetchImpl});
+    if (!cfg) throw Error("UNCONFIRMED");
+    if (cfg.venueName!==o.course.name || cfg.configuration.ownerKey!==meta.ownerKey || cfg.configuration.timeZone!==o.course.timeZone ||
+        !cfg.configuration.rentals.some(r=>r.durationMinutes===60 && meta.rentalProductIds.includes(r.id)))
+      throw new RevalidationIdentityChanged();
+  } else if(o.providerFamilyKey==="USCHEDULE_SIM_BOOKING") {
+    const fresh=await discoverUScheduleDefaultSimulatorBooking(booking,o.course.name,fetchImpl);
+    if (!isDeepStrictEqual(fresh,o.providerMetadata)) throw new RevalidationIdentityChanged();
+  } else if(o.providerFamilyKey==="USCHEDULE") {
+    const meta=hostedEvidence.safeParse({...o.providerMetadata as object,bookingUrl:booking,officialUrl:o.evidenceUrl});
+    if (!meta.success || !hostedSource({bookingUrl:o.course.website,course:o.course})) throw Error("UNSUPPORTED_SOURCE");
+    const page=await readOfficialOutdoorPage(meta.data.officialUrl,meta.data.officialUrl);
+    if (page.finalUrl!==meta.data.officialUrl || !rentalVenueMatches(page.html))
+      throw new RevalidationIdentityChanged();
+  } else if(o.providerFamilyKey==="FIVE_IRON") {
+    const meta=fiveIronEvidence.parse(o.providerMetadata),official=o.course.website!;
+    if (!isFiveIronSource(official) || booking!=="https://app.5iron.golf/book/simulators" || o.evidenceUrl!==official || o.course.name!=="Five Iron Golf") throw Error("UNSUPPORTED_SOURCE");
+    const rows=await readJson(fetchImpl,"https://api.5iron.golf/api/v2/location?brandSlug=fiveirongolf",z.array(locationSchema).max(500));
+    const slug=new URL(official).pathname.split("/")[2],matches=rows.filter(r=>r.id===meta.locationId || r.urlSlug===slug || address(r.address)===address(o.course.address!));
+    if (matches.length!==1 || matches[0].id!==meta.locationId || matches[0].name!==meta.name || matches[0].urlSlug!==slug ||
+        matches[0].name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")!==slug ||
+        address(matches[0].address)!==address(o.course.address!) || matches[0].timezone!==o.course.timeZone ||
+        !matches[0].bookingEnabled || !matches[0].experiences.includes("Golf"))
+      throw new RevalidationIdentityChanged();
+  } else throw Error("UNSUPPORTED_SOURCE");
+}
+export async function verifySimulatorRevalidationProvider(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},deps:{fetchImpl?:typeof fetch;now?:()=>Date;signal?:AbortSignal}={}) {
+  const r=current.reservation,now=deps.now??(()=>new Date());
+  if (!same(current,r) || r.transport!=="DIRECT_PUBLIC") return unconfirmedRevalidation(r,r.date,"LOCAL_RECIPE_REQUIRED",now());
+  const started=now(),budget=AbortSignal.timeout(90000),deadline=deps.signal?AbortSignal.any([budget,deps.signal]):budget;let requests=0;
+  const fetchImpl:typeof fetch=(url,init)=>{
+    if (++requests>12 || deadline.aborted || +now()-+started>90000) throw Error("REVALIDATION_READ_BUDGET");
+    return (deps.fetchImpl??fetch)(url,{...init,signal:init?.signal?AbortSignal.any([init.signal,deadline]):deadline});
+  };
+  const leased=await tryBackgroundProviderRead(new URL(current.offering.bookingUrl!).hostname,async()=>{
+    let identityVerified=false;
+    try {
+      await verifyDirectIdentity(current,fetchImpl);
+      identityVerified=true;
+      const o=current.offering,result=await fetchSimulatorAvailability({offering:{...o,bookingUrl:o.bookingUrl!},
+        date:r.date,timeZone:o.course.timeZone,durationMinutes:60,partySize:1},fetchImpl),end=now();
+      if (!result.complete || result.observedAt<started || result.observedAt>end || result.slots.length>500 ||
+          result.slots.some(s=>s.offeringId!==o.id || s.bookingUrl!==o.bookingUrl || !s.resourceId || !s.productId ||
+            +s.endsAt-+s.startsAt!==3600000 || s.startsAt<=end || getCourseLocalDate(s.startsAt,o.course.timeZone)!==r.date)) throw Error("UNCONFIRMED");
+      const proof=unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",result.observedAt);
+      return revalidationObservationSchema.parse({...proof,status:"VERIFIED",starts:result.slots.length,reason:undefined});
+    } catch(error) {
+      if(error instanceof RevalidationIdentityChanged) return rejected(r,r.date,"PROVIDER_CONFIG_CHANGED",now());
+      if(identityVerified && error instanceof SimulatorAvailabilityError && ["INVALID_SOURCE","SCHEMA_CHANGED","PUBLIC_SESSION_REQUIRED"].includes(error.code))
+        return rejected(r,r.date,error.code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
+      return unconfirmedRevalidation(r,r.date,error instanceof Error && error.message==="UNSUPPORTED_SOURCE"?"UNSUPPORTED_SOURCE":"PROVIDER_UNCONFIRMED",now());
+    }
+  });
+  return leased.acquired?leased.value:unconfirmedRevalidation(r,r.date,"CAPACITY_BUSY",now());
+}
+
+export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
+  deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date}={}) {
+  const r=current.reservation,o=current.offering,now=deps.now??(()=>new Date());
+  const date=second && r.adjacentDays?addIsoDateDays(r.date,1):r.date;
+  if (!same(current,r) || !current.active || r.transport!=="LOCAL_RECIPE") return unconfirmedRevalidation(r,date,"UNSUPPORTED_SOURCE",now());
+  const window=verificationWindow(o.bookingUrl!,o.course.timeZone,now());
+  try {
+    const result=accessExecutionResultSchema.parse(await (deps.execute??executeAccessRecipe)(current.active.recipe,{
+      date,timeZone:o.course.timeZone,players:1,durationMinutes:60,
+      startTime:r.adjacentDays?"10:00":window.startTime,endTime:r.adjacentDays?"12:00":window.endTime,
+    },{deadlineAt:new Date(Math.min(Date.parse(r.deadlineAt),deps.deadlineAt?+deps.deadlineAt:Infinity,
+      +now()+(r.adjacentDays?85000:window.budget))),requestLease:tryBackgroundProviderRead,
+      trustedContext:current.active.trustedContext,localCapabilities:["LOCAL_CHROME"],
+      readNativeOfficialPage:(source,url,deadline)=>readNativeOfficialIdentityPage(source,url,deadline,{
+        requestLease:tryBackgroundProviderRead,trustedContext:current.active!.trustedContext,
+      })}));
+    if(result.sourceUrl!==o.bookingUrl || result.evidence.recipeHash!==r.recipeHash) return unconfirmedRevalidation(r,date,"SOURCE_SUPERSEDED",now());
+    if (result.status==="ACCESS_REQUIRED") return rejected(r,date,"PUBLIC_ACCESS_CHANGED",now());
+    const code=result.evidence.diagnostic?.simulatorError?.code;
+    if (code && ["INVALID_SOURCE","SCHEMA_CHANGED","PUBLIC_SESSION_REQUIRED"].includes(code))
+      return rejected(r,date,code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
+    if (!result.complete || !["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
+        result.slots.some(s=>!s.endsAt || !s.resourceId || !s.productId || s.bookingUrl!==o.bookingUrl ||
+          Date.parse(s.endsAt)-Date.parse(s.startsAt)!==3600000 || Date.parse(s.startsAt)<=+now() ||
+          getCourseLocalDate(new Date(s.startsAt),o.course.timeZone)!==date)) return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",now());
+    const proof=unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",new Date(result.observedAt));
+    return revalidationObservationSchema.parse({...proof,status:"VERIFIED",starts:result.slots.length,reason:undefined});
+  } catch {return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",now());}
+}
+
+export async function settleSimulatorRevalidation(reservation:RevalidationReservation,observations:unknown) {
+  return prisma.$transaction(async tx=>{
+    await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${reservation.offeringId} FOR UPDATE`;
+    const now=await verificationTime(tx),current=await currentSimulatorRevalidationTarget(tx,{id:reservation.offeringId,
+      reservationId:reservation.reservationId,revision:reservation.revision,runtime:reservation.runtime});
+    if (!current) {
+      const owner=await tx.automationRun.findFirst({where:{id:reservation.reservationId,promptVersion:revalidationVersion,
+        runtimeVersion:reservation.runtime,status:"RUNNING",outcome:reserved},select:{audit:true}});
+      const saved=revalidationReservationSchema.safeParse(owner?.audit);
+      if (saved.success && isDeepStrictEqual(saved.data,reservation)) {
+        const failures=Math.min(6,reservation.failureCount+1);
+        await tx.automationRun.update({where:{id:reservation.reservationId,status:"RUNNING",outcome:reserved},data:{status:"COMPLETED",
+          completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:{...reservation,checkedAt:now.toISOString(),outcome:"UNCONFIRMED",
+            observations:[],failureCount:failures,nextCheckAt:new Date(+now+revalidationBackoff(failures)).toISOString(),
+            reason:Date.parse(reservation.deadlineAt)<=+now?"RESERVATION_EXPIRED":"SOURCE_SUPERSEDED"}}});
+      }
+      return {outcome:"SUPERSEDED" as const};
+    }
+    const pair=validRevalidationPair(reservation,observations,now),verified=!!pair && pair.every(p=>p.status==="VERIFIED" && !p.reason);
+    const regression=!!pair && pair.every(p=>p.status==="REJECTED" && p.reason===pair[0].reason) &&
+      ["PROVIDER_CONFIG_CHANGED","PUBLIC_ACCESS_CHANGED"].includes(pair[0].reason??"");
+    const outcome=verified?"VERIFIED":regression?"REGRESSION":"UNCONFIRMED",failures=verified?0:Math.min(6,reservation.failureCount+1);
+    const parsed=z.array(revalidationObservationSchema).max(2).safeParse(observations);
+    const audit=revalidationReceiptSchema.parse({...reservation,checkedAt:now.toISOString(),outcome,failureCount:failures,
+      nextCheckAt:new Date(+now+(verified?revalidationIntervalMs:revalidationBackoff(failures))).toISOString(),
+      observations:parsed.success?parsed.data:[],...(verified?{}:{reason:pair?.[0].reason??"PROVIDER_UNCONFIRMED"})});
+    if (regression) {
+      await tx.courseOffering.update({where:{id:reservation.offeringId,updatedAt:current.offering.updatedAt,
+        monitoringRevision:reservation.revision,observationToken:null},data:{monitoringState:"DEGRADED_RETRYING",lastFailureAt:now,monitoringRevision:{increment:1}}});
+      await reconcileSimulatorSupportIncidentFailure(tx,{offeringId:reservation.offeringId,reason:"FETCH_FAILED",
+        evidenceUrl:current.offering.evidenceUrl!,now,eligible:true});
+    }
+    await tx.automationRun.update({where:{id:reservation.reservationId,status:"RUNNING",outcome:reserved},
+      data:{status:"COMPLETED",completedAt:now,outcome:revalidationOutcomes[outcome],audit}});
+    return {outcome};
+  },{timeout:10000,isolationLevel:"Serializable"});
+}

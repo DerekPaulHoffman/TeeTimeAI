@@ -916,7 +916,7 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
   if (!ids.length) return [];
   const batches = await tx.courseSupportBatch.findMany({
     where: { id: { in: ids }, status: { in: ["CLAIMED", "VERIFYING", "IMPLEMENTING"] }, completedAt: null },
-    select: { id: true, status: true, reference: true, ownerThreadId: true, baseSha: true, releaseSha: true, deployedAt: true, createdAt: true, summary: true,
+    select: { id: true, status: true, reference: true, ownerThreadId: true, revision: true, baseSha: true, releaseSha: true, deployedAt: true, createdAt: true, summary: true,
       providerFamilyKey: true, failureFingerprint: true,
       leaseExpiresAt: true, verificationRuntimeHold: true, recheckDispatchKey: true, recheckDispatchStartedAt: true, recheckDispatchedAt: true,
       incidents: { select: { courseId: true, incidentId: true, cycle: true, result: true, course: true,
@@ -1051,6 +1051,9 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     items.push({ kind: "OWNED_OUTDOOR_FULL_REPAIR" as const, assignmentRef: audit.assignmentRef,
       threadId: audit.childThreadId!, launcherReceiptPath: audit.launcherReceiptPath!, batchReference: batch.reference,
       baseSha: batch.baseSha, releaseSha: batch.releaseSha,
+      ...(pendingImplementation && batch.revision === 1 && audit.target.detachedOutdoor && entry.incident.engineeringOnly &&
+        summary.backgroundRecoveryRunV1 && batch.leaseExpiresAt <= now
+        ? { observeExpiredRecovery: { revision: 1, leaseExpiresAt: batch.leaseExpiresAt.toISOString() } } : {}),
       continuationTrigger: "UNFINISHED_FULL_REPAIR" as const,
       ...(sourcePurpose === "RECONCILE_SOURCE" ? { sourceReconciliationOnly: true as const } : {}),
       ...(expiredDemandRecoveryOnly ? { expiredDemandRecoveryOnly: true as const } : {}),

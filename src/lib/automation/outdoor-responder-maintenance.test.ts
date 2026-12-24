@@ -43,8 +43,28 @@ describe("unconsumed official booking signals", () => {
     const consumed = event({ cycle: 2 });
     expect(isUnprocessedOutdoorReviewSignal(lead(), [consumed], now)).toBe(false);
     expect(isUnprocessedOutdoorReviewSignal({ ...lead(), changedAt: "2030-01-01T11:59:00.000Z" }, [consumed], now)).toBe(false);
-    expect(isUnprocessedOutdoorReviewSignal({ ...lead(), semanticKey: semantic(true) }, [consumed], now)).toBe(true);
+    expect(isUnprocessedOutdoorReviewSignal({ ...lead(), semanticKey: semantic(true),changedAt:"2030-01-01T11:50:00.000Z" }, [consumed], now)).toBe(true);
     expect(isUnprocessedOutdoorReviewSignal(lead(), [event({ action: "unrelated_note" })], now)).toBe(true);
+  });
+  it("admits a real open-pause-open recurrence only after the intervening pause was durably consumed", () => {
+    const open = {...event(),occurredAt:new Date("2030-01-01T11:00:00.000Z")};
+    const paused = {...event({sourceSemanticKey:semantic(true)}),occurredAt:new Date("2030-01-01T11:40:00.000Z")};
+    const reopened = {...lead(),changedAt:"2030-01-01T11:50:00.000Z"};
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[open,paused],now)).toBe(true);
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[paused,open],now)).toBe(true);
+    // A timestamp edit with no consumed intermediate state is still the old signal.
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[open],now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[open,{...paused,audit:{...paused.audit,sourceSemanticKey:undefined}}],now)).toBe(false);
+    // Evidence predating the latest consumed facts cannot rewind the strategy.
+    expect(isUnprocessedOutdoorReviewSignal(lead(),[open,paused],now)).toBe(false);
+    const consumedAgain={...event(),occurredAt:new Date("2030-01-01T11:55:00.000Z")};
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[open,paused,consumedAgain],now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal({...reopened,changedAt:"2030-01-01T11:59:00.000Z"},[open,paused,consumedAgain],now)).toBe(false);
+  });
+  it("does not grant a recurrence on conflicting equal-time receipts or unknown receipt timing", () => {
+    const reopened={...lead(),changedAt:"2030-01-01T11:50:00.000Z"};
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[event(),event({sourceSemanticKey:semantic(true)})],now)).toBe(false);
+    expect(isUnprocessedOutdoorReviewSignal(reopened,[{...event({sourceSemanticKey:semantic(true)}),occurredAt:new Date(NaN)}],now)).toBe(false);
   });
   it("does not turn cosmetic semantic-key serialization into a new signal", () => {
     const fact=JSON.parse(JSON.parse(lead().semanticKey)[0]);
@@ -73,6 +93,17 @@ describe("unconsumed official booking signals", () => {
 });
 
 describe("scheduled outdoor signal handoff", () => {
+  it("passes a recurring state through normal admission only after a different consumed state", async () => {
+    const signal={...lead(),changedAt:"2030-01-01T11:50:00.000Z"};
+    mocks.history.mockResolvedValue([
+      {...event({sourceSemanticKey:semantic(true)}),occurredAt:new Date("2030-01-01T11:40:00.000Z")},
+      {...event(),occurredAt:new Date("2030-01-01T11:00:00.000Z")},
+    ]);
+    await scheduleOutdoorReviews(false,[signal]);
+    expect(JSON.parse(mocks.due.mock.calls[0][1][0])).toEqual([{...signal,unprocessed:true}]);
+    expect(mocks.incident).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
+  });
   it("passes only an unprocessed validated hint to the guarded selector and records its consumption", async () => {
     const signal = lead();
     mocks.due.mockImplementation(async (_sql: string, values: unknown[]) => {

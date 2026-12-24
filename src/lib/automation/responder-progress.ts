@@ -16,6 +16,8 @@ export const maxSampleGap = 16 * 60_000;
 // Jitter past that boundary must not discard the following scheduled result.
 export const sampleWindow = (time:number) => Math.round(time/600000);
 const minute = 60_000;
+const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5)]);
+const count=z.number().int().nonnegative();
 export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),
   dispatch:z.number(), chrome:z.number(), calendars:z.number(),
@@ -24,7 +26,9 @@ export const sampleSchema = z.object({
   worktrees:z.number().int(), freeGB:z.number(), removed:z.number().int(),
   interruptions:z.array(z.string()), outdoor:z.number(), simulators:z.number(), today:z.number(), week:z.number(),
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
-  evidenceVersion:z.union([z.literal(2),z.literal(3),z.literal(4)]).optional(),
+  evidenceVersion:evidenceVersion.optional(),
+  workerEvidenceAvailable:z.boolean().optional(),overdueWorkers:count.optional(),
+  unconfirmedRentals:count.optional(),revalidatedRentals:count.optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
@@ -32,7 +36,7 @@ export const sampleSchema = z.object({
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
   priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int(),
-    evidenceVersion:z.union([z.literal(2),z.literal(3),z.literal(4)]).optional()}).optional(),
+    evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
 export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"restartReason"> & {
@@ -53,7 +57,13 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
   if (readerGap) interruptions.push("Chrome reader heartbeat interruption since last report");
-  const comparable = previous && previous.evidenceVersion===4 && previous.readerBuildId===sample.readerBuildId &&
+  if (!sample.workerEvidenceAvailable || sample.overdueWorkers===undefined) interruptions.push("Worker status unavailable");
+  else if (sample.overdueWorkers>0) interruptions.push(sample.overdueWorkers===1?"1 overdue assignment":sample.overdueWorkers+" overdue assignments");
+  if (sample.unconfirmedRentals===undefined || sample.revalidatedRentals===undefined)
+    interruptions.push("Simulator checks unavailable");
+  else if (sample.unconfirmedRentals>0) interruptions.push(sample.unconfirmedRentals===1?
+    "1 simulator awaiting fresh checks":sample.unconfirmedRentals+" simulators awaiting fresh checks");
+  const comparable = previous && previous.evidenceVersion===5 && previous.readerBuildId===sample.readerBuildId &&
     previous.readerGapCheckedAt && sample.readerGapCheckedAt && sample.readerGapCheckedAt>=previous.readerGapCheckedAt &&
     previous.cohort===sample.cohort && previous.since;
   const chain=[previous?.dispatch??0,...(sample.interveningDispatches??[]),dispatch];
@@ -63,16 +73,16 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
     ? reportCovered ? "Missing dispatch evidence" : "Missed progress report" : undefined;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
-  const priorObservation=previous?.evidenceVersion===4?previous.priorObservation:
+  const priorObservation=previous?.evidenceVersion===5?previous.priorObservation:
     previous?{since:previous.since,checked:previous.checked,samples:previous.samples,
       ...(previous.evidenceVersion?{evidenceVersion:previous.evidenceVersion}:{})}:undefined;
-  return { ...sample, evidenceVersion:4, ...(priorObservation?{priorObservation}:{}), ...(restartReason?{restartReason}:{}),
+  return { ...sample, evidenceVersion:5, ...(priorObservation?{priorObservation}:{}), ...(restartReason?{restartReason}:{}),
     interruptions, since, samples: since ? (continuous ? previous.samples+1 : 1) : 0 };
 }
 
-type Entry = { kind:"outdoor"|"simulator"; proof:number|null; firstRepair?:number|null; healthy:boolean };
+type Entry = { kind:"outdoor"|"simulator"; proof:number|null; firstRepair?:number|null; healthy:boolean;pendingValidation?:boolean };
 export function countRecoveries(entries: Entry[], checked:number) {
-  const confirmed=entries.filter(e=>e.healthy && e.proof && e.proof<=checked);
+  const confirmed=entries.filter(e=>e.healthy && !e.pendingValidation && e.proof && e.proof<=checked);
   const date = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"}).format;
   return {
     outdoor:confirmed.filter(e=>e.kind==="outdoor").length,

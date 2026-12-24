@@ -31,6 +31,7 @@ import { readCustomerRecovery } from "./course-support-customer-recovery";
 import { createCourseDispatchIncidentFingerprint, isCourseDispatchIncidentSnapshotCurrent } from "./course-support-dispatch-snapshot";
 import { retryCourseSupportWriterAdmission } from "./course-support-writer-admission";
 import { appendCourseSupportLineage, createCourseSupportLineage } from "./course-support-lineage";
+import { matchesEndedOwner, type EndedOwner } from "./course-support-ended-owner";
 import {
   isCourseSupportVerificationRuntimeHeld, isFreshRuntimeReadyReceipt, readCourseSupportVerificationRuntimeHold, readPreAdmissionRuntimeBlocker,
   type CourseSupportLearningRuntimeBlocker, type CourseSupportLearningRuntimeReadyReceipt, type CourseSupportVerificationRuntimeHold,
@@ -15499,6 +15500,7 @@ export async function recoverCourseSupportBatch(input: {
   // Scheduled cleanup can only release an idle, detached assignment. It must
   // never adopt a worker checkout, provider evidence or an unpublished change.
   idleAssignmentOnly?: boolean;
+  endedOwner?: EndedOwner;
   batchId: string;
   requestingThreadId: string;
   currentBranch: string;
@@ -15523,6 +15525,9 @@ export async function recoverCourseSupportBatch(input: {
         status: true,
         completedAt: true,
         leaseExpiresAt: true,
+        heartbeatAt: true,
+        reference: true,
+        updatedAt: true,
         ownerThreadId: true,
         ownerAutomationRunId: true,
         ownerAutomationRun: {
@@ -15566,6 +15571,7 @@ export async function recoverCourseSupportBatch(input: {
                 status: true,
                 resolution: true,
                 decisionAt: true,
+                engineeringOnly: true,
                 cycle: true,
                 failureClass: true,
                 attemptLedger: true,
@@ -15616,7 +15622,18 @@ export async function recoverCourseSupportBatch(input: {
         archiveReason: "Responder recovery needs owner attention.",
       };
     }
-    const idleAssignment = isIdleOutdoorAssignment(batch, now);
+    const endedOwner = input.idleAssignmentOnly && input.endedOwner &&
+      batch.ownerThreadId !== input.requestingThreadId &&
+      batch.ownerAutomationRun?.status === "RUNNING" && batch.ownerAutomationRun.completedAt === null &&
+      batch.incidents[0]?.incident.engineeringOnly === true && batch.incidents[0].incident.decisionAt === null &&
+      batch.incidents[0].incident.resolution === null &&
+      matchesEndedOwner(batch, input.endedOwner, input.currentHeadSha, now);
+    const idleAssignment = isIdleOutdoorAssignment(batch, now, Boolean(endedOwner));
+    if (input.endedOwner && !endedOwner) {
+      return { outcome: "deferred_busy" as const, recovered: false,
+        reasons: ["The original worker or assignment changed."],
+        threadDisposition: "KEEP_VISIBLE" as const, archiveReason: "Ownership retained." };
+    }
     if (input.idleAssignmentOnly && !idleAssignment) {
       return { outcome: "deferred_busy" as const, recovered: false,
         reasons: ["The assignment changed or acquired work before cleanup."],
@@ -16894,6 +16911,22 @@ export async function recoverCourseSupportBatch(input: {
               )
             : null;
         await runCourseSupportSerializableTransactionWithRetry(async (tx) => {
+          if (endedOwner) {
+            // Recheck customer and worker ownership inside the release transaction.
+            // A paused historical synthetic search is never resumed or modified.
+            const current = await tx.courseSupportBatch.findFirst({
+              where: {id:batch.id, status:"CLAIMED", revision:1, updatedAt:batch.updatedAt,
+                ownerAutomationRun:{status:"RUNNING",completedAt:null},
+                incidents:{some:{id:batch.incidents[0].id, verificationRequests:{none:{}},
+                  incident:{engineeringOnly:true,activeRealSearchCount:0},
+                  course:{offerings:{some:{kind:"OUTDOOR",active:true},none:{kind:{not:"OUTDOOR"},active:true}},
+                    preferences:{none:{teeSearch:{OR:[{status:"ACTIVE"},{status:"PAUSED",OR:[
+                      {trafficClass:{not:"TEST"}},{date:{gte:new Date(+now-48*3600000)}}
+                    ]}]}}}}}}},
+              select:{id:true},
+            });
+            if (!current) throw new Error("Recovered assignment is no longer idle.");
+          }
           if (safeRequeueSearchExecutionFence) {
             await lockCourseSupportSearchExecutionFenceRows(
               tx,
@@ -17111,6 +17144,9 @@ export async function recoverCourseSupportBatch(input: {
                   ownerThreadId: batch.ownerThreadId,
                 }, now),
                 ...backgroundRecoveryRun,
+                ...(endedOwner && input.endedOwner ? {endedOwnerV1:{
+                  ...input.endedOwner, recoveredAt:batch.heartbeatAt.toISOString()
+                }} : {}),
                 ...(requeueSupersededRuntime ? { supersededRuntimeRecovery: {
                   previousSha: batch.releaseSha,
                   deployment: supersedingDeployment,
@@ -20923,10 +20959,10 @@ export function isIdleOutdoorAssignment(batch: {
     verificationRequests: unknown[]; incident: { activeBatchId: string | null;
       status: string; cycle: number; activeRealSearchCount: number } }[];
   id: string;
-}, now: Date) {
+}, now: Date, endedOwner = false) {
   const info = asJsonObject(batch.summary);
   const item = batch.incidents[0];
-  return batch.status === "CLAIMED" && batch.revision === 0 &&
+  return batch.status === "CLAIMED" && batch.revision === (endedOwner ? 1 : 0) &&
     batch.leaseExpiresAt <= now && !batch.releaseSha && !batch.deployedAt &&
     !batch.completedAt && batch.verificationRuntimeHold == null &&
     !batch.recheckDispatchKey && !batch.recheckDispatchStartedAt && !batch.recheckDispatchedAt &&

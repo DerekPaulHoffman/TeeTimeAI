@@ -12,8 +12,25 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
 function tick(checked=t) {
   return {cohort:"original",readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
+    workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:6,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
+it("starts a new clock after adding worker and rental coverage and retains the earlier window",()=>{
+  const old={...measure(tick(),null),evidenceVersion:4 as const};
+  const updated=measure(tick(t+600000),old);
+  expect(updated).toMatchObject({samples:1,since:t+600000,evidenceVersion:5,
+    priorObservation:{evidenceVersion:4,samples:1,since:t,checked:t}});
+  for (const change of [{workerEvidenceAvailable:false},{overdueWorkers:1},{overdueWorkers:undefined},
+      {unconfirmedRentals:2},{revalidatedRentals:undefined}]) {
+    const next=measure({...tick(t+1200000),...change},updated);
+    expect(next).toMatchObject({samples:0,since:null,priorObservation:updated.priorObservation});
+    expect(next.interruptions).toHaveLength(1);
+  }
+  const pending={kind:"simulator" as const,proof:t,healthy:true,pendingValidation:true};
+  expect(countRecoveries([pending],t)).toMatchObject({simulators:0,regressions:0,today:0,week:0});
+  expect(countRecoveries([{...pending,healthy:false}],t)).toMatchObject({simulators:0,regressions:1});
+  expect(countRecoveries([{...pending,pendingValidation:false}],t)).toMatchObject({simulators:1,regressions:0});
+});
 it("uses the intervening completion when dispatch and progress change order",()=>{
   const first=Date.parse("2026-12-24T07:49:38.815Z");
   const second=Date.parse("2026-12-24T07:59:39.274Z");
@@ -49,21 +66,21 @@ it.each([{chrome:0},{calendars:0},{dispatch:t-17*60000},{dispatch:t+600001},{com
 });
 it("starts new evidence continuity instead of inheriting an old heartbeat-only streak",()=>{
   const old={...measure(tick(),null),evidenceVersion:undefined};
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
     priorObservation:{since:t,checked:t,samples:1}});
 });
 it("keeps v2 samples readable but restarts continuity under acceptance-time gap tracking",()=>{
   const old={...measure(tick(),null),evidenceVersion:2 as const};
   expect(sampleSchema.safeParse(old).success).toBe(true);
   const updated=measure(tick(t+600000),old);
-  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
+  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:2}});
   expect(measure(tick(t+1200000),updated)).toMatchObject({since:t+600000,samples:2,priorObservation:updated.priorObservation});
 });
 it("retains v3 as prior observations and starts new live-reader evidence",()=>{
   const old={...measure(tick(),null),evidenceVersion:3 as const};
   expect(sampleSchema.safeParse(old).success).toBe(true);
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:3}});
   const current=measure(tick(),null);
   expect(measure({...tick(t+600000),readerBuildId:"new-build"},current)).toMatchObject({since:t+600000,samples:1});

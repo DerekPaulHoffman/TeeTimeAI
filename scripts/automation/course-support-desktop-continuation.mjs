@@ -250,6 +250,21 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   if (!same(common, parentCommon) || same(common, realpathSync(execute(worker, ["rev-parse", "--absolute-git-dir"])))) fail("ORIGINAL_LINKED_WORKER_REQUIRED");
   if (!localCandidate) execute(selected, ["merge-base", "--is-ancestor", workerHead, currentSha]);
   let marker = primaryMarker, prior = null, registeredRuntimeChanged = false;
+  // A one-use wake is not proof that the new turn ever ran. Only observe
+  // an already-recovered detached assignment. Never replay its request.
+  const expiredRecovery = item.observeExpiredRecovery;
+  if (expiredRecovery !== undefined) {
+    if (!pendingImplementation || expiredRecovery?.revision !== 1 ||
+        !(Date.parse(expiredRecovery.leaseExpiresAt) <= now) || !existsSync(primaryMarker))
+      return { outcome: "original_recovery_unconfirmed", messageRequired: false };
+    prior = readJson(primaryMarker);
+    if (prior.schemaVersion !== 1 || prior.kind !== "OWNED_DESKTOP_CONTINUATION_REQUESTED" ||
+        prior.status !== "REQUESTED_NOT_ACKNOWLEDGED" || prior.childThreadId !== item.threadId ||
+        prior.assignmentRef !== item.assignmentRef || prior.batchReference !== item.batchReference ||
+        prior.continuationMode !== "PENDING_IMPLEMENTATION" || !SHA.test(prior.runtimeSha ?? "") ||
+        !UUID.test(prior.priorTurnId ?? "") || !(Date.parse(prior.preparedAt) < Date.parse(expiredRecovery.leaseExpiresAt)))
+      fail("ORIGINAL_CONTINUATION_PROVENANCE_CHANGED");
+  }
   if (simulatorLearning && progress && !existsSync(primaryMarker)) {
     // A still-active original worker can publish another repair and admit its
     // own learner without a scheduler message for that release. The planner
@@ -270,7 +285,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     if (prior.runtimeSha === currentSha || existsSync(marker)) return { outcome: "already_requested", messageRequired: false };
     execute(selected, ["merge-base", "--is-ancestor", prior.runtimeSha, currentSha]);
     registeredRuntimeChanged = true;
-  } else if (existsSync(primaryMarker)) {
+  } else if (!expiredRecovery && existsSync(primaryMarker)) {
     if (!progress) return { outcome: "already_requested", messageRequired: false };
     prior = readJson(primaryMarker);
     if (prior.schemaVersion !== 1 || prior.kind !== "OWNED_DESKTOP_CONTINUATION_REQUESTED" ||
@@ -330,6 +345,17 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     if (simulatorLearning && progress && !prior && (turn.completedAt + 1) * 1000 < Date.parse(progress.completedAt))
       return { outcome: "original_admission_turn_not_observed", messageRequired: false };
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
+    if (expiredRecovery) {
+      if ((turn.completedAt + 1) * 1000 < Date.parse(prior.preparedAt) || turn.completedAt * 1000 > now ||
+          execute(worker, ["status", "--porcelain"])) return { outcome: "original_recovery_unconfirmed", messageRequired: false };
+      // Keep this separate from the immutable dispatch and first-wake receipts.
+      privateWrite(join(selected, ".codex-artifacts", `desktop-recovery-observed-${item.assignmentRef}.private.json`), {
+        kind: "ENDED_IDLE_RECOVERY", assignmentRef: item.assignmentRef, owner: item.threadId, batch: item.batchReference,
+        base: item.baseSha, runtime: currentSha, expires: expiredRecovery.leaseExpiresAt, priorTurn: prior.priorTurnId,
+        turn: turn.id, prepared: prior.preparedAt, completed: turn.completedAt, observed: now,
+      });
+      return { outcome: "original_recovery_completed", messageRequired: false, monitoringVerified: false };
+    }
     const guide = join(selected, "docs", simulator ? "simulator-support-continuation-worker.md" : pendingImplementation
       ? "course-support-assigned-worker.md" : "course-support-full-repair-continuation.md");
     const guideBytes = readFileSync(guide);

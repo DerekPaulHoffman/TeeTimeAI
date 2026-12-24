@@ -8,6 +8,8 @@ import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
 import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
+import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
+import { currentSimulatorRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
@@ -80,7 +82,7 @@ async function main(){
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
         failureClass:true,humanReviewReason:true,nextAttemptAt:true,activeBatchId:true,resolvedAt:true,activeRealSearchCount:true}}}}),
     prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
-      course:{select:{timeZone:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
+      course:{select:{timeZone:true,updatedAt:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion},orderBy:{startedAt:"desc"},select:{audit:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
       promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified"]},
@@ -109,13 +111,29 @@ async function main(){
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
   const acceptedCalendarGap=previous && await hasCalendarCoverageGapSince(new Date(previous.checked),new Date(checked));
-  const readerGaps=await readReaderHeartbeatGapsSince(previous?.evidenceVersion===4 && previous.readerGapCheckedAt
+  const readerGaps=await readReaderHeartbeatGapsSince(previous && (previous.evidenceVersion??0)>=4 && previous.readerGapCheckedAt
     ?new Date(previous.readerGapCheckedAt):undefined,prisma,previous?.readerGapLastId);
   const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
     rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
     calendarStatus.unhealthyGap || acceptedCalendarGap ||
     !!await prisma.courseMonitoringEvent.findFirst({where:{courseId:{in:verifiedOutdoor.map(o=>o.id)},occurredAt:{gt:new Date(previous.checked),lte:new Date(checked)},
       toState:{not:"HEALTHY"}},select:{id:true}}));
+  // A historical rescue is not ongoing verification. The browser calendars
+  // already carry a signed five-minute observation. Other providers need a
+  // fresh scheduled pair against the same venue, recipe and source.
+  const recurring=rentals.filter(o=>!o.publicCalendar && o.providerFamilyKey!==browserFamily &&
+    receipts.some(r=>r.offeringId===o.id) && o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED");
+  const [workers,confirmations]=await Promise.all([
+    assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
+    Promise.all(recurring.map(async o=>{
+      const receipt=await prisma.automationRun.findFirst({where:{promptVersion:revalidationVersion,status:"COMPLETED",
+        completedAt:{lte:new Date(checked)},audit:{path:["offeringId"],equals:o.id}},
+        orderBy:[{completedAt:"desc"},{id:"desc"}],
+        select:{status:true,outcome:true,completedAt:true,runtimeVersion:true,audit:true}}).catch(()=>null);
+      return {id:o.id,current:currentSimulatorRevalidation(receipt,o,new Date(checked))};
+    })),
+  ]);
+  const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const totals=countRecoveries([
     ...outdoor.map(o=>({kind:"outdoor" as const,
       ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
@@ -123,6 +141,7 @@ async function main(){
         o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
     ...rentals.map(o=>({kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
       ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),
+      pendingValidation:pending.has(o.id),
       healthy:o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED" &&
         (o.providerFamilyKey!==browserFamily && !o.publicCalendar || !!o.publicCalendar &&
           healthyProgressCalendar(o,o.publicCalendar,o.course.timeZone,checked))})),
@@ -142,7 +161,9 @@ async function main(){
     readerGapCheckedAt:readerGaps.checkedAt,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
     classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
-    intervention:outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
+    workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
+    revalidatedRentals:recurring.length-pending.size,unconfirmedRentals:pending.size,
+    intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),
     chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,

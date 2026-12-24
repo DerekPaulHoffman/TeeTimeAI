@@ -123,7 +123,7 @@ import { obsoleteSourceQueryFixture } from "./course-support-source-query-revali
 import { revalidateCoursesForSourceQueryChange } from "./course-monitoring";
 import { hasUnresolvedCourseSupportSourceResearch } from "./course-support-source-research-outcome";
 import { CourseSupportEvidenceRefreshRequiredError } from "./course-support-closeout-errors";
-import { readCourseSupportLineage } from "./course-support-lineage";
+import { appendCourseSupportLineage, createCourseSupportLineage, readCourseSupportLineage } from "./course-support-lineage";
 import * as campaignInspection from "./course-support-campaign";
 import {
   assessParkedCourseCampaignPostMarkerIncompletePlaybookRecovery,
@@ -18514,6 +18514,9 @@ describe("course-support recovery", () => {
     Object.assign(entry,{proofSnapshot:null,verificationRequests:[]});
     Object.assign(entry.incident,{activeBatchId:expiredBatch.id,cycle:entry.cycle});
     prismaMocks.batchFindUnique.mockResolvedValue(expiredBatch);
+    prismaMocks.batchUpdateMany.mockResolvedValue({count:1});
+    prismaMocks.incidentUpdateMany.mockResolvedValue({count:1});
+    prismaMocks.supportIncidentUpdateMany.mockResolvedValue({count:1});
     const args = {
       batchId: expiredBatch.id, requestingThreadId:"new-thread",
       currentBranch:"fix/unrelated-head",currentHeadSha:"b".repeat(40),
@@ -18527,6 +18530,47 @@ describe("course-support recovery", () => {
     await expect(recoverCourseSupportBatch(args)).resolves.toMatchObject({
       safelyRequeued:true,durableCloseoutRecorded:true,
     });
+  });
+
+  it("requeues an ended original worker only with a matching idle receipt and unchanged ownership",async()=>{
+    const { expiredBatch:b } = expiredPreExecutionRecoveryFixture({status:"STALE",updatedAt:new Date(+now-30000)});
+    const entry=configureExpiredSchemaV1ImplementationRecovery(b);
+    const assignmentRef="course-assignment-22222222-2222-4222-8222-222222222222";
+    const owner="11111111-1111-4111-8111-111111111111",run="original-run",runtime="b".repeat(40);
+    const recovered=new Date(+b.leaseExpiresAt-900000),recoveredAt=recovered.toISOString();
+    const proof={kind:"ENDED_IDLE_RECOVERY" as const,assignmentRef,owner,batch:"background-batch",base:b.baseSha,runtime,
+      expires:b.leaseExpiresAt.toISOString(),priorTurn:"33333333-3333-4333-8333-333333333333",
+      turn:"44444444-4444-4444-8444-444444444444",prepared:new Date(+recovered-60000).toISOString(),
+      completed:Math.floor(+recovered/1000)+60,observed:+now};
+    Object.assign(b,{revision:1,reference:proof.batch,releaseSha:null,completedAt:null,heartbeatAt:recovered,
+      updatedAt:recovered,ownerThreadId:owner,ownerAutomationRunId:run,
+      ownerAutomationRun:{id:run,kind:"IMPROVEMENT",status:"RUNNING",completedAt:null,outcome:null}});
+    Object.assign(b.summary,appendCourseSupportLineage({
+      selectionLane:{schemaVersion:1,lane:"BACKGROUND"},dispatchAssignmentRef:assignmentRef,
+      dispatchCourseDigest:"a".repeat(64),dispatchSourceSearchRefs:[],
+      backgroundRecoveryRunV1:{schemaVersion:1,ownerThreadId:owner,recoveredAt},
+      ownershipLineageV1:createCourseSupportLineage(run,owner,new Date(+recovered-1200000))
+    },{kind:"RECOVERY_TRANSFER",actorThreadId:owner,ownerThreadId:owner,previousOwnerThreadId:owner},recovered));
+    Object.assign(entry,{proofSnapshot:null,verificationRequests:[]});
+    Object.assign(entry.incident,{activeBatchId:b.id,cycle:entry.cycle,engineeringOnly:true,decisionAt:null,resolution:null});
+    prismaMocks.batchFindUnique.mockResolvedValue(b);
+    const args={batchId:b.id,requestingThreadId:"new-thread",currentBranch:"automation/course-support-live-recovery",
+      currentHeadSha:runtime,dirtyPaths:[],releaseIsPublished:false,now,idleAssignmentOnly:true,endedOwner:proof};
+    await expect(recoverCourseSupportBatch({...args,endedOwner:{...proof,turn:proof.priorTurn}}))
+      .resolves.toMatchObject({outcome:"deferred_busy"});
+    prismaMocks.batchFindFirst.mockResolvedValue(null);
+    await expect(recoverCourseSupportBatch(args)).rejects.toThrow("Recovered assignment is no longer idle");
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    prismaMocks.batchFindFirst.mockResolvedValue({id:b.id});
+    prismaMocks.batchUpdateMany.mockResolvedValue({count:1});
+    prismaMocks.incidentUpdateMany.mockResolvedValue({count:1});
+    prismaMocks.supportIncidentUpdateMany.mockResolvedValue({count:1});
+    await expect(recoverCourseSupportBatch(args)).resolves.toMatchObject({safelyRequeued:true,durableCloseoutRecorded:true});
+    expect(prismaMocks.batchUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data:expect.objectContaining({status:"RETRYABLE_FAILED",summary:expect.objectContaining({
+        endedOwnerV1:{...proof,recoveredAt}
+      })})
+    }));
   });
 
   it("durably parks expired schema-v1 implementation when a fresh success is only scheduling evidence", async () => {

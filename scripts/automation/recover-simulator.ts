@@ -21,6 +21,9 @@ import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-ap
 import {isXGolfSource,verifyXGolfSource} from "@/lib/automation/xgolf-source";
 import {rentalEvidence,poolSource,poolEvidence,unverifiedRental} from "@/lib/automation/simulator-public-rental";
 import {rosterSchema} from "@/lib/automation/responder-progress";
+import {reserveSimulatorRevalidation,currentSimulatorRevalidationTarget,observeSimulatorRevalidationRecipe,
+  revalidationObservationSchema,settleSimulatorRevalidation,unconfirmedRevalidation} from "@/lib/automation/simulator-revalidation";
+import {canStartSimulatorRevalidation,revalidationReadStopMs} from "@/lib/automation/simulator-revalidation-observation";
 
 const profile=z.object({tenant:z.string().regex(/^[a-z0-9_-]{3,100}$/),serviceName:z.literal("Simulator Booking"),
   serviceId:z.string().regex(/^[1-9]\d{0,9}$/),venueName:z.string().min(2).max(150)}).strict();
@@ -122,6 +125,41 @@ function newRentalIds() {
       Date.parse(r.checked)<=Date.now() && Date.now()-Date.parse(r.checked)<86400000 &&
       r.urls.some(url=>url==="https://fiveirongolf.com/book-now" || /^https:\/\/[a-z][a-z0-9-]{1,60}\.as\.me\//.test(url))).map(r=>r.id);
   } catch { return []; }
+}
+async function revalidateHealthySimulators(ids:string[],runtime:string) {
+  if (!process.argv.includes("--apply") || process.env.SCHEDULED_VERIFICATION!=="1") return;
+  for(let count=0;count<2;count++) {
+    if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
+    if(await release()!==runtime) throw Error("Revalidation release changed");
+    if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
+    const current=await reserveSimulatorRevalidation(ids,runtime,()=>canStartSimulatorRevalidation(process.uptime()*1000));
+    if(!current) break;
+    const r=current.reservation,observations=[];
+    for(let n=0;n<2;n++) {
+      const remaining=revalidationReadStopMs-process.uptime()*1000;
+      if(remaining<=0) break;
+      const fresh=await prisma.$transaction(tx=>currentSimulatorRevalidationTarget(tx,{
+        id:r.offeringId,reservationId:r.reservationId,revision:r.revision,runtime,
+      }),{timeout:10000});
+      if (!fresh || await release()!==runtime) break;
+      const deadlineAt=new Date(Date.now()+Math.max(0,revalidationReadStopMs-process.uptime()*1000));
+      if(+deadlineAt<=Date.now()) break;
+      if(r.transport==="LOCAL_RECIPE") observations.push(await observeSimulatorRevalidationRecipe(fresh,n===1,{deadlineAt}));
+      else {
+        try {
+          const response=await fetch(origin+"/api/automation/simulator-support/revalidation",{method:"POST",redirect:"error",
+            headers:{"Content-Type":"application/json","x-automation-key":process.env.AUTOMATION_API_KEY!},
+            body:JSON.stringify({id:r.offeringId,reservationId:r.reservationId,revision:r.revision,runtime}),
+            signal:AbortSignal.timeout(Math.max(1,Math.min(120000,+deadlineAt-Date.now())))});
+          if(!response.ok) throw Error("Revalidation unavailable");
+          observations.push(revalidationObservationSchema.parse(await response.json()));
+        } catch {observations.push(unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED"));}
+      }
+    }
+    if(await release()!==runtime) throw Error("Revalidation release changed");
+    const result=await settleSimulatorRevalidation(r,observations);
+    console.log({revalidated:current.offering.course.name,outcome:result.outcome});
+  }
 }
 async function main(){
   if(process.argv.slice(2).some(a=>a!=="--apply")) throw Error("Invalid arguments");
@@ -255,7 +293,8 @@ async function main(){
     return false;
   };
   const settled=await Promise.allSettled(groups.map(runGroup));
-  if(settled.some(item=>item.status==="rejected")) throw Error("Verification group unavailable");
   if(!settled.some(item=>item.status==="fulfilled" && item.value)) console.log({eligible:0});
+  await revalidateHealthySimulators(roster.simulators,runtime);
+  if(settled.some(item=>item.status==="rejected")) throw Error("Verification group unavailable");
 }
 main().catch(()=>{console.error("Public rental verification deferred");process.exitCode=1}).finally(()=>prisma.$disconnect());

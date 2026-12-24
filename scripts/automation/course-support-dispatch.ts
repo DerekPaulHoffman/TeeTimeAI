@@ -1,6 +1,7 @@
 import "./load-local-env";
 import { cityReviewLeads } from "@/lib/automation/outdoor-directory-recovery";
 import { outdoorReviewLeads } from "@/lib/automation/outdoor-review-leads";
+import { endedOwnerSchema, matchesEndedOwner } from "@/lib/automation/course-support-ended-owner";
 import { completedDispatch, saveDispatchCompletion } from "@/lib/automation/responder-dispatch-evidence";
 
 import { execFileSync } from "node:child_process";
@@ -98,6 +99,28 @@ export function readDispatchArguments(args: readonly string[]) {
     receiptFile, scheduledCycle: options.includes("--scheduled-cycle"), ...(outdoorBackground ? { outdoorBackground } : {}),
     ...(allCourses ? { allCourses } : {}),
     ...(outdoorAlerts ? { outdoorAlerts } : {}) };
+}
+
+async function findEndedOwner(head:string) {
+  const now=new Date();
+  const rows=await prisma.courseSupportBatch.findMany({
+    where:{status:"CLAIMED",revision:1,leaseExpiresAt:{lte:now},completedAt:null,releaseSha:null,deployedAt:null,
+      incidents:{some:{result:"PENDING",incident:{engineeringOnly:true,activeRealSearchCount:0,status:"AUTO_INVESTIGATING"}}}},
+    orderBy:[{leaseExpiresAt:"asc"},{id:"asc"}],take:20,
+    select:{id:true,reference:true,baseSha:true,revision:true,summary:true,heartbeatAt:true,
+      ownerThreadId:true,ownerAutomationRunId:true,leaseExpiresAt:true},
+  });
+  for (const row of rows) {
+    const assignment=(row.summary as {dispatchAssignmentRef?:unknown}|null)?.dispatchAssignmentRef;
+    if (typeof assignment!=="string" || !/^course-assignment-[a-f0-9-]{36}$/.test(assignment)) continue;
+    try {
+      const path=resolve(".codex-artifacts","desktop-recovery-observed-"+assignment+".private.json");
+      const info=lstatSync(path);
+      if (!info.isFile() || info.isSymbolicLink() || info.size>4096) continue;
+      const receipt=endedOwnerSchema.safeParse(JSON.parse(readFileSync(path,"utf8")));
+      if (receipt.success && matchesEndedOwner(row,receipt.data,head,now)) return {id:row.id,receipt:receipt.data};
+    } catch { /* Incomplete observations cannot authorize cleanup. */ }
+  }
 }
 
 export function readDispatchGitState(requireCurrentMain = true) {
@@ -227,11 +250,13 @@ async function main() {
         // let a steady stream of new launches strand expired background jobs.
         try {
           const retired = await retireStaleOutdoorVerification(true);
-          const batchId = retired ? undefined : await findExpiredOutdoorAssignment();
+          const stopped = retired ? undefined : await findEndedOwner(baseSha).catch(()=>undefined);
+          const batchId = retired ? undefined : stopped?.id ?? await findExpiredOutdoorAssignment();
           if (batchId) {
             await recoverCourseSupportBatch({
               batchId, requestingThreadId: ownerThreadId, currentBranch: branch,
               currentHeadSha: baseSha, dirtyPaths: [], releaseIsPublished: false, idleAssignmentOnly: true,
+              ...(stopped?{endedOwner:stopped.receipt}:{}),
             });
           }
         } catch {

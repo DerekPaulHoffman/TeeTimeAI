@@ -157,19 +157,31 @@ export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:
   if (!lead.sourceWebsite || !lead.evidenceKey || !Number.isFinite(changed) || changed > +now || +now-changed > 86400000 ||
       lead.evidenceKey !== JSON.stringify(["CHECK_COURSE_IDENTITY", [lead.url]]) ||
       (lead.semanticKey !== undefined && canonicalSemanticKey(lead.semanticKey)!==lead.semanticKey)) return false;
-  return !events.some(event => {
+  const relevant = events.filter(event => {
     if(event.courseId!==lead.id || event.evidenceUrl!==lead.url) return false;
     const audit=event.audit && typeof event.audit==="object" && !Array.isArray(event.audit)
       ? event.audit as Record<string,unknown> : {};
     if(![action,"reviewed_outdoor_calendar"].includes(String(audit.action))) return false;
     const evidence=typeof audit.sourceEvidenceKey==="string" ? audit.sourceEvidenceKey : null;
     if(evidence && evidence!==lead.evidenceKey) return false;
+    return true;
+  });
+  if (!relevant.length) return true;
+  if (relevant.some(event => !(event.occurredAt instanceof Date) || !Number.isFinite(+event.occurredAt))) return false;
+  const latestAt = Math.max(...relevant.map(event => +event.occurredAt));
+  const latest = relevant.filter(event => +event.occurredAt === latestAt);
+  // A return to earlier facts is new only after different facts were durably
+  // consumed. An old matching event must not erase that intervening transition.
+  // Local timestamps alone cannot prove an unseen intermediate state.
+  if (lead.semanticKey!==undefined && latest.every(event => canonicalSemanticKey((event.audit as Record<string,unknown>).sourceSemanticKey)))
+    return latestAt<changed && latest.every(event => canonicalSemanticKey((event.audit as Record<string,unknown>).sourceSemanticKey)!==lead.semanticKey);
+  return !relevant.some(event => {
+    const audit=event.audit as Record<string,unknown>;
     const semantic=canonicalSemanticKey(audit.sourceSemanticKey);
     if(semantic && lead.semanticKey!==undefined) return semantic===lead.semanticKey;
-    // Legacy keyed signals cannot gain another allowance merely by changing
-    // the timestamp. Unknown old semantic facts stay conservative after a read.
-    if(evidence && lead.semanticKey===undefined) return true;
-    return !(event.occurredAt instanceof Date) || !Number.isFinite(+event.occurredAt) || +event.occurredAt>=changed;
+    // An unknown intermediate state cannot erase an older consumed signal.
+    if(typeof audit.sourceEvidenceKey==="string" && lead.semanticKey===undefined) return true;
+    return +event.occurredAt>=changed;
   });
 }
 

@@ -215,6 +215,15 @@ export async function followOutdoorSourceHints(
   for (let depth = 0; depth < 2; depth++) {
     const navigation = [...new Set((evidence.linkCandidates ?? [])
       .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()))
+      // Phone and account destinations are not competing public calendars.
+      // Keep unknown/unsafe alternatives ambiguous; never fetch these routes.
+      .filter(link => {
+        if (/^tel:/i.test(link.url)) return false;
+        if (!URL.canParse(link.url)) return true;
+        const u = new URL(link.url);
+        return !(u.protocol === "https:" && !u.username && !u.password && !u.port &&
+          /(?:^|\/)(?:sign[-_]?in|log[-_]?in|account)(?:\/|$)/i.test(u.pathname));
+      })
       .map(link => link.url))];
     // A directory with competing courses or public/private choices needs
     // course-specific evidence rather than selecting the first link.

@@ -122,11 +122,13 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       <span>{sample.reviewedOutdoor} outdoor and {sample.reviewedSimulators} simulator sources checked</span>
       {!stale && sample.watchedLimits && <span>{sample.watchedLimits.length} outdoor limits confirmed and watched
         {sample.classifiedOutdoor ? " · "+sample.classifiedOutdoor+" classified":""} · {sample.unverifiedOutdoor} under review</span>}</div>
-    <div><strong>{sample.outdoor} of 27 outdoor · {sample.simulators} of 8 indoor</strong>
+    <div><strong>{stale || sample.evidenceVersion!==5?"Awaiting current counts":
+      sample.outdoor+" of 27 outdoor · "+sample.simulators+" of 8 indoor"}</strong>
       <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
-    <div><strong>{sample.today} today · {sample.week} in 7 days</strong>
+    <div><strong>{stale || sample.evidenceVersion!==5?"Last verified report":
+      sample.today+" today · "+sample.week+" in 7 days"}</strong>
       <span>Verified repairs still working</span></div>
-    <div><strong>{stale?"Report overdue":sample.evidenceVersion!==4?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
+    <div><strong>{stale?"Report overdue":sample.evidenceVersion!==5?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{sample.interruptions.join(" · ") || sample.restartReason || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;
 }
