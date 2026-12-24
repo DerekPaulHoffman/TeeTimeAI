@@ -105,6 +105,7 @@ import {
 import {
   acquireCourseMonitoringWriteLockInTransaction,
   ACTIVE_DEMAND_ESCALATION_MS,
+  createDeadlineContinuationIdempotencyKey,
   getDeferredFailureHandoffEscalationDeadline,
   getCourseMonitoringEscalationDeadline,
   getHumanReviewRetryAt,
@@ -2129,7 +2130,7 @@ function applyCourseSupportOrchestrationRetryBudget(input: {
   // A stopped, never-started background assignment did not consume provider
   // work. It still consumes launch capacity. Bound this exact legacy closeout
   // separately rather than fabricating execution or relaxing skipped-code rules.
-  const stoppedImplementationExhausted = input.engineeringOnly && input.activeRealSearchCount === 0 &&
+  const stoppedImplementationExhausted = input.activeRealSearchCount === 0 &&
     route.workMode === "IMPLEMENT_REUSABLE_SUPPORT" && !route.materialChangeDetected &&
     batchIds.size === COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT && recent.every(entry => {
       const { batch } = entry;
@@ -2143,11 +2144,11 @@ function applyCourseSupportOrchestrationRetryBudget(input: {
       const execution = readExactCourseSupportDecisionExecutionEvidenceShape(attempt.executionEvidence);
       const action = asJsonObject(attempt.actionExecution);
       const courseRef = createCourseSupportRemediationCourseRef(courseId);
-      return entry.incidentId === input.incidentId && entry.courseId === courseId && entry.cycle === input.cycle &&
-        entry.batchId === batch.id && entry.result === "NEEDS_HUMAN" && entry.proofSnapshot === null &&
+      const matchingBackgroundClaim = entry.incidentId === input.incidentId && entry.courseId === courseId && entry.cycle === input.cycle &&
+        entry.batchId === batch.id && entry.proofSnapshot === null &&
         entry.verifiedAt === null && entry.verifiedIncidentUpdatedAt === null &&
         Array.isArray(entry.verificationRequests) && entry.verificationRequests.length === 0 &&
-        batch.status === "PARTIAL" && batch.providerFamilyKey === input.providerFamilyKey &&
+        batch.providerFamilyKey === input.providerFamilyKey &&
         batch.failureFingerprint === failureFingerprint && /^[a-f0-9]{40}$/u.test(batch.baseSha) &&
         batch.releaseSha === null && batch.deployedAt === null && batch.verificationRuntimeHold === null &&
         batch.recheckDispatchKey === null && batch.recheckDispatchStartedAt === null && batch.recheckDispatchedAt === null &&
@@ -2157,18 +2158,41 @@ function applyCourseSupportOrchestrationRetryBudget(input: {
         readAssignedCourseDigest(batch.summary) === createHash("sha256").update(courseId).digest("hex") &&
         Array.isArray(summary.dispatchSourceSearchRefs) && summary.dispatchSourceSearchRefs.length === 0 &&
         Array.isArray(summary.plannedPaths) && summary.plannedPaths.length === 0 &&
-        remediation.workMode === route.workMode &&
+        remediation.workMode === route.workMode && planned.length === 1 && claim.courseRef === courseRef &&
+        claim.activeRealSearchCount === 0 && claim.runtimeVersion === batch.baseSha &&
+        claim.providerSnapshotFingerprint === providerSnapshotFingerprint && claim.failureFingerprint === failureFingerprint &&
+        isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(claim.approach), route.attemptSignature);
+      if (!matchingBackgroundClaim) return false;
+      // The recovery cron may win the race with the local expiry handler.
+      // Its single-target SLA closeout records the abandoned assignment but
+      // no remediation attempt. Charge only the launch budget. Never synthesize
+      // a provider attempt or count the absence of proof as a terminal result.
+      if (closeout.reason === "stale_endpoint_ownership_released") {
+        const plan = asJsonObject(claim.actionPlan);
+        return entry.result === "RETRY_SCHEDULED" && batch.status === "RETRYABLE_FAILED" &&
+          batch.createdAt instanceof Date && batch.completedAt instanceof Date && batch.createdAt < batch.completedAt &&
+          summary.selectedIncidentCount === 1 && summary.containsCriticalRealDemand === false &&
+          !("recheckDispatch" in summary) && !("executionEver" in summary) &&
+          plan.schemaVersion === 1 && plan.primaryAction === route.workMode &&
+          isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(plan.route), route.attemptSignature) &&
+          closeout.failureDomain === "SLA" && closeout.verificationWatchMode === "ENDPOINT" &&
+          closeout.outcome === "retryable_failed" && closeout.derivedOutcome === "retryable_failed" &&
+          closeout.retryCount === 1 && closeout.endpointCount === 0 && closeout.restoredCount === 0 &&
+          closeout.terminalCount === 0 && closeout.needsHumanCount === 0 && closeout.finalDispositionCount === 0 &&
+          closeout.exhaustedEndpointCount === 0 && closeout.automationStalledCount === 0 &&
+          closeout.orchestrationRetryCount === 0 && Array.isArray(closeout.orchestrationOnlyCourseRefs) &&
+          closeout.orchestrationOnlyCourseRefs.length === 0 && !("remediationAttempts" in closeout) &&
+          !("remediationAttemptConsumed" in closeout);
+      }
+      return input.engineeringOnly && entry.result === "NEEDS_HUMAN" && batch.status === "PARTIAL" &&
         closeout.reason === "expired_implementation_stopped_without_proof" &&
         closeout.outcome === "needs_human" && closeout.derivedOutcome === "needs_human" &&
-        closeout.remediationAttemptConsumed === false && attempts.length === 1 && planned.length === 1 &&
-        attempt.courseRef === courseRef && claim.courseRef === courseRef && attempt.consumed === false &&
+        closeout.remediationAttemptConsumed === false && attempts.length === 1 &&
+        attempt.courseRef === courseRef && attempt.consumed === false &&
         attempt.countsTowardOperationalNoProgress === true &&
-        attempt.activeRealSearchCount === 0 && claim.activeRealSearchCount === 0 &&
-        attempt.runtimeVersion === batch.baseSha && claim.runtimeVersion === batch.baseSha &&
-        attempt.providerSnapshotFingerprint === providerSnapshotFingerprint && claim.providerSnapshotFingerprint === providerSnapshotFingerprint &&
-        attempt.failureFingerprint === failureFingerprint && claim.failureFingerprint === failureFingerprint &&
+        attempt.activeRealSearchCount === 0 && attempt.runtimeVersion === batch.baseSha &&
+        attempt.providerSnapshotFingerprint === providerSnapshotFingerprint && attempt.failureFingerprint === failureFingerprint &&
         isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(attempt.approach), route.attemptSignature) &&
-        isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(claim.approach), route.attemptSignature) &&
         execution !== null && Object.values(execution).every(value => value === false) &&
         action.schemaVersion === 1 && action.action === "IMPLEMENT_REUSABLE_SUPPORT" &&
         action.state === "NOT_EXECUTED" && action.reason === "IMPLEMENTATION_PROOF_MISSING";
@@ -3983,6 +4007,7 @@ export async function inspectCourseSupportQueue(input?: {
         take: COURSE_SUPPORT_CANDIDATE_QUEUE_READ_LIMIT + 1,
         select: {
           id: true,
+          status: true,
           courseId: true,
           cycle: true,
           confirmedAt: true,
@@ -18247,7 +18272,8 @@ export async function parkCourseSupportCandidatesForMaterialChange(
               activeRealSearchCount: candidate.activeRealSearchCount,
               earliestTargetDate: candidate.earliestTargetDate,
               nextAttemptAt: null,
-              nextReminderAt: now,
+              nextReminderAt: "stoppedBackgroundImplementation" in route &&
+                route.stoppedBackgroundImplementation === true ? null : now,
               escalatedAt: candidate.escalatedAt ?? incident.escalatedAt ?? now,
               humanReviewReason: "AUTOMATION_STALLED",
               latestMessage:
@@ -19638,8 +19664,53 @@ type CourseSupportCandidateHistoryIdentity = Pick<
   CourseSupportCandidateIncident, "id" | "cycle" | "confirmedAt" | "firstSeenAt"
 > & {
   status?: string;
+  courseId?: string;
+  providerFamilyKey?: string;
+  monitoringEvents?: CourseSupportCandidateIncident["monitoringEvents"];
   batchIncidents?: readonly { verificationRequests?: readonly unknown[] }[];
 };
+
+type HistoryEvent = Pick<Prisma.CourseMonitoringEventGetPayload<object>,
+  "id" | "courseId" | "incidentId" | "source" | "occurredAt" | "toState" | "audit" | "idempotencyKey" | "failureFingerprint">;
+
+// The deadline cron may schedule the same unfinished stage after each
+// ownership expiry. Only a reproducible clock receipt gets a separate
+// allowance. It never supplies execution, authority or success evidence.
+function isCandidateDeadlineReceipt(incident: CourseSupportCandidateHistoryIdentity, event: HistoryEvent) {
+  const a = asJsonObject(event.audit);
+  if (incident.status !== "AUTO_INVESTIGATING" || !incident.courseId || event.courseId !== incident.courseId ||
+    event.incidentId !== incident.id || !incident.confirmedAt || event.occurredAt < incident.confirmedAt ||
+    (event.source !== "SEARCH_WORKFLOW" && event.source !== "RECOVERY_CRON") ||
+    event.toState !== "AUTO_INVESTIGATING" || a.action !== "playbook_deadline_continuation" ||
+    a.cycle !== incident.cycle || a.playbookExhausted !== false || a.playbookConclusion !== "INCOMPLETE" ||
+    a.customerDataIncluded !== false || a.customerState !== "RETRYING_AUTOMATICALLY" ||
+    typeof a.nextStage !== "string" || !a.nextStage || typeof a.escalationDeadlineAt !== "string" ||
+    typeof a.attemptLedgerFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(a.attemptLedgerFingerprint)) return false;
+  const deadline = new Date(a.escalationDeadlineAt);
+  return Number.isFinite(+deadline) && deadline <= event.occurredAt && deadline.toISOString() === a.escalationDeadlineAt &&
+    event.idempotencyKey === createDeadlineContinuationIdempotencyKey({
+      incidentId: incident.id, courseId: incident.courseId, cycle: incident.cycle,
+      escalationDeadlineAt: deadline, nextStage: a.nextStage, attemptLedgerFingerprint: a.attemptLedgerFingerprint,
+    });
+}
+
+// A provider snapshot change can open a new cycle before the second
+// observation confirms it. Count this exact transition against the limit.
+function isPreConfirmationSnapshotChange(incident: CourseSupportCandidateHistoryIdentity, event: HistoryEvent) {
+  const a = asJsonObject(event.audit);
+  const fingerprint = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  return incident.status === "AUTO_INVESTIGATING" && !!incident.confirmedAt &&
+    event.occurredAt >= incident.firstSeenAt && event.occurredAt < incident.confirmedAt &&
+    !!incident.courseId && event.courseId === incident.courseId && event.source === "COURSE_SUPPORT_RESPONDER" &&
+    event.toState === "AUTO_INVESTIGATING" && a.cycle === incident.cycle && a.priorCycle === incident.cycle - 1 &&
+    a.providerFamilyHandoff === true && a.providerFamilyChanged === false && a.providerSnapshotChanged === true &&
+    !!incident.providerFamilyKey && a.providerFamilyKey === incident.providerFamilyKey &&
+    a.priorProviderFamilyKey === incident.providerFamilyKey && a.customerDataIncluded === false &&
+    fingerprint(a.failureFingerprint) && a.failureFingerprint === event.failureFingerprint &&
+    fingerprint(a.priorFailureFingerprint) && fingerprint(a.claimedProviderSnapshotFingerprint) &&
+    fingerprint(a.observedProviderSnapshotFingerprint) &&
+    a.claimedProviderSnapshotFingerprint !== a.observedProviderSnapshotFingerprint;
+}
 
 function exceedsCandidateBatchHistory(incident: CourseSupportCandidateHistoryIdentity) {
   const batches = incident.batchIncidents ?? [];
@@ -19679,9 +19750,11 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
   if (incidents.length === 0) return;
   const maximumAllowedEvents =
     COURSE_SUPPORT_CANDIDATE_CURRENT_CYCLE_EVENT_READ_LIMIT * incidents.length;
-  const events = await client.courseMonitoringEvent.findMany({
+  const incidentById = new Map(incidents.map(incident => [incident.id, incident]));
+  const readEvents = (clockIds: string[]) => client.courseMonitoringEvent.findMany({
     where: {
       eventType: "REVALIDATION_REQUESTED",
+      ...(clockIds.length ? { id: { notIn: clockIds } } : {}),
       OR: incidents.map((incident) => ({
         incidentId: incident.id,
         audit: { path: ["cycle"], equals: incident.cycle },
@@ -19689,8 +19762,33 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
     },
     orderBy: [{ incidentId: "asc" }, { occurredAt: "desc" }, { id: "desc" }],
     take: maximumAllowedEvents + 1,
-    select: { id: true, incidentId: true, occurredAt: true, source: true, toState: true, audit: true },
+    select: { id: true, courseId: true, incidentId: true, occurredAt: true, source: true, toState: true,
+      audit: true, failureFingerprint: true, idempotencyKey: true },
   });
+  let events = await readEvents([]);
+  const clocks: HistoryEvent[] = [];
+  if (events.length > maximumAllowedEvents) {
+    // Never dispatch from the truncated prefix. Keep the validated immutable
+    // receipts and require a complete, separately bounded read of everything
+    // else. Exclude exact IDs only, never a broad action or date range.
+    const byIncident = new Map<string, number>();
+    for (const event of events) {
+      const incident = event.incidentId && incidentById.get(event.incidentId);
+      if (!incident || !isCandidateDeadlineReceipt(incident, event)) continue;
+      const count = byIncident.get(incident.id) ?? 0;
+      if (count >= COURSE_SUPPORT_CANDIDATE_CURRENT_CYCLE_EVENT_READ_LIMIT) continue;
+      byIncident.set(incident.id, count + 1);
+      clocks.push(event);
+    }
+    if (clocks.length) {
+      const ids = new Set(clocks.map(e => e.id));
+      const rest = await readEvents([...ids]);
+      if (rest.some(e => ids.has(e.id)) || ids.size !== clocks.length) {
+        throw new CourseSupportCandidateHistoryOverflow(new Set(incidentById.keys()), "AGGREGATE_BOUND_EXCEEDED");
+      }
+      events = rest;
+    }
+  }
   if (events.length > maximumAllowedEvents) {
     // A truncated read can exclude a known overflow, never admit a course.
     // Allow one fresh, complete read of only the remaining candidates.
@@ -19722,16 +19820,15 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
       "AGGREGATE_BOUND_EXCEEDED",
     );
   }
-  const incidentById = new Map(
-    incidents.map((incident) => [incident.id, incident]),
-  );
   const eventCountByIncidentId = new Map<string, number>();
+  const clockCountByIncidentId = new Map<string, number>();
+  const historyByIncident = new Map<string, HistoryEvent[]>();
   // Validate the entire event read first. A truncated aggregate must still
   // block everyone. Nested reads have independent limits for each incident.
   const overflowingIncidentIds = new Set(
     incidents.filter(exceedsCandidateBatchHistory).map(incident => incident.id),
   );
-  for (const event of events) {
+  for (const event of [...events, ...clocks]) {
     const incident = event.incidentId
       ? incidentById.get(event.incidentId)
       : undefined;
@@ -19750,17 +19847,37 @@ async function assertBoundedCourseSupportCandidateCurrentCycleHistory(
         "Course-support candidate history exceeds the bounded read limit.",
       );
     }
-    if (event.occurredAt < (incident.confirmedAt ?? incident.firstSeenAt) && !preConfirmationContinuation) {
+    if (event.occurredAt < (incident.confirmedAt ?? incident.firstSeenAt) && !preConfirmationContinuation &&
+        !isPreConfirmationSnapshotChange(incident, event)) {
       overflowingIncidentIds.add(incident.id);
       continue;
     }
-    const eventCount = (eventCountByIncidentId.get(incident.id) ?? 0) + 1;
+    const history = historyByIncident.get(incident.id) ?? [];
+    history.push(event);
+    historyByIncident.set(incident.id, history);
+    const counts = isCandidateDeadlineReceipt(incident, event) ? clockCountByIncidentId : eventCountByIncidentId;
+    const eventCount = (counts.get(incident.id) ?? 0) + 1;
     if (
       eventCount > COURSE_SUPPORT_CANDIDATE_CURRENT_CYCLE_EVENT_READ_LIMIT
     ) {
       overflowingIncidentIds.add(incident.id);
     }
-    eventCountByIncidentId.set(incident.id, eventCount);
+    counts.set(incident.id, eventCount);
+  }
+  // A longer verified history must not hide an older marker behind the
+  // ordinary newest-first routing window. Preserve the original view as well.
+  for (const incident of incidents) {
+    const history = historyByIncident.get(incident.id);
+    if (!incident.monitoringEvents || !history || overflowingIncidentIds.has(incident.id) ||
+        history.length <= COURSE_SUPPORT_CANDIDATE_CURRENT_CYCLE_EVENT_READ_LIMIT) continue;
+    const known = new Set(incident.monitoringEvents.map(e => e.id));
+    for (const event of history) {
+      if (!known.has(event.id)) incident.monitoringEvents.push({
+        id: event.id, eventType: "REVALIDATION_REQUESTED", occurredAt: event.occurredAt,
+        failureFingerprint: event.failureFingerprint, audit: event.audit,
+      });
+    }
+    incident.monitoringEvents.sort((a, b) => +b.occurredAt - +a.occurredAt || (a.id > b.id ? -1 : a.id < b.id ? 1 : 0));
   }
   if (overflowingIncidentIds.size) throw new CourseSupportCandidateHistoryOverflow(overflowingIncidentIds);
 }

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeSimulatorOfferingManifest, parseSimulatorOfferingCommand, parseSimulatorOfferingManifest } from "../../../scripts/automation/manage-simulator-offerings";
 
 const mocks = vi.hoisted(() => ({
-  findReview: vi.fn(), upsertCourse: vi.fn(), updateCourse: vi.fn(), findOffering: vi.fn(), upsertOffering: vi.fn(),
+  findReview: vi.fn(), findCourse: vi.fn(), upsertCourse: vi.fn(), updateCourse: vi.fn(), findOffering: vi.fn(), upsertOffering: vi.fn(),
   findOwners: vi.fn(), resolveIncident: vi.fn(), queryRaw: vi.fn(), transaction: vi.fn(), commit: vi.fn(),
-  writerLease: vi.fn(), conflictRetry: vi.fn(), updateSearch: vi.fn(),
+  writerLease: vi.fn(), conflictRetry: vi.fn(), updateSearch: vi.fn(), findIncident: vi.fn(), event: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/lib/automation/course-support-batches", () => ({
@@ -19,6 +19,8 @@ beforeEach(() => {
   vi.resetAllMocks(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
   mocks.queryRaw.mockImplementation(async (query: { strings: string[] }) => query.strings.join("").includes("clock_timestamp") ? [{ now }] : []);
   mocks.findReview.mockResolvedValue(null);
+  mocks.findCourse.mockResolvedValue(null);
+  mocks.findIncident.mockResolvedValue(null);
   mocks.upsertCourse.mockResolvedValue({ id: "venue-1", website: "https://venue.example", isPublic: true, layoutHoleCounts: [18], providerFamilyKey: "FOREUP" });
   mocks.findOffering.mockResolvedValue({ id: "offering-1", observationToken: null, observationExpiresAt: null });
   mocks.upsertOffering.mockResolvedValue({ id: "offering-1" });
@@ -29,9 +31,10 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (callback: (transaction: unknown) => Promise<unknown>) => {
     const value = await callback({
       $queryRaw: mocks.queryRaw, googlePlaceReview: { findUnique: mocks.findReview },
-      course: { upsert: mocks.upsertCourse, update: mocks.updateCourse },
+      course: { findUnique: mocks.findCourse, upsert: mocks.upsertCourse, update: mocks.updateCourse },
       courseOffering: { findUnique: mocks.findOffering, upsert: mocks.upsertOffering },
-      automationRun: { findMany: mocks.findOwners }, simulatorSupportIncident: { updateMany: mocks.resolveIncident, findUnique: vi.fn().mockResolvedValue(null) },
+      automationRun: { findMany: mocks.findOwners }, simulatorSupportIncident: { updateMany: mocks.resolveIncident, findUnique: mocks.findIncident },
+      courseMonitoringEvent: { create: mocks.event },
       teeSearch: { update: mocks.updateSearch },
     });
     mocks.commit(); return value;
@@ -76,6 +79,14 @@ const classification = (reason: "MEMBERS_ONLY" | "NOT_SIMULATOR_RENTAL" = "MEMBE
   verifiedAt: now.toISOString(), supportedDurationsMinutes: [],
 });
 const apply = { apply: true, expectedDatabaseHost: "preview.example" };
+const unchangedOffering = () => ({
+  id: "offering-1", courseId: "venue-1", monitoringRevision: 3, active: true,
+  publicAccessStatus: "PUBLIC", bookingUrl: manifest.bookingUrl, evidenceUrl: manifest.evidenceUrl,
+  verifiedAt: new Date(manifest.verifiedAt), maxPartySize: 6, supportedDurationsMinutes: [60, 120],
+  providerFamilyKey: null, bookingWindowDaysAhead: null, providerMetadata: null,
+  monitoringState: "UNKNOWN", automationEligibility: "UNKNOWN", monitoringVerifiedAt: null,
+  observationToken: null, observationExpiresAt: null,
+});
 
 describe("protected simulator offering review command", () => {
   it("accepts the short Square service without extending it to a full hour", () => {
@@ -119,6 +130,7 @@ describe("protected simulator offering review command", () => {
       { verificationClock: databaseNow })).toThrow("future");
     expect(() => parseSimulatorOfferingManifest(observed, { verificationClock: new Date(NaN) })).toThrow("clock is invalid");
     expect(mocks.writerLease).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
   });
 
   it("defaults to an unsent, unapplied dry run and normalizes durations", async () => {
@@ -250,6 +262,93 @@ describe("protected simulator offering review command", () => {
       monitoringState: "UNKNOWN", automationEligibility: "UNKNOWN", monitoringVerifiedAt: null,
     });
     expect(mocks.resolveIncident).not.toHaveBeenCalled(); expect(mocks.updateSearch).not.toHaveBeenCalled();
+  });
+
+  it("records the actual simulator and parent course without copying provider or contact data", async () => {
+    const row = { ...manifest, providerMetadata: { reviewedTenant: "provider-private-fixture" } };
+    await executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(row), apply);
+    expect(mocks.event).toHaveBeenCalledExactlyOnceWith({ data: {
+      courseId: "venue-1", eventType: "HUMAN_DECISION", source: "OPERATOR_CLI", occurredAt: now,
+      message: "An operator changed the reviewed simulator offering.",
+      audit: { schemaVersion: 1, mode: "SIMULATOR", action: "simulator_offering_manifest",
+        offeringId: "offering-1", created: false, incidentChanged: false,
+        changedFields: expect.arrayContaining(["providerMetadata", "monitoringState"]),
+      },
+    } });
+    const saved = JSON.stringify(mocks.event.mock.calls[0]);
+    for (const sensitive of [manifest.bookingUrl, manifest.evidenceUrl, manifest.address,
+      manifest.name, "provider-private-fixture", "fixture-password"]) expect(saved).not.toContain(sensitive);
+    expect(mocks.event.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.upsertOffering.mock.invocationCallOrder[0]);
+    expect(mocks.event.mock.invocationCallOrder[0]).toBeLessThan(mocks.commit.mock.invocationCallOrder[0]);
+    expect(mocks.updateSearch).not.toHaveBeenCalled();
+  });
+
+  it("records creation only after the new simulator offering is persisted", async () => {
+    mocks.findOffering.mockResolvedValue(null);
+    await executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(manifest), apply);
+    expect(mocks.event).toHaveBeenCalledWith({ data: expect.objectContaining({
+      courseId: "venue-1", source: "OPERATOR_CLI", audit: expect.objectContaining({
+        offeringId: "offering-1", created: true,
+      }),
+    }) });
+  });
+
+  it("does not write or increment revision when the persisted review is unchanged", async () => {
+    mocks.findCourse.mockResolvedValue({ id: "venue-1", website: manifest.website });
+    mocks.findOffering.mockResolvedValue(unchangedOffering());
+    await expect(executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(manifest), apply)).resolves.toMatchObject({
+      mode: "applied", offerings: [{ courseId: "venue-1", offeringId: "offering-1" }],
+    });
+    expect(mocks.upsertCourse).not.toHaveBeenCalled();
+    expect(mocks.upsertOffering).not.toHaveBeenCalled();
+    expect(mocks.resolveIncident).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
+    expect(mocks.updateSearch).not.toHaveBeenCalled();
+  });
+
+  it("treats an existing healthy method's reset as a real manual change", async () => {
+    mocks.findOffering.mockResolvedValue({ ...unchangedOffering(), monitoringState: "HEALTHY",
+      automationEligibility: "ALLOWED", monitoringVerifiedAt: now });
+    await executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(manifest), apply);
+    expect(mocks.upsertOffering).toHaveBeenCalledWith(expect.objectContaining({ update: expect.objectContaining({
+      monitoringState: "UNKNOWN", automationEligibility: "UNKNOWN", monitoringVerifiedAt: null,
+      monitoringRevision: { increment: 1 },
+    }) }));
+    expect(mocks.event).toHaveBeenCalledWith({ data: expect.objectContaining({
+      audit: expect.objectContaining({ changedFields: ["monitoringState", "automationEligibility", "monitoringVerifiedAt"] }),
+    }) });
+  });
+
+  it.each([false, true])("records only an actual classification incident change: %s", async changed => {
+    mocks.findCourse.mockResolvedValue({ id: "venue-1", website: manifest.website });
+    mocks.findOffering.mockResolvedValue({ ...unchangedOffering(), publicAccessStatus: "NOT_PUBLIC",
+      monitoringState: "FINAL_IDENTITY", automationEligibility: "BLOCKED", verifiedAt: now, supportedDurationsMinutes: [] });
+    mocks.findIncident.mockResolvedValue({ id: "simulator-incident-1", offeringId: "offering-1",
+      status: changed ? "AUTO_INVESTIGATING" : "RESOLVED", reason: "MEMBERS_ONLY",
+      evidenceUrl: manifest.evidenceUrl, resolvedAt: changed ? null : now, retryAt: null });
+    await executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(classification()), apply);
+    expect(mocks.upsertCourse).not.toHaveBeenCalled();
+    expect(mocks.upsertOffering).not.toHaveBeenCalled();
+    if (changed) {
+      expect(mocks.resolveIncident).toHaveBeenCalledTimes(1);
+      expect(mocks.event).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({
+        courseId: "venue-1", source: "OPERATOR_CLI", audit: expect.objectContaining({
+          offeringId: "offering-1", changedFields: [], incidentChanged: true,
+        }),
+      }) });
+      expect(mocks.event.mock.calls[0][0].data).not.toHaveProperty("incidentId");
+    } else {
+      expect(mocks.resolveIncident).not.toHaveBeenCalled();
+      expect(mocks.event).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rolls back the review when durable operator evidence cannot be written", async () => {
+    mocks.event.mockRejectedValue(Error("Event unavailable"));
+    await expect(executeSimulatorOfferingManifest(parseSimulatorOfferingManifest(manifest), apply)).rejects.toThrow("Event unavailable");
+    expect(mocks.transaction).toHaveBeenCalledTimes(1);
+    expect(mocks.upsertOffering).toHaveBeenCalledTimes(1);
+    expect(mocks.commit).not.toHaveBeenCalled();
   });
 
   it.each(["RESERVED", "STARTING", "BOUND", "CONSUMED"])("preserves %s native support ownership", async state => {

@@ -13031,7 +13031,7 @@ export function createCourseMonitoringSafeReference(courseId: string) {
   return `course_${createHash("sha256").update(courseId).digest("hex").slice(0, 12)}`;
 }
 
-function createDeadlineContinuationIdempotencyKey(input: {
+export function createDeadlineContinuationIdempotencyKey(input: {
   courseId: string;
   incidentId: string;
   cycle: number;

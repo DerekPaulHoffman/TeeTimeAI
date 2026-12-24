@@ -1,4 +1,4 @@
-import type { LocalReaderJob, Prisma } from "@prisma/client";
+import type { CourseAvailabilityDay, LocalReaderJob, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, readerSupportsCapability } from "@/lib/local-reader/capabilities";
@@ -23,6 +23,24 @@ const context = z.object({
   updatedAt: z.string().datetime(), revision: z.number().int(), interval: z.number().int().positive(),
   queuedAt: z.string().datetime()
 });
+
+type HistoryAttempt = Pick<CourseAvailabilityDay, "courseId" | "playDate" | "sourceHash" | "providerFamily" | "lastAttemptAt">;
+type ExpiredHistoryJob = Pick<LocalReaderJob, "purpose" | "teeSearchId" | "players" | "courseId" | "targetDate" | "jobExpiresAt" | "status" | "sourceContext">;
+
+// A timeout is orchestration evidence, never an empty public calendar. Match
+// the stored attempt, not merely another job for this course and date.
+export function matchesExpiredHistoryAttempt(job: ExpiredHistoryJob, row: HistoryAttempt, now: Date) {
+  const info = context.safeParse(job.sourceContext);
+  return info.success && job.purpose === "COURSE_HISTORY" && job.teeSearchId === null && job.players === 2 &&
+    ["PENDING", "LEASED", "EXPIRED"].includes(job.status) && job.jobExpiresAt <= now &&
+    job.courseId === row.courseId && job.targetDate === row.playDate.toISOString().slice(0, 10) &&
+    info.data.sourceHash === row.sourceHash && info.data.family === row.providerFamily &&
+    +new Date(info.data.queuedAt) === +row.lastAttemptAt;
+}
+
+export function historyTimeoutDelay(failures: number) {
+  return 30 * minute * 2 ** Math.min(5, Math.max(0, failures - 1));
+}
 
 type ReaderSource = {
   id: string; detectedBookingUrl: string | null; activeAccessRecipeId: string | null;
@@ -68,17 +86,23 @@ export async function queueHistoryRead(tx: Prisma.TransactionClient, course: Rea
   const key = url && getLocalReaderCourseKey(url);
   if (!url || !key || !key.startsWith(family.toLowerCase() + ":")) return false;
   const required = getRequiredLocalReaderCapability(key, course.name, url);
-  const agent = await tx.localReaderAgent.findFirst({
+  const agents = await tx.localReaderAgent.findMany({
     where: { lastSeenAt: { gte: new Date(+now - 3 * minute) } },
-    orderBy: { lastSeenAt: "desc" }, select: { capabilities: true }
+    orderBy: { lastSeenAt: "desc" }, take: 20, select: { capabilities: true }
   });
-  const parsed = localReaderCapabilitiesSchema.safeParse(agent?.capabilities);
-  if (!parsed.success) return "busy";
-  if (!readerSupportsCapability(parsed.data, required.key, required.parserVersion)) return false;
+  if (!agents.length) return "busy";
+  if (!agents.some(agent => {
+    const parsed = localReaderCapabilitiesSchema.safeParse(agent.capabilities);
+    return parsed.success && readerSupportsCapability(parsed.data, required.key, required.parserVersion);
+  })) return false;
   // Called under the family lease. Never build a backlog on the user's browser.
+  // Claims require an idle reader. A heartbeat alone is not idle capacity.
   if (await tx.localReaderJob.findFirst({ where: {
-    purpose: "COURSE_HISTORY", requiredCapabilityKey: required.key,
-    status: { in: ["PENDING", "LEASED"] }, jobExpiresAt: { gt: now }
+    jobExpiresAt: { gt: now }, OR: [
+      { purpose: "COURSE_HISTORY", requiredCapabilityKey: required.key, status: { in: ["PENDING", "LEASED"] } },
+      { purpose: { not: "COURSE_HISTORY" }, status: "PENDING" },
+      { status: "LEASED", leaseExpiresAt: { gt: now } },
+    ]
   }, select: { id: true } })) return "busy";
   await tx.localReaderJob.create({ data: {
     purpose: "COURSE_HISTORY", courseId: course.id, courseKey: key, players: 2, targetDate: date,

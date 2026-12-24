@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 
@@ -172,7 +173,8 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
       // Existing venue/outdoor intelligence stays intact. A new shared identity
       // begins pending public-course access; only this rental is reviewed here.
       await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "Course" WHERE "googlePlaceId" = ${row.googlePlaceId} FOR UPDATE`);
-      const course = await transaction.course.upsert({
+      const existingCourse = await transaction.course.findUnique({ where: { googlePlaceId: row.googlePlaceId } });
+      const course = existingCourse ?? await transaction.course.upsert({
         where: { googlePlaceId: row.googlePlaceId }, update: {},
         create: { googlePlaceId: row.googlePlaceId, name: row.name, address: row.address,
           latitude: row.latitude, longitude: row.longitude,
@@ -189,9 +191,11 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
         }
         await transaction.$queryRaw(Prisma.sql`SELECT "id" FROM "SimulatorSupportIncident" WHERE "offeringId" = ${existing.id} FOR UPDATE`);
       }
+      const incident = existing && (row.directContact || row.notPublicReason)
+        ? await transaction.simulatorSupportIncident.findUnique({ where: { offeringId: existing.id } }) : null;
       if (row.directContact && existing && (existing.activeAccessRecipeId || existing.providerFamilyKey ||
           existing.monitoringVerifiedAt || existing.automationEligibility === "ALLOWED" ||
-          existing.publicAccessStatus === "NOT_PUBLIC" || await transaction.simulatorSupportIncident.findUnique({ where: { offeringId: existing.id } }))) {
+          existing.publicAccessStatus === "NOT_PUBLIC" || incident)) {
         throw new Error("Preserve existing monitoring, identity evidence and support work when reviewing a contact page");
       }
       if ((row.notPublicReason || row.directContact) && (new Date(row.verifiedAt) > clock.now ||
@@ -212,15 +216,32 @@ export async function executeSimulatorOfferingManifest(rows: SimulatorOfferingMa
         ...intendedState(row), monitoringVerifiedAt: null,
         observationToken: null, observationExpiresAt: null
       };
-      const offering = await transaction.courseOffering.upsert({
+      const changedFields = Object.entries(offeringData).filter(([key, value]) => !existing ||
+        !isDeepStrictEqual(existing[key as keyof typeof offeringData], value === Prisma.DbNull ? null : value))
+        .map(([key]) => key);
+      const incidentData = row.notPublicReason ? { status: "RESOLVED" as const, reason: row.notPublicReason,
+        evidenceUrl: row.evidenceUrl, resolvedAt: new Date(row.verifiedAt), retryAt: null } : null;
+      const incidentChanged = !!incident && !!incidentData && Object.entries(incidentData).some(([key, value]) =>
+        !isDeepStrictEqual(incident[key as keyof typeof incidentData], value));
+      const offering = changedFields.length ? await transaction.courseOffering.upsert({
         where: { courseId_kind: { courseId: course.id, kind: "SIMULATOR" } },
         create: { courseId: course.id, kind: "SIMULATOR", ...offeringData, monitoringRevision: 1 },
         update: { ...offeringData, monitoringRevision: { increment: 1 } }
+      }) : existing!;
+      if (incidentData && (changedFields.length || incidentChanged)) await transaction.simulatorSupportIncident.updateMany({
+        where: { offeringId: offering.id }, data: incidentData,
       });
-      if (row.notPublicReason) await transaction.simulatorSupportIncident.updateMany({
-        where: { offeringId: offering.id }, data: { status: "RESOLVED", reason: row.notPublicReason,
-          evidenceUrl: row.evidenceUrl, resolvedAt: new Date(row.verifiedAt), retryAt: null },
-      });
+      if (changedFields.length || incidentChanged) {
+        const [stamp] = await transaction.$queryRaw<Array<{ now: Date }>>(Prisma.sql`SELECT clock_timestamp() AS "now"`);
+        if (!(stamp?.now instanceof Date) || !Number.isFinite(+stamp.now)) throw new Error("Simulator review event time is unavailable");
+        await transaction.courseMonitoringEvent.create({ data: {
+          courseId: course.id, eventType: "HUMAN_DECISION", source: "OPERATOR_CLI", occurredAt: stamp.now,
+          message: "An operator changed the reviewed simulator offering.",
+          audit: { schemaVersion: 1, mode: "SIMULATOR", action: "simulator_offering_manifest",
+            offeringId: offering.id, created: !existing, changedFields,
+            incidentChanged },
+        } });
+      }
       results.push({ googlePlaceId: row.googlePlaceId, courseId: course.id, offeringId: offering.id, ...intendedState(row) });
     }
     return results;

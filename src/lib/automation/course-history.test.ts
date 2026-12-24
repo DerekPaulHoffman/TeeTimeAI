@@ -1,0 +1,124 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  course: { findMany: vi.fn(), findFirst: vi.fn() },
+  courseAvailabilityDay: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
+  localReaderJob: { findMany: vi.fn() }, queue: vi.fn(),
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: { ...mocks, $transaction: async (run: (tx: unknown) => unknown) => run(mocks) } }));
+vi.mock("./provider-request-lease", () => ({ tryBackgroundProviderRead: async (_: string, run: () => unknown) =>
+  ({ acquired: true, value: await run() }), claimProviderSlot: vi.fn() }));
+vi.mock("./course-history-reader", async importOriginal => ({
+  ...await importOriginal<typeof import("./course-history-reader")>(), queueHistoryRead: mocks.queue,
+}));
+vi.mock("./provider-capabilities", async importOriginal => ({
+  ...await importOriginal<typeof import("./provider-capabilities")>(),
+  resolveProviderCapability: () => ({ isRunnable: true, providerFamilyKey: "CHRONOGOLF" }), classifyProviderFailure: vi.fn(),
+}));
+vi.mock("./course-provider-read", () => ({ fetchCourseTeeSheet: vi.fn() }));
+import { collectCourseHistory } from "./course-history";
+
+const now = new Date("2030-01-02T15:06:00Z");
+const link = "https://www.chronogolf.com/club/sample-golf-club";
+const course = { id: "a", name: "Sample Club", updatedAt: now, timeZone: "America/New_York",
+  monitoringMode: "AUTOMATIC", detectedBookingUrl: link, monitoringStatus: { revision: 1 },
+  bookingWindowDaysAhead: 1, bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: link } };
+const hash = createHash("sha256").update(JSON.stringify([
+  "rendered-pair-v1", "CHRONOGOLF", link, course.bookingMetadata, course.timeZone,
+])).digest("hex");
+const row = { courseId: "a", playDate: new Date("2030-01-02"), providerFamily: "CHRONOGOLF", sourceHash: hash,
+  lastAttemptAt: new Date(+now - 36 * 60_000), nextCheckAt: new Date(+now - 1),
+  outcome: "READER_TIMEOUT", failures: 1, observations: [], successfulReads: 0, cooldownUntil: null };
+const job = { courseId: "a", targetDate: "2030-01-02", purpose: "COURSE_HISTORY", teeSearchId: null,
+  players: 2, jobExpiresAt: new Date(+row.lastAttemptAt + 300_000), status: "EXPIRED", sourceContext: {
+    family: "CHRONOGOLF", sourceHash: hash, queuedAt: row.lastAttemptAt.toISOString(),
+    updatedAt: now.toISOString(), revision: 1, interval: 10,
+  } };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
+  mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [row] }]);
+  mocks.course.findFirst.mockResolvedValue({ id: "a" });
+  mocks.courseAvailabilityDay.findMany.mockResolvedValue([]);
+  mocks.courseAvailabilityDay.findFirst.mockResolvedValue(null);
+  mocks.courseAvailabilityDay.findUnique.mockImplementation(async ({ where }) =>
+    +where.courseId_playDate.playDate === +row.playDate ? row : null);
+  mocks.courseAvailabilityDay.updateMany.mockResolvedValue({ count: 1 });
+  mocks.courseAvailabilityDay.createMany.mockResolvedValue({ count: 1 });
+  mocks.localReaderJob.findMany.mockResolvedValue([job]);
+  mocks.queue.mockResolvedValue(true);
+});
+afterEach(() => vi.useRealTimers());
+
+it("retries one proven timeout on its same date, preserves failures, then yields to untouched dates", async () => {
+  expect(await collectCourseHistory()).toMatchObject({ queued: 1 });
+  expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-02");
+  expect(mocks.courseAvailabilityDay.updateMany.mock.calls[0][0].data).toMatchObject({ failures: 1, outcome: "READER_PENDING" });
+  mocks.queue.mockClear();
+  mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [{ ...row, failures: 2 }] }]);
+  expect(await collectCourseHistory()).toMatchObject({ queued: 1 });
+  expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
+});
+
+it.each(["missing", "source", "timestamp"])("does not favor an unproven %s timeout", async kind => {
+  mocks.localReaderJob.findMany.mockResolvedValue(kind === "missing" ? [] : [{ ...job, sourceContext: {
+    ...job.sourceContext, ...(kind === "source" ? { sourceHash: "b".repeat(64) } : { queuedAt: now.toISOString() }),
+  } }]);
+  await collectCourseHistory();
+  expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
+});
+
+it("preserves inter-course fairness ahead of a same-date retry", async () => {
+  mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [row] },
+    { ...course, id: "b", availabilityDays: [] }]);
+  await collectCourseHistory();
+  expect(mocks.queue).toHaveBeenCalledOnce();
+  expect(mocks.queue.mock.calls[0][1].id).toBe("b");
+});
+
+it("settles only the exact expired attempt and carries consecutive timeout backoff", async () => {
+  const pending = { ...row, outcome: "READER_PENDING", failures: 2 };
+  mocks.courseAvailabilityDay.findMany.mockResolvedValue([pending]);
+  mocks.course.findMany.mockResolvedValue([]);
+  await collectCourseHistory();
+  expect(mocks.courseAvailabilityDay.updateMany).toHaveBeenCalledWith({
+    where: expect.objectContaining({ lastAttemptAt: row.lastAttemptAt, sourceHash: hash,
+      failures: 2, outcome: "READER_PENDING", nextCheckAt: row.nextCheckAt }),
+    data: { outcome: "READER_TIMEOUT", failures: { increment: 1 }, nextCheckAt: new Date(+now + 120 * 60_000) },
+  });
+  mocks.courseAvailabilityDay.updateMany.mockClear();
+  mocks.localReaderJob.findMany.mockResolvedValue([{ ...job, jobExpiresAt: new Date(+now + 1) }]);
+  await collectCourseHistory();
+  expect(mocks.courseAvailabilityDay.updateMany).not.toHaveBeenCalled();
+});
+
+it("does not write a pending history day when admission is busy or source ownership changed", async () => {
+  mocks.queue.mockResolvedValue("busy");
+  await collectCourseHistory();
+  expect(mocks.courseAvailabilityDay.updateMany).not.toHaveBeenCalled();
+  expect(mocks.courseAvailabilityDay.createMany).not.toHaveBeenCalled();
+  mocks.queue.mockClear();
+  mocks.course.findFirst.mockResolvedValue(null);
+  await collectCourseHistory();
+  expect(mocks.queue).not.toHaveBeenCalled();
+});
+
+it("does not turn an unresolved pending timer into timeout proof or bypass admission", async () => {
+  mocks.course.findMany.mockResolvedValue([{ ...course, bookingWindowDaysAhead: 0,
+    availabilityDays: [{ ...row, outcome: "READER_PENDING" }] }]);
+  mocks.courseAvailabilityDay.findMany.mockResolvedValue([{ ...row, outcome: "READER_PENDING" }]);
+  mocks.localReaderJob.findMany.mockResolvedValue([]);
+  mocks.queue.mockResolvedValue("busy");
+  await collectCourseHistory();
+  expect(mocks.queue).toHaveBeenCalledOnce();
+  expect(mocks.courseAvailabilityDay.updateMany).not.toHaveBeenCalled();
+});
+
+it("does not retry an elapsed course-local date", async () => {
+  vi.setSystemTime(new Date("2030-01-03T15:06:00Z"));
+  await collectCourseHistory();
+  expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
+});

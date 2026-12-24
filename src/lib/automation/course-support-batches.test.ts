@@ -220,6 +220,7 @@ import {
 } from "./course-support-search-execution-fence";
 import { buildCourseSupportActionExecution } from "./course-support-action-execution";
 import {
+  createDeadlineContinuationIdempotencyKey,
   getHumanReviewRetryAt,
   inferHumanReviewReason,
   reconcileCourseMonitoringDeadline,
@@ -9537,6 +9538,52 @@ describe("course-support claim demand fencing", () => {
       },
     };
   }
+
+  it.each(["two stale", "one of each", "former demand", "active", "partial", "path", "executed", "new route",
+    "missing plan", "ambiguous", "reserved"] as const)("bounds abandoned implementation launches across both expiry handlers: %s", async scenario => {
+    const latest = stoppedBackgroundImplementationEntry("stopped-2");
+    const previous = stoppedBackgroundImplementationEntry("stopped-1");
+    for (const entry of scenario === "one of each" ? [latest] : [latest, previous]) {
+      const summary = entry.batch.summary;
+      const claim = summary.remediation.attempts[0]!;
+      entry.result = "RETRY_SCHEDULED";
+      entry.batch.status = "RETRYABLE_FAILED";
+      Object.assign(claim, { actionPlan: {
+        schemaVersion: 1, primaryAction: "IMPLEMENT_REUSABLE_SUPPORT", route: { ...claim.approach },
+      } });
+      Object.assign(summary, { selectedIncidentCount: 1, containsCriticalRealDemand: false,
+        closeout: { reason: "stale_endpoint_ownership_released", outcome: "retryable_failed", derivedOutcome: "retryable_failed",
+          failureDomain: "SLA", verificationWatchMode: "ENDPOINT", retryCount: 1, endpointCount: 0, terminalCount: 0,
+          restoredCount: 0, needsHumanCount: 0, finalDispositionCount: 0, exhaustedEndpointCount: 0,
+          automationStalledCount: 0, orchestrationRetryCount: 0, orchestrationOnlyCourseRefs: [] } });
+    }
+    const incident = { ...incidentRecord({ engineeringOnly: scenario !== "former demand", preferences: [] }),
+      batchIncidents: [latest, previous] };
+    const summary = latest.batch.summary;
+    if (scenario === "active") incident.activeRealSearchCount = 1;
+    if (scenario === "partial") Object.assign(summary.closeout, { terminalCount: 1 });
+    if (scenario === "path") summary.plannedPaths.push("src/changed.ts");
+    if (scenario === "executed") Object.assign(summary, { executionEver: true });
+    if (scenario === "new route") summary.remediation.attempts[0]!.approach.playbookStage = null;
+    if (scenario === "missing plan") Object.assign(summary.remediation.attempts[0]!, { actionPlan: null });
+    if (scenario === "ambiguous") Object.assign(summary.closeout, { remediationAttempts: [] });
+    prismaMocks.supportIncidentFindMany.mockResolvedValue([incident]);
+    mockMaterialChangeParking(incident);
+    const client = { ...monitoringTransactionClient,
+      courseSupportIncident: { ...monitoringTransactionClient.courseSupportIncident, findMany: prismaMocks.supportIncidentFindMany } };
+    await listCourseSupportDispatchCandidates(now, client as never, {
+      parkExhaustedOrchestration: true, occupiedCourseIds: scenario === "reserved" ? new Set([incident.courseId]) : undefined,
+    });
+    if (["two stale", "one of each", "former demand"].includes(scenario)) {
+      expect(prismaMocks.monitoringEventCreate).toHaveBeenCalledWith({ data: expect.objectContaining({
+        audit: expect.objectContaining({ stoppedBackgroundImplementation: true, reason: "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED" }),
+      }) });
+      expect(prismaMocks.supportIncidentUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ nextAttemptAt: null, nextReminderAt: null }),
+      }));
+    } else expect(prismaMocks.monitoringEventCreate).not.toHaveBeenCalled();
+    expect(prismaMocks.batchCreate).not.toHaveBeenCalled();
+  });
 
   it.each([
     "unchanged", "one stop", "duplicate batch", "previous cycle", "other incident", "other course",
@@ -21309,6 +21356,61 @@ describe("course-support inspection history parity", () => {
     expect(prismaMocks.courseUpdateMany).not.toHaveBeenCalled();
     expect(prismaMocks.monitoringStatusUpdateMany).not.toHaveBeenCalled();
   }
+
+  it.each(["complete", "invalid key", "mismatched course", "incomplete reread", "replayed clock", "clock overflow"] as const)(
+    "keeps exact deadline receipts separate from the complete bounded history (%s)", async scenario => {
+      const incident = dueIncident("mixed", true);
+      const attempts = history(incident, scenario === "incomplete reread" ? 21 : 20);
+      const receipts = history(incident, scenario === "clock overflow" ? 21 : 1).map((e, index) => {
+        const deadline = new Date(+incident.confirmedAt! - 1000 - index);
+        const attemptLedgerFingerprint = "a".repeat(64);
+        const nextStage = "TYPED_ADAPTER";
+        return { ...e, id: "deadline-" + index,
+          courseId: scenario === "mismatched course" ? "another" : incident.courseId,
+          source: "RECOVERY_CRON", toState: "AUTO_INVESTIGATING",
+          audit: { action: "playbook_deadline_continuation", cycle: incident.cycle,
+            playbookConclusion: "INCOMPLETE", playbookExhausted: false, customerDataIncluded: false,
+            customerState: "RETRYING_AUTOMATICALLY", nextStage, attemptLedgerFingerprint,
+            escalationDeadlineAt: deadline.toISOString() },
+          idempotencyKey: scenario === "invalid key" ? "wrong" : createDeadlineContinuationIdempotencyKey({
+            courseId: incident.courseId, incidentId: incident.id, cycle: incident.cycle,
+            escalationDeadlineAt: deadline, nextStage, attemptLedgerFingerprint,
+          }) };
+      });
+      queue([incident]);
+      prismaMocks.monitoringEventFindMany.mockResolvedValueOnce([...receipts, ...attempts].slice(0, 21));
+      if (scenario !== "invalid key" && scenario !== "mismatched course") {
+        prismaMocks.monitoringEventFindMany.mockResolvedValueOnce(scenario === "replayed clock" ? receipts :
+          scenario === "clock overflow" ? [receipts[20]] : attempts);
+      }
+      const result = await inspectCourseSupportQueue({ now });
+      expect(result.dueIncidentCount).toBe(scenario === "complete" ? 1 : 0);
+      if (scenario === "complete") expect(prismaMocks.monitoringEventFindMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: { notIn: ["deadline-0"] } }), take: 21,
+      }));
+      expectNoCourseAttempts();
+    });
+
+  it.each(["valid", "wrong cycle", "unconfirmed change", "different facility", "before first", "wrong source"] as const)(
+    "counts exact pre-confirmation provider snapshot handoffs without treating them as checks (%s)", async scenario => {
+      const incident = dueIncident("handoff", true);
+      incident.cycle = 5;
+      incident.firstSeenAt = new Date(+incident.confirmedAt! - 60_000);
+      const event = { ...history(incident, 1)[0], courseId: incident.courseId, failureFingerprint: "a".repeat(64),
+        source: scenario === "wrong source" ? "SEARCH_WORKFLOW" : "COURSE_SUPPORT_RESPONDER",
+        occurredAt: new Date(+incident.firstSeenAt + (scenario === "before first" ? -1 : 100)),
+        toState: "AUTO_INVESTIGATING",
+        audit: { cycle: 5, priorCycle: scenario === "wrong cycle" ? 3 : 4, providerFamilyHandoff: true,
+          providerFamilyChanged: false, providerSnapshotChanged: true, providerFamilyKey: incident.providerFamilyKey,
+          priorProviderFamilyKey: scenario === "different facility" ? "other" : incident.providerFamilyKey,
+          failureFingerprint: "a".repeat(64), priorFailureFingerprint: "a".repeat(64), customerDataIncluded: false,
+          claimedProviderSnapshotFingerprint: "b".repeat(64),
+          observedProviderSnapshotFingerprint: (scenario === "unconfirmed change" ? "b" : "c").repeat(64) } };
+      queue([incident]);
+      prismaMocks.monitoringEventFindMany.mockResolvedValueOnce([event]);
+      expect((await inspectCourseSupportQueue({ now })).dueIncidentCount).toBe(scenario === "valid" ? 1 : 0);
+      expectNoCourseAttempts();
+    });
 
   it("stops repeated blocked-only inspections without claiming or spending course attempts", async () => {
     const blocked = dueIncident("blocked", true);

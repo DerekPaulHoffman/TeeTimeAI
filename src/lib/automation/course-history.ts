@@ -7,13 +7,17 @@ import { minute, observations, samplingDates, updateOpenings } from "@/lib/cours
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { classifyProviderFailure, resolveProviderCapability } from "./provider-capabilities";
 import { tryBackgroundProviderRead } from "./provider-request-lease";
-import { historyCooldown, historyEligible as eligible, queueHistoryRead } from "./course-history-reader";
+import { historyCooldown, historyEligible as eligible, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
 import { fetchSavedTeesnapHistory, isTeesnapMetadata } from "@/lib/adapters/teesnap";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 
 const day = 1440 * minute;
+const expiredHistoryFields = {
+  purpose: true, teeSearchId: true, players: true, courseId: true, targetDate: true,
+  jobExpiresAt: true, status: true, sourceContext: true,
+} satisfies Prisma.LocalReaderJobSelect;
 
 const fields = {
   id: true, name: true, website: true, detectedBookingUrl: true, providerFamilyKey: true,
@@ -26,7 +30,7 @@ const fields = {
 } satisfies Prisma.CourseSelect;
 
 type Candidate = Prisma.CourseGetPayload<{ select: typeof fields }>;
-type Task = { course: Candidate; family: string; date: string; interval: number; due: number; reader: boolean };
+type Task = { course: Candidate; family: string; date: string; interval: number; due: number; reader: boolean; retry: boolean };
 
 function sourceHash(course: Candidate, family: string, reader = false) {
   return createHash("sha256").update(JSON.stringify([
@@ -39,9 +43,19 @@ async function plan(now: Date) {
     where: eligible, orderBy: { id: "asc" },
     select: { ...fields, availabilityDays: {
       where: { playDate: { gte: new Date(+now - 2 * day) } },
-      select: { playDate: true, nextCheckAt: true, lastAttemptAt: true, outcome: true, sourceHash: true, cooldownUntil: true }
+      select: { courseId: true, providerFamily: true, playDate: true, nextCheckAt: true, lastAttemptAt: true,
+        outcome: true, failures: true, sourceHash: true, cooldownUntil: true }
     } }
   });
+  const retryCourses = courses.filter(course => course.availabilityDays.some(row =>
+    row.outcome === "READER_TIMEOUT" && row.failures === 1 && row.nextCheckAt <= now));
+  const expiredJobs = retryCourses.length ? await prisma.localReaderJob.findMany({
+    where: { purpose: "COURSE_HISTORY", teeSearchId: null, players: 2,
+      courseId: { in: retryCourses.map(course => course.id) }, jobExpiresAt: { lte: now, gte: new Date(+now - 2 * day) },
+      status: { in: ["PENDING", "LEASED", "EXPIRED"] } },
+    orderBy: [{ jobExpiresAt: "desc" }, { id: "asc" }], take: 200,
+    select: expiredHistoryFields,
+  }) : [];
   const tasks: Task[] = [];
   for (const course of courses) {
     const capability = resolveProviderCapability(course);
@@ -63,7 +77,13 @@ async function plan(now: Date) {
       const due = !prior ? Date.parse(date) - 15 * day :
         prior.outcome === "CHECKED" ? Math.min(+prior.nextCheckAt, +prior.lastAttemptAt + interval * minute)
           : +prior.nextCheckAt;
-      if (due <= +now && (!next || due < next.due)) next = { course, family, interval, date, due, reader };
+      // Give one proven timeout the same date again within this course. Keep
+      // inter-course due ordering, and stop favoring it after a second failure.
+      const retry = reader && prior?.outcome === "READER_TIMEOUT" && prior.failures === 1 &&
+        prior.sourceHash === renderedSource && expiredJobs.some(job => matchesExpiredHistoryAttempt(job, prior, now));
+      if (due <= +now && (!next || Number(retry) > Number(next.retry) || retry === next.retry && due < next.due)) {
+        next = { course, family, interval, date, due, reader, retry };
+      }
     }
     if (next) tasks.push(next);
   }
@@ -72,6 +92,7 @@ async function plan(now: Date) {
 
 async function sample(task: Task, now: Date) {
   const { course, family, date, interval } = task;
+  if (task.reader && !samplingDates(course, now).some(sample => sample.date === date)) return "skipped";
   const key = { courseId: course.id, playDate: new Date(date) };
   const where = { ...eligible, id: course.id, updatedAt: course.updatedAt,
     monitoringStatus: { ...eligible.monitoringStatus, revision: course.monitoringStatus!.revision } };
@@ -95,6 +116,7 @@ async function sample(task: Task, now: Date) {
   };
   if (task.reader) {
     state.outcome = "READER_PENDING";
+    state.failures = previous?.failures ?? 0;
     state.nextCheckAt = new Date(+now + 6 * minute);
   } else try {
     // Supplying the callback prevents the normal dispatcher from editing facility
@@ -167,10 +189,28 @@ export async function collectCourseHistory() {
   const now = new Date(started);
   // The browser job expires after five minutes. Never count a late or
   // unclaimed job as a public observation, even if the reader is offline.
-  await prisma.courseAvailabilityDay.updateMany({
+  const pending = await prisma.courseAvailabilityDay.findMany({
     where: { playDate: { gte: new Date(started - 2 * day) }, outcome: "READER_PENDING", nextCheckAt: { lte: now } },
-    data: { outcome: "READER_TIMEOUT", failures: { increment: 1 }, nextCheckAt: new Date(started + 30 * minute) }
+    orderBy: [{ nextCheckAt: "asc" }, { courseId: "asc" }], take: 48,
+    select: { courseId: true, playDate: true, sourceHash: true, providerFamily: true,
+      lastAttemptAt: true, failures: true, nextCheckAt: true },
   });
+  const expired = pending.length ? await prisma.localReaderJob.findMany({
+    where: { purpose: "COURSE_HISTORY", teeSearchId: null, players: 2,
+      status: { in: ["PENDING", "LEASED", "EXPIRED"] }, jobExpiresAt: { lte: now },
+      OR: pending.map(row => ({ courseId: row.courseId, targetDate: row.playDate.toISOString().slice(0, 10),
+        sourceContext: { path: ["queuedAt"], equals: row.lastAttemptAt.toISOString() } })),
+    }, select: expiredHistoryFields, orderBy: [{ jobExpiresAt: "asc" }, { id: "asc" }], take: pending.length,
+  }) : [];
+  for (const row of pending) {
+    if (!expired.some(job => matchesExpiredHistoryAttempt(job, row, now))) continue;
+    await prisma.courseAvailabilityDay.updateMany({
+      where: { courseId: row.courseId, playDate: row.playDate, sourceHash: row.sourceHash,
+        lastAttemptAt: row.lastAttemptAt, outcome: "READER_PENDING", failures: row.failures, nextCheckAt: row.nextCheckAt },
+      data: { outcome: "READER_TIMEOUT", failures: { increment: 1 },
+        nextCheckAt: new Date(started + historyTimeoutDelay(row.failures + 1)) },
+    });
+  }
   const tasks = await plan(now);
   const stats = { due: tasks.length, checked: 0, closed: 0, skipped: 0, failed: 0, cooling: 0, queued: 0 };
   const busy = new Set<string>();

@@ -9,6 +9,7 @@ import { claimProviderRequestLease, releaseProviderRequestLease } from "./provid
 import { claimNextLocalReaderJob, completeLocalReaderJob, expireOverdueLocalReaderJobs } from "@/lib/local-reader/service";
 import { settleInvalidHistoryResult } from "@/lib/local-reader/invalid-history-result";
 import { queueHistoryRead } from "./course-history-reader";
+import { samplingDates } from "@/lib/course-profiles/sampling";
 
 const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
 let db: PrismaClient;
@@ -235,6 +236,7 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     await releaseProviderRequestLease(resumed!);
     await db.courseAvailabilityDay.updateMany({ where: { courseId: teeId, outcome: "READER_PENDING" },
       data: { nextCheckAt: new Date(0) } });
+    await db.localReaderJob.update({ where: { id: pending.id }, data: { jobExpiresAt: expired } });
     await db.localReaderAgent.delete({ where: { deviceId: id } });
     expect(await tick()).toMatchObject({ queued: 0 });
     expect(await db.courseAvailabilityDay.findFirst({ where: { courseId: teeId, outcome: "READER_TIMEOUT" } }))
@@ -414,6 +416,78 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
       expect(await f.marker()).toMatchObject({ updatedAt: f.original.updatedAt, leaseExpiresAt: f.original.leaseExpiresAt });
     } finally { await f.cleanup(); }
   });
+
+  it("defers busy work and retries a proven timeout on the same date once with increasing backoff", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2031-01-02T15:06:00Z"));
+    vi.stubEnv("COURSE_HISTORY_ENABLED", "true");
+    const courseId = id + "-retry-" + randomUUID();
+    const deviceId = courseId + "-reader";
+    const link = "https://www.chronogolf.com/club/sample-golf-club";
+    const current = await db.course.create({ data: { ...course, id: courseId, detectedBookingUrl: link,
+      bookingWindowDaysAhead: 0, providerFamilyKey: "CHRONOGOLF", detectedPlatform: "CHRONOGOLF",
+      monitoringMode: "AUTOMATIC", bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: link },
+      monitoringStatus: { create: { reference: courseId, state: "HEALTHY" } },
+    }, include: { monitoringStatus: true } });
+    await db.localReaderAgent.create({ data: { deviceId, readerVersion: "1.13.8", buildId: "history-retry-test",
+      capabilities: [{ key: "CHRONOGOLF_RENDERED", parserVersion: 1 }], lastSeenAt: new Date() } });
+    const today = samplingDates(current, new Date())[0].date;
+    const dayWhere = { courseId_playDate: { courseId, playDate: new Date(today) } };
+    const hash = createHash("sha256").update(JSON.stringify([
+      "rendered-pair-v1", "CHRONOGOLF", link, current.bookingMetadata, current.timeZone,
+    ])).digest("hex");
+    try {
+      const busy = await db.localReaderJob.create({ data: { courseId, purpose: "COURSE_VERIFICATION",
+        courseKey: "chronogolf:sample-golf-club", targetDate: today, players: 2, bookingUrl: link,
+        jobExpiresAt: new Date(Date.now() + 300_000) } });
+      expect(await tick()).toMatchObject({ queued: 0 });
+      expect(await db.courseAvailabilityDay.count({ where: { courseId } })).toBe(0);
+      await db.localReaderJob.delete({ where: { id: busy.id } });
+      expect(await tick()).toMatchObject({ queued: 1 });
+      const first = await db.localReaderJob.findFirstOrThrow({ where: { courseId, purpose: "COURSE_HISTORY" } });
+      const queuedAt = new Date(Date.now() - 40 * 60_000);
+      await db.localReaderJob.update({ where: { id: first.id }, data: {
+        jobExpiresAt: new Date(+queuedAt + 300_000), sourceContext: { family: "CHRONOGOLF", sourceHash: hash,
+          queuedAt: queuedAt.toISOString(), updatedAt: current.updatedAt.toISOString(),
+          revision: current.monitoringStatus!.revision, interval: 10 },
+      } });
+      await db.courseAvailabilityDay.update({ where: dayWhere, data: {
+        lastAttemptAt: queuedAt, nextCheckAt: new Date(+queuedAt + 360_000),
+      } });
+      expect(await tick()).toMatchObject({ queued: 0 });
+      const timedOut = await db.courseAvailabilityDay.findUniqueOrThrow({ where: dayWhere });
+      expect(timedOut).toMatchObject({ outcome: "READER_TIMEOUT", failures: 1, successfulReads: 0, observations: [] });
+      expect(+timedOut.nextCheckAt - Date.now()).toBe(30 * 60_000);
+      await db.course.update({ where: { id: courseId }, data: { bookingWindowDaysAhead: 1 } });
+      await db.courseAvailabilityDay.update({ where: dayWhere, data: { nextCheckAt: new Date(Date.now() - 1) } });
+      expect(await tick()).toMatchObject({ queued: 1 });
+      const successor = await db.localReaderJob.findFirstOrThrow({ where: {
+        courseId, purpose: "COURSE_HISTORY", id: { not: first.id },
+      } });
+      expect(successor).toMatchObject({ targetDate: today, teeSearchId: null, claimedAt: null });
+      expect(await db.courseAvailabilityDay.findUnique({ where: dayWhere }))
+        .toMatchObject({ outcome: "READER_PENDING", failures: 1 });
+      const expired = new Date(Date.now() - 1);
+      await db.localReaderJob.update({ where: { id: successor.id }, data: { jobExpiresAt: expired } });
+      await db.courseAvailabilityDay.update({ where: dayWhere, data: { nextCheckAt: expired } });
+      expect(await tick()).toMatchObject({ queued: 1 });
+      const secondTimeout = await db.courseAvailabilityDay.findUniqueOrThrow({ where: dayWhere });
+      expect(secondTimeout).toMatchObject({ outcome: "READER_TIMEOUT", failures: 2, successfulReads: 0 });
+      expect(+secondTimeout.nextCheckAt - Date.now()).toBe(60 * 60_000);
+      const next = await db.localReaderJob.findFirstOrThrow({ where: {
+        courseId, purpose: "COURSE_HISTORY", id: { notIn: [first.id, successor.id] },
+      } });
+      expect(next.targetDate).not.toBe(today);
+      for (const count of [await db.courseProbe.count({ where: { courseId } }),
+        await db.teeTimeMatch.count({ where: { courseId } }), await db.coursePreference.count({ where: { courseId } })]) {
+        expect(count).toBe(0);
+      }
+    } finally {
+      await db.course.delete({ where: { id: courseId } });
+      await db.localReaderAgent.delete({ where: { deviceId } });
+      vi.useRealTimers();
+    }
+  }, 30000);
 
   it.each(["ACTIVE", "PAUSED"] as const)("does not borrow an unknown terminal marker after %s demand arrives", async status => {
     const f = await detachedHistoryFixture();

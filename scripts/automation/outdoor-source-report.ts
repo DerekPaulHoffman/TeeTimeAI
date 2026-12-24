@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { prisma } from "@/lib/prisma";
 import { collectOfficialSiteEvidence } from "@/lib/automation/search-monitoring-discovery";
 import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
@@ -32,6 +33,7 @@ type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone"> & {
   semanticVersion?:number;
   semanticKey?:string;
   sourceFacts?:OutdoorSourceFacts[];
+  refreshTick?:number;
 };
 const dir = join(
   process.env.USERPROFILE!,
@@ -41,7 +43,18 @@ const dir = join(
 );
 const output = join(dir, "outdoor-sources.json");
 
-async function main() {
+export function detachedSourceCursor(ids: readonly string[], prior: readonly Result[], now = Date.now()) {
+  const extra=prior.filter(r => r?.version === 4 && !ids.includes(r.id) && /^c[a-z0-9]{20,32}$/.test(r.id) &&
+    Number.isFinite(Date.parse(r.checked)) && Date.parse(r.checked) <= now);
+  const ticks=extra.filter(r=>Number.isSafeInteger(r.refreshTick) && r.refreshTick!>0 && r.refreshTick!<=Date.parse(r.checked));
+  const latest=ticks.length?Math.max(...ticks.map(r=>r.refreshTick!)):null;
+  // Output retains query order, even when parallel reads finish out of order.
+  // Advance past the last actual selection in the newest tick, including wrap.
+  return latest!==null?ticks.filter(r=>r.refreshTick===latest).at(-1)!.id:
+    extra.sort((a,b) => Date.parse(b.checked)-Date.parse(a.checked) || b.id.localeCompare(a.id))[0]?.id ?? "";
+}
+
+export async function runOutdoorSourceReport() {
   const ids: string[] = JSON.parse(
     readFileSync(join(dir, "outdoor-ids.json"), "utf8"),
   );
@@ -49,9 +62,18 @@ async function main() {
     !Array.isArray(ids) ||
     !ids.length ||
     ids.length > 100 ||
+    new Set(ids).size !== ids.length ||
     ids.some((id) => typeof id !== "string" || !/^c[a-z0-9]{20,32}$/.test(id))
   )
     throw Error("Invalid outdoor roster");
+  let prior: Result[] = [];
+  try {
+    prior = JSON.parse(readFileSync(output, "utf8"));
+    if (!Array.isArray(prior) || prior.length > 100) throw Error("Invalid outdoor source cache");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const cursor = detachedSourceCursor(ids, prior);
   const rows = await prisma.$queryRaw<Row[]>`
     SELECT c.id,c.name,coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) state,
       c.website,c.address,c."timeZone",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
@@ -59,18 +81,25 @@ async function main() {
         AND c."bookingMethod"='PUBLIC_ONLINE' THEN c."bookingMetadata" END metadata,
       i.cycle,i."failureClass"::text failure
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
+    WHERE c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
       AND i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') AND i."activeRealSearchCount"=0
+      AND (c.id=ANY(${ids}::text[]) OR (i."activeBatchId" IS NULL AND NOT EXISTS (
+        SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
+          AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)))
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
       AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
-      AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId" WHERE p."courseId"=c.id AND t.status='ACTIVE')
-    ORDER BY (coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}'))='CT') DESC NULLS LAST,
-      (i."failureClass"='MISSING_SOURCE') DESC,c.id`;
+      AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId" WHERE p."courseId"=c.id
+        AND (t.status='ACTIVE' OR (t.status='PAUSED' AND t."trafficClass" NOT IN ('TEST','AUTOMATION'))))
+    ORDER BY (c.id=ANY(${ids}::text[])) DESC,
+      CASE WHEN c.id=ANY(${ids}::text[]) THEN
+        (coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}'))='CT') END DESC NULLS LAST,
+      CASE WHEN c.id=ANY(${ids}::text[]) THEN i."failureClass"='MISSING_SOURCE' END DESC NULLS LAST,
+      CASE WHEN NOT c.id=ANY(${ids}::text[]) THEN c.id>${cursor} END DESC NULLS LAST,c.id LIMIT 100`;
+  if (rows.length > 100 || new Set(rows.map(r=>r.id)).size !== rows.length) throw Error("Invalid outdoor source queue");
   const cache = new Map<string, Result>();
   const observations = new Map<string, Result>();
-  try {
-    const prior: Result[] = JSON.parse(readFileSync(output, "utf8"));
-    for (const r of prior) {
+  for (const r of prior) {
+      if (!r) continue;
       if (r.version===4 && Array.isArray(r.urls) && typeof r.reason==="string" &&
           rows.some(c=>c.id===r.id && c.website===r.sourceWebsite)) observations.set(r.id,r);
       if (
@@ -81,19 +110,18 @@ async function main() {
         )
       )
         cache.set(r.id, r);
-    }
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
   const pending = rows
     .filter(
       (c) =>
-        outdoorSourceReportDue(cache.get(c.id)),
+        outdoorSourceReportDue(cache.get(c.id)) && (!process.argv.includes("--initial") || ids.includes(c.id)),
     )
     .slice(0, process.argv.includes("--initial") ? 100 : 5);
   const pages = new Map(),
     wp = new Map();
   const stats: Record<string, number> = {};
+  const detachedStats: Record<string, number> = {};
+  const refreshTick=Date.now();
   function save() {
     writeFileSync(
       output + ".tmp",
@@ -153,7 +181,8 @@ async function main() {
           // Other catalog failures supply no evidence about booking access.
         }
       }
-      stats[hints.reason] = (stats[hints.reason] ?? 0) + 1;
+      const counts = ids.includes(course.id) ? stats : detachedStats;
+      counts[hints.reason] = (counts[hints.reason] ?? 0) + 1;
       const checked = new Date().toISOString();
       const previous=observations.get(course.id),observation=outdoorEvidenceObservation(hints,previous,checked);
       cache.set(course.id, {
@@ -166,6 +195,7 @@ async function main() {
         ...outdoorSemanticObservation(facts,previous,checked,observation.changedAt),
         semanticVersion:1,sourceFacts:facts,
         checked,
+        ...(!ids.includes(course.id)?{refreshTick}:{}),
       });
       save();
     }
@@ -173,10 +203,13 @@ async function main() {
   save();
   await Promise.all([worker(), worker(), worker()]);
   console.log(
-    JSON.stringify({ open: rows.length, reviewed: cache.size, results: stats }),
+    JSON.stringify({ open: rows.filter(r=>ids.includes(r.id)).length,
+      reviewed: [...cache.keys()].filter(id=>ids.includes(id)).length, results: stats,
+      detached: {open: rows.filter(r=>!ids.includes(r.id)).length,
+        reviewed: [...cache.keys()].filter(id=>!ids.includes(id)).length, results: detachedStats} }),
   );
 }
-main()
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) runOutdoorSourceReport()
   .catch(() => {
     console.error("Outdoor source report failed");
     process.exitCode = 1;
