@@ -271,7 +271,8 @@ export function discoveryAssetLeaseOrigin(
 ) {
   if (method !== "GET" || (type !== "script" && type !== "stylesheet")) return;
   if (deps.allowOfficialShopBookingLink || (deps.fixedReaderProfile === "MINDBODY_APPOINTMENTS" &&
-      deps.browserTransport === "NATIVE_CHROME" && url.origin === "https://clients.mindbodyonline.com")) return url.origin;
+      deps.browserTransport === "NATIVE_CHROME" &&
+      (url.origin === "https://clients.mindbodyonline.com" || url.origin === "https://static.mindbodyonline.com"))) return url.origin;
 }
 export function discoveryBrowserRequestLimit(input: { initialUrls: string[]; timeZone?: string; venueName?: string; venueAddress?: string; venueOfficialUrl?: string;
   requestedInput?: AccessExecutionInput }, deps: Pick<DiscoveryBrowserSessionDependencies, "fixedReaderProfile" | "browserTransport" | "localCapabilities">) {

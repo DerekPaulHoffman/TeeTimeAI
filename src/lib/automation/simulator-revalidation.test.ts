@@ -300,6 +300,44 @@ it("admits only the current immutable one-hour MINDBODY classic configuration",a
   }
 });
 
+it("switches a detached appointment check once after a failed pair and retains a working alternate",async()=>{
+  const f=fixture(),hash="b".repeat(64),offering={...f.offering,activeAccessRecipeId:"method",providerFamilyKey:null,
+    bookingUrl:"https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9"};
+  m.offer.mockResolvedValue(offering);
+  const adapter={family:"MINDBODY",protocol:"CLASSIC_APPOINTMENT_GRID",studioId:"12345",durationMinutes:60};
+  m.recipe.mockResolvedValue({record:{id:"method",hash},recipe:{engine:"EXISTING_ADAPTER",adapter}});
+  const base="2026-12-31",alternate="2027-01-01";
+  function previous(date:string,verified=false,age=3600000) {
+    const completedAt=new Date(+now-age);
+    const r={...f.reservation,date,recipeId:"method",recipeHash:hash,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering),
+      transport:"LOCAL_RECIPE" as const,deadlineAt:new Date(+completedAt+60000).toISOString(),nextCheckAt:now.toISOString()};
+    const outcome=verified?"VERIFIED":"UNCONFIRMED";
+    const reason=verified?undefined:"PROVIDER_UNCONFIRMED";
+    const observations=[-2000,-1000].map(offset=>({...unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",new Date(+completedAt+offset)),
+      status:outcome,reason,starts:verified?23:0}));
+    return {id:r.reservationId,status:"COMPLETED",runtimeVersion:r.runtime,completedAt,outcome:revalidationOutcomes[outcome],
+      audit:{...r,outcome,reason,checkedAt:completedAt.toISOString(),observations}};
+  }
+  const failed=previous(base);
+  m.run.mockResolvedValue({...failed,audit:{...failed.audit,nextCheckAt:new Date(+now+100).toISOString()}});
+  expect(await reserveSimulatorRevalidation([id],runtime)).toBeNull();
+  for (const prior of [failed,previous(alternate,true)]) {
+    m.run.mockResolvedValue(prior);
+    const next=await reserveSimulatorRevalidation([id],"c".repeat(40));
+    expect(next?.reservation).toMatchObject({date:alternate,adjacentDays:false,transport:"LOCAL_RECIPE"});
+    expect(next?.reservation.reservationId).not.toBe(prior.id);
+  }
+  for (const prior of [previous(alternate),previous(base,true),previous(base,false,revalidationMaxAgeMs+1),
+    {...failed,id:"different"},{...failed,audit:{...failed.audit,recipeHash:"e".repeat(64)}},
+    {...failed,audit:{...failed.audit,observations:failed.audit.observations.slice(1)}},
+    {...failed,audit:{...failed.audit,observations:failed.audit.observations.map(p=>({...p,reason:"CAPACITY_BUSY"}))}}]) {
+    m.run.mockResolvedValue(prior);
+    expect((await reserveSimulatorRevalidation([id],runtime))?.reservation.date).toBe(base);
+  }
+  expect(m.offerUpdate).not.toHaveBeenCalled();
+  expect(m.incidentUpdate).not.toHaveBeenCalled();
+});
+
 function sealedRegressionFixture() {
   const f=fixture(),failedAt=new Date(+now-60000),incidentAt=new Date(+failedAt+1000);
   const failureReservation={...f.reservation,deadlineAt:new Date(+failedAt+300000).toISOString()};

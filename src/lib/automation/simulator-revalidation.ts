@@ -22,7 +22,7 @@ import {executeAccessRecipe} from "@/lib/course-discovery/executor";
 import {accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
 import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-appointment-grid";
-import {revalidationVersion,revalidationIntervalMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
+import {revalidationVersion,revalidationIntervalMs,revalidationMaxAgeMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
   revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,capacityOnlyRevalidation,
   type RevalidationReservation,type RevalidationObservation} from "./simulator-revalidation-observation";
 export * from "./simulator-revalidation-observation";
@@ -96,6 +96,29 @@ export function orderSimulatorRevalidations<T extends {id:string;course:{stateCo
   return [...candidates].sort((a,b)=>(last.get(a.id)??0)-(last.get(b.id)??0) ||
     Number(b.course.stateCode==="CT")-Number(a.course.stateCode==="CT"));
 }
+// Detached health checks have no customer date. A holiday can publish no
+// verifiable grid at all. Try one adjacent day at the next normal opportunity,
+// keeping both independent reads on that same date. Never label the first
+// date empty. Stay on the proven alternate until the local window advances.
+function scheduledGridDate(current:SimulatorRevalidationTarget,base:string,now:Date,
+  run:{id:string;status:string;completedAt:Date|null;runtimeVersion:string|null;outcome:string|null}|null,
+  receipt?:z.infer<typeof revalidationReceiptSchema>) {
+  const recipe=current.active?.recipe;
+  if (current.restore || recipe?.engine!=="EXISTING_ADAPTER" || recipe.adapter.family!=="MINDBODY" ||
+      !receipt || receipt.transport!=="LOCAL_RECIPE" || receipt.adjacentDays || !same(current,receipt) ||
+      run?.status!=="COMPLETED" || !run.completedAt || run.id!==receipt.reservationId ||
+      run.runtimeVersion!==receipt.runtime || run.outcome!==revalidationOutcomes[receipt.outcome] ||
+      +run.completedAt!==Date.parse(receipt.checkedAt) || +run.completedAt>=Date.parse(receipt.deadlineAt) ||
+      run.completedAt>now || +now-+run.completedAt>revalidationMaxAgeMs) return base;
+  const pair=validRevalidationPair(receipt,receipt.observations,run.completedAt);
+  if (!pair) return base;
+  const alternate=addIsoDateDays(base,1);
+  if (receipt.date===base && receipt.outcome==="UNCONFIRMED" && receipt.reason==="PROVIDER_UNCONFIRMED" &&
+      pair.every(p=>p.status==="UNCONFIRMED" && p.reason==="PROVIDER_UNCONFIRMED" && p.starts===0)) return alternate;
+  if (receipt.date===alternate && receipt.outcome==="VERIFIED" && !receipt.reason &&
+      pair.every(p=>p.status==="VERIFIED" && !p.reason)) return alternate;
+  return base;
+}
 export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
@@ -112,7 +135,8 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
       await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`;
       const now=await verificationTime(tx),current=await target(tx,candidate.id,now);
       if (!current) return null;
-      const prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true,status:true,audit:true}});
+      const prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],
+        select:{id:true,status:true,audit:true,completedAt:true,runtimeVersion:true,outcome:true}});
       const old=prior && revalidationReservationSchema.safeParse(prior.audit);
       const receipt=prior && revalidationReceiptSchema.safeParse(prior.audit);
       if (prior?.status==="RUNNING") {
@@ -132,7 +156,8 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
       const audit=revalidationReservationSchema.parse({kind:"SIMULATOR_REVALIDATION_V1",scheduled:true,offeringId:o.id,
         ...(current.restore?{restore:current.restore}:{}),
         reservationId:id,runtime,revision:o.monitoringRevision,sourceFingerprint:fingerprint(o),courseUpdatedAt:o.course.updatedAt.toISOString(),
-        recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,date:window.date,
+        recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,
+        date:scheduledGridDate(current,window.date,now,prior,receipt?.success?receipt.data:undefined),
         deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
         transport:active?"LOCAL_RECIPE":"DIRECT_PUBLIC",adjacentDays:active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="PLAYBYPOINT",
         failureCount:receipt?.success?receipt.data.failureCount:0});

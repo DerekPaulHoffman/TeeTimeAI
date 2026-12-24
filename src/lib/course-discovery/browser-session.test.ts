@@ -83,7 +83,12 @@ describe("discovery browser public protocol", () => {
   });
   it("shares short serial turns only for the native appointment reader's first-party scripts and styles", async () => {
     const deps = { fixedReaderProfile: "MINDBODY_APPOINTMENTS", browserTransport: "NATIVE_CHROME" } as const;
-    const url = new URL("https://clients.mindbodyonline.com/asset.js");
+    const url = new URL("https://static.mindbodyonline.com/asset.js");
+    const page = new URL("https://clients.mindbodyonline.com/asset.js");
+    expect(discoveryAssetLeaseOrigin(deps, page, "GET", "script")).toBe(page.origin);
+    expect(discoveryAssetLeaseOrigin(deps, url, "GET", "stylesheet")).toBe(url.origin);
+    expect(discoveryAssetLeaseOrigin(deps, new URL("https://static.mindbodyonline.com.example.org/a.js"), "GET", "script")).toBeUndefined();
+    expect(discoveryAssetLeaseOrigin(deps, new URL("https://static.mindbodyonline.com:444/a.js"), "GET", "script")).toBeUndefined();
     for (const other of [{}, { browserTransport: deps.browserTransport }, { fixedReaderProfile: deps.fixedReaderProfile }])
       expect(discoveryAssetLeaseOrigin(other, url, "GET", "script")).toBeUndefined();
     expect(discoveryAssetLeaseOrigin(deps, new URL("https://example.org/a.js"), "GET", "script")).toBeUndefined();
@@ -102,9 +107,9 @@ describe("discovery browser public protocol", () => {
       return turns;
     }, undefined, discoveryAssetLeaseOrigin(deps, url, "GET", type));
     try {
-      const assets = Array.from({ length: 67 }, (_, i) => read(i % 2 ? "script" : "stylesheet"));
+      const assets = Array.from({ length: 261 }, (_, i) => read(i % 2 ? "script" : "stylesheet"));
       const results = await Promise.all([...assets, read("document"), read("xhr"), read("script")]);
-      expect(results.slice(-4)).toEqual([17, 18, 19, 20]);
+      expect(results.slice(-4)).toEqual([66, 67, 68, 69]);
     } finally { await queue.waitForIdle(); queue.dispose(); }
   });
   it("keeps the generic request allocation and grants only the private fixed Mindbody profile", () => {
