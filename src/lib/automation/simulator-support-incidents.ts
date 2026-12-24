@@ -4,7 +4,7 @@ import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-f
 import { createSimulatorSupportIntentDigest, isCurrentSimulatorSupportSource, isValidSimulatorEngineeringAuthority, isValidSimulatorSupportClaim, SIMULATOR_SUPPORT_SOURCE_SELECT, type SimulatorEngineeringAuthority } from "./simulator-support-policy";
 import type { CourseDispatchAudit } from "./course-support-course-dispatch";
 import { simulatorCapabilityWakeupReceipt } from "./simulator-capability-wakeup";
-import { getSimulatorResearchRetryGuide, hasDifferentPublicReadAfterCatalogRepair, readSimulatorResearchFailureMemory, readSimulatorResearchState } from "./simulator-support-research-policy";
+import { getSimulatorResearchGuide, getSimulatorResearchRetryGuide, hasDifferentPublicReadAfterCatalogRepair, readSimulatorResearchFailureMemory, readSimulatorResearchState, selectDifferentSimulatorResearchSource, selectSimulatorResearchTarget } from "./simulator-support-research-policy";
 import { currentSimulatorFullRepair, hasConsumedSimulatorFullRepair } from "./simulator-full-repair";
 
 const DISPATCH_PROMPT_VERSION = "course-support-course-dispatch-v1";
@@ -53,8 +53,25 @@ async function hasExhaustedSimulatorDispatch(tx: Prisma.TransactionClient, incid
   if ((!memory || memory.sourceFingerprint === fingerprint) && hasDifferentPublicReadAfterCatalogRepair({ ...sources, state, now,
     priorFailedRoutes: memory?.routes ?? [] })) return false;
   if (previous?.outcome === latest.outcome) {
-    const prior = parseCourseDispatchAudit(previous.audit)?.simulatorClaim;
-    if (prior?.phase === "CLAIMED" && prior.sourceFingerprint === fingerprint && !prior.releaseSha && !prior.plannedPaths.length) return true;
+    const previousAudit = parseCourseDispatchAudit(previous.audit), prior = previousAudit?.simulatorClaim;
+    if (prior?.phase === "CLAIMED" && prior.sourceFingerprint === fingerprint && !prior.releaseSha && !prior.plannedPaths.length) {
+      // Repeated closeout labels are not a substitute for inspecting genuinely
+      // new source evidence. Only a fresh, separately admitted handoff observed
+      // after that prior closeout can establish a different unused approach.
+      if (memory && memory.sourceFingerprint !== fingerprint || !previous.completedAt) return true;
+      const input = { ...sources, state, now, priorFailedRoutes: memory?.routes ?? [] };
+      const alternative = selectDifferentSimulatorResearchSource(input, getSimulatorResearchGuide(input));
+      if (!alternative) return true;
+      const selected = selectSimulatorResearchTarget({ ...input, ...alternative.route });
+      const role = [...(state.bookingLinkRoles ?? []), ...(state.venueLinkRoles ?? [])].find(role => role.url === selected.url &&
+        Date.parse(role.observedAt) > previous.completedAt!.getTime());
+      if (!role) return true;
+      let priorState;
+      try { priorState = readSimulatorResearchState(previousAudit?.simulatorResearch, fingerprint); } catch { return true; }
+      const identity = (url: string) => { const parsed = new URL(url); parsed.hash = ""; return parsed.href; };
+      return priorState.sourceFingerprint !== fingerprint || priorState.history.some(entry =>
+        [entry.requestedUrl, entry.sourceUrl].some(url => identity(url) === identity(selected.url)));
+    }
   }
   const latestRead = state.history.at(-1);
   if (latestRead?.rendered && [401, 403, 404].includes(latestRead.httpStatus) &&

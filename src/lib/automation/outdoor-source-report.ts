@@ -127,7 +127,10 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     .slice(0, 4)
     .map(([url]) => url);
   const text = evidence.visibleText ?? "";
-  const reason = urls.length
+  const paused = /online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)|closed for (?:the |this )?(?:\d{4} )?(?:season|winter)/i.test(text);
+  const reason = paused
+    ? "RESERVATIONS_PAUSED"
+    : urls.length
     ? "CHECK_COURSE_IDENTITY"
     : account
       ? "SIGN_IN_LINK"
@@ -150,6 +153,7 @@ export async function followOutdoorSourceHints(
   read: (url: string, website: string) => Promise<{ html: string; finalUrl: string }> = readOfficialOutdoorPage,
 ) {
   const first = outdoorSourceHints(initial);
+  if (first.reason === "RESERVATIONS_PAUSED") return first;
   if (!URL.canParse(website) || !URL.canParse(initial.finalUrl ?? website)) return first;
   const home = new URL(website);
   const root = new URL(initial.finalUrl ?? website);

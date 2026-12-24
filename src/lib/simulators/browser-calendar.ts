@@ -4,7 +4,7 @@ import { zonedDateTimeToDate } from "@/lib/timezones";
 export const venueClock = "America/New_York";
 export const browserFamily = "PUBLIC_BROWSER_SIMULATOR";
 export const calendarMaxAge = 5 * 60_000;
-export const calendarKey = z.enum(["shattuck", "anthony", "mullys", "concord"]);
+export const calendarKey = z.enum(["shattuck", "anthony", "mullys", "concord", "berlin"]);
 export type CalendarKey = z.infer<typeof calendarKey>;
 // Fixed, operator-reviewed rental targets. Neither the visitor nor the signed
 // reader supplies URLs, selectors, or redirect destinations.
@@ -33,6 +33,15 @@ export const calendars = {
     booking: "https://book.thebackninegolf.com/local/concord-nh/bookings/",
     root: "https://book.thebackninegolf.com/local/concord-nh/bookings/",
     resources: ["1119", "1120", "1121", "1122"],
+    backNine: { locality: "Concord, NH", franchiseId: 462 as number | null, firstPublicBay: 2, rangeDays: 3,
+      excludedBay: { id: "1118", title: "Bay 1" }, publicHours: null as { start: string; end: string } | null },
+  },
+  berlin: {
+    booking: "https://book.thebackninegolf.com/local/berlin-ct/bookings/",
+    root: "https://book.thebackninegolf.com/local/berlin-ct/bookings/",
+    resources: ["1253", "1254"],
+    backNine: { locality: "Berlin, CT", franchiseId: null as number | null, firstPublicBay: 1, rangeDays: 5,
+      excludedBay: null as { id: string; title: string } | null, publicHours: { start: "08:00", end: "21:00" } as { start: string; end: string } | null },
   },
 };
 export const reviewedCalendar = z.object({ calendar: calendarKey }).strict();

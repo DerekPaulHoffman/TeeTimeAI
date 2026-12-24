@@ -21,6 +21,18 @@ describe("bounded official booking navigation", () => {
   const initial = (urls = [home + "tee-times/"]) => ({ finalUrl: home, observedUrls: [],
     linkCandidates: urls.map(url => ({ url, label: "Book Tee Times" })) });
 
+  it("observes a pause separately from a still-advertised link and notices reopening at the same URL", async () => {
+    const linked={...initial([calendar]),visibleText:"Online reservations will be paused for the next several months."};
+    expect(outdoorSourceHints(linked)).toEqual({reason:"RESERVATIONS_PAUSED",urls:[calendar]});
+    expect(outdoorSourceHints({...linked,visibleText:"Book online tee times."}))
+      .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+    expect(outdoorSourceHints({...linked,visibleText:"Tee times are not currently available for the selected date."}))
+      .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+    await followOutdoorSourceHints(home,"Town Golf Course",{...initial(),visibleText:linked.visibleText},async()=>{
+      throw Error("Paused sources should not trigger additional navigation");
+    });
+  });
+
   it.each(["Gift Card", "Gift Cards", "Join Waitlist"])("keeps account evidence when %s shares the official booking URL", label => {
     const url = "https://www.driverpos.io/ixUNO1vB/sign-in";
     expect(outdoorSourceHints({ observedUrls: [url], linkCandidates: [

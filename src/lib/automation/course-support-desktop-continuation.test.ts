@@ -21,6 +21,7 @@ function fixture() {
   const selected = join(root, "selected"), worker = join(root, "worker"), common = join(root, "common");
   for (const dir of [selected, worker, common, join(selected, ".codex-artifacts"), join(selected, "docs")]) mkdirSync(dir);
   writeFileSync(join(selected, "docs", "course-support-full-repair-continuation.md"), "Trusted original-owner continuation guide.");
+  writeFileSync(join(selected, "docs", "course-support-assigned-worker.md"), "Trusted original scoped assignment guide.");
   writeFileSync(join(selected, "docs", "simulator-support-continuation-worker.md"), "Trusted original simulator continuation guide.");
   const launcherPath = join(root, "launcher.receipt.private.json");
   const launcher = { schemaVersion: 1, status: "DESKTOP_REQUESTED", executionMode: "DESKTOP", threadId: CHILD,
@@ -87,6 +88,39 @@ describe("source reconciliation observes current canonical deployments", () => {
 });
 
 describe("original Desktop full-repair continuation", () => {
+  it("returns one expired unstarted implementation to its exact original owner without broadening its actions", async () => {
+    const f = fixture();
+    const item = { ...f.item, releaseSha: null, continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR" };
+    const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
+    expect(result).toMatchObject({ outcome: "desktop_continuation_message_required", threadId: CHILD,
+      monitoringVerified: false, prompt: expect.stringContaining("do not import newer main before recovery") });
+    expect(result.prompt).toContain("same-owner recovery");
+    expect(result.prompt).toContain("course-support-assigned-worker.md");
+    expect(result.prompt).toContain("no new action, public read, path, lease, source change or full-repair authority");
+    expect(f.deps.readProductionProof).toHaveBeenCalledOnce();
+    expect(await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps))
+      .toMatchObject({ outcome: "already_requested", messageRequired: false });
+    expect(f.client.request.mock.calls.some(([method]) => /start|resume|send|steer/u.test(method))).toBe(false);
+    expect(JSON.parse(readFileSync(f.launcherPath, "utf8"))).toEqual(f.launcher);
+  });
+
+  it.each(["active", "failed-turn", "changed-base", "unqualified-production"])("preserves an unstarted implementation on %s evidence", async scenario => {
+    const f = fixture(), request = f.client.request.getMockImplementation()!, git = f.deps.git.getMockImplementation()!;
+    f.client.request.mockImplementation(async method => {
+      if (scenario === "active" && method === "thread/read") return { thread: { id: CHILD, cwd: f.worker, status: { type: "active" } } };
+      if (scenario === "failed-turn" && method === "thread/turns/list") return { data: [{ id: TURN, status: "failed", error: null,
+        itemsView: "notLoaded", items: [], completedAt: 1700000000 }] };
+      return request(method);
+    });
+    if (scenario === "changed-base") f.deps.git.mockImplementation((cwd, args) => cwd === f.worker && args[0] === "rev-parse" && args[1] === "HEAD" ? CURRENT : git(cwd, args));
+    if (scenario === "unqualified-production") f.deps.readProductionProof.mockReturnValue(null as never);
+    const operation = prepareOwnedDesktopContinuation({ context: f.context,
+      item: { ...f.item, releaseSha: null, continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR" } }, f.deps);
+    if (["active", "unqualified-production"].includes(scenario)) await expect(operation).resolves.toMatchObject({ messageRequired: false });
+    else await expect(operation).rejects.toThrow();
+    expect(existsSync(join(f.selected, ".codex-artifacts", `desktop-pending-implementation-${REF}.private.json`))).toBe(false);
+  });
+
   it("returns an unpublished simulator repair to its original clean worker for release only", async () => {
     const f = fixture(), candidate = "c".repeat(40), fingerprint = "a".repeat(64);
     const path = "src/lib/course-discovery/owned-reader.ts";

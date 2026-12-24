@@ -10,6 +10,55 @@ const savedBayUrl = "https://yourgolfbooking.com/venues/public-golf/booking/bays
 const bookingRootUrl = "https://yourgolfbooking.com/venues/public-golf/booking";
 const acuityTenantRoot = "https://onegolfhaven.as.me/";
 
+describe("different public source after a bounded body or calendar identity failure", () => {
+  const alternative = "https://calendar.example.test/booking/new-source";
+  function research(kind: "body" | "identity" = "body") {
+    const publicEvidence = { sourceFingerprint: fingerprint, accessControlsObserved: true, accessControls: [], method: "HTTP" };
+    const first = { source: "official", requestedUrl: officialUrl, sourceUrl: officialUrl, sourceFingerprint: fingerprint,
+      observedAt: now.toISOString(), requestId: "11111111-1111-4111-8111-111111111111", outcome: "READ", rendered: false,
+      httpStatus: 200, publicReadEvidence: publicEvidence };
+    const latest = { source: "booking", requestedUrl: bookingUrl, sourceUrl: bookingUrl, sourceFingerprint: fingerprint,
+      observedAt: now.toISOString(), requestId: "22222222-2222-4222-8222-222222222222", rendered: false,
+      ...(kind === "body" ? { outcome: "HARD_FAILED", httpStatus: 0,
+        failure: { stage: "PUBLIC_READ", category: "BUDGET", code: "PUBLIC_BODY_LIMIT" } } :
+        { outcome: "READ", httpStatus: 200, publicReadEvidence: publicEvidence,
+          configurationDiagnostic: { phase: "CONFIG", reason: "PUBLIC_PROVIDER_CONFIG_REJECTED", publicProviderFamily: "ACUITY",
+            contractField: "RESOURCE_IDENTITY", resourceIdentity: { reason: "CALENDAR_NAME_UNVERIFIED", calendarNameKind: "OTHER" } } }) };
+    return readSimulatorResearchState({ ...empty(), readCount: 2, history: [first, latest], links: [alternative], bookingLinks: [alternative],
+      bookingLinkRoles: [{ url: alternative, observedAt: now.toISOString() }], linkBaseUrl: officialUrl }, fingerprint);
+  }
+  it.each(["body", "identity"] as const)("chooses only a different admitted source after %s failure without changing evidence", kind => {
+    const state = research(kind), before = structuredClone(state);
+    const input = { state, officialUrl, bookingUrl, now, priorFailedRoutes: [] };
+    const result = getSimulatorResearchRetryGuide(input);
+    expect(result).toMatchObject({ bookingResearchRequired: true, researchPurpose: "DIFFERENT_PUBLIC_SOURCE",
+      nextEligibleBookingRead: { linkIndex: 1 }, priorSourceFailure: kind === "body" ? "PUBLIC_BODY_LIMIT" : "CALENDAR_IDENTITY_UNVERIFIED" });
+    expect(selectSimulatorResearchTarget({ ...input, ...result.nextEligibleBookingRead! }).url).toBe(alternative);
+    expect(state).toEqual(before);
+  });
+  it.each(["denied", "budget", "stale", "future", "missing identity", "no new URL", "tried other mode", "unknown failure"])("preserves %s stop", scenario => {
+    const state = research(), latest = state.history.at(-1)!;
+    const priorFailedRoutes: SimulatorResearchBlockedRoute[] = [];
+    if (scenario === "denied") priorFailedRoutes.push({ url: alternative, rendered: true, httpStatus: 403 });
+    if (scenario === "budget") state.readCount = 6;
+    if (scenario === "stale") latest.observedAt = new Date(now.getTime() - 31 * 60_000).toISOString();
+    if (scenario === "future") latest.observedAt = new Date(now.getTime() + 1).toISOString();
+    if (scenario === "missing identity") latest.sourceFingerprint = undefined;
+    if (scenario === "no new URL") { state.links = []; state.bookingLinks = []; state.bookingLinkRoles = []; }
+    if (scenario === "tried other mode") {
+      state.history.push({ ...state.history[0], source: "link", requestedUrl: alternative, sourceUrl: alternative, rendered: true,
+        publicReadEvidence: { ...state.history[0].publicReadEvidence!, method: "BROWSER" } });
+      state.readCount++;
+      // Retain the structural failure as the newest observation.
+      const tried = state.history.pop()!;
+      state.history.splice(1, 0, tried);
+    }
+    if (scenario === "unknown failure") latest.failure = { stage: "PUBLIC_READ", category: "UNKNOWN", code: "UNCLASSIFIED_FAILURE" };
+    expect(getSimulatorResearchRetryGuide({ state, officialUrl, bookingUrl, now, priorFailedRoutes }).researchPurpose)
+      .not.toBe("DIFFERENT_PUBLIC_SOURCE");
+  });
+});
+
 describe("different source read after the shipped public catalog controller repair", () => {
   const failure = { stage: "PUBLIC_READ" as const, category: "UNKNOWN" as const, code: "UNCLASSIFIED_FAILURE", researchPhase: "BROWSER_REQUEST" as const,
     sourceLocation: "src/lib/automation/simulator-interactive-browser.ts:263" };

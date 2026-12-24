@@ -1,5 +1,20 @@
 // Selection only. A worker must rediscover the link on the official site
 // before it can propose a binding, and still needs independent proof.
+import { outdoorSourceHints } from "./outdoor-source-report";
+export function outdoorEvidenceKey(report: {reason:string; urls:string[]}) {
+  return JSON.stringify([report.reason, [...new Set(report.urls)].sort()]);
+}
+
+export function outdoorEvidenceObservation(
+  report:{reason:string; urls:string[]},
+  prior:{reason:string; urls:string[]; changedAt?:string|null}|undefined,
+  checked:string,
+) {
+  const evidenceKey = outdoorEvidenceKey(report);
+  return {evidenceKey, changedAt:prior && outdoorEvidenceKey(prior)!==evidenceKey
+    ? checked : prior?.changedAt ?? null};
+}
+
 export function outdoorReviewLeads(input: unknown, now = Date.now()) {
   if (!Array.isArray(input) || input.length > 100) return [];
   const leads = [];
@@ -11,12 +26,22 @@ export function outdoorReviewLeads(input: unknown, now = Date.now()) {
         !/^c[a-z0-9]{20,32}$/.test(r.id) || seen.has(r.id) ||
         !Number.isSafeInteger(r.cycle) || typeof r.name !== "string" ||
         !Array.isArray(r.urls)) continue;
+    const currentSource = r.navigationVersion===2 && typeof r.sourceWebsite==="string" &&
+      URL.canParse(r.sourceWebsite) && r.evidenceKey===outdoorEvidenceKey(r);
     const urls = r.urls.filter((u:unknown) => typeof u === "string" &&
-      /^https:\/\/(?:booking\.noteefy\.app\/e\/[0-9a-f-]{36}|[a-z0-9-]+\.cps\.golf\/|fox\.tenfore\.golf\/[a-z0-9-]+\/?|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|[a-z0-9-]+\.myvscloud\.com\/webtrac\/web\/search\.html\?module=(?:gr|GR)&secondarycode=\d{1,9}(?:&numberofholes=(?:9|18))?|golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?filterFacilities=[a-z0-9-]+(?:&filterFacilities=[a-z0-9-]+)*|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0)$/.test(u));
-    if (new Set(urls).size !== 1) continue;
+      ((currentSource && u.startsWith("https://") &&
+        outdoorSourceHints({observedUrls:[],linkCandidates:[{url:u,label:"Book Tee Times"}]}).urls.includes(u)) ||
+      /^https:\/\/(?:booking\.noteefy\.app\/e\/[0-9a-f-]{36}|[a-z0-9-]+\.cps\.golf\/|fox\.tenfore\.golf\/[a-z0-9-]+\/?|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|[a-z0-9-]+\.myvscloud\.com\/webtrac\/web\/search\.html\?module=(?:gr|GR)&secondarycode=\d{1,9}(?:&numberofholes=(?:9|18))?|golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?filterFacilities=[a-z0-9-]+(?:&filterFacilities=[a-z0-9-]+)*|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0)$/.test(u)));
+    if (new Set(urls).size !== 1 || new Set(r.urls).size !== 1) continue;
     const url = urls[0];
     seen.add(r.id);
-    leads.push({id:String(r.id), name:String(r.name), cycle:Number(r.cycle), url:String(url)});
+    const evidenceKey = outdoorEvidenceKey(r);
+    const changed = Date.parse(r.changedAt);
+    const observation = r.evidenceKey === evidenceKey
+      ? {evidenceKey, changedAt:Number.isFinite(changed) && changed<=checked ? r.changedAt as string : null}
+      : {};
+    leads.push({id:String(r.id), name:String(r.name), cycle:Number(r.cycle), url:String(url), ...observation,
+      ...(currentSource?{sourceWebsite:r.sourceWebsite as string}:{})});
   }
   return leads;
 }

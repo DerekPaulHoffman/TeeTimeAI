@@ -30,6 +30,35 @@ function fixture() {
 }
 
 describe("durable simulator engineering authority", () => {
+  it.each(["new handoff", "old handoff", "already tried", "denied", "spent budget"])("retains repeated-closeout fencing unless there is new unused source evidence: %s", async scenario => {
+    const f = fixture(), official = "https://official.example.test/", alternative = "https://calendar.example.test/booking/new-source";
+    Object.assign(f.offering.course, { website: official });
+    f.row.outcome = "simulator_research_failed";
+    const prior = structuredClone(f.row);
+    prior.id = "previous";
+    f.rows.push(prior);
+    f.row.completedAt = now;
+    const fingerprint = getSimulatorOfferingSourceFingerprint(f.offering), observedAt = new Date(now.getTime() - 60_000).toISOString();
+    const evidence = { sourceFingerprint: fingerprint, accessControlsObserved: true, accessControls: [], method: "HTTP" };
+    const publicReceipt = { source: "official", requestedUrl: official, sourceUrl: official, sourceFingerprint: fingerprint,
+      observedAt, requestId: "11111111-1111-4111-8111-111111111111", outcome: "READ", rendered: false, httpStatus: 200,
+      publicReadEvidence: evidence };
+    const failure = { source: "booking", requestedUrl: f.offering.bookingUrl, sourceUrl: f.offering.bookingUrl, sourceFingerprint: fingerprint,
+      observedAt: now.toISOString(), requestId: "22222222-2222-4222-8222-222222222222", outcome: "HARD_FAILED", rendered: false,
+      httpStatus: 0, failure: { stage: "PUBLIC_READ", category: "BUDGET", code: "PUBLIC_BODY_LIMIT" } };
+    const history = [publicReceipt, failure];
+    if (scenario === "spent budget") history.unshift(...Array.from({ length: 4 }, () => ({ ...publicReceipt })));
+    f.audit.simulatorResearch = readSimulatorResearchState({ version: 1, sourceFingerprint: fingerprint, readCount: history.length,
+      history, links: [alternative], bookingLinks: [alternative], bookingLinkRoles: [{ url: alternative,
+        observedAt: scenario === "old handoff" ? prior.completedAt.toISOString() : observedAt }], linkBaseUrl: official, inFlight: null }, fingerprint);
+    if (scenario === "already tried") prior.audit.simulatorResearch = readSimulatorResearchState({ version: 1, sourceFingerprint: fingerprint,
+      readCount: 1, history: [{ ...publicReceipt, requestedUrl: alternative, sourceUrl: alternative }], links: [], bookingLinks: [], linkBaseUrl: null, inFlight: null }, fingerprint);
+    if (scenario === "denied") Object.assign(f.audit, { simulatorResearchPriorFailures: { version: 1, sourceFingerprint: fingerprint,
+      routes: [{ url: alternative, rendered: true, httpStatus: 403 }] } });
+    const before = JSON.stringify(f.rows);
+    expect(await listSimulatorSupportDispatchCandidates(now, f.client)).toHaveLength(scenario === "new handoff" ? 1 : 0);
+    expect(JSON.stringify(f.rows)).toBe(before);
+  });
   it.each(["plain handoff", "controller attempted", "current plain stopped", "access retained"])("distinguishes actual research from repeated coarse closeout labels: %s", async scenario => {
     const f = fixture(), homepage = "https://official.example.test/";
     f.offering.bookingUrl = homepage; Object.assign(f.offering.course, { website: homepage });

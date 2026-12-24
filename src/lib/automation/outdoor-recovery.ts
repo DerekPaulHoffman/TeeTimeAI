@@ -118,9 +118,44 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
     (sameName||par3);
 }
 
-export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[]};
+export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[];
+  evidenceKey?:string; changedAt?:string|null};
 type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number};
-export type Attempt = { fingerprint:string; checked:number; outcome:string };
+export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number };
+
+const deferredSources = new Set(["SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
+  "RECHECK_REOPENING","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE",
+  "PHONE","WALK_IN","NO_VERIFIED_CALENDAR","NO_CORROBORATED_VENUE","LISTING_MISMATCH","DIRECTORY_UNAVAILABLE",
+  "NO_DIRECTORY_MATCH","CHECK_CITY_REOPENING","COURSE_WITHOUT_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS","VERIFY_PLAYABLE_COURSE"]);
+
+export function outdoorRetryDelay(previous:Attempt|undefined) {
+  if(previous?.outcome==="WORKER_FAILED") return 3600000;
+  const base=["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"]
+    .includes(previous?.outcome??"")?21600000:86400000;
+  return deferredSources.has(previous?.outcome??"")
+    ? Math.min(7*86400000,base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
+}
+
+// Recheck a stalled source cheaply first. Another negative source observation
+// cannot justify repeating synthetic verification, regardless of its age.
+export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined) {
+  return !!previous && deferredSources.has(previous.outcome) && deferredSources.has(observation??"");
+}
+
+export function changedOutdoorSource(previous:Attempt|undefined, report:Review|undefined) {
+  if (!previous || !report || report.reason!=="CHECK_COURSE_IDENTITY") return false;
+  if (Date.parse(report.changedAt??"")>previous.checked && Date.parse(report.changedAt!)<=Date.parse(report.checked)) return true;
+  try {
+    const old=JSON.parse(previous.fingerprint);
+    return old[4]!==report.reason || JSON.stringify([...new Set(old[5] as string[])].sort())!==
+      JSON.stringify([...new Set(report.urls)].sort());
+  } catch { return true; }
+}
+
+export function recordOutdoorAttempt(previous:Attempt|undefined, fingerprint:string, outcome:string, checked:number) {
+  return {fingerprint,outcome,checked,unchangedAttempts:previous?.fingerprint===fingerprint && previous.outcome===outcome
+    ? Math.min(32,(previous.unchangedAttempts??1)+1) : 1};
+}
 
 // A newly supported official link is a reason to investigate sooner. Never
 // use this hint as the booking URL or as proof that a course is monitored.
@@ -155,12 +190,13 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     const lateRead=c.lateRead && (readerCandidate(c) ||
       (c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !!reviewedSheet(c,r.urls)));
     const signal=c.family==="SOURCE_MISSING"?"signed-available-pair":"signed";
-    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,
+    const sourceSignal=r.evidenceKey?[r.evidenceKey,r.changedAt??null]:[];
+    const urls=[...new Set(r.urls)].sort();
+    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,build,...sourceSignal,
       ...(lateRead?[signal]:[])]);
     const old=prior[c.id];
-    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,r.urls,build,signal]);
-    const retry=old?.outcome==="WORKER_FAILED"?3600000:
-      ["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"].includes(old?.outcome)?21600000:86400000;
+    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,build,...sourceSignal,signal]);
+    const retry=outdoorRetryDelay(old);
     if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) && now-old.checked<retry) return [];
     // Shared-site leads affect order only. Each course must independently
     // prove the official link and the dated page before it can be used.

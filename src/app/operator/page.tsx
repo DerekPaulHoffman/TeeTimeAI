@@ -1,3 +1,5 @@
+import { prisma } from "@/lib/prisma";
+import { maxSampleGap, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
@@ -86,8 +88,11 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
     ? params.tab! : params.courseView || params.issue || params.q || params.state ? "responder" : "overview";
   const days = parseOperatorRange(params.range);
   const now = new Date();
-  const [overview,coverage] = await Promise.all([loadOperatorOverview({ days,now,tab }),
-    tab==="overview" || tab==="coverage" ? loadCoverage(now) : null]);
+  const [overview,coverage,progress] = await Promise.all([loadOperatorOverview({ days,now,tab }),
+    tab==="overview" || tab==="coverage" ? loadCoverage(now) : null,
+    tab==="responder" ? prisma.automationRun.findFirst({
+      where:{promptVersion:progressVersion}, orderBy:{startedAt:"desc"}, select:{audit:true}
+    }).then(row=>sampleSchema.safeParse(row?.audit).data??null).catch(()=>null) : null]);
   const filters = {
     diagnostic: parseCourseDiagnosticFilter(params.issue),
     query: params.q?.trim().slice(0, 80) ?? "",
@@ -97,7 +102,7 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
 
   const phoneConfig = getOperatorNotificationConfig();
   return (
-    <OperatorDashboard tab={tab} params={params} coverage={coverage}
+    <OperatorDashboard progress={progress} checkedAt={+now} tab={tab} params={params} coverage={coverage}
       filters={filters}
       overview={overview}
       phoneNotifications={phoneConfig?.ownerEmail === operator.email}
@@ -105,11 +110,32 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
   );
 }
 
-function OperatorDashboard({ tab,params,coverage,
+function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
+  if (!sample) return <p>Waiting for the first responder report.</p>;
+  const age=Math.max(0,Math.floor((now-sample.checked)/60000));
+  const stale=now-sample.checked>maxSampleGap;
+  const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
+  const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
+    minutes>=60?Math.floor(minutes/60)+"h "+minutes%60+"m":minutes+"m";
+  return <div className="responder-progress">
+    <div><strong>Original 35 venues</strong>
+      <span>{sample.reviewedOutdoor} outdoor and {sample.reviewedSimulators} simulator sources checked</span></div>
+    <div><strong>{sample.outdoor} of 27 outdoor · {sample.simulators} of 8 indoor</strong>
+      <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
+    <div><strong>{sample.today} today · {sample.week} in 7 days</strong>
+      <span>Verified repairs still working</span></div>
+    <div><strong>{stale?"Report overdue":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
+      <span>{sample.interruptions.join(" · ") || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
+  </div>;
+}
+
+function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   filters,
   overview,
   phoneNotifications = false
 }: {
+  progress: Progress | null;
+  checkedAt: number;
   filters: {
     diagnostic: ReturnType<typeof parseCourseDiagnosticFilter>;
     query: string;
@@ -186,6 +212,7 @@ function OperatorDashboard({ tab,params,coverage,
           title="What needs attention"
           supporting="Start with golfer impact, then see each course's current state and whether automation or a person acts next."
         />
+        <ResponderProgress sample={progress} now={checkedAt} />
         <CourseFleetSummary overview={overview} />
         <CourseSupportCampaignSummary
           campaign={overview.operations.courseSupportCampaign}

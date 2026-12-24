@@ -56,7 +56,7 @@ const publicBays = z.object({
       .array(
         z.object({
           id: z.number().int(),
-          franchises_id: z.literal(462),
+          franchises_id: z.number().int().positive().max(1_000_000_000),
           is_private: z.literal(0),
           memberships: z.null(),
           is_live: z.literal(1),
@@ -64,25 +64,33 @@ const publicBays = z.object({
           title: z.string(),
         }),
       )
-      .min(4)
+      .min(2)
       .max(5),
     available: z.array(interval).max(400),
     booked: z.array(interval).max(400),
   }),
 });
-export function readPublicBays(date: string, payload: unknown): CalendarDay {
+export function readReviewedBackNineFranchise(key: "concord" | "berlin", payload: unknown, requestFranchiseId?: number) {
   const { data } = publicBays.parse(payload);
-  const ids = calendars.concord.resources;
-  // The public response also lists Bay 1. It is outside the reviewed public
-  // rental resources, so retain its identity but never emit its inventory.
-  const excluded = "1118";
+  const { resources: ids, backNine: config } = calendars[key], excluded = config.excludedBay;
+  const franchiseId = data.bays[0].franchises_id;
   requireProof(
+    (config.franchiseId === null || franchiseId === config.franchiseId) &&
+    (requestFranchiseId === undefined ? config.franchiseId !== null : requestFranchiseId === franchiseId) &&
+    data.bays.every(b => b.franchises_id === franchiseId) &&
+    data.bays.length >= ids.length && data.bays.length <= ids.length + Number(excluded !== null) &&
     new Set(data.bays.map(b => b.id)).size === data.bays.length &&
-    ids.every((id, i) => data.bays.some((b) => String(b.id) === id && b.title.split(" - ")[0] === "Bay " + (i + 2))) &&
-    data.bays.every(b => ids.includes(String(b.id)) || String(b.id) === excluded && b.title === "Bay 1"),
+    ids.every((id, i) => data.bays.some((b) => String(b.id) === id && b.title.split(" - ")[0] === "Bay " + (i + config.firstPublicBay))) &&
+    data.bays.every(b => ids.includes(String(b.id)) || excluded && String(b.id) === excluded.id && b.title === excluded.title),
   );
+  return franchiseId;
+}
+export function readPublicBays(date: string, payload: unknown, key: "concord" | "berlin" = "concord", requestFranchiseId?: number): CalendarDay {
+  const { data } = publicBays.parse(payload);
+  readReviewedBackNineFranchise(key, payload, requestFranchiseId);
+  const { resources: ids, backNine: config } = calendars[key], excluded = config.excludedBay;
   for (const t of [...data.available, ...data.booked]) {
-    requireProof((ids.includes(t.resourceId) || t.resourceId === excluded && data.bays.some(b => String(b.id) === excluded)) && Date.parse(t.end) > Date.parse(t.start));
+    requireProof((ids.includes(t.resourceId) || excluded && t.resourceId === excluded.id && data.bays.some(b => String(b.id) === excluded.id)) && Date.parse(t.end) > Date.parse(t.start));
   }
   // Public start offers give the maximum available end on this specific bay.
   // Never derive starts from gaps or combine two different resources.
@@ -92,6 +100,7 @@ export function readPublicBays(date: string, payload: unknown): CalendarDay {
       at = Date.parse(t.start),
       end = at + 3600000;
     requireProof(t.start.startsWith(date + "T") && +hourStart(date, time) === at);
+    if (config.publicHours && (time < config.publicHours.start || end > +hourStart(date, config.publicHours.end))) return [];
     if (at < Date.parse(data.policy.earliestAllowedIso) || end > Date.parse(t.end)) return [];
     requireProof(
       !data.booked.some((b) => b.resourceId === t.resourceId && Date.parse(b.start) < end && Date.parse(b.end) > at),

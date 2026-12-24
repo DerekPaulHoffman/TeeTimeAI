@@ -115,6 +115,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       !Number.isFinite(Date.parse(item.checkpoint.ownedStage.leaseExpiresAt ?? "")) ||
       Date.parse(item.checkpoint.ownedStage.leaseExpiresAt) > now)) fail("DESKTOP_SIMULATOR_WAIT_REQUIRED");
   const publishedImplementation = item?.continuationMode === "PUBLISHED_IMPLEMENTATION";
+  const pendingImplementation = item?.continuationMode === "PENDING_IMPLEMENTATION";
   const claimedImplementation = item?.continuationMode === "CLAIMED_IMPLEMENTATION";
   const firstClaimedImplementation = claimedImplementation && item.releaseSha === null;
   const registeredImplementation = item?.continuationMode === "REGISTERED_IMPLEMENTATION" || simulatorRelease;
@@ -129,13 +130,16 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       (!sourceReconciliationOnly || item.continuationMode !== "DATA_ONLY" || item.continuationTrigger !== "UNFINISHED_FULL_REPAIR")) {
     fail("DATA_ONLY_SOURCE_RECONCILIATION_REQUIRED");
   }
-  if (![undefined, "DATA_ONLY", "PUBLISHED_IMPLEMENTATION", "CLAIMED_IMPLEMENTATION", "REGISTERED_IMPLEMENTATION"].includes(item?.continuationMode)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
+  if (![undefined, "DATA_ONLY", "PUBLISHED_IMPLEMENTATION", "CLAIMED_IMPLEMENTATION", "REGISTERED_IMPLEMENTATION", "PENDING_IMPLEMENTATION"].includes(item?.continuationMode)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
+  if (pendingImplementation && (simulator || item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" ||
+      item.releaseSha !== null || item.plannedPaths !== undefined || sourceReconciliationOnly || expiredDemandRecoveryOnly ||
+      item.failedLearningProgress !== undefined)) fail("ORIGINAL_PENDING_IMPLEMENTATION_REQUIRED");
   if (!simulator && (claimedImplementation || registeredImplementation) && (item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" || !validPaths(item.plannedPaths))) fail("ORIGINAL_CLAIMED_PATHS_REQUIRED");
   if (![undefined, "UNFINISHED_FULL_REPAIR"].includes(item?.continuationTrigger)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
   if ((!simulator && item?.kind !== "OWNED_OUTDOOR_FULL_REPAIR") || !UUID.test(item.threadId ?? "") || item.threadId === environment.CODEX_THREAD_ID ||
       !/^course-assignment-[a-f0-9-]{36}$/u.test(item.assignmentRef ?? "") ||
       !SHA.test(item.baseSha ?? "") ||
-      (!simulator && (!/^[A-Za-z0-9_-]{1,200}$/u.test(item.batchReference ?? "") || (!firstClaimedImplementation &&
+      (!simulator && (!/^[A-Za-z0-9_-]{1,200}$/u.test(item.batchReference ?? "") || (!firstClaimedImplementation && !pendingImplementation &&
         (!SHA.test(item.releaseSha ?? "") || (publishedImplementation || registeredImplementation ? item.releaseSha === item.baseSha : item.releaseSha !== item.baseSha))))) ||
       !isAbsolute(item.launcherReceiptPath ?? "")) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
   const launcher = readJson(item.launcherReceiptPath);
@@ -147,6 +151,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const worker = realpathSync(launcher.cwd);
   if (execute(worker, ["branch", "--show-current"]) !== launcher.branch || execute(worker, ["status", "--porcelain"])) fail("ORIGINAL_WORKER_CHANGED");
   const workerHead = execute(worker, ["rev-parse", "HEAD"]);
+  if (pendingImplementation && workerHead !== item.baseSha) fail("ORIGINAL_PENDING_IMPLEMENTATION_BASE_CHANGED");
   const progress = readFailedLearningProgress(item, now, simulatorLearning);
   const originalSimulatorAdmittedHere = simulatorLearning && progress?.simulatorExecutionRuntime === workerHead;
   const simulatorLearningMarkerName = `desktop-simulator-learning-${item.assignmentRef}-${item.releaseSha}.private.json`;
@@ -162,6 +167,8 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     ? `desktop-simulator-research-${item.assignmentRef}-${item.checkpoint.readCount}.private.json`
     : simulator
     ? `desktop-simulator-wait-${item.assignmentRef}-${item.claimRevision}.private.json`
+    : pendingImplementation
+    ? `desktop-pending-implementation-${item.assignmentRef}.private.json`
     : registeredImplementation || expiredDemandRecoveryOnly
     ? `desktop-repair-${expiredDemandRecoveryOnly ? "expired-demand" : "registered"}-${item.assignmentRef}-${item.releaseSha}.private.json`
     : `desktop-repair-continuation-${item.assignmentRef}-${currentSha}.private.json`);
@@ -282,7 +289,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const cli = (dependencies.inspectCli ?? inspectPinnedWorkerCli)(selected);
   const runtime = (dependencies.resolveRuntime ?? resolveCourseSupportWorkerRuntime)();
   if (cli.status !== "current" || runtime.status !== "available" || !isAbsolute(runtime.nodePath ?? "")) fail("PARENT_RUNTIME_UNAVAILABLE");
-  if (sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
+  if (pendingImplementation || sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
       (item.continuationMode === "DATA_ONLY" && currentSha !== item.baseSha)) {
     let proof;
     try { proof = await (dependencies.readProductionProof ?? readDesktopContinuationProduction)({ selected, nodePath: runtime.nodePath, currentSha }); }
@@ -323,13 +330,16 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     if (simulatorLearning && progress && !prior && (turn.completedAt + 1) * 1000 < Date.parse(progress.completedAt))
       return { outcome: "original_admission_turn_not_observed", messageRequired: false };
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
-    const guide = join(selected, "docs", simulator ? "simulator-support-continuation-worker.md" : "course-support-full-repair-continuation.md");
+    const guide = join(selected, "docs", simulator ? "simulator-support-continuation-worker.md" : pendingImplementation
+      ? "course-support-assigned-worker.md" : "course-support-full-repair-continuation.md");
     const guideBytes = readFileSync(guide);
     const phaseInstruction = claimedImplementation ? " Finish the already claimed tooling repair under fresh original-owner checks. A claimed path is progress, not a completed implementation. Preserve access barriers; TOOLING_ONLY_NO_ACCESS_OVERRIDE permits the scoped offline diagnostic/regression repair, not a provider-access override. Do not end with another engineering handoff solely because provider-contract implementation is not yet allowed." : "";
     const releaseInstruction = publishedImplementation || claimedImplementation
       ? " The operator's standing full-repair release authorization includes normal promotion of your same exact registered Ready Git artifact after fresh current-main, complete required CI, project and original owner/source/lease checks. An automatic alias-check failure alone does not require a new permission request. Preserve the failed evidence; do not create a new CLI production build, remap arbitrary aliases, change configuration, roll back or bypass a failed gate."
       : "";
-    const purpose = expiredDemandRecoveryOnly
+    const purpose = pendingImplementation
+      ? `PENDING_IMPLEMENTATION. Your original implementation claim expired before any path, release or execution was recorded. Preserve your clean original branch at ${item.baseSha}; do not import newer main before recovery. Inspect your same owned packet and use the normal recover command for batch ${item.batchReference} under your actual native identity. Continue only on an explicit successful same-owner recovery with the current source and persisted IMPLEMENT_REUSABLE_SUPPORT action. Then claim the necessary paths before editing and complete focused tests, exact-head CI and the existing registered Git release/verification process. This wake grants no new action, public read, path, lease, source change or full-repair authority. Stop on a changed packet, busy owner, failed or ambiguous protected operation, or denied recovery; never take another owner's claim.`
+      : expiredDemandRecoveryOnly
       ? `EXPIRED_DEMAND_CLOSEOUT_ONLY. The original alert completed after its search window ended. On your unchanged clean original branch, import the exact tested main commit with a fast-forward only. Run npm run automation:course-support -- recover --batch-ref ${item.batchReference} --close-expired-demand once using your actual native identity. This records only your expired claim's closeout after revalidating the completed alert and current ownership. Never extend this lease, reopen demand, run learner admission, publish a release, access a provider, or send email. Stop after the typed result; any new alert uses the ordinary workflow.`
       : registeredImplementation
       ? `REGISTERED_RELEASE_RECONCILIATION. Your exact clean registered candidate is retained and its owner-bound deployment proof is absent. Reconcile the stopped release stage using the continuation guide.${registeredRuntimeChanged ? " Tested main advanced after your last continuation. Inspect the recorded CI result and the shared changes. If they address the recorded failure, preserve your candidate while integrating that exact main, then qualify the changed head. Never rerun unchanged failed CI as a substitute for a repair." : ""} Do not infer a venue failure, start another provider read or use learner admission before release, ownership and deployment proof are established.`
@@ -352,7 +362,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
         : "RESEARCH. Preserve earlier captures, access findings and all spent reads. Continue the original full repair from the evidence. If the fresh owner guide explicitly permits an untried observation within the remaining budget and there is no access denial or uncertain effect, follow that exact guide. Otherwise work offline. Any implementation requires a fresh owned path grant."} Keep the original learner and clock. Stop on an ownership or source change, failed protected operation, actual access barrier or unavailable tooling.${commonInstruction}`
       : simulator
       ? `Resume your SAME original simulator Desktop assignment ${item.assignmentRef}, at durable WAITING_IMPLEMENTATION revision ${item.claimRevision}. The human authorized your original Sol/ChatGPT Desktop continuation. Implementation capacity was available at planning. Use First user Chrome if needed. On your original clean branch fast-forward to the exact reviewed main. Revalidate your existing claim, source, expired lease and pending path with the normal simulator commands, recover only that original owner, and request only the saved pending implementation path. This wake grants no path, provider read, source change or additional learning attempt. Stop on a changed claim or a fresh busy result. Continue the full original mission after an actual path grant.${commonInstruction}`
-      : `This is an automatic continuation of your SAME owned full repair, not a new assignment. The human authorized Desktop worker continuation.\nOriginal assignment: ${item.assignmentRef}\nOwned batch reference: ${item.batchReference}\nContinuation mode: ${item.continuationMode ?? "DATA_ONLY"}\nContinuation purpose: ${purpose}\nOriginal registered release: ${item.releaseSha ?? "none"}${candidateInstruction}${commonInstruction}`, item.threadId, runtime.nodePath);
+      : `This is an automatic continuation of your SAME owned ${pendingImplementation ? "implementation" : "full repair"}, not a new assignment. The human authorized Desktop worker continuation.\nOriginal assignment: ${item.assignmentRef}\nOwned batch reference: ${item.batchReference}\nContinuation mode: ${item.continuationMode ?? "DATA_ONLY"}\nContinuation purpose: ${purpose}\nOriginal registered release: ${item.releaseSha ?? "none"}${candidateInstruction}${commonInstruction}`, item.threadId, runtime.nodePath);
     privateWrite(marker, { schemaVersion: 1, kind: "OWNED_DESKTOP_CONTINUATION_REQUESTED", status: "REQUESTED_NOT_ACKNOWLEDGED",
       parentThreadId: environment.CODEX_THREAD_ID, childThreadId: item.threadId, assignmentRef: item.assignmentRef,
       batchReference: item.batchReference ?? null, priorTurnId: turn.id, priorTurnStatus: turn.status, priorTurnError: turn.error,

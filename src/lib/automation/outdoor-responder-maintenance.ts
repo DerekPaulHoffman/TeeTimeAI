@@ -82,12 +82,12 @@ export async function findExpiredOutdoorAssignment() {
   return row?.id;
 }
 type Review = { id: string; courseId: string; name: string; cycle: number; revision: number;
-  monitoringRevision: number; reason: string; now: Date; lead: string | null };
+  monitoringRevision: number; reason: string; now: Date; lead: string | null; evidenceKey:string|null };
 
 // Background reviews never restart searches. Retain old attempts in their own
 // cycle. The time window is per course, independent of deploys and worker IDs.
 export async function scheduleOutdoorReviews(apply = false,
-  leads: {id:string; name:string; cycle:number; url:string}[] = []) {
+  leads: {id:string; name:string; cycle:number; url:string; evidenceKey?:string; changedAt?:string|null; sourceWebsite?:string}[] = []) {
   return prisma.$transaction(async tx => {
     if (apply) {
       const [lock] = await tx.$queryRaw<{ok:boolean}[]>`select pg_try_advisory_xact_lock(833509, 1) as ok`;
@@ -96,19 +96,20 @@ export async function scheduleOutdoorReviews(apply = false,
     const rows = await tx.$queryRaw<Review[]>`
       with stamp as (select now() at time zone 'utc' as ts)
       select i.id, c.id as "courseId", c.name, i.cycle, i.revision, m.revision as "monitoringRevision",
-        i."humanReviewReason"::text as reason, stamp.ts as now, hint.url as lead
+        i."humanReviewReason"::text as reason, stamp.ts as now, hint.url as lead, hint."evidenceKey"
       from "CourseSupportIncident" i join "Course" c on c.id=i."courseId"
         join "CourseMonitoringStatus" m on m."courseId"=c.id cross join stamp
         left join jsonb_to_recordset(${JSON.stringify(leads)}::jsonb)
-          as hint(id text, name text, cycle integer, url text)
+          as hint(id text, name text, cycle integer, url text, "evidenceKey" text, "changedAt" timestamp, "sourceWebsite" text)
           on hint.id=c.id and hint.name=c.name and hint.cycle=i.cycle
-          and c."detectedBookingUrl" is null and c.website is not null
+          and c.website is not null
+          and (hint."sourceWebsite" is null or c.website=hint."sourceWebsite")
           and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
       where i.status='NEEDS_HUMAN' and i."activeBatchId" is null and i."activeRealSearchCount"=0
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
         and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
-        and (i."nextAttemptAt" is null or i."nextAttemptAt" <= stamp.ts)
+        and (i."nextAttemptAt" is null or i."nextAttemptAt" <= stamp.ts or hint."changedAt">i."updatedAt")
         and exists(select from "CourseOffering" o where o."courseId"=c.id and o.active
           and o.kind='OUTDOOR' and o."publicAccessStatus"='PUBLIC')
         and not exists(select from "CourseOffering" o where o."courseId"=c.id and o.active and o.kind!='OUTDOOR')
@@ -119,10 +120,15 @@ export async function scheduleOutdoorReviews(apply = false,
           and r."promptVersion"='course-support-course-dispatch-v1' and r.audit->'target'->>'courseId'=c.id)
         and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
           and e."occurredAt" > stamp.ts - interval '30 days' and e.audit->>'action'=${action}
-          and (hint.url is null or e."evidenceUrl"=hint.url))
+          and (hint.url is null or (e."evidenceUrl"=hint.url and
+            (hint."evidenceKey" is null or (e.audit->>'sourceEvidenceKey'=hint."evidenceKey" and
+                (hint."changedAt" is null or e."occurredAt">=hint."changedAt")) or
+              (e.audit->>'sourceEvidenceKey' is null and
+                (hint."changedAt" is null or e."occurredAt">=hint."changedAt"))))))
         and not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
           and e."occurredAt" > stamp.ts - interval '7 days' and e.audit->>'action'='reviewed_outdoor_calendar'
-          and e.audit->>'cycle'=i.cycle::text)
+          and e.audit->>'cycle'=i.cycle::text
+          and (hint."changedAt" is null or e."occurredAt">=hint."changedAt"))
         and not exists(select from "CourseMonitoringEvent" e where e."occurredAt" >=
           date_bin(interval '10 minutes',stamp.ts,timestamp '2000-01-01') and e.audit->>'action'=${action})
       order by (c."stateCode"='CT') desc nulls last, i."updatedAt", c.id limit ${batchSize}
@@ -148,7 +154,8 @@ export async function scheduleOutdoorReviews(apply = false,
         fromState:"ENGINEERING_VERIFICATION_NEEDED",toState:"AUTO_INVESTIGATING",message,
         idempotencyKey:`outdoor-review-${r.id}-${cycle}`,
         evidenceUrl:r.lead,
-        audit:{action,cycle,priorCycle:r.cycle,priorReason:r.reason,customerDataIncluded:false}}});
+        audit:{action,cycle,priorCycle:r.cycle,priorReason:r.reason,
+          ...(r.evidenceKey?{sourceEvidenceKey:r.evidenceKey}:{}),customerDataIncluded:false}}});
     }
     return rows;
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable, timeout:15000});

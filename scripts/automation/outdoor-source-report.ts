@@ -6,6 +6,7 @@ import { followOutdoorSourceHints } from "@/lib/automation/outdoor-source-report
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
+import { outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
 
 type Row = {
   id: string;
@@ -23,6 +24,9 @@ type Result = Omit<Row, "website" | "metadata" | "timeZone"> & {
   checked: string;
   reason: string;
   urls: string[];
+  sourceWebsite?: string|null;
+  evidenceKey?: string;
+  changedAt?: string|null;
 };
 const dir = join(
   process.env.USERPROFILE!,
@@ -58,24 +62,28 @@ async function main() {
     ORDER BY (coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}'))='CT') DESC NULLS LAST,
       (i."failureClass"='MISSING_SOURCE') DESC,c.id`;
   const cache = new Map<string, Result>();
+  const observations = new Map<string, Result>();
   try {
     const prior: Result[] = JSON.parse(readFileSync(output, "utf8"));
-    for (const r of prior)
+    for (const r of prior) {
+      if (r.version===4 && Array.isArray(r.urls) && typeof r.reason==="string" &&
+          rows.some(c=>c.id===r.id && c.website===r.sourceWebsite)) observations.set(r.id,r);
       if (
         r.version === 4 &&
         rows.some(
           (c) =>
-            c.id === r.id && c.cycle === r.cycle && c.failure === r.failure,
+            c.id === r.id && c.cycle === r.cycle && c.failure === r.failure && c.website===r.sourceWebsite,
         )
       )
         cache.set(r.id, r);
+    }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
   const pending = rows
     .filter(
       (c) =>
-        cache.get(c.id)?.navigationVersion !== 1 ||
+        cache.get(c.id)?.navigationVersion !== 2 ||
         Date.parse(cache.get(c.id)!.checked) < Date.now() - 24 * 3600000,
     )
     .slice(0, process.argv.includes("--initial") ? 100 : 5);
@@ -86,7 +94,7 @@ async function main() {
     writeFileSync(
       output + ".tmp",
       JSON.stringify(
-        rows.flatMap((c) => cache.get(c.id) ?? []),
+        rows.flatMap((c) => cache.get(c.id) ?? observations.get(c.id) ?? []),
         null,
         2,
       ),
@@ -139,12 +147,15 @@ async function main() {
         }
       }
       stats[hints.reason] = (stats[hints.reason] ?? 0) + 1;
+      const checked = new Date().toISOString();
       cache.set(course.id, {
         ...course,
         version: 4,
-        navigationVersion: 1,
+        navigationVersion: 2,
+        sourceWebsite: website,
         ...hints,
-        checked: new Date().toISOString(),
+        ...outdoorEvidenceObservation(hints, observations.get(course.id), checked),
+        checked,
       });
       save();
     }

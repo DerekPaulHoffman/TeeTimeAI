@@ -1,6 +1,35 @@
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, fullRepairReadProgressMatchesClaim, hasStoppedFullRepairVerification, isDataOnlyFullRepair, readLegacyFullRepairBaseVerification, shouldContinueOwnedFullRepair } from "./course-support-full-repair";
+import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, fullRepairReadProgressMatchesClaim, hasStoppedFullRepairVerification, isDataOnlyFullRepair, isPendingOwnedImplementation, readLegacyFullRepairBaseVerification, shouldContinueOwnedFullRepair } from "./course-support-full-repair";
+
+describe("unstarted owned implementation continuation", () => {
+  const pending = { status: "CLAIMED", result: "PENDING", baseSha: "a".repeat(40), releaseSha: null, deployedAt: null,
+    leaseExpiresAt: new Date("2030-01-01T00:00:00Z"), now: new Date("2030-01-01T00:01:00Z"),
+    recheckDispatchKey: null, recheckDispatchStartedAt: null, recheckDispatchedAt: null,
+    workMode: "IMPLEMENT_REUSABLE_SUPPORT", primaryAction: "IMPLEMENT_REUSABLE_SUPPORT",
+    summary: { plannedPaths: [], searchExecutionFence: null } };
+  it("retains generic current implementation authority without manufacturing full-repair research permission", () => {
+    const before = structuredClone(pending);
+    expect(isPendingOwnedImplementation(pending)).toBe(true);
+    expect(fullRepairSourceContinuation({ mode: "PENDING_IMPLEMENTATION", result: "PENDING",
+      claimedFingerprint: "a".repeat(64), currentFingerprint: "a".repeat(64) })).toBe("CONTINUE_REPAIR");
+    expect(fullRepairSourceContinuation({ mode: "PENDING_IMPLEMENTATION", result: "PENDING",
+      claimedFingerprint: "a".repeat(64), currentFingerprint: "b".repeat(64) })).toBeNull();
+    expect(pending).toEqual(before);
+  });
+  it.each([
+    { status: "PARTIAL" }, { status: "IMPLEMENTING" }, { result: "STALE_EVIDENCE" },
+    { workMode: "ADVANCE_DISCOVERY" }, { primaryAction: "VERIFY_CURRENT_RUNTIME" },
+    { leaseExpiresAt: new Date("2030-01-01T00:02:00Z") }, { releaseSha: "a".repeat(40) },
+    { deployedAt: new Date("2030-01-01T00:00:00Z") }, { recheckDispatchKey: "started" },
+    { recheckDispatchStartedAt: new Date("2030-01-01T00:00:00Z") },
+    { summary: { plannedPaths: ["src/lib/owned.ts"], searchExecutionFence: null } },
+    { summary: { plannedPaths: [], searchExecutionFence: {} } },
+    { summary: { plannedPaths: [], searchExecutionFence: null, releaseProvenance: {} } },
+  ])("does not wake a changed, live or started implementation: %j", change => {
+    expect(isPendingOwnedImplementation({ ...pending, ...change })).toBe(false);
+  });
+});
 
 describe("older repair with an evicted base release", () => {
   const sha = (sequence: number) => sequence.toString(16).padStart(40, "0");

@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { prisma } from "@/lib/prisma";
-import { isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
@@ -100,9 +101,27 @@ async function main() {
     return !(/\bFootGolf\b/i.test(c.name) || v?.website==="https://www.yourgolfpackage.com/");
   });
   const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id)));
+  const sources=new Map<string,string>();
+  const lookupVenue=async(venue:(typeof courses)[number])=> {
+    if(!venue.address) return false;
+    return !!await prisma.course.findFirst({where:{id:{not:venue.id},name:venue.name,address:venue.address,
+      website:{not:null},isPublic:true,offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},
+        none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
+  };
+  const runnable=[];
+  for(const c of actionable) {
+    const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
+    if(venue && unchangedOutdoorSource(previous,previous?.outcome) &&
+        !changedOutdoorSource(previous,research.find(r=>r.id===c.id))) {
+      const source=directory.get(c.id) ?? await checkOutdoorSource(venue,()=>lookupVenue(venue)).catch(()=>"SOURCE_UNAVAILABLE");
+      sources.set(c.id,source);
+      if(unchangedOutdoorSource(previous,source)) continue;
+    }
+    runnable.push(c);
+  }
   let failed=false;
-  if(actionable.length) {
-    try { await run(actionable); }
+  if(runnable.length) {
+    try { await run(runnable); }
     catch {
       if(await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",status:"ACTIVE",
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) throw Error("Check synthetic cleanup");
@@ -111,6 +130,7 @@ async function main() {
     }
   }
   for(const c of picks) {
+    const candidateFailed=failed && runnable.some(v=>v.id===c.id);
     const probes=await prisma.courseProbe.findMany({where:{courseId:c.id,observedAt:{gte:before},
       teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
@@ -122,26 +142,33 @@ async function main() {
       courses.some(v=>v.id===c.id && (v.family==="TENFORE" || reviewedPublicCalendar(v)))) &&
       probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
-      failed?"WORKER_FAILED":"READER_UNCONFIRMED";
+      candidateFailed?"WORKER_FAILED":"READER_UNCONFIRMED";
+    if (outcome==="verified" && process.env.SCHEDULED_VERIFICATION==="1") {
+      const sha=git("rev-parse","HEAD");
+      const incident=await prisma.courseSupportIncident.findUnique({where:{courseId:c.id}});
+      if (incident?.status==="RESOLVED" && incident.resolution==="MONITORING_RESTORED" &&
+          !incident.decisionActorId && incident.resolvedAt && incident.resolvedAt>=before &&
+          probes.every(p=>p.runtimeVersion===sha) && /^[a-f0-9]{40}$/.test(sha)) {
+        await prisma.automationRun.create({data:{promptVersion:outdoorProofVersion,
+          runtimeVersion:sha,status:"COMPLETED",completedAt:new Date(),outcome:"outdoor_verified",
+          audit:{courseId:c.id,cycle:incident.cycle,searchId:probes[0].teeSearchId,
+            observations:probes.map(p=>p.observedAt.toISOString()).sort().slice(-2)}}});
+      }
+    }
     const venue=courses.find(v=>v.id===c.id);
-    if(!probes.length && venue && !failed) {
+    if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",
         claimedAt:{gte:before}},select:{status:true},orderBy:{claimedAt:"desc"}});
       if(!job) {
         if(/\bFootGolf\b/i.test(c.name) || venue.website==="https://www.yourgolfpackage.com/") outcome="LISTING_MISMATCH";
-        else outcome=await checkOutdoorSource(venue,async()=>{
-          if(!venue.address) return false;
-          return !!await prisma.course.findFirst({where:{id:{not:venue.id},name:venue.name,address:venue.address,
-            website:{not:null},isPublic:true,offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},
-              none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
-        }).catch(()=>"SOURCE_UNAVAILABLE");
+        else outcome=sources.get(c.id) ?? await checkOutdoorSource(venue,()=>lookupVenue(venue)).catch(()=>"SOURCE_UNAVAILABLE");
       }
     }
     const finding=directory.get(c.id);
-    if(finding && !failed && !probes.length && (finding!=="DIRECTORY_UNAVAILABLE" || outcome==="SOURCE_UNAVAILABLE"))
+    if(finding && !candidateFailed && !probes.length && (finding!=="DIRECTORY_UNAVAILABLE" || outcome==="SOURCE_UNAVAILABLE"))
       outcome=finding;
     const note = outdoorFinding(outcome);
-    if (note && venue && !failed && !probes.length && enabled()) {
+    if (note && venue && !candidateFailed && !probes.length && enabled()) {
       await prisma.courseSupportIncident.updateMany({
         where:{courseId:c.id, cycle:venue.cycle, revision:venue.revision, status:"NEEDS_HUMAN",
           decisionAt:null, resolution:null, resolvedAt:null, activeBatchId:null, activeRealSearchCount:0,
@@ -155,7 +182,7 @@ async function main() {
       });
     }
     console.log(c.name,outcome);
-    prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
+    prior[c.id]=recordOutdoorAttempt(prior[c.id],c.fingerprint,outcome,Date.now());
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

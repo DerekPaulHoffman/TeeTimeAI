@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { calendars, hourStart, validCalendarDays, venueClock } from "./browser-calendar";
-import { readAppointments, readHourSheet, readPublicBays } from "../../../scripts/automation/simulator-calendar-data";
+import { readAppointments, readHourSheet, readPublicBays, readReviewedBackNineFranchise } from "../../../scripts/automation/simulator-calendar-data";
 import { calendarPageMatches, calendarRequest, noFutureSheetStarts } from "../../../scripts/automation/simulator-calendar-reader";
 
 const date = "2026-12-19";
@@ -103,6 +103,42 @@ describe("signed-out simulator calendar evidence", () => {
     expect(() => read({ bays: [outside, ...bays], available: [{ ...block, resourceId: "9999" }] })).toThrow();
     expect(() => read({ booked: [block] })).toThrow();
     expect(() => read({ bays: bays.map((b) => ({ ...b, memberships: [1] })) })).toThrow();
+    expect(() => read({ bays: bays.map(b => ({ ...b, franchises_id: 555 })) })).toThrow();
+  });
+  it("admits only Berlin's exact reviewed public request and keeps Concord's franchise binding", () => {
+    const root = calendars.berlin.root, url = root + "fetch_availability";
+    const query = { franchise_id: 555, booking_type: "booking", date };
+    expect(calendarRequest("berlin", url, "POST", "fetch", query)).toEqual({ kind: "bays", date, resource: "public", franchiseId: 555 });
+    for (const franchise_id of [null, {}, [], 0, -1, "0", "555x", 1.2, 1_000_000_001])
+      expect(calendarRequest("berlin", url, "POST", "fetch", { ...query, franchise_id })).toBeNull();
+    expect(calendarRequest("concord", calendars.concord.root + "fetch_availability", "POST", "fetch", query)).toBeNull();
+    for (const bad of [url.replace("berlin-ct", "concord-nh"), url + "?date=" + date, root, url.replace("https:", "http:")])
+      expect(calendarRequest("berlin", bad, "POST", "fetch", query)).toBeNull();
+    expect(calendarRequest("berlin", url, "POST", "fetch", { ...query, slot: "1253" })).toBeNull();
+  });
+  it("requires both Berlin public bays on one request-bound franchise and excludes member hours and held intervals", () => {
+    const bays = calendars.berlin.resources.map((id, i) => ({ id: Number(id), title: "Bay " + (i + 1), franchises_id: 555,
+      is_private: 0, memberships: null, is_live: 1, is_active: 1 }));
+    const interval = (time: string, end: string, resourceId = "1253") => ({ resourceId, start: `${date}T${time}:00-05:00`, end: `${date}T${end}:00-05:00` });
+    const payload = (changes = {}) => ({ error: false, data: { booking_type: "booking", limit_state: { reached: false },
+      policy: { earliestAllowedIso: `${date}T00:00:00-05:00` }, bays, booked: [], available: [interval("08:00", "09:00")], ...changes } });
+    const read = (changes = {}, request = 555) => readPublicBays(date, payload(changes), "berlin", request).starts;
+    expect(readReviewedBackNineFranchise("berlin", payload(), 555)).toBe(555);
+    expect(() => readReviewedBackNineFranchise("berlin", payload())).toThrow();
+    expect(() => read({}, 556)).toThrow();
+    expect(read()).toEqual([{ resource: "1253", time: "08:00" }]);
+    expect(read({ available: [interval("07:30", "08:30"), interval("20:00", "21:00", "1254"), interval("20:30", "21:30"), interval("21:00", "22:00")] }))
+      .toEqual([{ resource: "1254", time: "20:00" }]);
+    expect(read({ available: [interval("08:00", "08:30")] })).toEqual([]);
+    expect(() => read({ booked: [interval("08:30", "09:00")] })).toThrow();
+    expect(() => read({ bays: [bays[0]] })).toThrow();
+    expect(() => read({ bays: [bays[0], bays[0]] })).toThrow();
+    expect(() => read({ bays: [...bays, { ...bays[0], id: 9999 }] })).toThrow();
+    expect(() => read({ bays: bays.map((b, i) => ({ ...b, franchises_id: i ? 556 : 555 })) })).toThrow();
+    expect(() => read({ bays: bays.map(b => ({ ...b, is_private: 1 })) })).toThrow();
+    expect(() => read({ bays: bays.map(b => ({ ...b, memberships: [1] })) })).toThrow();
+    expect(validCalendarDays("berlin", [date], [{ date, starts: [{ resource: "1119", time: "08:00" }] }])).toBe(false);
+    expect(validCalendarDays("berlin", [date], [{ date, starts: [{ resource: "1253", time: "08:00" }] }])).toBe(true);
   });
   it("checks the dated sheet, resource IDs, duplicates and daylight transitions", () => {
     const row = (isHeld: boolean) => ({

@@ -74,7 +74,7 @@ async function main(){
     if(!process.argv.includes("--apply")) return;
     // One detached rental per turn. An incomplete attempt receives a bounded
     // cooldown even if the local process is interrupted.
-    const audit={offeringId:id,incidentId:o.incident.id,revision:o.monitoringRevision};
+    const audit={scheduled:process.env.SCHEDULED_VERIFICATION==="1",offeringId:id,incidentId:o.incident.id,revision:o.monitoringRevision};
     const run=await prisma.$transaction(async tx=>{
       if(await tx.automationRun.findFirst({where:{promptVersion:backgroundVersion,
         startedAt:{gte:since},audit:{path:["offeringId"],equals:id}}})) return null;

@@ -16,6 +16,8 @@ import {
   validCalendarDays,
   type CalendarJob,
 } from "./browser-calendar";
+import { calendarRecoveryVersion, confirmCalendarPair } from "./calendar-recovery";
+import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
 
 const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
@@ -143,16 +145,42 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           failure: "failure" in result ? result.failure : null,
         },
       });
+      const pair = days && confirmCalendarPair(row, state, job.key, version, observedAt, days);
+      const alreadyVerified = row.monitoringState === "HEALTHY" && !!row.monitoringVerifiedAt &&
+        (!row.lastFailureAt || row.lastFailureAt < row.monitoringVerifiedAt) &&
+        state.sourceFingerprint === state.leaseSource;
       await tx.courseOffering.update({
         where: { id: row.id },
-        data: days
+        data: days && (alreadyVerified || pair)
           ? {
               automationEligibility: "ALLOWED",
               monitoringState: "HEALTHY",
               monitoringVerifiedAt: observedAt,
             }
-          : { monitoringState: "DEGRADED_RETRYING", lastFailureAt: now },
+          : days ? { monitoringState: "VERIFYING" } : { monitoringState: "DEGRADED_RETRYING", lastFailureAt: now },
       });
+      // Only close detached engineering incidents. Active demand has a
+      // separate workflow and must prove recovery on the user's own date.
+      const detached = { offeringId: row.id, offering: {
+        preferences: { none: { teeSearch: { status: { in: ["ACTIVE", "PAUSED"] as ("ACTIVE" | "PAUSED")[] } } } },
+        discoveryJobs: { none: { activeTargetKey: { not: null } } },
+      } };
+      if (pair && !alreadyVerified) {
+        const closed = await tx.simulatorSupportIncident.updateMany({
+          where: { ...detached, status:"AUTO_INVESTIGATING", resolvedAt:null,
+            reason:{ in:["DISCOVERY_CODE_REPAIR","PUBLIC_CALENDAR_FAILED"] } },
+          data: { status:"RESOLVED", resolvedAt:now, retryAt:null },
+        });
+        if (closed.count) await tx.automationRun.create({ data: {
+          promptVersion:calendarRecoveryVersion, runtimeVersion:getAutomationRuntimeVersion(),
+          status:"COMPLETED", completedAt:now, outcome:"public_calendar_verified", audit:pair,
+        } });
+      } else if (!days) {
+        await tx.simulatorSupportIncident.updateMany({
+          where:{ ...detached, status:"RESOLVED", reason:{ in:["DISCOVERY_CODE_REPAIR","PUBLIC_CALENDAR_FAILED"] } },
+          data:{ status:"AUTO_INVESTIGATING", reason:"PUBLIC_CALENDAR_FAILED", firstSeenAt:now, resolvedAt:null, retryAt:now },
+        });
+      }
       return { accepted: true };
     },
     { timeout: 10000 },

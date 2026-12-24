@@ -44,7 +44,7 @@ import {
   courseSupportBatchReservesCheckout,
   courseSupportRecoveryBatchesConflict,
 } from "./course-support-batches";
-import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, hasStoppedFullRepairVerification, interruptedClaimedFullRepairPaths, interruptedRegisteredFullRepairPaths } from "./course-support-full-repair";
+import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, hasStoppedFullRepairVerification, interruptedClaimedFullRepairPaths, interruptedRegisteredFullRepairPaths, isPendingOwnedImplementation } from "./course-support-full-repair";
 import { readOwnedFailedLearningProgress } from "./course-support-learning-followthrough";
 import { isCourseSupportVerificationRuntimeHeld, readCourseSupportVerificationRuntimeHold } from "./course-support-runtime-hold";
 import { retryCourseSupportWriterAdmission } from "./course-support-writer-admission";
@@ -905,19 +905,22 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
     })));
 }
 
-async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
+export async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
   activeBatches: readonly RecoveryContinuationBatch[], now: Date) {
-  const ids = activeBatches.filter(batch => ["VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
+  const ids = activeBatches.filter(batch => ["CLAIMED", "VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
+    (batch.status === "CLAIMED" ? batch.leaseExpiresAt <= now &&
+      readCourseSupportRemediationDirective(batch.summary)?.workMode === "IMPLEMENT_REUSABLE_SUPPORT"
+      : readCourseSupportRemediationDirective(batch.summary)?.reason === "FAILED_LEARNER_IMPLEMENTATION_HANDOFF") &&
     (batch.verificationRuntimeHold == null ? isOwnedFullRepairContinuationReady(batch, activeBatches, now) :
-      batch.status === "VERIFYING" && batch.leaseExpiresAt <= now && isCourseSupportVerificationRuntimeHeld(batch.verificationRuntimeHold)) &&
-    readCourseSupportRemediationDirective(batch.summary)?.reason === "FAILED_LEARNER_IMPLEMENTATION_HANDOFF").map(batch => batch.id);
+      batch.status === "VERIFYING" && batch.leaseExpiresAt <= now && isCourseSupportVerificationRuntimeHeld(batch.verificationRuntimeHold))).map(batch => batch.id);
   if (!ids.length) return [];
   const batches = await tx.courseSupportBatch.findMany({
-    where: { id: { in: ids }, status: { in: ["VERIFYING", "IMPLEMENTING"] }, completedAt: null },
+    where: { id: { in: ids }, status: { in: ["CLAIMED", "VERIFYING", "IMPLEMENTING"] }, completedAt: null },
     select: { id: true, status: true, reference: true, ownerThreadId: true, baseSha: true, releaseSha: true, deployedAt: true, createdAt: true, summary: true,
       providerFamilyKey: true, failureFingerprint: true,
       leaseExpiresAt: true, verificationRuntimeHold: true, recheckDispatchKey: true, recheckDispatchStartedAt: true, recheckDispatchedAt: true,
       incidents: { select: { courseId: true, incidentId: true, cycle: true, result: true, course: true,
+        verificationRequests: { select: { id: true } },
         incident: { select: { cycle: true, status: true, engineeringOnly: true, activeBatchId: true, providerFamilyKey: true, failureFingerprint: true,
           resolution: true, resolvedAt: true, decisionAt: true, lastSeenAt: true, updatedAt: true } } } } },
   });
@@ -942,10 +945,14 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
       value.childThreadId === batch.ownerThreadId && value.baseSha === batch.baseSha);
     const entry = batch.incidents[0];
     const paths = Array.isArray(summary.plannedPaths) ? summary.plannedPaths : null;
+    const directive = readCourseSupportRemediationDirective(batch.summary);
+    const claim = entry && readCourseSupportRemediationClaimAttempt({ summary: batch.summary, courseId: entry.courseId, expectedAttemptCount: 1 });
+    const pendingImplementation = entry && isPendingOwnedImplementation({ ...batch, result: entry.result, summary, now,
+      workMode: directive?.workMode, primaryAction: claim?.actionPlan?.primaryAction }) && !entry.verificationRequests.length;
     const registeredPaths = entry && interruptedRegisteredFullRepairPaths({ ...batch, result: entry.result, summary, now });
     const firstClaimedPaths = entry && interruptedClaimedFullRepairPaths({ ...batch, result: entry.result, summary, now });
     const interruptedPaths = registeredPaths ?? firstClaimedPaths;
-    const continuationMode = registeredPaths ? "REGISTERED_IMPLEMENTATION" as const
+    const continuationMode = pendingImplementation ? "PENDING_IMPLEMENTATION" as const : registeredPaths ? "REGISTERED_IMPLEMENTATION" as const
       : firstClaimedPaths ? "CLAIMED_IMPLEMENTATION" as const : fullRepairContinuationMode({ ...batch, plannedPaths: paths, now });
     const publishedImplementation = continuationMode === "PUBLISHED_IMPLEMENTATION";
     const runtimeHold = readCourseSupportVerificationRuntimeHold(batch.verificationRuntimeHold);
@@ -961,8 +968,6 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
         entry.incident.status !== "AUTO_INVESTIGATING" || entry.incident.activeBatchId !== batch.id) continue;
     const sameFailure = entry.incident.providerFamilyKey === audit.target.providerFamilyKey &&
       entry.incident.failureFingerprint === audit.target.failureFingerprint;
-    const directive = readCourseSupportRemediationDirective(batch.summary);
-    const claim = readCourseSupportRemediationClaimAttempt({ summary: batch.summary, courseId: entry.courseId, expectedAttemptCount: 1 });
     if (!directive || !claim) continue;
     if (interruptedPaths && (directive.workMode !== "IMPLEMENT_REUSABLE_SUPPORT" ||
         claim.actionPlan?.primaryAction !== "IMPLEMENT_REUSABLE_SUPPORT" || !claim.actionPlan.allowedActions.includes("INVESTIGATE_PUBLIC_SOURCE"))) continue;
@@ -1022,10 +1027,14 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
     if (correctedAfterExpiry && !publishedDemandEnded) continue;
     if (runtimeHold && !expiredDemandRecoveryOnly) continue;
     if (!currentDemand && !expiredDemandRecoveryOnly) continue;
-    if (continuationMode === "DATA_ONLY" && sourcePurpose === "CONTINUE_REPAIR") {
+    if ((pendingImplementation || continuationMode === "DATA_ONLY") && sourcePurpose === "CONTINUE_REPAIR") {
       simulatorImplementationBusy ??= await hasSimulatorSupportImplementationOwnership(tx);
       if (simulatorImplementationBusy) continue;
     }
+    if (pendingImplementation && await tx.providerRequestLease.findFirst({
+      where: { providerFamilyKey: { in: [batch.providerFamilyKey, entry.incident.providerFamilyKey].map(normalizeProviderFamilyKey) },
+        leaseExpiresAt: { gt: now } }, select: { slot: true },
+    })) continue;
     // Read-only progress from a reciprocal terminal child, after revalidating
     // the original owner, provider and active demand. This can wake diagnosis;
     // it never creates/retries a job or grants another public read.
@@ -1035,7 +1044,7 @@ async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
       sourceFingerprint: (await import("@/lib/course-discovery/service")).getDiscoverySourceFingerprint(entry.course),
       searchRefs: audit.target.searchRefs, now,
     }) : null;
-    if (!interruptedPaths && !publishedDemandEnded && !allowsRetainedFullRepairResearch({ reason: directive.reason, workMode: directive.workMode,
+    if (!pendingImplementation && !interruptedPaths && !publishedDemandEnded && !allowsRetainedFullRepairResearch({ reason: directive.reason, workMode: directive.workMode,
       batchStatus: batch.status, result: entry.result, allowedActions: claim.actionPlan?.allowedActions ?? [],
       pendingVerificationStopped: Boolean(failedLearningProgress) || hasStoppedFullRepairVerification({ summary: batch.summary,
         batchCreatedAt: batch.createdAt, deployedAt: batch.deployedAt, now }) })) continue;

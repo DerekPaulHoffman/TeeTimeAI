@@ -3,6 +3,7 @@ import { createNativePublicBrowserProxy } from "../../src/lib/course-discovery/n
 import { launchPublicReadBrowser } from "../../src/lib/course-discovery/public-browser-launch";
 import {
   calendarJob,
+  addDays,
   calendars,
   hourStart,
   localIsoDay,
@@ -11,9 +12,9 @@ import {
   type CalendarDay,
   type CalendarKey,
 } from "../../src/lib/simulators/browser-calendar";
-import { readAppointments, readHourSheet, readPublicBays, requireProof } from "./simulator-calendar-data";
+import { readAppointments, readHourSheet, readPublicBays, readReviewedBackNineFranchise, requireProof } from "./simulator-calendar-data";
 
-type Query = { kind: "asset" } | { kind: "sheet" | "bays" | "appointments"; date: string; resource: string };
+type Query = { kind: "asset" } | { kind: "sheet" | "bays" | "appointments"; date: string; resource: string; franchiseId?: number };
 const asset = { kind: "asset" } as const;
 const validDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s);
 const keysWithin = (data: Record<string, unknown>, keys: string[]) =>
@@ -69,14 +70,16 @@ export function calendarRequest(
   }
   if (method !== "POST" || !same || url.search || !["xhr", "fetch"].includes(type)) return null;
   if (
-    key === "concord" &&
-    path === "/local/concord-nh/bookings/fetch_availability" &&
-    String(body.franchise_id) === "462" &&
+    (key === "concord" || key === "berlin") &&
+    path === origin.pathname + "fetch_availability" &&
+    (typeof body.franchise_id === "number" || typeof body.franchise_id === "string" && /^[1-9]\d{0,9}$/u.test(body.franchise_id)) &&
+    Number.isSafeInteger(Number(body.franchise_id)) && Number(body.franchise_id) > 0 && Number(body.franchise_id) <= 1_000_000_000 &&
+    (calendars[key].backNine.franchiseId === null || Number(body.franchise_id) === calendars[key].backNine.franchiseId) &&
     body.booking_type === "booking" &&
     validDay(body.date) &&
     keysWithin(body, ["franchise_id", "booking_type", "date", "telemetry_session_key"])
   )
-    return { kind: "bays", date: body.date, resource: "public" };
+    return { kind: "bays", date: body.date, resource: "public", franchiseId: Number(body.franchise_id) };
   if (key === "mullys") {
     if (path === "/_api/bookings/v2/services/query" && keysWithin(body, ["query", "conditionalFields"])) return asset;
     if (
@@ -217,6 +220,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
   let phase: "PAGE" | "IDENTITY" | "CALENDAR" = "PAGE";
   const root = calendars[key].root;
   const snap = key === "anthony" || key === "shattuck";
+  const backNineKey = key === "concord" || key === "berlin" ? key : null;
   try {
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([k]) =>
@@ -251,6 +255,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
     let property = false,
       failed = false,
       requests = 0;
+    let backNineFranchise: number | undefined;
     await context.route("**/*", async (route) => {
       const req = route.request();
       try {
@@ -301,7 +306,14 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
         requireProof(bytes.length < 2000000);
         const body = JSON.parse(bytes.toString("utf8"));
         if (query.kind === "sheet") sheets.set(date + "/" + resource, readHourSheet(date, body));
-        else days.set(date, query.kind === "appointments" ? readAppointments(date, body) : readPublicBays(date, body));
+        else if (query.kind === "appointments") days.set(date, readAppointments(date, body));
+        else {
+          requireProof(backNineKey && query.franchiseId !== undefined);
+          const franchiseId = readReviewedBackNineFranchise(backNineKey, body, query.franchiseId);
+          requireProof(backNineFranchise === undefined || backNineFranchise === franchiseId);
+          backNineFranchise = franchiseId;
+          days.set(date, readPublicBays(date, body, backNineKey, franchiseId));
+        }
       } catch {
         failed = true;
       }
@@ -312,11 +324,11 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
     if (snap) {
       await page.getByText(calendars[key].name, { exact: true }).first().waitFor();
       requireProof((await page.locator("body").innerText()).includes(calendars[key].address));
-    } else if (key === "concord") {
+    } else if (backNineKey) {
       await page.getByText("Members Only", { exact: true }).first().waitFor({ timeout: 12000 });
       requireProof(
-        /Booking at\s+Concord, NH/i.test(await page.locator("body").innerText()) &&
-          (await page.getByRole("columnheader", { name: /Public Bay/i }).count()) >= 4,
+        (await page.locator("body").innerText()).replace(/\s+/gu, " ").includes(`Booking at ${calendars[backNineKey].backNine.locality}`) &&
+          (await page.getByRole("columnheader", { name: /Public Bay/i }).count()) >= calendars[backNineKey].resources.length,
       );
     } else {
       await page.getByText("Staff (All)", { exact: true }).first().waitFor({ timeout: 15000 });
@@ -324,21 +336,26 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
     }
     phase = "CALENDAR";
     let previous = localIsoDay(new Date());
+    let backNineThrough = backNineKey ? addDays(previous, calendars[backNineKey].backNine.rangeDays - 1) : null;
+    let rangeAdvances = 0;
     const correctPage = () => calendarPageMatches(key, page.url(), previous);
     const collected: CalendarDay[] = [];
     let snapDateSelected = false;
     for (const date of dates) {
       // Snap's initial bare URL has not established a dated, one-hour,
       // single-player view, even when its default date happens to be today.
-      if (key !== "concord" && (previous !== date || (snap && !snapDateSelected))) {
+      if (!backNineKey && (previous !== date || (snap && !snapDateSelected))) {
         if (!(await chooseDay(page, key, date, previous))) continue;
         if (snap) snapDateSelected = true;
       }
       previous = date;
       const ready = () =>
         snap ? property && calendars[key].resources.every((id) => sheets.has(date + "/" + id)) : days.has(date);
-      if (key === "concord" && !ready() && date > dates[2]) {
+      while (backNineKey && backNineThrough && date > backNineThrough) {
+        requireProof(rangeAdvances < Math.ceil(7 / calendars[backNineKey].backNine.rangeDays) - 1);
+        rangeAdvances++;
         await page.getByRole("button", { name: "Next range", exact: true }).click();
+        backNineThrough = addDays(backNineThrough, calendars[backNineKey].backNine.rangeDays);
       }
       const until = Date.now() + 8000;
       while (!failed && !ready() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));

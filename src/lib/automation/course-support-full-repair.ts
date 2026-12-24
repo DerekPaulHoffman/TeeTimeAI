@@ -30,7 +30,7 @@ export function fullRepairContinuationMode(input: {
 /** A changed source with no implementation belongs to the original owner's
  * existing reconciliation path, never to research using the stale claim. */
 export function fullRepairSourceContinuation(input: {
-  mode: ReturnType<typeof fullRepairContinuationMode> | "REGISTERED_IMPLEMENTATION"; result: string;
+  mode: ReturnType<typeof fullRepairContinuationMode> | "REGISTERED_IMPLEMENTATION" | "PENDING_IMPLEMENTATION"; result: string;
   claimedFingerprint: string; currentFingerprint: string;
 }) {
   if (!input.mode || !/^[a-f0-9]{64}$/u.test(input.claimedFingerprint) ||
@@ -58,6 +58,18 @@ function isUnexecutedFullRepair(input: UnexecutedFullRepairProgress) {
   return input.result === "PENDING" && input.deployedAt === null && input.leaseExpiresAt <= input.now &&
     input.recheckDispatchKey === null && input.recheckDispatchStartedAt === null && input.recheckDispatchedAt === null &&
     (input.summary.searchExecutionFence === null || emptyClaimFence) && input.summary.recheckDispatch == null;
+}
+
+/** A stopped first turn can retain its original implementation authority
+ * before it claims any code. This projects a wake, never a lease or new action. */
+export function isPendingOwnedImplementation(input: UnexecutedFullRepairProgress & {
+  workMode: string | undefined; primaryAction: string | undefined;
+}) {
+  return input.status === "CLAIMED" && input.workMode === "IMPLEMENT_REUSABLE_SUPPORT" &&
+    input.primaryAction === "IMPLEMENT_REUSABLE_SUPPORT" && input.releaseSha === null &&
+    !input.summary.releaseProvenance && Array.isArray(input.summary.plannedPaths) &&
+    input.summary.plannedPaths.length === 0 && /^[a-f0-9]{40}$/u.test(input.baseSha) &&
+    Boolean(isUnexecutedFullRepair(input));
 }
 
 export function interruptedClaimedFullRepairPaths(input: UnexecutedFullRepairProgress) {

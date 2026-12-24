@@ -883,6 +883,41 @@ export function getSimulatorResearchGuide(input: {
 }
 
 /** Route identity is the public URL plus rendered/plain mode, not URL alone. */
+export function selectDifferentSimulatorResearchSource(input: Parameters<typeof getSimulatorResearchGuide>[0],
+  guide: ReturnType<typeof getSimulatorResearchGuide>) {
+  const { state, now } = input, latest = state.history.at(-1);
+  if (!latest || state.inFlight || state.readCount >= SIMULATOR_RESEARCH_MAX_READS ||
+      !latest.requestId || latest.sourceFingerprint !== state.sourceFingerprint ||
+      !Number.isFinite(now.getTime()) || !Number.isFinite(Date.parse(latest.observedAt)) ||
+      Date.parse(latest.observedAt) > now.getTime() || Date.parse(latest.observedAt) < now.getTime() - 30 * 60_000)
+    return null;
+  const bodyLimit = latest.outcome === "HARD_FAILED" && latest.httpStatus === 0 &&
+    latest.failure?.stage === "PUBLIC_READ" && latest.failure.category === "BUDGET" && latest.failure.code === "PUBLIC_BODY_LIMIT";
+  const identity = latest.outcome === "READ" && latest.httpStatus >= 200 && latest.httpStatus < 300 &&
+    latest.configurationDiagnostic?.reason === "PUBLIC_PROVIDER_CONFIG_REJECTED" &&
+    latest.configurationDiagnostic.publicProviderFamily === "ACUITY" && latest.configurationDiagnostic.contractField === "RESOURCE_IDENTITY" &&
+    latest.configurationDiagnostic.resourceIdentity?.reason === "CALENDAR_NAME_UNVERIFIED" &&
+    latest.publicReadEvidence?.sourceFingerprint === state.sourceFingerprint &&
+    latest.publicReadEvidence.accessControlsObserved === true && latest.publicReadEvidence.accessControls.length === 0;
+  if (!bodyLimit && !identity) return null;
+  // A body ceiling or unverified calendar is not evidence of denied access.
+  // Nevertheless, actual access denials anywhere in this episode stay closed.
+  if (state.history.some(entry => [401, 403, 404].includes(entry.httpStatus) ||
+      (entry.publicReadEvidence?.accessControls.length ?? 0) > 0 || entry.failure?.category === "ACCESS" ||
+      entry.outcome === "HARD_FAILED" && !(entry.failure?.stage === "PUBLIC_READ" &&
+        entry.failure.category === "BUDGET" && entry.failure.code === "PUBLIC_BODY_LIMIT")) ||
+      input.priorFailedRoutes.some(isProtectedSimulatorResearchDenial)) return null;
+  const attempted = new Set(state.history.flatMap(entry => [routeIdentity(entry.requestedUrl), routeIdentity(entry.sourceUrl)]));
+  for (const route of input.priorFailedRoutes) attempted.add(routeIdentity(route.url));
+  for (const route of guide.suggestedReads) {
+    // Re-run the native selector; a guide projection cannot grant a read.
+    const selected = selectSimulatorResearchTarget({ ...input, ...route });
+    if (attempted.has(routeIdentity(selected.url))) continue;
+    return { route, reason: bodyLimit ? "PUBLIC_BODY_LIMIT" as const : "CALENDAR_IDENTITY_UNVERIFIED" as const };
+  }
+  return null;
+}
+
 export function getSimulatorResearchRetryGuide(input: {
   state: SimulatorResearchState; officialUrl: string | null; bookingUrl: string | null; evidenceUrl?: string | null;
   now: Date; priorFailedRoutes: SimulatorResearchBlockedRoute[];
@@ -895,11 +930,15 @@ export function getSimulatorResearchRetryGuide(input: {
   type CloseoutReason = "HARD_FAILURE" | "READ_BUDGET_EXHAUSTED" | "PROVIDER_BACKOFF" |
     "NO_ALLOWED_RESEARCH_ROUTES" | "NO_ELIGIBLE_BOOKING_ROUTES" | null;
   const result = (nextEligibleBookingRead: Route | null, skipHomepageFallback: boolean, closeoutReason: CloseoutReason,
-    researchPurpose?: "PUBLIC_REFERENCE_ROOT" | "REFRESH_OFFICIAL_BOOKING_HANDOFF") => ({
+    researchPurpose?: "PUBLIC_REFERENCE_ROOT" | "REFRESH_OFFICIAL_BOOKING_HANDOFF" | "DIFFERENT_PUBLIC_SOURCE") => ({
     researchGuide, nextEligibleBookingRead, bookingResearchRequired: Boolean(nextEligibleBookingRead), skipHomepageFallback, closeoutReason,
     ...(researchPurpose ? { researchPurpose } : {}),
   });
   const latest = state.history.at(-1);
+  const alternative = selectDifferentSimulatorResearchSource(input, researchGuide);
+  if (alternative) return { ...result(alternative.route, false, null, "DIFFERENT_PUBLIC_SOURCE"),
+    priorSourceFailure: alternative.reason,
+    ...(researchGuide.browserFallbackRequired ? { researchMode: "INTERACTIVE_BROWSER" as const } : {}) };
   if (latest?.outcome === "HARD_FAILED" && latest.requestId !== state.lastRecoveredFailureRequestId) return result(null, true, "HARD_FAILURE");
   if (state.readCount >= SIMULATOR_RESEARCH_MAX_READS) return result(null, true, "READ_BUDGET_EXHAUSTED");
   const recognizedNetwork = latest?.outcome === "NETWORK_FAILED" && latest.httpStatus === 0 && latest.requestId &&

@@ -1,11 +1,34 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
-import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
+import { changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
+it("backs off unchanged failures while fresh changed source evidence bypasses the delay once",()=>{
+  const item={id:"a",name:"Town",cycle:1,website:"https://town.example/",family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const report={id:"a",cycle:1,version:4,reason:"CHECK_COURSE_IDENTITY",urls:["https://town.cps.golf/"],checked:new Date(now).toISOString()};
+  const work=chooseOutdoorWork([item],[report],{},"1",now)[0];
+  const previous=recordOutdoorAttempt(undefined,work.fingerprint,"SIGN_IN_LINK",now);
+  const repeated=recordOutdoorAttempt(previous,work.fingerprint,"SIGN_IN_LINK",now);
+  expect(outdoorRetryDelay(repeated)).toBe(2*86400000);
+  expect(outdoorRetryDelay({...repeated,unchangedAttempts:100})).toBe(7*86400000);
+  expect(unchangedOutdoorSource(repeated,"SIGN_IN_LINK")).toBe(true);
+  expect(unchangedOutdoorSource(repeated,"SOURCE_UNAVAILABLE")).toBe(true);
+  expect(unchangedOutdoorSource(repeated,"CHECK_NEW_BOOKING_LINK")).toBe(false);
+  expect(unchangedOutdoorSource(repeated,"VERIFY_REOPENED_COUNTY_PORTAL")).toBe(false);
+  expect(chooseOutdoorWork([item],[report],{a:repeated},"1",now+86400000-1)).toEqual([]);
+  expect(changedOutdoorSource(repeated,report)).toBe(false);
+  const reopened={...report,checked:new Date(now+1000).toISOString(),evidenceKey:"stable-key",changedAt:new Date(now+1000).toISOString()};
+  expect(changedOutdoorSource(repeated,reopened)).toBe(true);
+  const picked=chooseOutdoorWork([item],[reopened],{a:repeated},"1",now+1000)[0];
+  expect(picked).toBeDefined();
+  const recorded=recordOutdoorAttempt(repeated,picked.fingerprint,"SIGN_IN_LINK",now+1000);
+  expect(chooseOutdoorWork([item],[reopened],{a:recorded},"1",now+1000)).toEqual([]);
+  expect(changedOutdoorSource(recorded,reopened)).toBe(false);
+  expect(changedOutdoorSource(repeated,{...report,urls:["https://replacement.cps.golf/"]})).toBe(true);
+});
 it("selects a newly linked reader only from one matching official venue",()=>{
   const page="https://club.example/",name="Whispering Woods Golf Club";
   const url="https://fox.tenfore.golf/whisperingwoods";
