@@ -119,6 +119,19 @@ export function tryBackgroundProviderRead<T>(family: string, worker: () => Promi
   }, 1);
 }
 
+// A scheduled browser check of an already supported simulator can have
+// dozens of short resources. Recheck demand for each resource. Keep all
+// history, discovery, and the rolling calendar on their existing slot.
+export function tryScheduledSimulatorResource<T>(family: string, worker: () => Promise<T>) {
+  return runWithProviderRequestLease(family, worker, {
+    ...defaultDependencies,
+    claim: key => prisma.$transaction(tx => {
+      const now=new Date();
+      return claimProviderSlot(tx,key,true,randomUUID(),now,new Date(+now+PROVIDER_REQUEST_LEASE_MS),"revalidation");
+    })
+  }, 1);
+}
+
 export async function claimProviderRequestLease(providerFamilyKey: string, background = false) {
   providerFamilyKey = normalizeProviderFamilyKey(providerFamilyKey);
   const now = new Date();
@@ -130,7 +143,7 @@ export async function claimProviderRequestLease(providerFamilyKey: string, backg
 // bounded browser lease. An abandoned claim expires with that lease.
 export async function claimProviderSlot(transaction: Prisma.TransactionClient, providerFamilyKey: string,
   background: boolean, leaseToken: string, now: Date, leaseExpiresAt: Date,
-  backgroundKind: "history" | "calendar" = "history") {
+  backgroundKind: "history" | "calendar" | "revalidation" = "history") {
     // A browser releases capacity between individual page resources. Don't
     // fill that gap with another history request while alerts are waiting.
     // Existing reads finish normally and the next history tick can resume.
@@ -140,7 +153,9 @@ export async function claimProviderSlot(transaction: Prisma.TransactionClient, p
     })) return null;
     // Give the calendar worker one polling interval to refresh a live feed.
     // An offline reader or an abandoned calendar must not starve history.
-    if (background && backgroundKind === "history" && isSimulatorModeEnabled() &&
+    const idleResource = background && backgroundKind==="revalidation" &&
+      !await transaction.teeSearch.findFirst({where:{status:"ACTIVE"},select:{id:true}});
+    if (background && !idleResource && backgroundKind !== "calendar" && isSimulatorModeEnabled() &&
         await transaction.simulatorCalendar.findFirst({
           where: {
             failure: null,
@@ -176,7 +191,10 @@ export async function claimProviderSlot(transaction: Prisma.TransactionClient, p
       return null;
     }
 
-    for (let globalSlot = background ? 1 : 0; globalSlot < PROVIDER_REQUEST_SLOTS; globalSlot += 1) {
+    // An idle revalidation takes at most slot zero and never competes with
+    // slot one. As soon as any search is active the normal history rules apply.
+    const firstSlot=background && !idleResource ? 1 : 0;
+    for (let globalSlot = firstSlot; globalSlot < (idleResource?1:PROVIDER_REQUEST_SLOTS); globalSlot += 1) {
       const globalRows = await transaction.$queryRaw<Array<{ slot: number }>>(
         Prisma.sql`
           INSERT INTO "ProviderRequestLease" (

@@ -28,7 +28,7 @@ export const sampleSchema = z.object({
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
   evidenceVersion:evidenceVersion.optional(),
   workerEvidenceAvailable:z.boolean().optional(),overdueWorkers:count.optional(),
-  unconfirmedRentals:count.optional(),revalidatedRentals:count.optional(),
+  unconfirmedRentals:count.optional(),revalidatedRentals:count.optional(),deferredRentals:count.optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),

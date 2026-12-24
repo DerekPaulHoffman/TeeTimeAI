@@ -29,6 +29,13 @@ export const revalidationObservationSchema=z.object({...binding,kind:z.literal("
   status:z.enum(["VERIFIED","REJECTED","UNCONFIRMED"]),starts:z.number().int().min(0).max(500),reason:revalidationReason.optional(),
 }).strict();
 export type RevalidationObservation=z.infer<typeof revalidationObservationSchema>;
+// Only a complete, structurally verified pair can describe scheduling
+// contention. A failed read, an empty receipt or any rejection takes priority.
+export function capacityOnlyRevalidation(pair:readonly RevalidationObservation[]|null) {
+  return !!pair && pair.length===2 && pair.some(p=>p.status==="UNCONFIRMED" && p.reason==="CAPACITY_BUSY") &&
+    pair.every(p=>p.status==="VERIFIED" && !p.reason ||
+      p.status==="UNCONFIRMED" && p.reason==="CAPACITY_BUSY" && p.starts===0);
+}
 export const revalidationReceiptSchema=revalidationReservationSchema.extend({checkedAt:z.iso.datetime(),
   outcome:z.enum(["VERIFIED","UNCONFIRMED","REGRESSION"]),reason:revalidationReason.optional(),
   observations:z.array(revalidationObservationSchema).max(2),
@@ -69,4 +76,30 @@ export function currentSimulatorRevalidation(run:{status:string;outcome:string|n
   const expiresAt=new Date(+verifiedAt+revalidationMaxAgeMs);
   if (verifiedAt>now || expiresAt<=now || current.lastFailureAt && current.lastFailureAt>=verifiedAt) return null;
   return {verifiedAt,expiresAt};
+}
+
+type ScheduledRead=NonNullable<Parameters<typeof currentSimulatorRevalidation>[0]> & {id:string};
+/** Receipts must be supplied newest first without gaps. A missed lease has
+ * no bearing on a prior check and can never move its expiration forward. */
+export function recentSimulatorChecks(runs:readonly ScheduledRead[],current:RevalidationCurrentOffering,now:Date) {
+  let baseline: z.infer<typeof revalidationReceiptSchema>|undefined;
+  let previous=+now+1;
+  for(const run of runs) {
+    const parsed=revalidationReceiptSchema.safeParse(run.audit);
+    if (!parsed.success || run.status!=="COMPLETED" || !run.completedAt || +run.completedAt>=previous) break;
+    const r=parsed.data,checked=run.completedAt;
+    if (run.id!==r.reservationId || r.offeringId!==current.id || run.runtimeVersion!==r.runtime ||
+        Date.parse(r.checkedAt)!==+checked || +checked>=Date.parse(r.deadlineAt) ||
+        baseline && (r.sourceFingerprint!==baseline.sourceFingerprint || r.courseUpdatedAt!==baseline.courseUpdatedAt ||
+          r.recipeId!==baseline.recipeId || r.recipeHash!==baseline.recipeHash || r.transport!==baseline.transport ||
+          r.adjacentDays!==baseline.adjacentDays || r.revision+(r.restore?1:0)!==baseline.revision)) break;
+    previous=+checked;
+    const proof=currentSimulatorRevalidation(run,current,now);
+    if(proof) return {proof,delayed:!!baseline,verifiedRun:run.id};
+    if (r.restore || r.outcome!=="UNCONFIRMED" || run.outcome!==revalidationOutcomes.UNCONFIRMED ||
+        r.revision!==current.monitoringRevision || r.transport!=="DIRECT_PUBLIC" ||
+        !capacityOnlyRevalidation(validRevalidationPair(r,r.observations,checked))) break;
+    baseline=r;
+  }
+  return {proof:null,delayed:!!baseline,verifiedRun:null};
 }

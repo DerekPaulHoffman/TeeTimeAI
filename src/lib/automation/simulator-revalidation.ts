@@ -11,7 +11,7 @@ import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/provide
 import {read as readJson} from "@/lib/simulators/providers/public-bay-calendars";
 import {getActiveAccessRecipeInTransaction} from "@/lib/course-discovery/service";
 import {getCourseLocalDate,addIsoDateDays} from "@/lib/courses/inventory-horizon";
-import {tryBackgroundProviderRead} from "./provider-request-lease";
+import {tryBackgroundProviderRead,tryScheduledSimulatorResource} from "./provider-request-lease";
 import {hasSimulatorSupportOwnership,reconcileSimulatorSupportIncidentFailure} from "./simulator-support-incidents";
 import {verificationTime} from "./rental-verification-writes";
 import {verificationWindow} from "./simulator-background-check";
@@ -23,7 +23,7 @@ import {accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
 import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-appointment-grid";
 import {revalidationVersion,revalidationIntervalMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
-  revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,
+  revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,capacityOnlyRevalidation,
   type RevalidationReservation,type RevalidationObservation} from "./simulator-revalidation-observation";
 export * from "./simulator-revalidation-observation";
 
@@ -88,10 +88,25 @@ const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering
   o.offering.course.updatedAt.toISOString()===r.courseUpdatedAt && (o.active?.record.id??null)===r.recipeId &&
   (o.active?.record.hash??null)===r.recipeHash;
 
+// A missed slot leaves the offering's updatedAt untouched. Ordering only by
+// that field can give both checks to the same two venues indefinitely.
+export function orderSimulatorRevalidations<T extends {id:string;course:{stateCode:string|null}}>(
+  candidates:readonly T[],recent:readonly {id:string;attempted:Date}[]) {
+  const last=new Map(recent.map(r=>[r.id,+r.attempted]));
+  return [...candidates].sort((a,b)=>(last.get(a.id)??0)-(last.get(b.id)??0) ||
+    Number(b.course.stateCode==="CT")-Number(a.course.stateCode==="CT"));
+}
 export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
-  const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],select:{id:true},take:8});
-  for(const candidate of candidates) {
+  const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
+    select:{id:true,course:{select:{stateCode:true}}},take:8});
+  if(!mayStart()) return null;
+  const recent=candidates.length<2?[]:await prisma.$queryRaw<{id:string;attempted:Date}[]>`
+    SELECT audit->>'offeringId' AS id, MAX("startedAt") AS attempted FROM "AutomationRun"
+    WHERE "promptVersion"=${revalidationVersion} AND "startedAt" >= (now() at time zone 'utc')-interval '1 day'
+      AND audit->>'offeringId'=ANY(${candidates.map(c=>c.id)}::text[])
+    GROUP BY audit->>'offeringId'`;
+  for(const candidate of orderSimulatorRevalidations(candidates,recent)) {
     if (!mayStart()) return null;
     const claimed=await prisma.$transaction(async tx=>{
       await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`;
@@ -198,6 +213,15 @@ async function verifyDirectIdentity(current:SimulatorRevalidationTarget,fetchImp
       throw new RevalidationIdentityChanged();
   } else throw Error("UNSUPPORTED_SOURCE");
 }
+function waitForRevalidationCapacity(ms:number,signal:AbortSignal):Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve=>{
+    const finish=(ready:boolean)=>{clearTimeout(timer);signal.removeEventListener("abort",aborted);resolve(ready);};
+    const aborted=()=>finish(false),timer=setTimeout(()=>finish(true),ms);
+    signal.addEventListener("abort",aborted,{once:true});
+    if (signal.aborted) aborted();
+  });
+}
 export async function verifySimulatorRevalidationProvider(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},deps:{fetchImpl?:typeof fetch;now?:()=>Date;signal?:AbortSignal}={}) {
   const r=current.reservation,now=deps.now??(()=>new Date());
   if (!same(current,r) || r.transport!=="DIRECT_PUBLIC") return unconfirmedRevalidation(r,r.date,"LOCAL_RECIPE_REQUIRED",now());
@@ -206,7 +230,9 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
     if (++requests>12 || deadline.aborted || +now()-+started>90000) throw Error("REVALIDATION_READ_BUDGET");
     return (deps.fetchImpl??fetch)(url,{...init,signal:init?.signal?AbortSignal.any([init.signal,deadline]):deadline});
   };
-  const leased=await tryBackgroundProviderRead(new URL(current.offering.bookingUrl!).hostname,async()=>{
+  const read=async()=>{
+    if (deadline.aborted || +now()-+started>=90000 || Date.parse(r.deadlineAt)<=+now())
+      return unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",now());
     let identityVerified=false;
     try {
       await verifyDirectIdentity(current,fetchImpl);
@@ -228,8 +254,22 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
         return rejected(r,r.date,error.code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
       return unconfirmedRevalidation(r,r.date,error instanceof Error && error.message==="UNSUPPORTED_SOURCE"?"UNSUPPORTED_SOURCE":"PROVIDER_UNCONFIRMED",now());
     }
-  });
-  return leased.acquired?leased.value:unconfirmedRevalidation(r,r.date,"CAPACITY_BUSY",now());
+  };
+  // History capacity is best-effort: each miss releases immediately. Sleeping
+  // owns no slot, so live calendars and customer checks can take priority.
+  for(let attempt=0;attempt<=5;attempt++) {
+    if (deadline.aborted || +now()-+started>=90000 || Date.parse(r.deadlineAt)<=+now())
+      return unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",now());
+    const leased=await tryBackgroundProviderRead(new URL(current.offering.bookingUrl!).hostname,read);
+    // An acquired lease is the only provider action; never retry its result.
+    if (leased.acquired) return leased.value;
+    if (!deps.signal || attempt===5) break;
+    const wait=1000+Math.floor(Math.random()*800);
+    if (+now()-+started+wait>=90000 || +now()+wait>=Date.parse(r.deadlineAt) ||
+        !await waitForRevalidationCapacity(wait,deadline))
+      return unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",now());
+  }
+  return unconfirmedRevalidation(r,r.date,"CAPACITY_BUSY",now());
 }
 
 export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
@@ -243,10 +283,10 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
       date,timeZone:o.course.timeZone,players:1,durationMinutes:60,
       startTime:r.adjacentDays?"10:00":window.startTime,endTime:r.adjacentDays?"12:00":window.endTime,
     },{deadlineAt:new Date(Math.min(Date.parse(r.deadlineAt),deps.deadlineAt?+deps.deadlineAt:Infinity,
-      +now()+(r.adjacentDays?85000:window.budget))),requestLease:tryBackgroundProviderRead,
+      +now()+(r.adjacentDays?85000:window.budget))),requestLease:tryScheduledSimulatorResource,
       trustedContext:current.active.trustedContext,localCapabilities:["LOCAL_CHROME"],
       readNativeOfficialPage:(source,url,deadline)=>readNativeOfficialIdentityPage(source,url,deadline,{
-        requestLease:tryBackgroundProviderRead,trustedContext:current.active!.trustedContext,
+        requestLease:tryScheduledSimulatorResource,trustedContext:current.active!.trustedContext,
       })}));
     if(result.sourceUrl!==o.bookingUrl || result.evidence.recipeHash!==r.recipeHash) return unconfirmedRevalidation(r,date,"SOURCE_SUPERSEDED",now());
     if (result.status==="ACCESS_REQUIRED") return rejected(r,date,"PUBLIC_ACCESS_CHANGED",now());
@@ -284,11 +324,13 @@ export async function settleSimulatorRevalidation(reservation:RevalidationReserv
       !p.reason && (!current.restore || (p.starts>0 && Date.parse(p.observedAt)>Date.parse(current.restore.failedAt))));
     const regression=!current.restore && !!pair && pair.every(p=>p.status==="REJECTED" && p.reason===pair[0].reason) &&
       ["PROVIDER_CONFIG_CHANGED","PUBLIC_ACCESS_CHANGED"].includes(pair[0].reason??"");
-    const outcome=verified?"VERIFIED":regression?"REGRESSION":"UNCONFIRMED",failures=verified?0:Math.min(6,reservation.failureCount+1);
+    const capacityOnly=capacityOnlyRevalidation(pair);
+    const outcome=verified?"VERIFIED":regression?"REGRESSION":"UNCONFIRMED",
+      failures=verified?0:capacityOnly?reservation.failureCount:Math.min(6,reservation.failureCount+1);
     const parsed=z.array(revalidationObservationSchema).max(2).safeParse(observations);
     const audit=revalidationReceiptSchema.parse({...reservation,checkedAt:now.toISOString(),outcome,failureCount:failures,
-      nextCheckAt:new Date(+now+(verified?revalidationIntervalMs:revalidationBackoff(failures))).toISOString(),
-      observations:parsed.success?parsed.data:[],...(verified?{}:{reason:pair?.[0].reason??"PROVIDER_UNCONFIRMED"})});
+      nextCheckAt:new Date(+now+(verified?revalidationIntervalMs:capacityOnly?6*60000:revalidationBackoff(failures))).toISOString(),
+      observations:parsed.success?parsed.data:[],...(verified?{}:{reason:capacityOnly?"CAPACITY_BUSY":pair?.[0].reason??"PROVIDER_UNCONFIRMED"})});
     if (regression) {
       await tx.courseOffering.update({where:{id:reservation.offeringId,updatedAt:current.offering.updatedAt,
         monitoringRevision:reservation.revision,observationToken:null},data:{monitoringState:"DEGRADED_RETRYING",lastFailureAt:now,monitoringRevision:{increment:1}}});

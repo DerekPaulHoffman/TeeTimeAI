@@ -9,7 +9,7 @@ import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-r
 import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
-import { currentSimulatorRevalidation, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
+import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
@@ -126,11 +126,12 @@ async function main(){
   const [workers,confirmations]=await Promise.all([
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
-      const receipt=await prisma.automationRun.findFirst({where:{promptVersion:revalidationVersion,status:"COMPLETED",
+      const receipts=await prisma.automationRun.findMany({where:{promptVersion:revalidationVersion,status:"COMPLETED",
         completedAt:{lte:new Date(checked)},audit:{path:["offeringId"],equals:o.id}},
-        orderBy:[{completedAt:"desc"},{id:"desc"}],
-        select:{status:true,outcome:true,completedAt:true,runtimeVersion:true,audit:true}}).catch(()=>null);
-      return {id:o.id,current:currentSimulatorRevalidation(receipt,o,new Date(checked))};
+        orderBy:[{completedAt:"desc"},{id:"desc"}],take:6,
+        select:{id:true,status:true,outcome:true,completedAt:true,runtimeVersion:true,audit:true}}).catch(()=>[]);
+      const result=recentSimulatorChecks(receipts,o,new Date(checked));
+      return {id:o.id,current:result.proof,delayed:result.delayed};
     })),
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
@@ -163,6 +164,7 @@ async function main(){
     classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
     revalidatedRentals:recurring.length-pending.size,unconfirmedRentals:pending.size,
+    deferredRentals:confirmations.filter(c=>c.delayed && c.current).length,
     intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),

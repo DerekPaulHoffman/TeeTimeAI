@@ -6,7 +6,7 @@ import { POST } from "@/app/api/course-discovery/public-calendars/route";
 import { GET } from "@/app/api/courses/check-sessions/route";
 import { prisma } from "@/lib/prisma";
 import { claimProviderRequestLease, GLOBAL_PROVIDER_REQUEST_KEY, releaseProviderRequestLease,
-  tryBackgroundProviderRead } from "@/lib/automation/provider-request-lease";
+  tryBackgroundProviderRead,tryScheduledSimulatorResource } from "@/lib/automation/provider-request-lease";
 import { browserFamily, calendars } from "./browser-calendar";
 import { readBrowserCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
@@ -69,6 +69,22 @@ it.skipIf(!url)(
         expect(await (await post({ next: true })).json()).toEqual({job:null,retryCalendar:true});
         expect(await prisma.providerRequestLease.count({where:{providerFamilyKey:GLOBAL_PROVIDER_REQUEST_KEY,slot:0}})).toBe(0);
         expect(await prisma.simulatorCalendar.findUnique({where:{offeringId:id}})).toBeNull();
+        const resource=()=>tryScheduledSimulatorResource("MINDBODY",async()=>true);
+        expect((await tryBackgroundProviderRead("MINDBODY",async()=>true)).acquired).toBe(false);
+        expect((await resource()).acquired).toBe(true);
+        // Exercise the new transaction's actual database view in this
+        // isolated, disposable database. No workflow or delivery is started.
+        const user=await prisma.user.create({data:{clerkUserId:randomUUID(),email:"isolated@example.invalid"}});
+        try {
+          await prisma.teeSearch.create({data:{userId:user.id,date:new Date(Date.now()+86400000),
+            startTime:"10:00",endTime:"12:00",players:1,status:"ACTIVE",trafficClass:"TEST"}});
+          expect((await resource()).acquired).toBe(false);
+        } finally {
+          await prisma.teeSearch.deleteMany({where:{userId:user.id}});
+          await prisma.user.delete({where:{id:user.id}});
+        }
+        expect((await resource()).acquired).toBe(true);
+        expect(await prisma.providerRequestLease.count({where:{providerFamilyKey:GLOBAL_PROVIDER_REQUEST_KEY,slot:0}})).toBe(0);
       } finally {
         await prisma.providerRequestLease.deleteMany({where:{leaseToken:history}});
       }

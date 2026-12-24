@@ -124,7 +124,8 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
         {sample.classifiedOutdoor ? " · "+sample.classifiedOutdoor+" classified":""} · {sample.unverifiedOutdoor} under review</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==5?"Awaiting current counts":
       sample.outdoor+" of 27 outdoor · "+sample.simulators+" of 8 indoor"}</strong>
-      <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
+      <span>Restored by the responder with two checks · {sample.regressions} regressed</span>
+      {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader · last checks still current</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==5?"Last verified report":
       sample.today+" today · "+sample.week+" in 7 days"}</strong>
       <span>Verified repairs still working</span></div>

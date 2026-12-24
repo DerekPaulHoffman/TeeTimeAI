@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {randomUUID} from "node:crypto";
-import {beforeEach,expect,it,vi} from "vitest";
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {getSimulatorOfferingSourceFingerprint} from "@/lib/simulators/source-fingerprint";
 const m=vi.hoisted(()=>({offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
   raw:vi.fn(),recipe:vi.fn(),owned:vi.fn(),reconcile:vi.fn(),incidentUpdate:vi.fn(),availability:vi.fn(),configuration:vi.fn(),lease:vi.fn()}));
@@ -11,15 +11,15 @@ vi.mock("@/lib/prisma",()=>{
 });
 vi.mock("@/lib/course-discovery/service",()=>({getActiveAccessRecipeInTransaction:m.recipe,isRetryableDiscoveryTransactionError:()=>false}));
 vi.mock("./simulator-support-incidents",()=>({hasSimulatorSupportOwnership:m.owned,reconcileSimulatorSupportIncidentFailure:m.reconcile}));
-vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:m.lease}));
+vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:m.lease,tryScheduledSimulatorResource:m.lease}));
 vi.mock("@/lib/simulators/providers",()=>({fetchSimulatorAvailability:m.availability,
   SimulatorAvailabilityError:class extends Error {constructor(readonly code:string){super(code);}}}));
 vi.mock("@/lib/simulators/providers/acuity",()=>({readAcuityPublicConfiguration:m.configuration}));
 import {SimulatorAvailabilityError} from "@/lib/simulators/providers";
 import {currentSimulatorRevalidation,validRevalidationPair,revalidationReceiptSchema,revalidationOutcomes,revalidationIntervalMs,
   revalidationMaxAgeMs,revalidationBackoff} from "./simulator-revalidation-observation";
-import {canStartSimulatorRevalidation,revalidationReadStopMs} from "./simulator-revalidation-observation";
-import {reserveSimulatorRevalidation,settleSimulatorRevalidation,simulatorRevalidationScope,verifySimulatorRevalidationProvider,
+import {canStartSimulatorRevalidation,revalidationReadStopMs,recentSimulatorChecks} from "./simulator-revalidation-observation";
+import {orderSimulatorRevalidations,reserveSimulatorRevalidation,settleSimulatorRevalidation,simulatorRevalidationScope,verifySimulatorRevalidationProvider,
   observeSimulatorRevalidationRecipe,unconfirmedRevalidation,type SimulatorRevalidationTarget} from "./simulator-revalidation";
 
 const now=new Date("2026-12-30T17:00:00Z"),runtime="a".repeat(40),id="c"+"1".repeat(24);
@@ -50,6 +50,37 @@ beforeEach(()=>{
   m.configuration.mockResolvedValue({venueName:"Swingers Golf Club",configuration:{ownerKey:"a926d51c",timeZone:"America/New_York",
     rentals:[{id:"123",durationMinutes:60}]}});
   m.availability.mockResolvedValue({complete:true,observedAt:now,slots:[],evidenceUrl:"https://official.example/"});
+});
+afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
+it("carries a verified pair through missed slots only until its original expiry",()=>{
+  const f=fixture(),o=f.current.offering;
+  const row=(minutes:number,busy:boolean)=>{
+    const other=fixture(),completedAt=new Date(+now+minutes*60000);
+    const audit={...other.reservation,checkedAt:completedAt.toISOString(),deadlineAt:new Date(+completedAt+120000).toISOString(),
+      outcome:busy?"UNCONFIRMED":"VERIFIED",reason:busy?"CAPACITY_BUSY":undefined,
+      observations:observations(other,busy?"UNCONFIRMED":"VERIFIED").map(p=>({...p,reason:busy?"CAPACITY_BUSY":undefined,
+        observedAt:new Date(Date.parse(p.observedAt)+minutes*60000).toISOString()}))};
+    return {id:audit.reservationId,completedAt,status:"COMPLETED",runtimeVersion:runtime,audit,
+      outcome:busy?revalidationOutcomes.UNCONFIRMED:revalidationOutcomes.VERIFIED};
+  };
+  const success=row(0,false),busy=row(60,true),again=row(70,true),after=new Date(+now+76*60000);
+  const original=recentSimulatorChecks([success],o,after);
+  expect(original.proof).not.toBeNull();
+  expect(recentSimulatorChecks([again,busy,success],o,after)).toEqual({...original,delayed:true});
+  expect(recentSimulatorChecks([again,busy,success],o,new Date(+now+revalidationMaxAgeMs)).proof).toBeNull();
+  expect(recentSimulatorChecks([again],o,after).proof).toBeNull();
+  for(const invalid of [{...busy,id:"another"},{...busy,outcome:revalidationOutcomes.REGRESSION},
+    {...busy,audit:{...busy.audit,sourceFingerprint:"b".repeat(64)}},
+    {...busy,audit:{...busy.audit,observations:busy.audit.observations.slice(1)}},
+    {...busy,audit:{...busy.audit,observations:busy.audit.observations.map(p=>({...p,reason:"PROVIDER_UNCONFIRMED"}))}}])
+    expect(recentSimulatorChecks([again,invalid,success],o,after).proof).toBeNull();
+  expect(recentSimulatorChecks([again,busy,success],{...o,lastFailureAt:busy.completedAt},after).proof).toBeNull();
+  expect(recentSimulatorChecks([again,busy,success],{...o,monitoringRevision:o.monitoringRevision+1},after).proof).toBeNull();
+});
+it("rotates past a busy pair and prioritizes Connecticut within the untried group",()=>{
+  const rows=["busy1","busy2","new","ct","earlier"].map(id=>({id,course:{stateCode:id==="ct"?"CT":"MA"}}));
+  const recent=[{id:"busy1",attempted:now},{id:"busy2",attempted:now},{id:"earlier",attempted:new Date(+now-600000)}];
+  expect(orderSimulatorRevalidations(rows,recent).map(c=>c.id)).toEqual(["ct","new","earlier","busy1","busy2"]);
 });
 it("limits detached eligibility and claims one exact current venue reservation",async()=>{
   expect(simulatorRevalidationScope([id],now)).toMatchObject({monitoringState:"HEALTHY",publicCalendar:null,
@@ -264,4 +295,57 @@ it("does not restore over a newly acquired support owner",async()=>{
   const f=sealedRegressionFixture();m.owned.mockResolvedValue(true);
   expect((await settleSimulatorRevalidation(f.reservation,f.fresh)).outcome).toBe("SUPERSEDED");
   expect(m.offerUpdate).not.toHaveBeenCalled();expect(m.incidentUpdate).not.toHaveBeenCalled();expect(m.reconcile).not.toHaveBeenCalled();
+});
+it("waits without a lease for a bounded background capacity retry and reads only once",async()=>{
+  vi.useFakeTimers();vi.spyOn(Math,"random").mockReturnValue(0);
+  const f=fixture(),signal=new AbortController().signal;
+  m.lease.mockResolvedValueOnce({acquired:false}).mockResolvedValueOnce({acquired:false});
+  const pending=verifySimulatorRevalidationProvider(f.current,{signal,now:()=>now});
+  await vi.advanceTimersByTimeAsync(999);
+  expect(m.lease).toHaveBeenCalledTimes(1);expect(m.configuration).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1001);
+  expect(await pending).toMatchObject({status:"VERIFIED"});
+  expect(m.lease).toHaveBeenCalledTimes(3);expect(m.configuration).toHaveBeenCalledOnce();expect(m.availability).toHaveBeenCalledOnce();
+});
+it("stops after five additional capacity misses in under ten seconds without provider actions",async()=>{
+  vi.useFakeTimers();vi.spyOn(Math,"random").mockReturnValue(0.999);
+  m.lease.mockResolvedValue({acquired:false});
+  const pending=verifySimulatorRevalidationProvider(fixture().current,{signal:new AbortController().signal,now:()=>now});
+  await vi.advanceTimersByTimeAsync(8995);
+  expect(await pending).toMatchObject({status:"UNCONFIRMED",reason:"CAPACITY_BUSY"});
+  expect(m.lease).toHaveBeenCalledTimes(6);expect(m.configuration).not.toHaveBeenCalled();expect(m.availability).not.toHaveBeenCalled();
+});
+it("cancels capacity waiting on abort and never waits without a caller signal or after a read",async()=>{
+  vi.useFakeTimers();const controller=new AbortController();m.lease.mockResolvedValue({acquired:false});
+  const pending=verifySimulatorRevalidationProvider(fixture().current,{signal:controller.signal,now:()=>now});
+  await vi.advanceTimersByTimeAsync(10);controller.abort();
+  expect(await pending).toMatchObject({status:"UNCONFIRMED",reason:"PROVIDER_UNCONFIRMED"});
+  expect(m.lease).toHaveBeenCalledTimes(1);expect(m.configuration).not.toHaveBeenCalled();
+  m.lease.mockClear();
+  expect(await verifySimulatorRevalidationProvider(fixture().current,{now:()=>now})).toMatchObject({reason:"CAPACITY_BUSY"});
+  expect(m.lease).toHaveBeenCalledTimes(1);
+  m.lease.mockClear().mockImplementation(async(_host,read)=>({acquired:true,value:await read()}));
+  m.configuration.mockRejectedValueOnce(Error("provider unavailable"));
+  expect(await verifySimulatorRevalidationProvider(fixture().current,{signal:new AbortController().signal,now:()=>now}))
+    .toMatchObject({reason:"PROVIDER_UNCONFIRMED"});
+  expect(m.lease).toHaveBeenCalledTimes(1);expect(m.configuration).toHaveBeenCalledOnce();
+});
+it.each(["both_busy","verified_then_busy","busy_then_verified"] as const)("retries %s in six minutes without increasing provider failures",async kind=>{
+  const f=fixture(),reservation={...f.reservation,failureCount:3};m.run.mockResolvedValue({audit:reservation});
+  const proof=observations(f).map((p,i)=>kind==="both_busy" || (kind==="verified_then_busy"?i===1:i===0)?
+    {...p,status:"UNCONFIRMED" as const,starts:0,reason:"CAPACITY_BUSY" as const}:p);
+  expect((await settleSimulatorRevalidation(reservation,proof)).outcome).toBe("UNCONFIRMED");
+  expect(m.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({audit:expect.objectContaining({
+    failureCount:3,reason:"CAPACITY_BUSY",nextCheckAt:new Date(+now+6*60000).toISOString()})})}));
+  expect(m.offerUpdate).not.toHaveBeenCalled();expect(m.incidentUpdate).not.toHaveBeenCalled();
+});
+it("does not treat mixed provider errors or stale capacity evidence as capacity-only",async()=>{
+  const f=fixture(),reservation={...f.reservation,failureCount:3};m.run.mockResolvedValue({audit:reservation});
+  const busy=observations(f).map(p=>({...p,status:"UNCONFIRMED" as const,reason:"CAPACITY_BUSY" as const}));
+  for(const proof of [[busy[0],{...busy[1],reason:"PROVIDER_UNCONFIRMED" as const}],
+    busy.map(p=>({...p,observedAt:new Date(+now-301000).toISOString()}))]) {
+    await settleSimulatorRevalidation(reservation,proof);
+    expect(m.update).toHaveBeenLastCalledWith(expect.objectContaining({data:expect.objectContaining({audit:expect.objectContaining({
+      failureCount:4,nextCheckAt:new Date(+now+revalidationBackoff(4)).toISOString()})})}));
+  }
 });
