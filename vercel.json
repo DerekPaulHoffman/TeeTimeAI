@@ -20,6 +20,10 @@
   },
   "crons": [
     {
+      "path": "/api/cron/search-console",
+      "schedule": "17 * * * *"
+    },
+    {
       "path": "/api/cron/course-history",
       "schedule": "* * * * *"
     },

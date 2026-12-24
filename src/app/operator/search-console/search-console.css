@@ -1,0 +1,85 @@
+.index-report {
+  color: #142e24;
+  width: min(1100px, 92%);
+  margin: 0 auto;
+  padding: 112px 0 70px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.index-report h1 {
+  font-size: clamp(1.8rem, 5vw, 2.4rem);
+  margin: 16px 0 0;
+}
+.index-report a {
+  color: #076043;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.index-report p {
+  color: #4d635a;
+  margin: 8px 0;
+}
+.index-report nav,
+.index-report form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 18px 0;
+}
+.index-report :is(input, button, nav a, li > a) {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 13px;
+  border: 1px solid #cadad2;
+  background: white;
+  border-radius: 10px;
+  text-decoration: none;
+  font: inherit;
+  font-size: 0.9rem;
+  gap: 8px;
+}
+.index-report input {
+  width: min(320px, 100%);
+  min-width: 0;
+}
+.index-report :is(button, nav [aria-current]) {
+  background: #07573d;
+  color: white;
+  border-color: #07573d;
+  cursor: pointer;
+}
+.index-report ol {
+  padding: 0;
+  margin: 22px 0;
+}
+.index-report li {
+  background: white;
+  border: 1px solid #d7e6df;
+  border-radius: 14px;
+  padding: 18px;
+  margin-bottom: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  flex-wrap: wrap;
+}
+.index-report li div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.index-report li p {
+  font-size: 0.94rem;
+}
+.index-report .index-reasons {
+  color: #076043;
+  font-weight: 600;
+}
+.index-report [role="alert"] {
+  color: #804410;
+  background: #fff4da;
+  padding: 12px;
+  border-radius: 10px;
+}

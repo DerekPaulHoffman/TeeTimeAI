@@ -10,6 +10,7 @@ Tee Time Spot does not book, hold, reserve, pay for, bypass controls, or enter a
 
 ## Current State
 
+- [Private Google indexing report](docs/search-console.md) — sitemap coverage, page traffic and priorities for manual review.
 - Product name: `Tee Time Spot`
 - Domain: `https://teetimespot.com`
 - Vercel project: `teetimeai`

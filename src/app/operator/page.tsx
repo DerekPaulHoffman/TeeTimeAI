@@ -171,6 +171,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
       <header className="operator-header">
         <h1>Site overview</h1>
         <div className="operator-header-tools">
+          <Link href="/operator/search-console">Search Console</Link>
           {(tab === "customers" || tab === "responder") && <RangeTabs params={params} days={overview.range.days} />}
           <span className="operator-freshness">Updated {formatDateTime(overview.generatedAt)}</span>
         </div>
