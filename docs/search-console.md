@@ -11,6 +11,16 @@ Open [Google indexing](https://teetimespot.com/operator/search-console) from the
 
 ## Production setup
 
+Use one of the two methods below. Both query only the exact URL-prefix property `https://teetimespot.com/`. The scheduled endpoint requires the existing cron secret. Remove the reader settings and redeploy to disable monitoring.
+
+### Read-only user access
+
+Create a dedicated Google OAuth desktop client in the existing production project with Search Console enabled. Use an installed-app loopback flow with PKCE, a random state and offline consent for `https://www.googleapis.com/auth/webmasters.readonly` alone. This Google permission covers all properties available to the consenting account, including future ones. Verify the refreshed scope and the property before activating.
+
+Pass the resulting JSON object with fields `clientId`, `clientSecret` and `refreshToken` through standard input to Vercel as the sensitive production-only variable `GSC_READER_OAUTH`. Never put credentials in command arguments, files in the repository or client code. Redeploy and verify a completed scan. Renew revoked or expired grants with fresh consent. This configuration takes priority over federation and fails closed on malformed credentials or additional scopes.
+
+### Federated service account
+
 Use the existing Google Cloud project. Enable Search Console, IAM, Security Token Service and IAM Service Account Credentials. Give a dedicated service account Restricted access to the exact URL-prefix property `https://teetimespot.com/` in Search Console. No project role or JSON key is required.
 
 Follow [Vercel's Google Cloud federation instructions](https://vercel.com/docs/oidc/gcp) using the team issuer and Google's default audience. Map `google.subject` to `assertion.sub`. Restrict the provider to the production subject, immutable Vercel project ID and team ID. Grant Workload Identity User on the reader service account to that exact subject only. Set two server-side variables for production only and redeploy.
@@ -18,7 +28,7 @@ Follow [Vercel's Google Cloud federation instructions](https://vercel.com/docs/o
 - `GSC_PROVIDER` holds `projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER`.
 - `GSC_SERVICE_ACCOUNT` holds the reader service account email.
 
-The Google client exchanges a Vercel identity for a short-lived token scoped to `webmasters.readonly`. The scheduled endpoint requires the existing cron secret and does no work without a production configuration. Remove both settings and redeploy to disable it.
+The Google client exchanges a Vercel identity for a short-lived token scoped to `webmasters.readonly`.
 
 ## Operation and recovery
 
