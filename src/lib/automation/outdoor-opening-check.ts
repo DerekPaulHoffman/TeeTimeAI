@@ -6,7 +6,7 @@ import {publicSheets} from "../local-reader/course-key";
 export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[]) {
   if(!ids.length) return [];
   const rows=await db.$queryRaw<{id:string;name:string;url:string;cycle:number;incidentId:string;family:string;
-    revision:number;incidentStatus:"RESOLVED"|"AUTO_INVESTIGATING"}[]>`
+    revision:number;incidentStatus:"RESOLVED"|"AUTO_INVESTIGATING"|"NEEDS_HUMAN"}[]>`
     SELECT c.id,c.name,c."providerFamilyKey" family,c."detectedBookingUrl" url,i.cycle,i.id "incidentId",i.revision,i.status "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
@@ -30,10 +30,15 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
       AND c."bookingAccessMode"='PUBLIC_SIGNED_OUT'
       AND c."activeAccessRecipeId" IS NULL
       AND ((m.state='HEALTHY' AND i.status='RESOLVED' AND i.resolution='MONITORING_RESTORED')
-        OR (i."engineeringOnly" AND i.status='AUTO_INVESTIGATING' AND i.resolution IS NULL
+        OR (i."engineeringOnly" AND i.resolution IS NULL
           AND i."decisionAt" IS NULL AND i."failureClass"='READER_PARSER_MISSING'
-          AND i."nextAttemptAt"<=now() AND m.state IN ('DEGRADED_RETRYING','AUTO_INVESTIGATING')
-          AND i."humanReviewReason" IS NULL AND i."resolvedAt" IS NULL))
+          AND i."resolvedAt" IS NULL AND (
+            (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()
+              AND m.state IN ('DEGRADED_RETRYING','AUTO_INVESTIGATING') AND i."humanReviewReason" IS NULL)
+            OR (i.status='NEEDS_HUMAN' AND m.state='ENGINEERING_VERIFICATION_NEEDED'
+              AND i."humanReviewReason"='AUTOMATION_STALLED' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now())
+              AND c."providerFamilyKey"='PUBLIC_SHEET'
+              AND c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url})))))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
@@ -43,7 +48,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
           (t."trafficClass"='TEST' AND t."createdAt">now()-
-            CASE WHEN i.status='AUTO_INVESTIGATING' AND t."syntheticMultiCycle" AND t.status='CANCELLED'
+            CASE WHEN i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') AND t."syntheticMultiCycle" AND t.status='CANCELLED'
               AND t."checkStatus"='STOPPED' THEN interval '1 hour' ELSE interval '24 hours' END AND
             (c."monitoringMode"='AUTOMATIC' OR t."createdAt">now()-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=

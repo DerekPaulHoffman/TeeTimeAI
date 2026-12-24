@@ -209,13 +209,16 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
   createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean}) {
-  const repair=source.repair && candidate.incidentStatus==="AUTO_INVESTIGATING" && source.family==="PUBLIC_SHEET" && !!source.jobId;
+  const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
   if (!state || !incident || (repair ?
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
-        !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state) :
+        incident.status!==candidate.incidentStatus || (incident.status==="NEEDS_HUMAN" ?
+          state.state!=="ENGINEERING_VERIFICATION_NEEDED" || incident.humanReviewReason!=="AUTOMATION_STALLED" ||
+          !["trailhead","meadows"].includes(getLocalReaderCourseKey(source.url)??"") :
+          !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
           !(source.family==="QUICK18" && incident.humanReviewReason==="SOURCE_UNVERIFIED")) ||
@@ -746,7 +749,7 @@ async function main() {
                 claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
               if(!receipt || !job || !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
                 detectedBookingUrl:check.url},receipt.url,job.result) ||
-                (check.incidentStatus==="AUTO_INVESTIGATING" && !await requestCalendarCheck(tx,{...check,incidentStatus:"AUTO_INVESTIGATING"},createdAt,
+                (check.incidentStatus!=="RESOLVED" && !await requestCalendarCheck(tx,{...check,incidentStatus:check.incidentStatus},createdAt,
                   {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true}))) courses.splice(i,1);
             }
             continue;

@@ -17,6 +17,9 @@
   const emptyPapillion="No times available.";
   const emptyMeadows="The Meadows\nThere are no available tee times based on the selected filters.";
   const searched=new WeakMap();
+  const progress=new WeakMap();
+  const busySelector=".ui.active.dimmer,.ui.active.loader,.ui.loading,.loading.spinner,[aria-busy=true],[role=progressbar]";
+  const busy=node=>node?.matches?.(busySelector)||node?.querySelector?.(busySelector);
   const meadowsField=doc=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value));
   const meadowsForm=doc=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && meadowsField(doc);
   const matchesFilters=(doc,date)=>meadowsForm(doc)?.value===numeric(date) &&
@@ -102,15 +105,37 @@
       // On desktop the filter form stays mounted. Require evidence that
       // Search actually refreshed the results before accepting identical text.
       let changed=!previous;
+      const timer=doc.defaultView?.performance;
+      const start=timer?.now();
+      const state={loading:false,network:false,calendar:false,success:false};
+      progress.set(job,state);
+      const refreshed=()=>{
+        const loading=!!busy(doc.body);
+        if(loading) state.loading=true;
+        for(const entry of timer?.getEntriesByType("resource")??[]) {
+          if(entry.startTime<start || !["fetch","xmlhttprequest"].includes(entry.initiatorType)) continue;
+          const link=new URL(entry.name);
+          if(link.protocol!=="https:" || !link.hostname.endsWith(".activityreg.com")) continue;
+          state.network=true;
+          if(!/tee[-_]?times?|teegolf|golf.*availab/i.test(link.pathname)) continue;
+          state.calendar=true;
+          if(entry.responseStatus>=400) state.failed=true;
+          if(entry.responseStatus===200 && entry.responseEnd>start) state.success=true;
+        }
+        return !state.failed && !loading && (changed || section(doc,"meadows")!==previous ||
+          state.success || (state.loading && state.network)) &&
+          !/something went wrong|try again|unable to|failed|error|loading/i.test(doc.body.innerText);
+      };
       const observer=typeof MutationObserver==="function" && new MutationObserver(records=>{
-        if(records.some(r=>r.target===search || previous?.contains(r.target) ||
+        if(records.some(r=>r.target?.matches?.(busySelector) || [...r.addedNodes,...r.removedNodes].some(busy))) state.loading=true;
+        if(records.some(r=>(r.type==="childList" && previous?.contains(r.target)) ||
             [...r.removedNodes].some(n=>n===previous || n.contains?.(previous)))) changed=true;
       });
       try {
         if(observer) observer.observe(doc.body,{childList:true,subtree:true,attributes:true,
           attributeFilter:["disabled","aria-busy","class"]});
         search.click();
-        await wait(()=>button(doc,"Back to find") || ((changed || section(doc,"meadows")!==previous) &&
+        await wait(()=>button(doc,"Back to find") || (refreshed() &&
           matchesFilters(doc,date) && button(doc,"Search") && section(doc,"meadows")));
       } finally {if(observer) observer.disconnect();}
       searched.set(job,date);
@@ -209,9 +234,9 @@
     let renderFlags;
     if(typeof document!=="undefined" && ["trailhead","meadows"].includes(job.courseKey)) {
       const d=document, date=job.targetDate;
+      const state=progress.get(job);
       const flags=job.courseKey==="meadows" ?
-        [meadowsForm(d),d.querySelector("#checked0")?.checked,matchesFilters(d,date),searched.get(job)===date,
-          section(d,"meadows"),button(d,"Back to find"),d.body.innerText.includes("Available Tee Times")] :
+        [matchesFilters(d,date),state,state?.loading,state?.network,state?.calendar,state?.success,searched.get(job)===date] :
         [d.querySelector("#date"),d.querySelector("#date")?.value===numeric(date),visible(d.querySelector("#nextday")),
           d.body.innerText.includes(full(date)),section(d,"trailhead"),d.body.innerText.includes(emptyPapillion),dated(d,pageUrl,date,job)];
       renderFlags=flags.map(flag=>flag?"1":"0").join("");

@@ -74,12 +74,12 @@ async function main() {
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
-    fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version])}))
+    fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version,...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])])}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=
       (["READER_UNCONFIRMED","incomplete","WORKER_FAILED"].includes(prior[c.id].outcome)?3600000:86400000));
   // Give failed preflight checks an hour to recover before looking
   // for more links. Do not let a duplicate work item bypass its cooldown.
-  const repairs=follow.filter(c=>c.incidentStatus==="AUTO_INVESTIGATING");
+  const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
   const picks=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});

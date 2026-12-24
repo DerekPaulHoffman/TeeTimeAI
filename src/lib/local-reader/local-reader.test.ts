@@ -1,6 +1,6 @@
 it("reads only available online times within The Meadows after a dated search",async()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
-  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
   const job={courseKey:"meadows",targetDate:"2026-12-23",players:2,bookingUrl:url,courseName:"The Meadows"};
   const el={getBoundingClientRect:()=>({width:20}),getAttribute:()=>null,classList:{contains:()=>false}};
   const card={innerText:"Time\n1:05 PM\nAvailability\n3/4\nSign Up",querySelectorAll:()=>[1]};
@@ -33,7 +33,7 @@ it("reads only available online times within The Meadows after a dated search",a
 
 it("requires a refreshed Meadows result when desktop filters remain mounted",async()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
-  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
   const job={courseKey:"meadows",targetDate:"2026-12-24",players:2,bookingUrl:url,courseName:"The Meadows"};
   const el={getBoundingClientRect:()=>({width:20}),getAttribute:()=>null};
   const input={...el,value:"12/24/2026"};
@@ -44,6 +44,15 @@ it("requires a refreshed Meadows result when desktop filters remain mounted",asy
     querySelector:()=>({checked:true}),querySelectorAll:(q:string)=>q==="button"?[search]:q===".ui.header"?[title]:[input]};
   const select=()=>reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("no refresh")});
   await expect(select()).rejects.toThrow("no refresh");
+  const entry={startTime:1,initiatorType:"fetch",responseStatus:200,responseEnd:3,name:"https://moorheadgolf.activityreg.com/teeTimes"};
+  Object.assign(doc,{defaultView:{performance:{now:()=>2,getEntriesByType:()=>[entry]}}});
+  await expect(select()).rejects.toThrow("no refresh");
+  entry.startTime=2;
+  entry.responseStatus=500;
+  await expect(select()).rejects.toThrow("no refresh");
+  entry.responseStatus=200;
+  await select();
+  expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
   search.click=()=>{title.parentElement={...area}};
   await select();
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
@@ -86,7 +95,7 @@ it("matches the exact Lakeside facility and dated nine-hole cards without counti
 
 it("requires a selectable GolfRev time with a visible capacity",()=>{
   const url="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1";
-  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
   const job={courseKey:"trailhead",targetDate:"2026-12-23",players:2,bookingUrl:url,courseName:"Trailhead Golf Course"};
   const el={getBoundingClientRect:()=>({width:20}),getAttribute:()=>null,classList:{contains:()=>false}};
   const field={...el,innerText:"3 Players"};
@@ -109,7 +118,7 @@ it("requires a selectable GolfRev time with a visible capacity",()=>{
 it("waits for the new GolfRev heading and explicit empty notice",async()=>{
   const url="https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1";
   const job={courseKey:getLocalReaderCourseKey(url),courseName:"Trailhead Golf Course",targetDate:"2026-12-23",players:2,bookingUrl:url};
-  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
   const input={value:"12/22/2026"};
   const body={innerText:"Tuesday, December 22, 2026"};
   const next={getBoundingClientRect:()=>({width:32}),getAttribute:()=>null,click:()=>{
@@ -132,7 +141,7 @@ it("checks the Falcon layout, exact date and party before returning times",()=>{
   const key=getLocalReaderCourseKey(url)!;
   expect(key).toBe("falcon");
   expect(isAllowedLocalReaderUrl(key,url+"?pay=1")).toBe(false);
-  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
   const job={courseKey:key,courseName:"Falcon Crest Golf Club",targetDate:"2026-12-23",players:2,bookingUrl:url};
   const visible={getBoundingClientRect:()=>({width:35}),getAttribute:(k:string)=>k==="aria-expanded"?"true":"false"};
   const area={innerText:"Falcon",querySelectorAll:()=>[{...visible,innerText:"9:10 AM\n18\n\n$70 Per Player"}]};
@@ -668,7 +677,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.46");
+    expect(manifest.version).toBe("1.13.47");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
