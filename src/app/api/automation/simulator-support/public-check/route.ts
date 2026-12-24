@@ -9,6 +9,9 @@ import {isSimulatorModeEnabled} from "@/lib/simulators/config";
 import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/providers/uschedule";
 import {fetchSimulatorAvailability} from "@/lib/simulators/providers";
 import {runWithProviderRequestLease} from "@/lib/automation/provider-request-lease";
+import {isFiveIronSource,inspectFiveIronRental} from "@/lib/automation/five-iron-recovery";
+import {transitionTarget} from "@/lib/automation/simulator-calendar-transition";
+import {verifyAcuityCalendarRecoveryProvider} from "@/lib/automation/acuity-calendar-recovery";
 import {unverifiedRental,inspectPublicRental} from "@/lib/automation/simulator-public-rental";
 
 export const runtime="nodejs";
@@ -29,8 +32,21 @@ export async function POST(request:NextRequest) {
   try {
     const o=await backgroundTarget(prisma,input.data.id);
     if(!o) {
+      const legacy=await transitionTarget(prisma,input.data.id);
+      if(legacy) {
+        if(legacy.monitoringRevision!==input.data.revision) return unavailable();
+        const result=await runWithProviderRequestLease("acuityscheduling.com",()=>verifyAcuityCalendarRecoveryProvider({
+          offering:legacy,storedRecipe:legacy.storedRecipe,date:checkDay(legacy.course.timeZone),runtime:sha,
+        }));
+        return result.acquired && result.value ? NextResponse.json(result.value,{headers:{"Cache-Control":"no-store"}}) : unavailable();
+      }
       const rental=await unverifiedRental(prisma,input.data.id);
       if(!rental || rental.monitoringRevision!==input.data.revision) return unavailable();
+      if(isFiveIronSource(rental.bookingUrl)) {
+        const result=await runWithProviderRequestLease("api.5iron.golf",()=>inspectFiveIronRental(rental,sha));
+        if(!result.acquired || !result.value) return unavailable();
+        return NextResponse.json(result.value,{headers:{"Cache-Control":"no-store"}});
+      }
       const result=await runWithProviderRequestLease("acuityscheduling.com",()=>inspectPublicRental(rental,sha));
       if(!result.acquired || !result.value) return unavailable();
       return NextResponse.json(result.value,{headers:{"Cache-Control":"no-store"}});

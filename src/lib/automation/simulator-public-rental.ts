@@ -5,6 +5,7 @@ import { inspectPage } from "./outdoor-calendar-verification";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 import { getCourseLocalDate } from "@/lib/courses/inventory-horizon";
 import { hasSimulatorSupportOwnership } from "./simulator-support-incidents";
+import { isFiveIronSource } from "./five-iron-recovery";
 import { checkDay } from "./simulator-background-check";
 
 const hostPattern=/^https:\/\/[a-z][a-z0-9-]{1,60}\.as\.me\/$/;
@@ -14,6 +15,16 @@ export const rentalEvidence=z.object({
   serviceId:z.string().regex(/^[1-9]\d{0,11}$/), venueName:z.string().min(3).max(150),
   calendarId:z.string().regex(/^[1-9]\d{0,11}$/), businessId:z.string().regex(/^[1-9]\d{0,11}$/),
 }).strict().refine(v=>v.bookingUrl.endsWith("/"+v.tenant));
+
+// The original homepage is only a lead. Both readers independently verify the
+// same venue and specific tenant before the scheduler may activate this pool.
+export function poolSource(o:{bookingUrl:string|null;course:{name:string;website:string|null}}) {
+  const slug=/^X-Golf ([a-z]{3,36})$/i.exec(o.course.name)?.[1].toLowerCase();
+  if(!slug || o.bookingUrl!==o.course.website || !["https:","http:"].some(s=>o.bookingUrl===s+"//www.xgolf"+slug+".com/")) return;
+  return {officialUrl:"https://playxgolf.com/locations/"+slug+"/",entryUrl:"https://indoorgolf"+slug+".as.me/"};
+}
+export const poolEvidence=z.object({...rentalEvidence.shape,calendarId:z.literal("any")}).strict()
+  .refine(v=>v.bookingUrl.endsWith("/"+v.tenant));
 
 export async function unverifiedRental(tx:Prisma.TransactionClient,id:string){
   const o=await tx.courseOffering.findFirst({where:{id,active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
@@ -25,7 +36,7 @@ export async function unverifiedRental(tx:Prisma.TransactionClient,id:string){
     discoveryJobs:{none:{activeTargetKey:{not:null}}}},
     include:{course:{select:{name:true,address:true,website:true,phone:true,timeZone:true,updatedAt:true}},simulatorSupportIncident:true}});
   if(!o?.bookingUrl || o.providerMetadata!==null || o.bookingUrl!==o.course.website ||
-     o.simulatorSupportIncident?.evidenceUrl!==o.bookingUrl || !/^https:\/\/[a-z0-9.-]+\/$/.test(o.bookingUrl) ||
+     o.simulatorSupportIncident?.evidenceUrl!==o.bookingUrl || (!/^https:\/\/[a-z0-9.-]+\/$/.test(o.bookingUrl) && !isFiveIronSource(o.bookingUrl) && !poolSource(o)) ||
      !o.course.address || await hasSimulatorSupportOwnership(tx,id)) return null;
   return {...o,bookingUrl:o.bookingUrl,incident:o.simulatorSupportIncident};
 }
@@ -62,24 +73,25 @@ export async function resolveRentalLink(url:string,read:typeof fetch=fetch) {
 
 export async function inspectPublicRental(o:NonNullable<Awaited<ReturnType<typeof unverifiedRental>>>, runtime:string){
   const {timeZone,name,address}=o.course;
-  const page=await readOfficialOutdoorPage(o.bookingUrl,o.bookingUrl);
-  const link=officialRentalLink(page,o.bookingUrl,name,address??"");
+  const pool=poolSource(o);
+  const link=pool?.entryUrl ?? officialRentalLink(await readOfficialOutdoorPage(o.bookingUrl,o.bookingUrl),o.bookingUrl,name,address??"");
   const bookingUrl=link && await resolveRentalLink(link);
   if(!bookingUrl) return;
   const info=await readAcuityPublicConfiguration({bookingUrl});
   const cfg=info?.configuration;
   if(!cfg || info?.venueName!==name || cfg.rentalScope || cfg.timeZone!==timeZone ||
     cfg.rentals.length!==1 || cfg.resources.length!==1 || cfg.rentals[0].durationMinutes!==60 ||
-    cfg.rentals[0].calendarKind || cfg.rentals[0].calendarIds.length!==1 ||
+    (pool ? cfg.rentals[0].calendarKind!=="OPAQUE_POOLED" || cfg.resources[0].id!=="any" || cfg.maxPartySize!==null :
+      !!cfg.rentals[0].calendarKind) || cfg.rentals[0].calendarIds.length!==1 ||
     cfg.rentals[0].calendarIds[0]!==cfg.resources[0].id) return;
-  const metadata=rentalEvidence.parse({tenant:cfg.ownerKey,businessId:cfg.businessId,serviceId:cfg.rentals[0].id,
+  const metadata=(pool?poolEvidence:rentalEvidence).parse({tenant:cfg.ownerKey,businessId:cfg.businessId,serviceId:cfg.rentals[0].id,
     calendarId:cfg.resources[0].id,bookingUrl,venueName:name});
   const date=checkDay(timeZone);
   const result=await fetchAcuitySimulatorAvailability({offering:{...o,bookingUrl,providerFamilyKey:"ACUITY",
     providerMetadata:{ownerKey:metadata.tenant,rentalProductIds:[metadata.serviceId]},supportedDurationsMinutes:[60]},
     timeZone,date,durationMinutes:60,partySize:1});
   if(!result.complete || !result.slots.length || result.slots.some(s=>s.offeringId!==o.id ||
-    s.productId!==metadata.serviceId || s.resourceId!==metadata.calendarId || s.bookingUrl!==bookingUrl ||
+    s.productId!==metadata.serviceId || s.resourceId!==(pool?"ANY":metadata.calendarId) || s.bookingUrl!==bookingUrl ||
     +s.endsAt-+s.startsAt!==3600000 || getCourseLocalDate(s.startsAt,timeZone)!==date)) return;
   return {metadata,proof:{observedAt:result.observedAt.toISOString(),date,offeringId:o.id,runtime,
     revision:o.monitoringRevision,source:JSON.stringify(metadata),starts:result.slots.length}};

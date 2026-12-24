@@ -208,12 +208,13 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
     for (;;) { active(); const value = await read(); if (value !== undefined) return value;
       if (Date.now() >= until) throw new Error(code); await page.waitForTimeout(Math.min(50, until - Date.now())); }
   }
-  async function settledSearch() {
+  async function settledSearch(filterSelectionOnly = false) {
     return wait(async () => {
       const doc = nativeDocument;
       diagnostic = { stage: "WAIT_DOCUMENT", elapsedMs: Math.max(0, Date.now() - documentStartedAt), nativeDocumentCurrent: !!doc && current(doc), pendingReads: options.pendingReads(),
         ...(doc ? { documentVersion: doc.version, rawBytes: Buffer.byteLength(doc.html), rawBodyClosed: /<\/body\s*>/iu.test(doc.html), rawHtmlClosed: /<\/html\s*>/iu.test(doc.html) } : {}) };
-      if (!doc || !current(doc) || !isMindbodyPublicSearchDocument(doc.url, descriptor?.studioId) || diagnostic.pendingReads) return;
+      if (!doc || !current(doc) || !isMindbodyPublicSearchDocument(doc.url, descriptor?.studioId) ||
+          !filterSelectionOnly && diagnostic.pendingReads) return;
       // One browser-realm read binds readiness and serialized DOM together.
       // A paused native response can finish before Chrome parses/commits it;
       // URL equality and zero requests alone do not establish a new document.
@@ -225,7 +226,10 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
         timeOriginFinite: finiteOrigin, ...(doc.priorTimeOrigin === undefined ? {} : { timeOriginChangedFromPrior: finiteOrigin && rendered.timeOrigin !== doc.priorTimeOrigin }),
         ...(doc.readyTimeOrigin === undefined ? {} : { timeOriginMatchesAccepted: finiteOrigin && rendered.timeOrigin === doc.readyTimeOrigin }),
         renderedBytes: Buffer.byteLength(rendered.html), renderedBodyClosed: /<\/body\s*>/iu.test(rendered.html), renderedHtmlClosed: /<\/html\s*>/iu.test(rendered.html) };
-      if (!current(doc) || rendered.readyState !== "complete" || !finiteOrigin ||
+      // Intermediate public filters may advance from an already parsed,
+      // matching current document while ancillary reads finish. This is only
+      // navigation authority; the final catalog still requires complete/idle.
+      if (!current(doc) || !(filterSelectionOnly ? ["interactive","complete"].includes(rendered.readyState) : rendered.readyState === "complete") || !finiteOrigin ||
           doc.priorTimeOrigin !== undefined && rendered.timeOrigin === doc.priorTimeOrigin ||
           doc.readyTimeOrigin !== undefined && rendered.timeOrigin !== doc.readyTimeOrigin) return;
       diagnostic.stage = "RAW_CATALOG";
@@ -241,11 +245,13 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
       // text, IDs, routing values, form values, URLs or provider credentials.
       diagnostic.catalogComparison = catalogComparisonDiagnostic(raw, visible);
       if (catalogSemanticKey(raw) !== catalogSemanticKey(visible)) throw new Error("MINDBODY_CATALOG_RAW_VISIBLE_MISMATCH");
-      if (!current(doc)) return;
+      if (!current(doc) || !filterSelectionOnly && options.pendingReads()) return;
       doc.readyTimeOrigin = rendered.timeOrigin; lastReadyTimeOrigin = rendered.timeOrigin;
       diagnostic.stage = "CATALOG_READY";
       return { doc, projection: raw };
-    }, "MINDBODY_CATALOG_UNAVAILABLE");
+    // A verified category postback previously waited up to 45s for its
+    // assets. Retain that ceiling when rendering overlaps asset loading.
+    }, "MINDBODY_CATALOG_UNAVAILABLE", filterSelectionOnly && nativeDocument?.priorTimeOrigin !== undefined ? 45_000 : 12_000);
   }
   async function assertRenderedCatalog(projection: CatalogProjection) {
     const rendered = await evaluate("CATALOG_VISIBILITY", () => page.evaluate(() => {
@@ -296,13 +302,20 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
     if (!catalog || selected.doc !== catalogDocument || catalogSemanticKey(selected.projection) !== savedCatalogSemanticKey)
       throw new Error("MINDBODY_CATALOG_CHANGED");
     await assertRenderedCatalog(selected.projection);
-    if (!current(selected.doc)) throw new Error("MINDBODY_CATALOG_CHANGED");
+    if (!current(selected.doc) || options.pendingReads()) throw new Error("MINDBODY_CATALOG_CHANGED");
     return selected;
+  }
+  function rentalServiceChoices(projection:CatalogProjection) {
+    return projection.services.filter(row => {
+      const match = /^.+?\s*-\s*(\d+(?:\/\d+)?)\s+(hour|minute)s?\s+session$/iu.exec(row.label);
+      if (!row.enabled || !match) return false; const parts = match[1].split("/").map(Number);
+      return (parts.length === 2 ? parts[0] / parts[1] : parts[0]) * (match[2].toLowerCase() === "hour" ? 60 : 1) === options.requestedInput!.durationMinutes;
+    });
   }
   async function selectRadio(name: "optTG" | "optVT", value: string) {
     delete diagnostic.filterSettlement;
     if (!/^[1-9]\d{0,9}$/u.test(value) || Number(value) > 2_147_483_647) throw new Error("MINDBODY_PUBLIC_CHOICE_AMBIGUOUS");
-    const { doc } = await settledSearch();
+    const { doc } = await settledSearch(true);
     const control = page.locator('form[name="frmApptSearch"] input[type="radio"][name="' + name + '"]');
     const exact = control.locator('xpath=self::*[@value="' + value + '"]');
     if (await exact.count() !== 1 || !await exact.isEnabled()) throw new Error("MINDBODY_PUBLIC_CHOICE_AMBIGUOUS");
@@ -321,24 +334,26 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
       deadlineAt: Math.min(options.deadlineAt, Date.now() + 15_000), sourceCurrent: () => current(doc) });
     try { await exact.click({ timeout: Math.max(1, Math.min(10_000, options.deadlineAt - Date.now())) });
       const started = Date.now(), ordinaryUntil = Math.min(options.deadlineAt, started + 12_000), pendingUntil = Math.min(options.deadlineAt, started + 45_000);
-      let selectionDocument: NativeDocument | undefined, correctNativeSelection = false, pendingContinuation = false;
+      let selectionDocument: NativeDocument | undefined, correctNativeSelection = false, pendingContinuation = false, nextServiceUnselected = false;
       let selection: Pick<FilterSettlementDiagnostic, "categorySelected" | "serviceSelected" | "expectedControlPresent" | "expectedControlSelected"> = {
         categorySelected: null, serviceSelected: null, expectedControlPresent: null, expectedControlSelected: null };
       for (;;) {
         active();
         const candidate = nativeDocument, changed = !!candidate && candidate !== doc, currentDocument = !!candidate && current(candidate), pendingReads = options.pendingReads();
         if (!changed || !currentDocument) {
-          selectionDocument = undefined; correctNativeSelection = false;
+          selectionDocument = undefined; correctNativeSelection = false; nextServiceUnselected = false;
           selection = { categorySelected: null, serviceSelected: null, expectedControlPresent: null, expectedControlSelected: null };
         }
         if (changed && currentDocument && candidate !== selectionDocument) {
-          selectionDocument = candidate; correctNativeSelection = false;
+          selectionDocument = candidate; correctNativeSelection = false; nextServiceUnselected = false;
           selection = { categorySelected: null, serviceSelected: null, expectedControlPresent: null, expectedControlSelected: null };
           // Diagnostics inspect only already captured native bytes. They never
           // substitute for the subsequent rendered/catalog/proof checks.
           try { const parsed = projectMindbodySearchCatalog(candidate!.html), controls = name === "optTG" ? parsed.categories : parsed.services,
               expected = controls.filter(row => row.id === value), selected = controls.filter(row => row.selected && row.enabled);
             correctNativeSelection = expected.length === 1 && selected.length === 1 && expected[0] === selected[0];
+            const nextServices = rentalServiceChoices(parsed);
+            nextServiceUnselected = name === "optTG" && nextServices.length === 1 && !nextServices[0].selected;
             selection = { categorySelected: parsed.categories.filter(row => row.selected && row.enabled).length === 1,
               serviceSelected: parsed.services.filter(row => row.selected && row.enabled).length === 1,
               expectedControlPresent: controls.some(row => row.id === value), expectedControlSelected: controls.some(row => row.id === value && row.selected && row.enabled) };
@@ -355,6 +370,10 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
         if (correctPostback && pendingReads > 0 && now < ordinaryUntil) pendingContinuation = true;
         const until = correctPostback && pendingContinuation ? pendingUntil : ordinaryUntil;
         if (now >= until) throw new Error("MINDBODY_PUBLIC_FILTER_UNSETTLED");
+        // The next call independently checks raw/rendered equality, visible
+        // enabled controls, and the live one-use form before changing service.
+        // Never use an intermediate document as a completed rental catalog.
+        if (correctPostback && nextServiceUnselected) break;
         if (changed && currentDocument && !pendingReads) break;
         await page.waitForTimeout(Math.min(50, until - Date.now()));
       }
@@ -364,23 +383,18 @@ export function createMindbodyAppointmentNativeCapture(options: { page: Page; so
     active(); if (catalogBusy || gridBusy) throw new Error("MINDBODY_CAPTURE_BUSY"); if (catalog) { await currentCatalog(); return structuredClone(catalog); }
     catalogBusy = true;
     try {
-      const initial = await settledSearch(), categories = initial.projection.categories.filter(row => row.enabled &&
+      const initial = await settledSearch(true), categories = initial.projection.categories.filter(row => row.enabled &&
         /\b(?:simulator|bay)\b/iu.test(row.label) && !/lesson|coach|class|private|event|membership/iu.test(row.label));
       if (categories.length !== 1) throw new Error("MINDBODY_RENTAL_CATEGORY_AMBIGUOUS");
       await selectRadio("optTG", categories[0].id);
-      const categoryPage = await settledSearch(), duration = options.requestedInput!.durationMinutes!;
-      const services = categoryPage.projection.services.filter(row => {
-        const match = /^.+?\s*-\s*(\d+(?:\/\d+)?)\s+(hour|minute)s?\s+session$/iu.exec(row.label);
-        if (!row.enabled || !match) return false; const parts = match[1].split("/").map(Number);
-        return (parts.length === 2 ? parts[0] / parts[1] : parts[0]) * (match[2].toLowerCase() === "hour" ? 60 : 1) === duration;
-      });
+      const categoryPage = await settledSearch(true), services = rentalServiceChoices(categoryPage.projection);
       if (services.length !== 1) throw new Error("MINDBODY_RENTAL_SERVICE_AMBIGUOUS");
       await selectRadio("optVT", services[0].id);
       const completed = await settledSearch(), selected = completed.projection, category = selected.categories.filter(row => row.selected), service = selected.services.filter(row => row.selected);
       if (category.length !== 1 || service.length !== 1 || category[0].id !== categories[0].id || service[0].id !== services[0].id ||
           selected.studioId !== descriptor!.studioId) throw new Error("MINDBODY_CATALOG_SELECTION_UNPROVED");
       await assertRenderedCatalog(selected);
-      if (!current(completed.doc)) throw new Error("MINDBODY_CATALOG_CHANGED");
+      if (!current(completed.doc) || options.pendingReads()) throw new Error("MINDBODY_CATALOG_CHANGED");
       catalog = { captureId, url: page.url(), venueName: selected.title, venueAddress: selected.venueAddress, studioId: selected.studioId,
         locationId: selected.locationId, category: category[0] as MindbodyCatalogEvidence["category"], service: service[0] as MindbodyCatalogEvidence["service"],
         resources: selected.resources as MindbodyCatalogEvidence["resources"] };

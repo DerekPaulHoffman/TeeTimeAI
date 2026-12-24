@@ -24,6 +24,13 @@ function unselectedCategoryHtml(){return '<html><head><title>OnPar Now</title></
   '<table>'+[["2","TrackMan Simulator"],["4","PuttView Putting Green"],["5","Sand Trap/Chipping Area"]].map(([id,label])=>
     '<tr><td><input type="radio" name="optTG" value="'+id+'"><label>'+label+'</label></td></tr>').join("")+'</table></form>'+
   '<footer>OnPar Now - Site ID: 685163<br>1669 Smallman Street The Terminal Building, Pittsburgh PA 15222</footer></body></html>';}
+function unselectedServiceHtml() {
+  return searchHtml().replace('<form name="frmApptSearch" method="post">',
+    '<form name="frmApptSearch" action="'+url+'" method="post">'+serviceObserved.fields
+      .filter(row=>!["optLoc","optTG","optVT","optTrnID"].includes(row.name))
+      .map(row=>'<input type="hidden" name="'+row.name+'" value="'+escape(row.value)+'">').join(""))
+    .replace('name="optVT" value="5" checked','name="optVT" value="5"');
+}
 function dayHtml(date: string) {
   const display = Number(date.slice(5, 7)) + "/" + Number(date.slice(8)) + "/" + date.slice(0, 4);
   const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(new Date(date + "T12:00:00Z"));
@@ -78,6 +85,39 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); Reflect.deleteProperty(document, "elementFromPoint");
   if (originalInnerText) Object.defineProperty(HTMLElement.prototype, "innerText", originalInnerText); else Reflect.deleteProperty(HTMLElement.prototype, "innerText"); });
 describe("native Mindbody private capture currency and rendered proof", () => {
+  it("advances only intermediate observed filters before ancillary reads drain, then fully drains the final catalog",async()=>{
+    let now=Date.now();vi.spyOn(Date,"now").mockImplementation(()=>now);const started=now,initial=unselectedCategoryHtml();
+    load(initial);const f=fixture(60_000);f.currentUrl(categoryObserved.sourceUrl);f.complete(undefined,initial);f.ready("interactive");f.pending(67);
+    const clicks:string[]=[];
+    f.onClick(selector=>{
+      clicks.push(selector);expect(now-started).toBe(0);expect(f.capture.diagnostics().nativeDocumentCurrent).toBe(true);
+      if(selector.includes('name="optTG"')){
+        expect(f.capture.formIntent(categoryObserved.sourceUrl,url)).toBeDefined();
+        const next=unselectedServiceHtml();load(next);f.currentUrl(url);f.complete(undefined,next);f.ready("interactive");f.pending(68);
+      }else{
+        expect(selector).toContain('name="optVT"');expect(f.capture.formIntent(url,url)).toBeDefined();
+        const next=searchHtml();load(next);f.complete(undefined,next);f.ready("complete");f.pending(12);
+      }
+    });
+    f.onWait(()=>{now+=1000;if(now-started>=14_000)f.pending(0);});
+    const result=await f.capture.readCatalog();expect(clicks).toHaveLength(2);expect(now-started).toBe(14_000);
+    expect(result.category.id).toBe("2");expect(result.service.id).toBe("5");
+    expect(f.capture.diagnostics()).toMatchObject({stage:"CATALOG_READY",nativeDocumentCurrent:true,pendingReads:0,readyState:"complete"});f.close();
+  });
+  it.each(["loading","stale origin","raw-rendered mismatch"])("does not advance an unproved intermediate filter: %s",async mode=>{
+    const initial=unselectedCategoryHtml();load(initial);const f=fixture();f.currentUrl(categoryObserved.sourceUrl);f.complete(undefined,initial);f.pending(67);
+    const click=vi.fn();f.onClick(click);f.ready(mode==="loading"?"loading":"interactive");
+    if(mode==="stale origin")f.origin(0);
+    if(mode==="raw-rendered mismatch")f.rendered(initial.replace("TrackMan Simulator","Different Rental"));
+    await expect(f.capture.readCatalog()).rejects.toThrow(mode==="raw-rendered mismatch"?"MINDBODY_CATALOG_RAW_VISIBLE_MISMATCH":"FAKE_WAIT_NOT_READY");
+    expect(click).not.toHaveBeenCalled();f.close();
+  });
+  it("does not publish a final catalog when visibility evaluation admits another read",async()=>{
+    const f=fixture();f.complete();const original=f.page.evaluate.bind(f.page);
+    f.page.evaluate=(async(fn:()=>unknown)=>{const result=await original(fn);
+      if(result&&typeof result==="object"&&"selectedVisible" in result)f.pending(1);return result;}) as typeof f.page.evaluate;
+    await expect(f.capture.readCatalog()).rejects.toThrow("MINDBODY_CATALOG_CHANGED");f.close();
+  });
   it.each(["visible", "hidden selected label"] as const)("waits for correct native postback reads beyond12s and still checks the fresh catalog: %s",async mode=>{
     let now=Date.now();vi.spyOn(Date,"now").mockImplementation(()=>now);const started=now,initial=unselectedCategoryHtml();
     load(initial);const f=fixture(60000);f.currentUrl(categoryObserved.sourceUrl);f.complete(undefined,initial);
@@ -400,6 +440,26 @@ describe("native Mindbody private capture currency and rendered proof", () => {
     f.onClick(() => { const html = dayHtml(input.date); load(html); f.currentUrl(dayObserved.sourceUrl); f.complete(undefined, html); f.pending(31); f.ready("loading"); });
     f.onWait(() => { now += 1000; }); await expect(f.capture.readGrid()).rejects.toThrow("MINDBODY_PUBLIC_GRID_UNAVAILABLE");
     expect(now - started).toBe(Math.min(45_000, deadline)); expect(f.capture.diagnostics()).toMatchObject({ stage: "WAIT_GRID", pendingReads: 31 }); f.close();
+  });
+  it.each([90_000,120_000])("retains the total %ims budget after costly catalog setup and only accepts a fully drained late grid",async deadline=>{
+    let now=Date.now();vi.spyOn(Date,"now").mockImplementation(()=>now);const started=now,f=fixture(deadline);
+    f.complete();await f.capture.readCatalog();
+    // Catalog navigation and category/service postbacks share this original
+    // deadline. Their cost must not mint a new budget when Browse begins.
+    now+=85_000;
+    f.onClick(()=>{const html=dayHtml(input.date);load(html);f.currentUrl(dayObserved.sourceUrl);f.complete(undefined,html);f.pending(67);});
+    f.onWait(()=>{now+=1000;if(now-started>=96_000)f.pending(0);});
+    if(deadline===90_000){
+      await expect(f.capture.readGrid()).rejects.toThrow("MINDBODY_PUBLIC_GRID_UNAVAILABLE");
+      expect(now-started).toBe(90_000);
+      expect(f.capture.diagnostics()).toMatchObject({stage:"WAIT_GRID",pendingReads:67,nativeDocumentCurrent:true,
+        rawBodyClosed:true,rawHtmlClosed:true});
+    }else{
+      const grid=await f.capture.readGrid();expect(now-started).toBe(96_000);
+      expect(grid.completion).toMatchObject({pendingRelevantRequests:0,documentUnchanged:true,bodyComplete:true});
+      expect(f.capture.diagnostics()).toMatchObject({stage:"GRID_READY",pendingReads:0});
+    }
+    f.close();
   });
   it.each(["no new document", "stale document", "wrong calendar", "bad raw"])("keeps unqualified grid %s on the original12s bound", async mode => {
     let now = Date.now(); vi.spyOn(Date, "now").mockImplementation(() => now); const started = now, f = fixture(60_000);

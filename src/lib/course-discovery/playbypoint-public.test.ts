@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PLAYBYPOINT_QUERY, PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, playbyPointClientHash, parsePlaybyPointWidget, playbyPointReadInput, playbyPointResourceSelection,
-  type PlaybyPointOptions } from "./playbypoint-public";
+import { PLAYBYPOINT_QUERY, PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, playbyPointClientHash, parsePlaybyPointWidget, playbyPointReadInput, playbyPointReadDiagnostic, playbyPointResourceSelection,
+  playbyPointOptionsDiagnostic,type PlaybyPointOptions } from "./playbypoint-public";
 import { playbyPointRouteAllowed, playbyPointFailureCode } from "./playbypoint-reader";
 
 it("pairs each public script with its own digest and rejects lookalikes", () => {
@@ -53,6 +53,59 @@ function options(): PlaybyPointOptions {
 }
 const expected = { facilityId: "463", date: "2026-11-19", timeZone: "America/New_York", start: 36000, end: 39600 };
 describe("PlaybyPoint public full-hour availability", () => {
+  it("projects schema mismatch paths and known surface enums without provider data",()=>{
+    const value=options();value.id="PRIVATE_ID";value.bookingOptions.location.courts.options[0].name="PRIVATE_NAME";
+    value.bookingOptions.location.courts.options[0].surface="golf" as "simulator";
+    const result=playbyPointOptionsDiagnostic({data:{whiteLabelFacility:value}});
+    expect(result.schemaMatches).toBe(false);
+    expect(result.issues).toEqual(expect.arrayContaining([expect.objectContaining({
+      path:["data","whiteLabelFacility","bookingOptions","location","courts","options","ITEM","surface"],
+    })]));
+    expect(result.courtSurfaces).toEqual(["GOLF","SIMULATOR"]);
+    expect(result.resourceNames).toEqual(["OTHER","SIMULATOR_NUMBERED"]);
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE|4642|Golf Sim|2026-11-19|America/u);
+    expect(playbyPointOptionsDiagnostic({data:{whiteLabelFacility:{bookingOptions:{location:{courts:{mode:"PRIVATE_MODE",options:[{surface:"PRIVATE_SURFACE"}]}}}}}}).courtMode).toBe("OTHER");
+  });
+  it("diagnoses a recognized Golf input without admitting it to the fixed reader", () => {
+    const request = body({ sport: "GOLF" });
+    expect(playbyPointReadDiagnostic(request, { authorization: "copied-private-value" }, expected.date)).toEqual({
+      parsed: true, fixedQuery: true, publicHeaders: false, operation: "PUBLIC_OPTIONS", sport: "GOLF",
+      inputShape: "DATED", envelopeMatches: true, dateMatches: true, dateRangeMatches: true,
+    });
+    expect(playbyPointReadInput(request)).toBeNull();
+    const scope = { root: "https://book.example.org/", widget: "https://greenfield.playbypoint.com/booking/select?whiteLabelHost=true&whiteLabelFacilityUuid=" + facilityUuid,
+      date: expected.date };
+    expect(playbyPointRouteAllowed({ url: `https://app.playbypoint.com/v1/${facilityUuid}/graphql`, method: "POST",
+      type: "fetch", body: request, headers: { authorization: "copied-private-value" } }, scope)).toBe(false);
+    expect(playbyPointRouteAllowed({ url: `https://app.playbypoint.com/v1/${facilityUuid}/graphql`, method: "POST",
+      type: "fetch", body: request, headers: { authorization: "copied-private-value" } }, {...scope,golfControlBound:true})).toBe(false);
+  });
+  it.each(["mutation", "extra-input", "wrong-date", "invalid-json", "oversized"])("returns only closed diagnostics for %s", scenario => {
+    const secret = "PRIVATE_STRING_DO_NOT_RETURN";
+    const value = scenario === "mutation" ? body({}, `mutation ${secret} { privateData }`)
+      : scenario === "extra-input" ? body({ userEmail: secret })
+      : scenario === "wrong-date" ? body({ date: "2026-11-20", sport: secret })
+      : scenario === "invalid-json" ? "{" + secret : secret.repeat(1000);
+    const detail = playbyPointReadDiagnostic(value, { cookie: secret }, expected.date);
+    expect(JSON.stringify(detail)).not.toContain(secret);
+    expect(Object.values(detail).every(value => typeof value === "boolean" ||
+      ["PUBLIC_OPTIONS", "PUBLIC_FACILITY", "OTHER", "UNKNOWN", "SIMULATOR", "GOLF", "ABSENT", "EMPTY", "DATED", "INTERVAL"].includes(value as string))).toBe(true);
+    if (scenario === "mutation") expect(detail.fixedQuery).toBe(false);
+    if (scenario === "extra-input") expect(detail.inputShape).toBe("OTHER");
+    if (scenario === "wrong-date") expect(detail).toMatchObject({ sport: "OTHER", dateMatches: false });
+  });
+  it("permits only the public booking landing, venue entry and verified widget navigation", () => {
+    const root = "https://book.example.org/";
+    const widget = "https://greenfield.playbypoint.com/booking/select?whiteLabelHost=true&whiteLabelFacilityUuid=" + facilityUuid;
+    const scope = { root, widget, date: expected.date };
+    const allowed = (url: string) => playbyPointRouteAllowed({ url, method: "GET", type: "document", body: null, headers: {} }, scope);
+    for (const url of [root, root + "book/example-venue", root + "book", widget]) expect(allowed(url)).toBe(true);
+    for (const url of [root + "book/checkout", root + "book/session", root + "book/account", root + "book/confirm",
+      root + "book/example-venue?customer=123", root + "book/example-venue#token", root + "users/sign_in",
+      "https://user:private@book.example.org/book/example-venue", widget + "&session=private",
+      "https://other.example.org/book/example-venue"]) expect(allowed(url)).toBe(false);
+  });
+
   it("reads the exact public query and rejects mutations, added operations and unrelated inputs", () => {
     expect(playbyPointReadInput(body({ hourStart: 36000, hourEnd: 39600 }))).toMatchObject({ sport: "SIMULATOR", hourStart: 36000, hourEnd: 39600 });
     expect(playbyPointReadInput(body({}, PLAYBYPOINT_QUERY.replace("query ", "mutation ")))).toBeNull();
@@ -60,6 +113,25 @@ describe("PlaybyPoint public full-hour availability", () => {
     expect(playbyPointReadInput(body({ courtId: "4642" }))).toBeNull();
     expect(playbyPointReadInput(body({ sport: "PADEL" }))).toBeNull();
     expect(playbyPointReadInput(body({ hourStart: 36000 }))).toBeNull();
+  });
+  it("admits only the exact GOLF alternative after a Golf control binding",()=>{
+    expect(playbyPointReadInput(body({sport:"GOLF"}),true)?.sport).toBe("GOLF");
+    expect(playbyPointReadInput(body({sport:"GOLF"}),false)).toBeNull();
+    for(const bad of [body({sport:"PADEL"}),body({sport:"GOLF",courtId:"4642"}),
+      body({sport:"GOLF"},PLAYBYPOINT_QUERY.replace("query ","mutation ")),
+      body({sport:"GOLF"},PLAYBYPOINT_QUERY+" query Other { users { id } }"),body({sport:"GOLF",hourStart:36000})])
+      expect(playbyPointReadInput(bad,true)).toBeNull();
+  });
+  it("requires simulator surfaces and bays under the exact selected GOLF sport",()=>{
+    const value=options();value.bookingOptions.location.sports[0].value="GOLF";
+    value.bookingOptions.location.surfaces[0].sport="GOLF";
+    expect(()=>playbyPointResourceSelection(value,expected)).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
+    expect(playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toHaveLength(2);
+    value.bookingOptions.location.courts.options[0].surface="tennis" as "simulator";
+    expect(()=>playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
+    value.bookingOptions.location.courts.options[0].surface="simulator";
+    value.bookingOptions.location.surfaces[0].value="golf";
+    expect(()=>playbyPointResourceSelection(value,{...expected,sport:"GOLF"})).toThrow("PLAYBYPOINT_SCOPE_UNVERIFIED");
   });
   it("keeps every available bay for the exact one-hour interval", () => {
     expect(playbyPointResourceSelection(options(), expected).map(resource => resource.id)).toEqual(["4642", "4643"]);

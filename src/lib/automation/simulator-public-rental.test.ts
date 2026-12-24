@@ -1,5 +1,5 @@
 import { it,expect,vi } from "vitest";
-import { officialRentalLink, resolveRentalLink, rentalEvidence } from "./simulator-public-rental";
+import { officialRentalLink, resolveRentalLink, rentalEvidence, poolSource,poolEvidence } from "./simulator-public-rental";
 
 const home="https://example.org/";
 const name="Example Golf Club";
@@ -30,6 +30,17 @@ it("accepts only the provider's same-tenant redirect to a public schedule",async
   const refused=vi.fn();
   expect(await resolveRentalLink("https://localhost/",refused)).toBeUndefined();
   expect(refused).not.toHaveBeenCalled();
+});
+it("binds the official venue and the pooled calendar to the same exact brand slug",()=>{
+  const venue={name:"X-Golf Example",website:"http://www.xgolfexample.com/"};
+  const test=(website:string)=>poolSource({bookingUrl:website,course:{...venue,website}});
+  expect(test(venue.website)).toEqual({officialUrl:"https://playxgolf.com/locations/example/",entryUrl:"https://indoorgolfexample.as.me/"});
+  for(const bad of ["https://www.xgolfother.com/","https://www.xgolfexample.com.invalid/","https://www.xgolfexample.com/?a=1"])
+    expect(test(bad)).toBeUndefined();
+  const data={bookingUrl:verified,tenant:"a926d51c",serviceId:"101",venueName:name,calendarId:"any",businessId:"1234"};
+  expect(poolEvidence.safeParse(data).success).toBe(true);
+  expect(poolEvidence.safeParse({...data,tenant:"other"}).success).toBe(false);
+  expect(poolEvidence.safeParse({...data,calendarId:"123"}).success).toBe(false);
 });
 it("rejects a response for a different tenant or pooled resource",()=>{
   const candidate={bookingUrl:verified,tenant:"a926d51c",serviceId:"101",venueName:name,calendarId:"234",businessId:"1234"};

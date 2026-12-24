@@ -41,6 +41,31 @@ export function checkDay(zone:string, now=new Date()) {
   return addIsoDateDays(getCourseLocalDate(now,zone),3);
 }
 
+// A public appointment grid only proves the hours it actually renders. Use a
+// bounded daytime window on the first future daytime period for detached checks. Customer
+// searches always retain their own exact time window and date.
+export function verificationWindow(bookingUrl:string,zone:string,now=new Date()) {
+  if(parseMindbodyAppointmentSource(bookingUrl)) {
+    const hour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",hourCycle:"h23"}).format(now));
+    return {strategy:"appointment-daytime-v1",date:addIsoDateDays(getCourseLocalDate(now,zone),hour<9?0:1),
+      startTime:"10:00",endTime:"14:00",budget:120_000};
+  }
+  return {strategy:"public-day-v1",date:checkDay(zone,now),startTime:"00:00",endTime:"24:00",budget:90_000};
+}
+
+// Shorten the six-hour cooldown once when replacing the old all-day read.
+// An unrelated release, existing lease, different incident or repeat failure
+// never authorizes another early attempt.
+export function canChangeWindow(prior:{outcome:string|null;startedAt:Date;completedAt:Date|null;audit:unknown},
+  next:{offeringId:string;incidentId:string;revision:number;strategy:string},now=Date.now()) {
+  if(prior.outcome!=="public_rental_unconfirmed" || !prior.completedAt || +prior.completedAt<+prior.startedAt ||
+     now-+prior.completedAt<600000 || next.strategy!=="appointment-daytime-v1") return false;
+  const row=prior.audit as {offeringId?:string;incidentId?:string;revision?:number;strategy?:string;
+    diagnostic?:{reason?:string;stage?:string}}|null;
+  return row?.offeringId===next.offeringId && row.incidentId===next.incidentId && row.revision===next.revision &&
+    row.strategy===undefined && row.diagnostic?.reason==="MINDBODY_NATIVE_CAPTURE_FAILURE" && row.diagnostic.stage==="WAIT_GRID";
+}
+
 export type RentalProof={observedAt:string; starts:number; date:string; runtime:string; offeringId:string; revision:number; source:string};
 export function verifiedRentalPair(a:RentalProof,b:RentalProof,now=Date.now()) {
   return a.offeringId===b.offeringId && a.revision===b.revision && a.source===b.source &&

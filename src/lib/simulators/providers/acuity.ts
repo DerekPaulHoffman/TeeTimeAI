@@ -51,6 +51,9 @@ export async function fetchAcuitySimulatorAvailability(input: SimulatorAvailabil
   const maxPartySize = capacity
     ? Math.min(liveCapacity, input.offering.maxPartySize ?? liveCapacity)
     : input.offering.maxPartySize;
+  const halfHourPool = publicHalfHourSimPool(business);
+  if (halfHourPool && (input.durationMinutes !== 60 || rentalIds.length !== 1 || String(rentalIds[0]) !== halfHourPool.id || metadata?.rentalScope !== undefined))
+    throw sourceError("The public half-hour catalog requires its single one-hour rental");
   const scoped = oneHourVariants(business);
   if (metadata?.rentalScope !== undefined && (metadata.rentalScope !== ACUITY_ONE_HOUR_VARIANTS || !scoped ||
       metadata.publicCatalogSha256 !== scoped.publicCatalogSha256 || input.durationMinutes !== 60 ||
@@ -58,7 +61,7 @@ export async function fetchAcuitySimulatorAvailability(input: SimulatorAvailabil
   if (scoped && metadata?.rentalScope !== ACUITY_ONE_HOUR_VARIANTS) throw sourceError("The public rental variants require their complete scoped catalog");
   const numbered = metadata?.rentalScope === undefined && metadata?.numberedBays !== undefined
     ? selectNumberedBays(business, metadata, rentalIds.map(String), input.durationMinutes) : null;
-  const products: PublicProduct[] = numbered ?? (scoped ? scoped.ids.map(id => ({ id, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) :
+  const products: PublicProduct[] = halfHourPool ? [halfHourPool] : numbered ?? (scoped ? scoped.ids.map(id => ({ id, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) :
     [selectPublicRentalProduct(business, rentalIds.map(String), input.durationMinutes)]);
   const collected: SimulatorAvailabilityResult["slots"] = [];
   let evidenceUrl = url.href;
@@ -120,6 +123,34 @@ function oneHourVariants(business: Record<string, unknown>) {
   return { ids: selected.map(row=>String(row.id)).sort(), publicCatalogSha256: createHash("sha256").update(JSON.stringify({
     appointmentTypes: business.appointmentTypes, calendars: business.calendars, description: business.description,
     timezone: business.timezone, includesAdminOnly: business.includesAdminOnly, isExpired: business.isExpired })).digest("hex") };
+}
+
+/** Closed public catalog observed with half-hour intermediate rental products.
+ * Validate every published rental; expose only the unambiguous full hour.
+ * League fees in their separate category never become rental candidates. */
+function publicHalfHourSimPool(business: Record<string, unknown>): PublicProduct | null {
+  const types = flattenPublicGroups(business.appointmentTypes);
+  const expected = new Map([ ["1-hour sim booking", 60], ["1-hour 30 min sim booking", 90], ["2-hour sim booking", 120],
+    ["2-hour 30 min sim booking", 150], ["3-hour sim booking", 180], ["3-hour 30 min sim booking", 210], ["4-hour sim booking", 240] ]);
+  if (!types.some(row => expected.has(normalizePlainName(row.name, 80) ?? ""))) return null;
+  const fail = (): never => { throw sourceError("The public half-hour simulator rental catalog changed"); };
+  const groups = record(business.appointmentTypes)!;
+  const rentals = Object.entries(groups).filter(([name]) => normalizePlainName(name, 80) === "simulator bookings");
+  if (rentals.length !== 1 || Object.keys(groups).some(name => !["simulator bookings", "winter league fees"].includes(normalizePlainName(name, 80) ?? "")) ||
+      Object.keys(groups).filter(name => normalizePlainName(name, 80) === "winter league fees").length > 1) return fail();
+  const [category, group] = rentals[0], rows = group as Record<string, unknown>[];
+  const calendars = flattenPublicGroups(business.calendars);
+  if (calendars.length !== 1 || calendars[0].id !== "any" || calendars[0].name !== "Any available" || calendars[0].timezone !== "" ||
+      rows.length !== 7 || new Set(types.map(row => String(row.id))).size !== types.length ||
+      rows.some(row => !PUBLIC_ID.test(String(row.id)) || row.category !== category || !expected.has(normalizePlainName(row.name, 80) ?? "") ||
+        !Number.isInteger(row.duration) || row.duration !== expected.get(normalizePlainName(row.name, 80) ?? "") ||
+        row.active !== true || row.private !== false || row.type !== "service" || row.classSize !== null || row.canChooseQuantity !== false ||
+        row.paddingBefore !== 0 || row.paddingAfter !== 0 || !Array.isArray(row.calendarIDs) || row.calendarIDs.length !== 1 || row.calendarIDs[0] !== "any") ||
+      new Set(rows.map(row => normalizePlainName(row.name, 80))).size !== 7 ||
+      types.some(row => !rows.includes(row) && expected.has(normalizePlainName(row.name, 80) ?? ""))) return fail();
+  const hour = rows.filter(row => row.duration === 60);
+  if (hour.length !== 1) return fail();
+  return { id: String(hour[0].id), calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" };
 }
 
 // Some clubs publish one service per numbered bay with no duration in
@@ -429,8 +460,10 @@ export function inspectAcuityPublicConfiguration(html: string, sourceUrl: string
     if (business.includesAdminOnly !== false || business.isExpired !== false) return rejected();
     contractField = "CATALOG";
     const types = flattenPublicGroups(business.appointmentTypes);
+    contractField = "RENTAL_IDENTITY";
+    const halfHourPool = publicHalfHourSimPool(business);
     const publicNamed = types.filter(row => publicNamedRentalProfile(business, row, Number(row.duration)) !== null);
-    const candidates = publicNamed.length ? publicNamed : types.filter(row =>
+    const candidates = halfHourPool ? types.filter(row => String(row.id) === halfHourPool.id) : publicNamed.length ? publicNamed : types.filter(row =>
       PUBLIC_ID.test(String(row.id)) && Number.isInteger(row.duration) && Number(row.duration) >= 30 && Number(row.duration) <= 240 && Number(row.duration) % 30 === 0 &&
       row.active === true && row.private === false && row.type === "service" && row.classSize === null && row.canChooseQuantity === false &&
       typeof row.name === "string" && (namedBayRental(row.name, Number(row.duration)) ||
@@ -441,7 +474,7 @@ export function inspectAcuityPublicConfiguration(html: string, sourceUrl: string
     if (!candidates.length || candidates.length > 20) return rejected();
     contractField = "RESOURCE_IDENTITY";
     const scope = oneHourVariants(business);
-    const rentals = scope ? scope.ids.map(id => ({ id, durationMinutes: 60, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) : candidates.map(row => {
+    const rentals = halfHourPool ? [{ id: halfHourPool.id, durationMinutes: 60, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const }] : scope ? scope.ids.map(id => ({ id, durationMinutes: 60, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) : candidates.map(row => {
       const product = selectPublicRentalProduct(business, [String(row.id)], Number(row.duration));
       return { id: product.id, durationMinutes: Number(row.duration), calendarIds: product.calendarIds,
         ...(product.calendarKind !== "NAMED_BAY" ? { calendarKind: product.calendarKind } : {}),

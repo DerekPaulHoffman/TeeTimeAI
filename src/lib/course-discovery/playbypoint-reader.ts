@@ -9,7 +9,7 @@ import { createNativePublicBrowserProxy } from "./native-public-browser";
 import { isSafeBrowserAssetUrl, isSafeRecipeUrl, type AccessExecutionInput } from "./recipe";
 import { teeItUpCompleteStreetAddress } from "./teeitup-official-booking-source";
 import { playbyPointClientHash, parsePlaybyPointWidget, playbyPointMetadataSchema,
-  playbyPointOptionsSchema, playbyPointPublicHeader, playbyPointReadInput, playbyPointResourceSelection, isPlaybyPointPublicFacilityRead,
+  playbyPointOptionsSchema, playbyPointOptionsDiagnostic, playbyPointPublicHeader, playbyPointReadInput, playbyPointReadDiagnostic, playbyPointResourceSelection, isPlaybyPointPublicFacilityRead,
   type PlaybyPointMetadata, type PlaybyPointOptions, type PlaybyPointSource } from "./playbypoint-public";
 
 type Dependencies = { deadlineAt?: Date; localCapabilities?: readonly "LOCAL_CHROME"[];
@@ -24,6 +24,17 @@ export function playbyPointFailureCode(error: unknown, phase: string) {
   return `PLAYBYPOINT_${stage}_${error instanceof Error && error.name === "TimeoutError" ? "TIMEOUT" : "FAILED"}`;
 }
 const nameKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+/** Preserve a single letter attached to the house number. All other address
+ * components still pass the existing complete-street parser unchanged. */
+export function playbyPointStreetAddress(value: string) {
+  if (typeof value !== "string" || value.length > 1024 || /[\u0000-\u001f\u007f]/u.test(value)) return;
+  const ordinary = teeItUpCompleteStreetAddress(value);
+  if (ordinary) return { ...ordinary, numberSuffix: "" };
+  const suffixed = /^(\d{1,7})([a-z])(\s+.+)$/iu.exec(value.trim());
+  if (!suffixed) return;
+  const address = teeItUpCompleteStreetAddress(suffixed[1] + suffixed[3]);
+  return address ? { ...address, numberSuffix: suffixed[2].toLowerCase() } : undefined;
+}
 function officialBookingLinks(html: string, officialUrl: string) {
   const roots = new Set<string>(), official = new URL(officialUrl);
   const walk = (node: DefaultTreeAdapterMap["node"]) => {
@@ -49,12 +60,13 @@ export function isPlaybyPointCandidate(source: PlaybyPointSource) {
 }
 export function playbyPointRouteAllowed(request: {
   url: string; method: string; type: string; body: string | null; headers: Record<string, string>;
-}, scope: { root: string; widget: string | null; date: string }) {
+}, scope: { root: string; widget: string | null; date: string; golfControlBound?: boolean }) {
   try {
     const url = new URL(request.url), root = new URL(scope.root), widget = scope.widget && parsePlaybyPointWidget(scope.widget);
+    if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) return false;
     const api = widget && "https://app.playbypoint.com/v1/" + widget.facilityUuid + "/graphql";
     if (request.url === api && request.method === "POST") {
-      const input = playbyPointReadInput(request.body);
+      const input = playbyPointReadInput(request.body, scope.golfControlBound);
       const bootstrap = input && Object.keys(input).length === 0 || isPlaybyPointPublicFacilityRead(request.body);
       const dated = input?.date && input.dateFrom && input.dateTo && input.date >= input.dateFrom && input.date <= input.dateTo &&
         (input.sport === undefined || input.date === scope.date);
@@ -71,7 +83,9 @@ export function playbyPointRouteAllowed(request: {
     if (url.origin === root.origin && /^\/page_builder\/api\/facilities\/[A-Za-z0-9_-]{1,100}\/pages\/home$/u.test(url.pathname) &&
       !url.search && ["fetch", "xhr"].includes(request.type)) return true;
     if (request.type === "document") return request.url === scope.root || request.url === root.origin + "/book" ||
-      /^\/book\/[A-Za-z0-9_-]{1,100}$/u.test(url.pathname) && url.origin === root.origin && !url.search ||
+      /^\/book\/[A-Za-z0-9_-]{1,100}$/u.test(url.pathname) &&
+        !/^\/book\/(?:checkout|cart|payment|session|account|login|confirm|cancel)$/iu.test(url.pathname) &&
+        url.origin === root.origin && !url.search ||
       request.url === scope.widget;
     if (url.origin === "https://greenfield.playbypoint.com" && url.pathname === "/bootstrap-platform-auth.js" && !url.search) return true;
     return ["script", "stylesheet"].includes(request.type) &&
@@ -100,12 +114,14 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
   }).catch(error => { controller.abort(); queue.dispose(); throw error; });
   if (roots.length !== 1 || source.bookingUrl !== officialUrl && new URL(source.bookingUrl).origin !== new URL(roots[0]).origin)
     { controller.abort(); queue.dispose(); fail("PLAYBYPOINT_OFFICIAL_SOURCE_UNVERIFIED"); }
-  const root = roots[0], scope = { root, widget: null as string | null, date: input.date };
+  const root = roots[0], scope = { root, widget: null as string | null, date: input.date, golfControlBound:false };
   const proxy = await createNativePublicBrowserProxy({ signal, maxBytes: 24_000_000, maxConnections: 200 })
     .catch(error => { controller.abort(); queue.dispose(); throw error; });
   let browser: Browser | undefined;
   let phase = "LAUNCH", requestCount = 0, verifiedClient = false;
-  const denied: string[] = [];
+  let responseDiagnostic:ReturnType<typeof playbyPointOptionsDiagnostic>|undefined;
+  const denied: Array<"GRAPHQL" | "DOCUMENT" | "ASSET" | "OTHER"> = [];
+  const graphql: Array<ReturnType<typeof playbyPointReadDiagnostic> & { endpointMatches: boolean }> = [];
   try {
     browser = deps.launchBrowser ? await deps.launchBrowser(proxy.server) : await launchPublicReadBrowser({
       headless: process.platform !== "win32", ...(process.platform === "win32" ? { channel: "chrome" } : {}),
@@ -125,6 +141,12 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
           signal.throwIfAborted();
           const headers = await request.allHeaders();
           const body = request.postData();
+          if (request.method() === "POST" && /^\/v1\/[A-Za-z0-9-]{1,100}\/graphql$/u.test(new URL(request.url()).pathname)) {
+            const widget = scope.widget && parsePlaybyPointWidget(scope.widget);
+            graphql.push({ ...playbyPointReadDiagnostic(body, headers, scope.date),
+              endpointMatches: Boolean(widget && request.url() === `https://app.playbypoint.com/v1/${widget.facilityUuid}/graphql`) });
+            if (graphql.length > 3) graphql.shift();
+          }
           if (++requestCount > 180 || !playbyPointRouteAllowed({ url: request.url(), method: request.method(),
             type: request.resourceType(), body, headers }, scope)) throw Error("PLAYBYPOINT_READ_REJECTED");
           const hostname = new URL(request.url()).hostname;
@@ -141,7 +163,9 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
           }, undefined, request.method() === "GET" && ["script", "stylesheet"].includes(request.resourceType())
             ? new URL(request.url()).origin : undefined);
         } catch {
-          denied.push(request.method() + " " + request.resourceType() + " " + new URL(request.url()).pathname.slice(0,100));
+          denied.push(new URL(request.url()).pathname.endsWith("/graphql") ? "GRAPHQL"
+            : request.resourceType() === "document" ? "DOCUMENT"
+            : ["script", "stylesheet"].includes(request.resourceType()) ? "ASSET" : "OTHER");
           if (denied.length > 15) denied.shift();
           if (!continued) await route.abort().catch(() => {});
         }
@@ -149,11 +173,14 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       phase = "IDENTITY";
       const landing = await page.goto(root, { waitUntil: "domcontentloaded", timeout: 30000 });
       if (landing?.status() !== 200 || page.url() !== root) fail("PLAYBYPOINT_IDENTITY_UNVERIFIED");
-      const heading = page.getByRole("heading", { level: 1, name: source.venueName, exact: true });
+      // Public page-builder roots can leave h1 empty and put the venue in
+      // h2. Accept one exact visible venue heading at either level; the full
+      // street-address check below remains independently required.
+      const heading = page.locator("h1:visible, h2:visible").filter({ hasText: new RegExp(`^\\s*${source.venueName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "u") });
       await heading.waitFor({ timeout: 15000 });
-      const canonicalAddress = teeItUpCompleteStreetAddress(source.venueAddress!);
+      const canonicalAddress = playbyPointStreetAddress(source.venueAddress!);
       const paragraphs = await page.locator("p").allTextContents();
-      const addresses = paragraphs.map(value => teeItUpCompleteStreetAddress(value)).filter(Boolean);
+      const addresses = paragraphs.map(value => playbyPointStreetAddress(value)).filter(Boolean);
       if (!canonicalAddress || !addresses.some(address => JSON.stringify(address) === JSON.stringify(canonicalAddress)) ||
         nameKey(await heading.innerText()) !== nameKey(source.venueName)) fail("PLAYBYPOINT_IDENTITY_UNVERIFIED");
       const entry = page.getByRole("link", { name: "Book Now", exact: true });
@@ -176,24 +203,43 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       const api = "https://app.playbypoint.com/v1/" + widget.facilityUuid + "/graphql";
       const responseFor = (predicate: (value: NonNullable<ReturnType<typeof playbyPointReadInput>>) => boolean) =>
         page.waitForResponse(response => response.url() === api && response.request().method() === "POST" &&
-          response.request().frame() === page.mainFrame() && (() => { const value = playbyPointReadInput(response.request().postData()); return value !== null && predicate(value); })(),
+          response.request().frame() === page.mainFrame() && (() => { const value = playbyPointReadInput(response.request().postData(),scope.golfControlBound); return value !== null && predicate(value); })(),
         { timeout: 18000 });
       const readResponse = async (response: BrowserResponse): Promise<PlaybyPointOptions> => {
         if (!verifiedClient || response.status() !== 200 || !/application\/json/iu.test(response.headers()["content-type"] ?? "")) fail("PLAYBYPOINT_PUBLIC_READ_FAILED");
         const bytes = await response.body();
         if (bytes.length > 1_000_000) fail("PLAYBYPOINT_RESPONSE_LIMIT");
-        return playbyPointOptionsSchema.parse(JSON.parse(bytes.toString("utf8"))).data.whiteLabelFacility;
+        let value:unknown;
+        try { value=JSON.parse(bytes.toString("utf8")); }
+        catch {responseDiagnostic=playbyPointOptionsDiagnostic(undefined);fail("PLAYBYPOINT_RESPONSE_JSON_UNVERIFIED");}
+        responseDiagnostic=playbyPointOptionsDiagnostic(value);
+        const parsed=playbyPointOptionsSchema.safeParse(value);
+        if(!parsed.success)fail("PLAYBYPOINT_RESPONSE_SHAPE_UNVERIFIED");
+        return parsed.data.data.whiteLabelFacility;
       };
       phase = "DATE_CONTROL";
       await dateButton.waitFor({ timeout: 20000 });
       phase = "DATE_CLICK";
       await dateButton.click();
-      const publicOptions = responseFor(value => value.date === input.date && value.sport === "SIMULATOR" && value.hourStart === undefined);
       phase = "SIMULATOR_CONTROL";
-      await ui.getByRole("button", { name: "Simulator", exact: true }).click();
+      const sportControl=ui.getByRole("button", { name: /^(?:Simulator|Golf)$/u });
+      await sportControl.waitFor({state:"visible",timeout:18000});
+      if(await sportControl.count()!==1 || !await sportControl.isVisible() || !await sportControl.isEnabled() || !verifiedClient)
+        fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");
+      const label=(await sportControl.innerText()).trim();
+      if(label!=="Simulator" && label!=="Golf") fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");
+      // Private session state, set only from this exact visible enabled public
+      // control after the fixed client digest and venue have been verified.
+      scope.golfControlBound=label==="Golf";
+      const publicOptions = responseFor(value => value.date === input.date &&
+        (value.sport === "SIMULATOR" || scope.golfControlBound && value.sport === "GOLF") && value.hourStart === undefined);
+      await sportControl.click();
       phase = "SIMULATOR_RESPONSE";
-      const options = await readResponse(await publicOptions);
-      const resources = playbyPointResourceSelection(options, { date: input.date, timeZone: source.timeZone });
+      const publicResponse=await publicOptions;
+      const sport=playbyPointReadInput(publicResponse.request().postData(),scope.golfControlBound)?.sport;
+      if(sport!=="SIMULATOR" && sport!=="GOLF") fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");
+      const options = await readResponse(publicResponse);
+      const resources = playbyPointResourceSelection(options, { date: input.date, timeZone: source.timeZone,sport });
       if (!resources.length) fail("PLAYBYPOINT_RESOURCES_UNVERIFIED");
       const metadata = playbyPointMetadataSchema.parse({ family: "PLAYBYPOINT", entryUrl: source.bookingUrl,
         warmTransport: "NATIVE_CHROME", requiredCapability: "LOCAL_CHROME",
@@ -209,7 +255,7 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       for (const start of starts) {
         signal.throwIfAborted();
         const end = start.hourStart + 3600;
-        const reply = responseFor(value => value.date === input.date && value.sport === "SIMULATOR" &&
+        const reply = responseFor(value => value.date === input.date && value.sport === sport &&
           value.hourStart === start.hourStart && value.hourEnd === end);
         const dateFormat = (seconds: number) => { const hours = Math.floor(seconds / 3600), minutes = seconds % 3600 / 60;
           return `${hours % 12 || 12}${minutes ? ":" + String(minutes).padStart(2,"0") : ""}`; };
@@ -218,7 +264,7 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
         await ui.getByRole("button", { name: button, exact: true }).click();
         const current = await readResponse(await reply);
         const available = playbyPointResourceSelection(current, { facilityId: metadata.facilityId, date: input.date,
-          timeZone: input.timeZone, start: start.hourStart, end });
+          timeZone: input.timeZone, start: start.hourStart, end,sport });
         for (const resource of available) {
           if (!metadata.resources.some(value => value.id === resource.id && value.name === resource.name)) fail("PLAYBYPOINT_RESOURCES_CHANGED");
           const clock = (seconds: number) => String(Math.floor(seconds / 3600)).padStart(2,"0") + ":" + String(seconds % 3600 / 60).padStart(2,"0");
@@ -228,17 +274,18 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
           slots.push({ sourceId: `playbypoint-${metadata.facilityId}-${resource.id}-${startsAt}`, startsAt, endsAt,
             availableSpots: 1, capacity: null, bookingUrl: source.bookingUrl, resourceId: resource.id });
         }
-        const cleared = responseFor(value => value.date === input.date && value.sport === "SIMULATOR" && value.hourStart === undefined);
+        const cleared = responseFor(value => value.date === input.date && value.sport === sport && value.hourStart === undefined);
         await ui.getByRole("button", { name: button, exact: true }).click();
         const reset = await readResponse(await cleared);
-        playbyPointResourceSelection(reset, { facilityId: metadata.facilityId, date: input.date, timeZone: input.timeZone });
+        playbyPointResourceSelection(reset, { facilityId: metadata.facilityId, date: input.date, timeZone: input.timeZone,sport });
       }
       return { metadata, slots };
     } finally { signal.removeEventListener("abort", abort); }
   } catch (error) {
     const code = playbyPointFailureCode(error, phase);
-    throw Object.assign(Error(code), { details: { phase, requestCount, denied,
-      errorKind: error instanceof Error ? error.name : "unknown" } });
+    throw Object.assign(Error(code), { details: { phase, requestCount, denied, verifiedClient, graphql,
+      ...(responseDiagnostic?{response:responseDiagnostic}:{}),
+      errorKind: error instanceof Error ? error.name === "TimeoutError" ? "TIMEOUT" : "ERROR" : "UNKNOWN" } });
   } finally {
     controller.abort(); queue.dispose();
     await browser?.close().catch(() => {});
