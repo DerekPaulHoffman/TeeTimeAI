@@ -15,7 +15,7 @@ const MAX_RESPONSE_BYTES = 600_000;
 export const ACUITY_ONE_HOUR_VARIANTS = "PUBLIC_ONE_HOUR_POOLED_VARIANTS_V1" as const;
 type Node = DefaultTreeAdapterMap["node"];
 type PublicProduct = { id: string; calendarIds: string[]; calendarKind: "NAMED_BAY" | "OPAQUE_AGGREGATE" | "OPAQUE_POOLED";
-  aggregateRentalIdentity?: "DURATION_LABELLED_SIM_RENTAL" };
+  aggregateRentalIdentity?: "DURATION_LABELLED_SIM_RENTAL"; specificCalendars?: true; publicHours?: { start: number; end: number } };
 export type AcuityResourceIdentityDiagnostic = {
   reason: "RENTAL_CALENDARS_INVALID" | "CALENDAR_CATALOG_INVALID" | "CALENDAR_MATCH_AMBIGUOUS" |
     "CALENDAR_NAME_UNVERIFIED" | "CALENDAR_TIMEZONE_MISMATCH" |
@@ -58,24 +58,33 @@ export async function fetchAcuitySimulatorAvailability(input: SimulatorAvailabil
   if (scoped && metadata?.rentalScope !== ACUITY_ONE_HOUR_VARIANTS) throw sourceError("The public rental variants require their complete scoped catalog");
   const numbered = metadata?.rentalScope === undefined && metadata?.numberedBays !== undefined
     ? selectNumberedBays(business, metadata, rentalIds.map(String), input.durationMinutes) : null;
-  const products = numbered ?? (scoped ? scoped.ids.map(id => ({ id, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) :
+  const products: PublicProduct[] = numbered ?? (scoped ? scoped.ids.map(id => ({ id, calendarIds: ["any"], calendarKind: "OPAQUE_POOLED" as const })) :
     [selectPublicRentalProduct(business, rentalIds.map(String), input.durationMinutes)]);
   const collected: SimulatorAvailabilityResult["slots"] = [];
   let evidenceUrl = url.href;
   for (const product of products) {
+  for (const specificCalendar of product.specificCalendars ? product.calendarIds : [null]) {
   const aggregate = product.calendarKind === "OPAQUE_AGGREGATE" || product.calendarKind === "OPAQUE_POOLED";
   const readUrl = new URL("/api/scheduling/v1/availability/times", aggregate ? url.origin : ORIGIN);
   readUrl.search = new URLSearchParams(aggregate
     ? { owner: ownerKey, appointmentTypeId: product.id, calendarId: product.calendarIds[0], startDate: input.date,
         maxDays: "1", timezone: input.timeZone }
-    : { owner: ownerKey, calendarId: "any", appointmentTypeId: product.id, startDate: input.date, timezone: input.timeZone }).toString();
+    : { owner: ownerKey, calendarId: specificCalendar ?? "any", appointmentTypeId: product.id, startDate: input.date, timezone: input.timeZone }).toString();
   let payload: unknown;
   try { payload = JSON.parse(await publicRead(readUrl, "application/json", fetchImpl)); }
   catch (error) { if (error instanceof SimulatorAvailabilityError) throw error; throw schemaError("The public simulator calendar returned an invalid availability response"); }
   const envelope = record(payload);
   if (!envelope) throw schemaError("The public simulator calendar did not return a date-keyed response");
-  const slots = aggregate ? parseAggregateDates(input, envelope, product.id, maxPartySize) : parseLegacyDate(input, envelope, product.id, maxPartySize);
-  collected.push(...slots); evidenceUrl = readUrl.href;
+  const slots = aggregate || product.specificCalendars ? parseAggregateDates(input, envelope, product.id, maxPartySize) : parseLegacyDate(input, envelope, product.id, maxPartySize);
+  const clock = new Intl.DateTimeFormat("en-GB", { timeZone: input.timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  collected.push(...slots.filter(slot => {
+    if (!product.publicHours) return true;
+    const minutes = (date: Date) => { const [hour, minute] = clock.format(date).split(":").map(Number); return hour * 60 + minute; };
+    return minutes(slot.startsAt) >= product.publicHours.start && minutes(slot.endsAt) <= product.publicHours.end &&
+      slot.endsAt.getTime() - slot.startsAt.getTime() === input.durationMinutes * 60_000 && minutes(slot.endsAt) > minutes(slot.startsAt);
+  }).map(slot => specificCalendar ? { ...slot, resourceId: specificCalendar,
+    sourceId: `${slot.sourceId}:calendar:${specificCalendar}` } : slot)); evidenceUrl = readUrl.href;
+  }
   }
   // These are alternatives in one opaque pool. Identical whole intervals are
   // one opening, never extra bays; adjacent/partial intervals are not joined.
@@ -142,6 +151,8 @@ function selectPublicRentalProduct(business: Record<string, unknown>, rentalIds:
   const products = types.filter((item) => rentalIds.includes(String(item.id)) && item.duration === durationMinutes && item.active === true && item.private === false && item.type === "service" && item.classSize === null && item.canChooseQuantity === false);
   if (products.length !== 1) throw new SimulatorAvailabilityError("UNSUPPORTED_DURATION", "The official simulator scheduler does not offer an unambiguous public rental for the requested session length");
   const product = products[0];
+  const publicNamed = publicNamedRentalProfile(business, product, durationMinutes);
+  if (publicNamed) return publicNamed;
   const name = typeof product.name === "string" ? product.name : "";
   // An operator-reviewed ID still needs a current rental identity. League,
   // membership, instruction and fitting appointments are never rental stock.
@@ -267,7 +278,57 @@ function durationOnlySimulatorSession(business: Record<string, unknown>, product
 }
 
 function numberedBayName(value: unknown) {
-  return typeof value === "string" && /^\s*bay\s+\d+\b/iu.test(value);
+  return /^bay [1-9]\d*(?: \(private\))?$/u.test(normalizePlainName(value, 120) ?? "");
+}
+
+/** These public profiles bind each returned opening to an identified calendar.
+ * A restricted bay never becomes an opaque Any Available result. */
+function publicNamedRentalProfile(business: Record<string, unknown>, product: Record<string, unknown>, duration: number): PublicProduct | null {
+  const name = normalizePlainName(product.name, 80), venue = normalizePlainName(business.name, 120);
+  if (duration !== 60 || product.duration !== 60 || product.active !== true || product.private !== false || product.type !== "service" ||
+      product.classSize !== null || product.canChooseQuantity !== false || product.paddingBefore !== 0 || product.paddingAfter !== 0 ||
+      !PUBLIC_ID.test(String(product.id)) || typeof product.price !== "string" || !/^\d{1,4}\.\d{2}$/u.test(product.price) || Number(product.price) <= 0 ||
+      !venue || !Array.isArray(product.calendarIDs) || !product.calendarIDs.length || product.calendarIDs.length > 8) return null;
+  const ids = product.calendarIDs.map(String), calendars = flattenPublicGroups(business.calendars), types = flattenPublicGroups(business.appointmentTypes);
+  if (ids.some(id => !PUBLIC_ID.test(id)) || new Set(ids).size !== ids.length ||
+      types.filter(row => String(row.id) === String(product.id)).length !== 1 ||
+      types.filter(row => normalizePlainName(row.name, 80) === name && row.duration === 60).length !== 1) return null;
+  const selected = ids.map(id => calendars.filter(row => String(row.id) === id));
+  if (selected.some(rows => rows.length !== 1 || rows[0].timezone !== business.timezone)) return null;
+  if (name === "simulator booking 1 hour" && /\bgolf\b/u.test(venue)) {
+    const allowed = selected.filter(rows => /^bay [1-9]\d*$/u.test(normalizePlainName(rows[0].name, 80) ?? ""));
+    const restricted = selected.filter(rows => /^bay [1-9]\d* - right handed only$/u.test(normalizePlainName(rows[0].name, 80) ?? ""));
+    if (!restricted.length || !allowed.length || allowed.length + restricted.length !== ids.length) return null;
+    const other = calendars.filter(row => !ids.includes(String(row.id)) && row.id !== "any");
+    if (other.some(row => normalizePlainName(row.name, 80) !== "private bay" || row.timezone !== business.timezone) ||
+        calendars.filter(row => row.id === "any").some(row => row.name !== "Any available" || row.timezone !== "")) return null;
+    return { id: String(product.id), calendarIds: allowed.map(rows => String(rows[0].id)), calendarKind: "NAMED_BAY", specificCalendars: true };
+  }
+  if (name !== "1 hour" || ids.length !== 1 || calendars.length !== 1) return null;
+  const brand = venue.replace(/ golf club$/u, "");
+  if (brand === venue || brand.length < 2 || normalizePlainName(selected[0][0].name, 120) !== `${brand} bay`) return null;
+  const description = publicDescription(product.description), venueDescription = publicDescription(business.description);
+  if (description !== "Golf + multi-sport. Bring your own clubs or use ours." || !venueDescription ||
+      /\b(?:membership required|members? only|private inventory)\b/iu.test(venueDescription)) return null;
+  const windows = [...venueDescription.matchAll(/\bHourly tee times available ([1-9]|1[0-2])(am|pm)[–-]([1-9]|1[0-2])(am|pm)\./gu)];
+  if (windows.length !== 1 || !/\bMembers enjoy 24\/7 access\.$/u.test(venueDescription)) return null;
+  const window = windows[0], start = (Number(window[1]) % 12 + (window[2] === "pm" ? 12 : 0)) * 60,
+    end = (Number(window[3]) % 12 + (window[4] === "pm" ? 12 : 0)) * 60;
+  if (start >= end || end - start < 60) return null;
+  return { id: String(product.id), calendarIds: ids, calendarKind: "NAMED_BAY", specificCalendars: true, publicHours: { start, end } };
+}
+
+function publicDescription(value: unknown) {
+  if (typeof value !== "string" || value.length > 8_000) return;
+  let unsafe = false;
+  const read = (node: Node): string => {
+    if ("tagName" in node && (["script", "style", "template", "noscript", "form", "input", "select", "textarea", "button"].includes(node.tagName) ||
+        node.attrs.some(attr => ["hidden", "inert"].includes(attr.name) || attr.name === "aria-hidden" && attr.value === "true" ||
+          attr.name === "style" && /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\D|$)/iu.test(attr.value)))) unsafe = true;
+    return "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(read).join(" ") : "";
+  };
+  const description = read(parse(value)).replace(/\s+/gu, " ").trim();
+  return unsafe ? undefined : description;
 }
 
 function pooledRentalDuration(name: string, durationMinutes: number) {
@@ -367,7 +428,9 @@ export function inspectAcuityPublicConfiguration(html: string, sourceUrl: string
     contractField = "PUBLIC_ACCESS";
     if (business.includesAdminOnly !== false || business.isExpired !== false) return rejected();
     contractField = "CATALOG";
-    const candidates = flattenPublicGroups(business.appointmentTypes).filter(row =>
+    const types = flattenPublicGroups(business.appointmentTypes);
+    const publicNamed = types.filter(row => publicNamedRentalProfile(business, row, Number(row.duration)) !== null);
+    const candidates = publicNamed.length ? publicNamed : types.filter(row =>
       PUBLIC_ID.test(String(row.id)) && Number.isInteger(row.duration) && Number(row.duration) >= 30 && Number(row.duration) <= 240 && Number(row.duration) % 30 === 0 &&
       row.active === true && row.private === false && row.type === "service" && row.classSize === null && row.canChooseQuantity === false &&
       typeof row.name === "string" && (namedBayRental(row.name, Number(row.duration)) ||

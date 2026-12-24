@@ -8,6 +8,9 @@ export const rosterSchema = z.object({
 }).strict().refine(r => new Set([...r.outdoor,...r.simulators]).size === 35);
 
 export const maxSampleGap = 16 * 60_000;
+// The verifier normally starts just before each ten-minute boundary.
+// Jitter past that boundary must not discard the following scheduled result.
+export const sampleWindow = (time:number) => Math.round(time/600000);
 const minute = 60_000;
 export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),

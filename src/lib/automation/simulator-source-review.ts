@@ -12,7 +12,7 @@ const trackers = /^(?:utm_[a-z0-9_]+|fbclid|gclid|dclid|msclkid|_ga|mc_cid|mc_ei
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 function publicUrl(value: string | null): URL | null {
-  if (!value || value.length > 2000 || /[\x00-\x20\\]/.test(value)) return null;
+  if (!value || value.length > 2000 || /[\x00-\x20\\#]/.test(value)) return null;
   try {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.port || url.hash ||
@@ -65,7 +65,7 @@ export async function inspectSimulatorSource(source: Source): Promise<Report> {
     });
     // Booking language must refer to a simulator surface, not dining/events.
     const eligible = links.filter(({ url, label }) =>
-      !/\b(?:dining|restaurant|table|party|event|lesson|league|membership|gift)\b/i.test(label) &&
+      !/\b(?:dining|restaurant|table|party|events?|lessons?|leagues?|memberships?|gifts?|camps?|demo|pass|passes|escape|party|rooms?)\b/i.test(label+" "+url.pathname) &&
       (simulator.test(`${label} ${url.pathname.replace(/[-_]/g, " ")}`) || sim && booking.test(label)));
     if (hasIdentity) for (const { url } of eligible) candidates.add(url.href);
     evidence.push({ page: final.href, identity, simulator: sim, phone: phoneOnly, signIn: login,

@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
-import { countRecoveries, maxSampleGap, measure, rosterSchema } from "./responder-progress";
+import { countRecoveries, maxSampleGap, measure, rosterSchema, sampleWindow } from "./responder-progress";
 
 const t=Date.parse("2026-12-24T03:00:00Z");
+it("keeps successive scheduled runs distinct when the first one is slightly late",()=>{
+  expect(sampleWindow(t+100000)).toBe(sampleWindow(t-27000));
+  expect(sampleWindow(t+100000)).not.toBe(sampleWindow(t+575000));
+});
 function tick(checked=t) {
   return {cohort:"original",checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,

@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
 import { backgroundVersion } from "@/lib/automation/simulator-background-check";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
-import { countRecoveries, measure, outdoorProofVersion, progressVersion, rosterSchema, sampleSchema } from "@/lib/automation/responder-progress";
+import { countRecoveries, measure, outdoorProofVersion, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const home=join(process.env.USERPROFILE!, ".codex");
@@ -121,7 +121,7 @@ async function main(){
     reviewedSimulators:reviewed("simulator-sources.json",roster.simulators)},previous);
   console.log(JSON.stringify(sample));
   if(!apply || !enabled() || runtimeVersion!==git("rev-parse","HEAD")) return;
-  const id="responder-progress-"+cohort.slice(0,12)+"-"+Math.floor(checked/600000);
+  const id="responder-progress-"+cohort.slice(0,12)+"-"+sampleWindow(checked);
   await prisma.automationRun.createMany({skipDuplicates:true,data:[{id,promptVersion:progressVersion,runtimeVersion,
     startedAt:new Date(checked),completedAt:new Date(),status:"COMPLETED",audit:sample,
     outcome:sample.since?"observed":"interrupted"}]});

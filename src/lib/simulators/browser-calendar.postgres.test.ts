@@ -90,7 +90,17 @@ it.skipIf(!url)(
       expect((await post({ ...report, job: { ...job, leaseToken: randomUUID() } })).status).toBe(409);
       expect((await post(report)).status).toBe(200);
       expect((await post(report)).status).toBe(409);
+      const first = await prisma.courseOffering.findUniqueOrThrow({ where: { id } });
+      expect(first.monitoringState).toBe("VERIFYING");
+      expect(first.monitoringVerifiedAt).toBeNull();
+      expect(await readBrowserCalendar(first, date, "America/New_York")).toBeNull();
+      expect((await sessions()).status).toBe("UNAVAILABLE");
+      await prisma.simulatorCalendar.update({ where: { offeringId: id }, data: { nextCheckAt: new Date() } });
+      const second = await (await post({ next: true })).json();
+      expect(second.job.leaseToken).not.toBe(job.leaseToken);
+      expect((await post({ ...report, job: second.job })).status).toBe(200);
       const entry = await prisma.courseOffering.findUniqueOrThrow({ where: { id } });
+      expect(entry.monitoringState).toBe("HEALTHY");
       const read = await readBrowserCalendar(entry, date, "America/New_York");
       expect(read?.slots.length).toBe(3);
       expect(await readBrowserCalendar({ ...entry, verifiedAt: new Date(0) }, date, "America/New_York")).toBeNull();

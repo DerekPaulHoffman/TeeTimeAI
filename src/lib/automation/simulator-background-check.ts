@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { parseMindbodyAppointmentSource } from "../course-discovery/mindbody-appointment-grid";
 import { getCourseLocalDate, addIsoDateDays } from "@/lib/courses/inventory-horizon";
 import { hasSimulatorSupportOwnership } from "./simulator-support-incidents";
 
@@ -11,8 +12,11 @@ export function backgroundScope(now: Date): Prisma.CourseOfferingWhereInput {
     kind:"SIMULATOR", active:true, verifiedAt:{not:null}, publicAccessStatus:"PUBLIC",
     monitoringMode:"AUTOMATIC", automationEligibility:"ALLOWED",
     supportedDurationsMinutes:{has:60}, observationToken:null, publicCalendar:null,
-    monitoringState:"DEGRADED_RETRYING", bookingUrl:{startsWith:"https://clients.uschedule.com/"},
-    OR:[{providerFamilyKey:null},{providerFamilyKey:"USCHEDULE_SIM_BOOKING",activeAccessRecipeId:null}],
+    monitoringState:"DEGRADED_RETRYING",
+    OR:[{bookingUrl:{startsWith:"https://clients.uschedule.com/"},
+        OR:[{providerFamilyKey:null},{providerFamilyKey:"USCHEDULE_SIM_BOOKING",activeAccessRecipeId:null}]},
+      {bookingUrl:{startsWith:"https://clients.mindbodyonline.com/classic/ws?"},
+        activeAccessRecipeId:{not:null},providerFamilyKey:null}],
     simulatorSupportIncident:{status:"AUTO_INVESTIGATING",resolvedAt:null,reason:{in:["NEEDS_ADAPTER","FETCH_FAILED"]},
       OR:[{retryAt:null},{retryAt:{lte:now}}]},
     preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
@@ -27,6 +31,8 @@ export async function backgroundTarget(tx:Prisma.TransactionClient,id:string) {
   if (!o?.bookingUrl || !o.evidenceUrl || o.course.website!==o.evidenceUrl ||
       !o.simulatorSupportIncident || o.simulatorSupportIncident.evidenceUrl!==o.evidenceUrl ||
       await hasSimulatorSupportOwnership(tx,id)) return null;
+  if (!o.bookingUrl.startsWith("https://clients.uschedule.com/") &&
+    !(o.activeAccessRecipeId && parseMindbodyAppointmentSource(o.bookingUrl))) return null;
   return {...o,bookingUrl:o.bookingUrl,incident:o.simulatorSupportIncident};
 }
 

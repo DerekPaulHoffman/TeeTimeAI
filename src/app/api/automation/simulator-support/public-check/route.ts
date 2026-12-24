@@ -9,6 +9,7 @@ import {isSimulatorModeEnabled} from "@/lib/simulators/config";
 import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/providers/uschedule";
 import {fetchSimulatorAvailability} from "@/lib/simulators/providers";
 import {runWithProviderRequestLease} from "@/lib/automation/provider-request-lease";
+import {unverifiedRental,inspectPublicRental} from "@/lib/automation/simulator-public-rental";
 
 export const runtime="nodejs";
 export const maxDuration=120;
@@ -27,7 +28,14 @@ export async function POST(request:NextRequest) {
     request.nextUrl.hostname!=="teetimespot.com" || !isSimulatorModeEnabled() || sha!==input.data.runtime) return unavailable();
   try {
     const o=await backgroundTarget(prisma,input.data.id);
-    if(!o || o.activeAccessRecipeId || o.monitoringRevision!==input.data.revision ||
+    if(!o) {
+      const rental=await unverifiedRental(prisma,input.data.id);
+      if(!rental || rental.monitoringRevision!==input.data.revision) return unavailable();
+      const result=await runWithProviderRequestLease("acuityscheduling.com",()=>inspectPublicRental(rental,sha));
+      if(!result.acquired || !result.value) return unavailable();
+      return NextResponse.json(result.value,{headers:{"Cache-Control":"no-store"}});
+    }
+    if(o.activeAccessRecipeId || o.monitoringRevision!==input.data.revision ||
        !/^https:\/\/clients\.uschedule\.com\/[a-z0-9_-]+\/booking$/.test(o.bookingUrl)) return unavailable();
     const date=checkDay(o.course.timeZone);
     const result=await runWithProviderRequestLease("clients.uschedule.com",async()=>{

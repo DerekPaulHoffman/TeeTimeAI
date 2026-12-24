@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 
-import { fetchAcuitySimulatorAvailability, inspectAcuityPublicConfiguration, isAcuityPublicBookingUrl, projectAcuityPublicConfiguration } from "./acuity";
+import { fetchAcuitySimulatorAvailability, inspectAcuityPublicConfiguration, isAcuityPublicBookingUrl, projectAcuityPublicConfiguration, readAcuityPublicConfiguration } from "./acuity";
 import { fetchSimulatorAvailability } from "./index";
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput } from "./types";
 import { filterSimulatorSessionsForSearch } from "@/lib/tee-times/matching";
@@ -26,6 +26,105 @@ function landing(value = business()) { return `<html><script>var BUSINESS = ${JS
 function mockReads(payload: unknown = { "2026-10-10": [{ time: "2026-10-10T08:00:00-0400", slotsAvailable: 1 }] }, html = landing()) {
   return vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(html, { headers: { "Content-Type": "text/html" } })).mockResolvedValueOnce(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }));
 }
+
+describe("source-bound public named calendar profiles", () => {
+  const day = "2026-12-26", swingUrl = "https://swingersgolfclub.as.me/schedule/a926d51c", methuenUrl = "https://xgolfmethuen.as.me/schedule/0126eb1b";
+  const service = { duration: 60, active: true, private: false, type: "service", classSize: null, canChooseQuantity: false, paddingBefore: 0, paddingAfter: 0 };
+  const swing = () => ({ id: 39051233, name: "Swingers Golf Club", ownerKey: "a926d51c", timezone: "America/Los_Angeles",
+    includesAdminOnly: false, isExpired: false,
+    description: "24-hour cancellation policy: Full refund with 24+ hours’ notice. Late cancellations are non-refundable. Hourly tee times available 7am–10pm. Members enjoy 24/7 access.",
+    calendars: { "": [{ id: 13938595, name: "Swingers Bay", timezone: "America/Los_Angeles" }] },
+    appointmentTypes: { "": [{ ...service, id: 91894568, name: "1 Hour", description: "<p>Golf + multi-sport.</p><p>Bring your own clubs or use ours.</p>",
+      calendarIDs: [13938595], price: "40.00" }, { ...service, id: 91894995, name: "2 Hours", duration: 120,
+      description: "Golf + multi-sport. Bring your own clubs or use ours.", calendarIDs: [13938595], price: "80.00" }] } });
+  const safeIds = [14290213, 14307461, 14307465, 14307472, 14307477, 14307483];
+  const methuen = () => ({ id: 39767751, name: "X-Golf Methuen", ownerKey: "0126eb1b", timezone: "America/New_York",
+    includesAdminOnly: false, isExpired: false, description: "The Private Bay is the only Bay not subject to reassignment. Reservation length: one hour per person.",
+    calendars: { "": [{ id: "any" as string | number, name: "Any available", timezone: "" },
+      ...[14290213, 14304299, 14307461, 14307465, 14307472, 14307477, 14307483].map((id, i) => ({ id,
+        name: i === 1 ? "Bay 2 - Right Handed Only " : `Bay ${i + 1}`, timezone: "America/New_York" }))],
+      Methuen: [{ id: 14300899, name: "Private Bay", timezone: "America/New_York" }] },
+    appointmentTypes: { "Simulator Bookings ": [{ ...service, id: 95403355, name: "Simulator Booking 1 Hour ", price: "75.00",
+      calendarIDs: [14290213, 14304299, 14307461, 14307465, 14307472, 14307477, 14307483] }],
+      "Private SIM Booking ": [{ ...service, id: 95801757, name: "Private Simulator Booking 1 Hour ", price: "85.00", calendarIDs: [14300899] }],
+      Lessons: [{ ...service, id: 95802191, name: "1 Hour Lesson", price: "195.00", calendarIDs: [14290213] }] } });
+  function request(value: ReturnType<typeof swing> | ReturnType<typeof methuen>, url: string): SimulatorAvailabilityInput {
+    return { ...input, date: day, timeZone: value.timezone, durationMinutes: 60, partySize: 1,
+      offering: { ...input.offering, bookingUrl: url, maxPartySize: null, supportedDurationsMinutes: [60],
+        providerMetadata: { ownerKey: value.ownerKey, rentalProductIds: [String(Object.values(value.appointmentTypes)[0][0].id)] } } };
+  }
+  it.each(["swing", "methuen"] as const)("supports server configuration verification for the exact %s tenant", async kind => {
+    const value = kind === "swing" ? swing() : methuen(), url = kind === "swing" ? swingUrl : methuenUrl;
+    const fetchImpl = mockReads(undefined, landing(value));
+    const parsed = await readAcuityPublicConfiguration({ bookingUrl: url, fetchImpl });
+    expect(parsed?.venueName).toBe(value.name); expect(parsed?.configuration.businessId).toBe(String(value.id));
+    expect(parsed?.configuration.rentals).toEqual([{ id: kind === "swing" ? "91894568" : "95403355", durationMinutes: 60,
+      calendarIds: (kind === "swing" ? [13938595] : safeIds).map(String) }]);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it("binds Swingers openings to its one public bay and excludes membership hours and partial public windows", async () => {
+    const value = swing(), payload = { [day]: ["06:30", "07:00", "21:00", "21:30", "22:00"].map(time => ({ time: `${day}T${time}:00-0800`, slotsAvailable: 1 })) };
+    const fetchImpl = mockReads(payload, landing(value));
+    const result = await fetchAcuitySimulatorAvailability(request(value, swingUrl), fetchImpl);
+    expect(result.slots.map(row => row.startsAt.toISOString())).toEqual(["2026-12-26T15:00:00.000Z", "2026-12-27T05:00:00.000Z"]);
+    expect(result.slots.every(row => row.resourceId === "13938595" && row.maxPartySize === null)).toBe(true);
+    expect(new URL(String(fetchImpl.mock.calls[1][0])).searchParams.get("calendarId")).toBe("13938595");
+  });
+  it("queries only Methuen's six unrestricted real calendars, never a pool or the private/right-handed bay", async () => {
+    const value = methuen();
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => new URL(String(url)).pathname.startsWith("/schedule/") ?
+      new Response(landing(value), { headers: { "content-type": "text/html" } }) : Response.json({ [day]: [{ time: `${day}T10:00:00-0500`, slotsAvailable: 1 }] }));
+    const result = await fetchAcuitySimulatorAvailability(request(value, methuenUrl), fetchImpl);
+    expect(result.slots.map(row => row.resourceId)).toEqual(safeIds.map(String));
+    expect(fetchImpl.mock.calls.slice(1).map(([url]) => new URL(String(url)).searchParams.get("calendarId"))).toEqual(safeIds.map(String));
+    expect(new Set(result.slots.map(row => row.sourceId)).size).toBe(6);
+  });
+  it("refuses Methuen's previous pooled scope and catalog hash before any availability request", async () => {
+    const value = methuen(), req = request(value, methuenUrl);
+    req.offering.providerMetadata = { ownerKey: value.ownerKey, rentalProductIds: ["95403355", "95801757"],
+      rentalScope: "PUBLIC_ONE_HOUR_POOLED_VARIANTS_V1", publicCatalogSha256: "a".repeat(64) };
+    const fetchImpl = mockReads(undefined, landing(value));
+    await expect(fetchAcuitySimulatorAvailability(req, fetchImpl)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it.each(["private bay only", "mixed public and private", "unknown restriction", "changed calendar timezone", "changed price"])("keeps Methuen %s from becoming a pooled success", async kind => {
+    const value = methuen(), req = request(value, methuenUrl);
+    if (kind === "private bay only") req.offering.providerMetadata = { ownerKey: value.ownerKey, rentalProductIds: ["95801757"] };
+    if (kind === "mixed public and private") req.offering.providerMetadata = { ownerKey: value.ownerKey, rentalProductIds: ["95403355", "95801757"] };
+    if (kind === "unknown restriction") value.calendars[""][2].name = "Bay 2 - Left Handed Only";
+    if (kind === "changed calendar timezone") value.calendars[""][1].timezone = "America/Chicago";
+    if (kind === "changed price") value.appointmentTypes["Simulator Bookings "][0].price = "call us";
+    const fetchImpl = mockReads(undefined, landing(value));
+    await expect(fetchAcuitySimulatorAvailability(req, fetchImpl)).rejects.toBeInstanceOf(Error);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+  it.each(["price", "hours", "hidden hours", "calendar name", "timezone", "private", "owner", "duration", "description"])("rejects unverified Swingers %s", async kind => {
+    const value = swing(), product = value.appointmentTypes[""][0];
+    if (kind === "price") product.price = "contact us";
+    if (kind === "hours") value.description = "Members enjoy 24/7 access.";
+    if (kind === "hidden hours") value.description = `<span hidden>${value.description}</span>`;
+    if (kind === "calendar name") value.calendars[""][0].name = "Other Bay";
+    if (kind === "timezone") value.calendars[""][0].timezone = "America/New_York";
+    if (kind === "private") product.private = true;
+    if (kind === "owner") value.ownerKey = "otherowner";
+    if (kind === "duration") product.duration = 30;
+    if (kind === "description") product.description = "Golf instruction and multi-sport lessons.";
+    expect(projectAcuityPublicConfiguration(landing(value), swingUrl)).toBeUndefined();
+    const fetchImpl = mockReads(undefined, landing(value));
+    await expect(fetchAcuitySimulatorAvailability(request(value, swingUrl), fetchImpl)).rejects.toBeInstanceOf(Error);
+    expect(fetchImpl).toHaveBeenCalledTimes(kind === "owner" ? 0 : 1);
+  });
+  it.each([{}, { "2026-12-27": [] }])("refuses an incomplete specific-calendar date response", async payload => {
+    const value = swing();
+    await expect(fetchAcuitySimulatorAvailability(request(value, swingUrl), mockReads(payload, landing(value)))).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+  });
+  it("does not reinterpret unknown restricted bay suffixes as unrestricted numbered resources", async () => {
+    const value = methuen(); value.calendars[""][2].name = "Bay 2 - Staff Only";
+    const fetchImpl = mockReads(undefined, landing(value));
+    await expect(fetchAcuitySimulatorAvailability(request(value, methuenUrl), fetchImpl)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+});
 
 function describedSingleBayBusiness() {
   return { ...business(), description: "Public sports venue", calendars: { "Example Town": [
