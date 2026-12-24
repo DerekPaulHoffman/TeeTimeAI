@@ -1,5 +1,5 @@
 import { getVercelOidcToken } from "@vercel/oidc";
-import { IdentityPoolClient } from "google-auth-library";
+import { IdentityPoolClient, OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 
 import { inspectionResponse, property } from "./pages";
@@ -10,7 +10,24 @@ export class GoogleIssue extends Error {
   }
 }
 
+const readOnlyScope = "https://www.googleapis.com/auth/webmasters.readonly";
+const oauthSettings = z.strictObject({
+  clientId: z.string().trim().regex(/^[\w-]+\.apps\.googleusercontent\.com$/),
+  clientSecret: z.string().trim().min(1),
+  refreshToken: z.string().trim().min(1)
+});
+
 export function googleSettings() {
+  const oauth = process.env.GSC_READER_OAUTH?.trim();
+  if (oauth) {
+    if (process.env.VERCEL_ENV !== "production") return null;
+    try {
+      return oauthSettings.parse(JSON.parse(oauth));
+    } catch {
+      // Invalid credentials must never appear in diagnostics or select a different account.
+      return null;
+    }
+  }
   const provider = process.env.GSC_PROVIDER?.trim();
   const account = process.env.GSC_SERVICE_ACCOUNT?.trim();
   if (
@@ -25,9 +42,18 @@ export function googleSettings() {
   return { provider, account };
 }
 
-// Short-lived production credentials. No keys, refresh tokens or site-owner scopes.
 export async function connect(settings: NonNullable<ReturnType<typeof googleSettings>>) {
   try {
+    if ("refreshToken" in settings) {
+      const client = new OAuth2Client(settings.clientId, settings.clientSecret);
+      client.setCredentials({ refresh_token: settings.refreshToken });
+      const { token } = await client.getAccessToken();
+      if (!token) throw new GoogleIssue("identity");
+      const scopes = client.credentials.scope?.trim().split(/\s+/) ??
+        (await client.getTokenInfo(token)).scopes;
+      if (scopes.length !== 1 || scopes[0] !== readOnlyScope) throw new GoogleIssue("identity");
+      return googleReader(token);
+    }
     const client = new IdentityPoolClient({
       audience: "//iam.googleapis.com/" + settings.provider,
       subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
@@ -40,7 +66,7 @@ export async function connect(settings: NonNullable<ReturnType<typeof googleSett
         getSubjectToken: () =>
           getVercelOidcToken({ audience: "https://iam.googleapis.com/" + settings.provider })
       },
-      scopes: ["https://www.googleapis.com/auth/webmasters.readonly"]
+      scopes: [readOnlyScope]
     });
     const { token } = await client.getAccessToken();
     if (!token) throw new GoogleIssue("identity");

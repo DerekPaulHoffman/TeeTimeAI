@@ -11,7 +11,7 @@ const filters = {
 };
 const warnings = {
   identity:
-    "Google could not verify the production identity. Check the provider and account configuration.",
+    "Google could not verify the production account. Check read-only access or reconnect the account.",
   access: "Google access failed. Check API activation and the account’s Search Console permissions.",
   temporary: "Some checks failed. The next hourly run will try unfinished pages.",
   quota: "Google paused inspections for this site. Checks resume next day.",
