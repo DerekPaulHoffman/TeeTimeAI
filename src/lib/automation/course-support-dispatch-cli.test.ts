@@ -41,6 +41,22 @@ function legacyInspection(overrides: Record<string, unknown>) {
 }
 
 describe("course dispatcher command authority", () => {
+  it("combines scoped work without falling through to customer recovery", async () => {
+    const input = readDispatchArguments(["plan", "--scheduled-cycle", "--all-courses"]);
+    expect(input).toMatchObject({ allCourses: true, scheduledCycle: true });
+    expect(() => readDispatchArguments(["plan", "--all-courses"])).toThrow();
+    expect(() => readDispatchArguments(["plan", "--scheduled-cycle", "--outdoor-alerts", "--all-courses"])).toThrow();
+    const plan = vi.fn().mockResolvedValue(emptyPlan);
+    const refresh = vi.fn(), inspect = vi.fn();
+    vi.stubEnv("COURSE_DISCOVERY_ENABLED", "true");
+    vi.stubEnv("COURSE_DISCOVERY_ROLLOUT_MODE", "GENERAL");
+    try {
+      await planCourseDispatchCycle({ ...input, ownerThreadId: "parent", baseSha: "a".repeat(40) }, { plan, refresh, inspect });
+    } finally { vi.unstubAllEnvs(); }
+    expect(plan).toHaveBeenCalledWith(expect.objectContaining({ allCourses: true }));
+    expect(refresh).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+  });
   it("accepts outdoor alert repair only on the scheduled plan and never falls through to legacy work", async () => {
     const input = readDispatchArguments(["plan", "--scheduled-cycle", "--outdoor-alerts"]);
     expect(input).toMatchObject({ outdoorAlerts: true, scheduledCycle: true });

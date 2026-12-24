@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCourseDiscoveryClient } from "../../../scripts/automation/course-discovery-client.mjs";
 import { isSafeRecipeUrl, SERVER_DOCUMENT_SELECTOR_MESSAGE } from "./recipe";
-import { createCourseDiscoverySupervisor, discoveryWorkDeadline, validateClaimedDiscoveryJob, validateClaimedRecipeExecution } from "../../../scripts/automation/course-discovery-supervisor.mjs";
+import { createCourseDiscoverySupervisor, discoveryWorkDeadline, validateClaimedDiscoveryJob, validateClaimedRecipeExecution, DISCOVERY_SUPERVISOR_WATCHDOG_MS } from "../../../scripts/automation/course-discovery-supervisor.mjs";
 import { cleanupDiscoveryDirectory, createDiscoveryBrowser, createDiscoveryProcess, createDiscoverySnapshotCompactor, DISCOVERY_BROWSER_INPUT_SCHEMA, DISCOVERY_TOOLS, discoveryProcessEnvironment, prepareDiscoveryModelCatalog, readDiscoveryControllerCheckpoint, restrictedModelCatalog, runCourseDiscoveryWorker, verifyDiscoveryCandidate } from "../../../scripts/automation/course-discovery-worker.mjs";
 
 afterEach(() => { vi.useRealTimers(); });
@@ -26,6 +26,99 @@ const deferred = () => {
 };
 const untilCancelled = ({ signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
   signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+});
+
+describe("supervisor watchdog", () => {
+  it.each(["next", "nextExecution", "nextCalendar", "prepareWorker"])("stops admissions instead of overlapping a hung %s", async stage => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const pending = deferred(), onFatal = vi.fn(), onEvent = vi.fn(), startWorker = vi.fn();
+    let signal: AbortSignal | undefined;
+    const client = {
+      next: vi.fn(async (_worker?: string, requestSignal?: AbortSignal) => {
+        if (stage === "next") { signal = requestSignal; return pending.promise; }
+        return { job: null };
+      }),
+      nextExecution: vi.fn(async (_worker?: string, requestSignal?: AbortSignal) => {
+        if (stage === "nextExecution") { signal = requestSignal; return pending.promise; }
+        return { job: null };
+      }),
+      nextCalendar: vi.fn(async (requestSignal?: AbortSignal) => {
+        if (stage === "nextCalendar") { signal = requestSignal; return pending.promise; }
+        return { job: null };
+      }),
+    };
+    const supervisor = createCourseDiscoverySupervisor({ client, startWorker, onFatal, onEvent,
+      executeRecipe: vi.fn(), readCalendar: vi.fn(), runtimeVersion: "a".repeat(40),
+      prepareWorker: stage === "prepareWorker" ? () => pending.promise : undefined });
+    const started = supervisor.start();
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS - 1);
+    expect(onFatal).not.toHaveBeenCalled();
+    const calls = client[stage as "next" | "nextExecution" | "nextCalendar"]?.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1); await started;
+    expect(onFatal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "DISCOVERY_POLL_WATCHDOG_EXPIRED" }));
+    if (signal) expect(signal.aborted).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ event: "poll_completed" }));
+    // A late claim or late preparation cannot resurrect the stopped process.
+    pending.resolve({ job: job("late-job") });
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS);
+    await supervisor.tick(); await supervisor.stop();
+    expect(startWorker).not.toHaveBeenCalled();
+    if (calls !== undefined) expect(client[stage as "next" | "nextExecution" | "nextCalendar"]).toHaveBeenCalledTimes(calls);
+    expect(onFatal).toHaveBeenCalledOnce();
+  });
+
+  it.each(["read", "result"])("bounds a hung calendar %s without admitting its replacement", async stage => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const pending = deferred(), onFatal = vi.fn(), signals: AbortSignal[] = [];
+    const client = { next: vi.fn(async () => ({ job: null })), nextCalendar: vi.fn(async () => ({ job: { id: "calendar" } })),
+      calendarResult: vi.fn(async (_job: unknown, _result: unknown, signal: AbortSignal) => {
+        signals.push(signal); if (stage === "result") await pending.promise;
+      }) };
+    const readCalendar = vi.fn(async (_job: unknown, signal: AbortSignal) => {
+      signals.push(signal); return stage === "read" ? pending.promise : { available: [] };
+    });
+    const supervisor = createCourseDiscoverySupervisor({ client, startWorker: vi.fn(), readCalendar, onFatal, runtimeVersion: "a".repeat(40) });
+    await supervisor.start();
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS);
+    expect(onFatal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "DISCOVERY_CALENDAR_WATCHDOG_EXPIRED" }));
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    pending.resolve({ available: [] });
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS);
+    await supervisor.tick(); await supervisor.stop();
+    expect(client.nextCalendar).toHaveBeenCalledOnce();
+    expect(readCalendar).toHaveBeenCalledOnce();
+    expect(client.calendarResult).toHaveBeenCalledTimes(stage === "result" ? 1 : 0);
+    expect(onFatal).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a hung poll on shutdown without requiring the watchdog", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const onFatal = vi.fn(), pending = deferred();
+    const supervisor = createCourseDiscoverySupervisor({ client: { next: () => pending.promise }, startWorker: vi.fn(), onFatal });
+    const started = supervisor.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await supervisor.stop(); await started;
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS);
+    expect(onFatal).not.toHaveBeenCalled();
+  });
+
+  it("keeps owned work heartbeating until a poll timeout aborts every active worker", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const pending = deferred(), onFatal = vi.fn(), onEvent = vi.fn();
+    let workerSignal: AbortSignal | undefined;
+    const client = { next: vi.fn().mockResolvedValueOnce({ job: job() }).mockImplementation(() => pending.promise),
+      heartbeat: vi.fn(async () => ({})), fail: vi.fn() };
+    const supervisor = createCourseDiscoverySupervisor({ client, onFatal, onEvent,
+      startWorker: ({ signal }: { signal: AbortSignal }) => { workerSignal = signal; return untilCancelled({ signal }); } });
+    const started = supervisor.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.heartbeat).toHaveBeenCalled(); expect(workerSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(DISCOVERY_SUPERVISOR_WATCHDOG_MS - 60_000);
+    await started; await supervisor.stop();
+    expect(workerSignal?.aborted).toBe(true);
+    expect(onFatal).toHaveBeenCalledOnce(); expect(client.fail).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ event: "activated" }));
+  });
 });
 
 describe("controller resource guard retry disposition", () => {

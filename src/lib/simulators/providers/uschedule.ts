@@ -14,7 +14,7 @@ import { reviewedUScheduleService, simulatorPublicConfigurationSchema, uschedule
 import { SimulatorAvailabilityError, type SimulatorAvailabilityInput, type SimulatorAvailabilityResult,
   type SimulatorAvailabilitySlot } from "./types";
 import type { UScheduleConfigurationGate } from "@/lib/course-discovery/official-source-diagnostics";
-import { parseUScheduleLocationSource, readUScheduleLocationCatalog, USCHEDULE_LOCATION_CLIENT,
+import { parseUScheduleLocationSource, readUScheduleLocationCatalog, USCHEDULE_LOCATION_CLIENT, UPDATED_USCHEDULE_CLIENT_SHA256,
   type UScheduleOfficialLocationProof, type USchedulePublicLocationProof } from "./uschedule-location-source";
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -58,12 +58,21 @@ function accessChanged(html: string) {
       node.tagName === "iframe" && /recaptcha|hcaptcha|challenges\.cloudflare/iu.test(attr(node, "src") ?? ""));
 }
 type LearnedRental = { serviceId: string; serviceName: string; durationMinutes: number; date?: string; tenant?: string; requestedPlayers?: number;
+  venueName?: string;
   bookingUrl?: string;
   quantityRole?: "PEOPLE" | "RENTAL_UNITS" | "LEGACY";
   resourceSelection?: USchedulePublicResourceSelection;
   publicLocationProof?: USchedulePublicLocationProof };
 function selectedRental(html: string, learned?: LearnedRental) {
   if (accessChanged(html)) throw sourceError("The public simulator scheduler now requires interactive access");
+  if (learned?.venueName) {
+    if (!learned.bookingUrl || inspectUScheduleDefaultSimulatorBooking(html, learned.bookingUrl, learned.venueName).serviceId !== learned.serviceId)
+      throw sourceError("The public simulator service changed identity");
+    const lengths = elements(parse(html)).filter(node => node.tagName === "select" && attr(node, "id") === "select_length")
+      .flatMap(node => elements(node).filter(option => option.tagName === "option" && attr(option, "selected") !== undefined));
+    if (lengths.length !== 1 || attr(lengths[0], "value") !== "60") throw sourceError("The selected public rental changed");
+    return { serviceId: learned.serviceId, durationMinutes: 60 };
+  }
   if (learned?.publicLocationProof) {
     const proof = learned.publicLocationProof, catalog = readUScheduleLocationCatalog(html, proof.official.entryUrl, proof.official);
     if (!catalog.locationSelected || catalog.proof.catalogHash !== proof.catalogHash || catalog.selectedServiceId !== learned.serviceId ||
@@ -709,7 +718,7 @@ export async function prepareUScheduleLocationCatalog(official: UScheduleOfficia
   if (!/^ASP\.NET_SessionId=[A-Za-z0-9]{8,100}$/u.test(cookie)) throw sourceError("Anonymous public session missing");
   const client = await publicResponse(new URL(config.clientUrl), { method: "GET", headers: { Accept: "application/javascript" } },
     ["application/javascript", "text/javascript"], MAX_HTML_BYTES, fetchImpl, signal);
-  if (createHash("sha256").update(client.body).digest("hex") !== USCHEDULE_LOCATION_CLIENT.sha256)
+  if (!new Set<string>([USCHEDULE_LOCATION_CLIENT.sha256, UPDATED_USCHEDULE_CLIENT_SHA256]).has(createHash("sha256").update(client.body).digest("hex")))
     throw sourceError("The public location filter contract changed");
   const filter = async (name: "location_id" | "service_id", value: string) => {
     await refresh(url, cookie, name, value, fetchImpl, signal);
@@ -725,7 +734,101 @@ export async function prepareUScheduleLocationCatalog(official: UScheduleOfficia
 
 /** Fixed read-only learned path; every page proves selected product, one bay,
  * duration, chronological cursor progress and a later-day completeness witness. */
-type RentalService = { serviceId: string; serviceName: string; publicLocationProof?: USchedulePublicLocationProof; resourceSelection?: USchedulePublicResourceSelection };
+type RentalService = { serviceId: string; serviceName: string; venueName?: string; publicLocationProof?: USchedulePublicLocationProof; resourceSelection?: USchedulePublicResourceSelection };
+
+/** Discover only the selected standard rental; never choose a service from a catalog. */
+export function inspectUScheduleDefaultSimulatorBooking(html: string, bookingUrl: string, venueName: string) {
+  if (Buffer.byteLength(html) > MAX_HTML_BYTES || !venueName.trim() || venueName.length > 150 || accessChanged(html))
+    throw sourceError("The public simulator venue changed identity");
+  const tenant = uschedulePublicTenant(bookingUrl), all = elements(parse(html));
+  const headings = all.filter(node => node.tagName === "h1");
+  const visible = (node: Element) => {
+    for (let current: Node | undefined = node; current; current = "parentNode" in current ? current.parentNode ?? undefined : undefined) {
+      if ("tagName" in current && (current.attrs.some(a => ["hidden", "inert", "disabled"].includes(a.name) || a.name === "aria-hidden" && a.value === "true") ||
+          /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|(?:^|;)\s*opacity\s*:\s*0(?:[.;]|$)/iu.test(attr(current, "style") ?? "") ||
+          /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/u.test(attr(current, "class") ?? ""))) return false;
+    }
+    return true;
+  };
+  const services = all.filter(node => node.tagName === "select" && attr(node, "id") === "select_service");
+  const options = services
+    .flatMap(node => elements(node).filter(child => child.tagName === "option"));
+  const ids = options.map(node => attr(node, "value") ?? "");
+  const clean = (node: Node) => visibleText(node).replace(/\s+/gu, " ").trim();
+  const selected = options.filter(node => attr(node, "selected") !== undefined);
+  const lengths = all.filter(node => node.tagName === "select" && attr(node, "id") === "select_length");
+  const durations = lengths.flatMap(node => elements(node).filter(child => child.tagName === "option"));
+  const groups = all.filter(node => node.tagName === "select" && attr(node, "id") === "select_group_size");
+  const people = groups.flatMap(node => elements(node).filter(child => child.tagName === "option"));
+  const labels = all.filter(node => node.tagName === "label" && attr(node, "for") === "select_group_size");
+  const cls = (node: Element, value: string) => (attr(node, "class") ?? "").split(/\s+/u).includes(value);
+  const sidebars = all.filter(node => node.tagName === "div" && cls(node, "col-lg-4") && cls(node, "order-1") &&
+    services.length === 1 && groups.length === 1 && elements(node).includes(services[0]) && elements(node).includes(groups[0]));
+  const pricing = sidebars.flatMap(node => elements(node).filter(child => child.tagName === "h3" && /\b(?:rates?|prices?|pricing|costs?)\b/iu.test(clean(child))));
+  const goodPricing = pricing.filter(node => visible(node) && elements(node).every(visible) &&
+    /^Rates are per hour per simulator and NOT per person\. Plan for 1 hour per person to play a full 18 hole round\.$/u.test(clean(node)));
+  const unsafeControls = all.some(node => node.tagName === "select" && (attr(node, "id") === "select_location" || attr(node, "id") === "select_units_to_book" || cls(node, "resSelect")));
+  if (!tenant || headings.length !== 1 || !visible(headings[0]) || elements(headings[0]).some(node => !visible(node)) ||
+      visibleText(headings[0]).replace(/\s+/gu, " ").trim() !== venueName.trim() ||
+      !all.some(node => node.tagName === "body" && (attr(node, "class") ?? "").split(/\s+/u).includes(tenant)) ||
+      services.length !== 1 || selected.length !== 1 || clean(selected[0]) !== "Simulator Booking" || options.length > 20 ||
+      options.some(node => !visible(node)) || ids.some(id => !PUBLIC_ID.test(id)) || new Set(ids).size !== ids.length ||
+      lengths.length !== 1 || !visible(lengths[0]) || !durations.length || durations.length > 20 ||
+      durations.some(node => !visible(node) || !/^(?:30|60|90|120|150|180|210|240|270|300|330|360)$/u.test(attr(node, "value") ?? "")) ||
+      new Set(durations.map(node => attr(node, "value"))).size !== durations.length ||
+      !durations.some(node => attr(node, "value") === "60") || durations.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
+      groups.length !== 1 || !visible(groups[0]) || (attr(groups[0], "onchange") ?? "").replace(/\s/gu, "") !== "groupSizeChanged();" ||
+      labels.length !== 1 || !visible(labels[0]) || clean(labels[0]) !== "Choose Party Size (doesn't affect pricing)" ||
+      !people.length || people.length > 20 || people.some(node => !visible(node) || !/^[1-9]\d?$/u.test(clean(node)) || attr(node, "value") !== undefined && attr(node, "value") !== clean(node)) ||
+      new Set(people.map(clean)).size !== people.length || people.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
+      people.filter(node => attr(node, "selected") !== undefined).some(node => clean(node) !== "1") ||
+      sidebars.length !== 1 || goodPricing.length !== 1 || pricing.some(node =>
+        /\bper\s+(?:person|player|golfer)\b/iu.test(clean(node)) && !/\bnot\s+per\s+(?:person|player|golfer)\b/iu.test(clean(node))) || unsafeControls)
+    throw sourceError("The public simulator venue or default rental changed identity");
+  return { tenant, serviceId: attr(selected[0], "value")!, serviceName: "Simulator Booking" as const, venueName: venueName.trim() };
+}
+
+/** Public landing-page validation only. No booking, alert, database or email actions. */
+export async function discoverUScheduleDefaultSimulatorBooking(bookingUrl: string, venueName: string, fetchImpl: typeof fetch = fetch) {
+  if (!uschedulePublicTenant(bookingUrl)) throw sourceError("The public simulator source is invalid");
+  const page = await publicResponse(new URL(bookingUrl), { method: "GET", headers: { Accept: "text/html" } },
+    "text/html", MAX_HTML_BYTES, fetchImpl, AbortSignal.timeout(25_000));
+  return inspectUScheduleDefaultSimulatorBooking(page.body, bookingUrl, venueName);
+}
+
+export async function fetchUScheduleDefaultSimulatorBooking(input: SimulatorAvailabilityInput, service: RentalService & { venueName: string }, fetchImpl: typeof fetch) {
+  if (service.serviceName !== "Simulator Booking" || input.durationMinutes !== 60 || input.partySize !== 1 || !validDate(input.date))
+    throw sourceError("The public default rental is not a one-hour simulator booking");
+  const tenant = uschedulePublicTenant(input.offering.bookingUrl);
+  if (!tenant) throw sourceError("The public simulator source is invalid");
+  const url = new URL(input.offering.bookingUrl), signal = AbortSignal.timeout(90_000);
+  let page = await publicResponse(url, { method: "GET", headers: { Accept: "text/html" } }, "text/html", MAX_HTML_BYTES, fetchImpl, signal);
+  const validate = () => {
+    if (inspectUScheduleDefaultSimulatorBooking(page.body, url.href, service.venueName).serviceId !== service.serviceId)
+      throw sourceError("The public simulator service changed identity");
+  };
+  validate();
+  const cookies = page.response.headers.getSetCookie(), cookie = cookies.length === 1 ? cookies[0].split(";", 1)[0] : "";
+  if (!/^ASP\.NET_SessionId=[A-Za-z0-9]{8,100}$/u.test(cookie)) throw sourceError("Anonymous public session missing");
+  for (const [name, value] of [["length", "60"], ["start_date", `${input.date.slice(5, 7)}/${input.date.slice(8, 10)}/${input.date.slice(0, 4)}`]] as const) {
+    await refresh(url, cookie, name, value, fetchImpl, signal);
+    page = await publicResponse(url, { method: "GET", headers: { Accept: "text/html", Cookie: cookie } }, "text/html", MAX_HTML_BYTES, fetchImpl, signal);
+    validate();
+  }
+  const current = listing(page.body, service.serviceId, { ...service, durationMinutes: 60, date: input.date, tenant,
+    bookingUrl: url.href, requestedPlayers: 1, quantityRole: "PEOPLE" });
+  if (!current.completeDate) throw schemaError("The public date list was not completely observed");
+  const slots = current.times.map(time => {
+    if (time.date !== input.date) throw schemaError("The public selected date is not the requested date");
+    const startsAt = venueInstant(time.wall, input.timeZone), endsAt = venueInstant(new Date(time.order + 3_600_000).toISOString().slice(0, 19), input.timeZone);
+    if (endsAt.getTime() - startsAt.getTime() !== 3_600_000)
+      throw schemaError("The public rental crosses an ambiguous timezone transition");
+    return { sourceId: `uschedule:${input.offering.id}:${service.serviceId}:${time.value}`, offeringId: input.offering.id,
+      resourceId: current.resourceId ?? `uschedule-service:${service.serviceId}:pooled`, productId: service.serviceId,
+      startsAt, endsAt, maxPartySize: null, bookingUrl: url.href };
+  });
+  return { slots, complete: true as const, observedAt: new Date(), evidenceUrl: url.href };
+}
 
 export async function fetchUScheduleRecipeAvailability(input: SimulatorAvailabilityInput & { requestedPlayers?: number }, service: RentalService,
   fetchImpl: typeof fetch, diagnostics?: { onListingPage?: (html: string) => void }): Promise<SimulatorAvailabilityResult & { publicPartyLimit?: number | null }> {

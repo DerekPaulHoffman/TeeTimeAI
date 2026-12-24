@@ -17,6 +17,9 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 function fail(): never { throw new Error("USCHEDULE_PUBLIC_LOCATION_UNVERIFIED"); }
 export const USCHEDULE_LOCATION_CLIENT = Object.freeze({ path: "/bundles/js/bookingBS5",
   sha256: "569c4665e02740090f39df0a016d0f6087edafce318836e62f876db5f9865a0e" });
+// Both reviewed builds use the same anonymous length and start_date refresh.
+// Keep the existing serialized recipe contract stable.
+export const UPDATED_USCHEDULE_CLIENT_SHA256 = "2ff1bccc5ff8b7c3fb54e3170af7fa04b6764eda7523437a1209304b3903f84e";
 
 /** A public location filter is source context, never a selected appointment. */
 export function parseUScheduleLocationSource(value: string) {
@@ -137,7 +140,10 @@ function deriveBranchContact(source: Source, page: UScheduleOfficialIdentityPage
   };
   const branchHeading = (value: string) => [nameKey(address.canonicalAddress.locality), nameKey(`${address.canonicalAddress.locality} ${address.canonicalAddress.region}`)].includes(nameKey(value));
   const headings = all.filter(n => n.tagName === "h1" && eligible(n));
-  if (expectedName.length < 8 || headings.length !== 1 || !branchHeading(text(headings[0]))) return fail();
+  const branded = (value: string) => nameKey(value) === expectedName + nameKey(address.canonicalAddress.locality);
+  const paired = headings.length === 2 && branded(text(headings[1])) &&
+    page.visibleEvidence.headings.some(branded);
+  if (expectedName.length < 8 || (headings.length !== 1 && !paired) || !branchHeading(text(headings[0]))) return fail();
   const brands = all.filter(n => n.tagName === "a" && eligible(n)).filter(n => {
     try { const u = new URL(attr(n, "href") ?? "", current); return u.origin === current.origin && u.pathname === "/" && !u.search && !u.hash &&
       all.some(i => i.tagName === "img" && within(i, n) && eligible(i) && nameKey(attr(i, "alt") ?? "") === expectedName); } catch { return false; }
@@ -157,7 +163,15 @@ function deriveBranchContact(source: Source, page: UScheduleOfficialIdentityPage
   const links = all.filter(n => n.tagName === "a" && eligible(n) && /\b(?:tee\s*time|book|rental|reservation)/iu.test(text(n))).flatMap(node => {
     try { const v = parseUScheduleLocationSource(new URL(attr(node, "href") ?? "", current).href); return v?.locationId && v.canonicalUrl === booking.canonicalUrl ? [{ node, value: v }] : []; } catch { return []; }
   });
-  if (!links.length || new Set(links.map(l => l.value.url)).size !== 1 || booking.locationId !== links[0].value.locationId) return fail();
+  if (!links.length || booking.locationId !== links[0].value.locationId) return fail();
+  if (new Set(links.map(l => l.value.url)).size !== 1) {
+    // A multi-branch footer may cross-link another branch. The first CTA
+    // and an independent CTA must both explicitly name our city and ID.
+    const city = (n: Element) => nameKey(/^book(?: a tee time)? in ([a-z][a-z .'-]{1,60})$/iu.exec(clean(text(n)))?.[1] ?? "");
+    const ours = nameKey(address.canonicalAddress.locality);
+    if (!paired || links.filter(l => l.value.url === links[0].value.url).length < 2 ||
+        links.some(l => !city(l.node) || (city(l.node) === ours) !== (l.value.url === links[0].value.url))) return fail();
+  }
   const visible = page.visibleEvidence;
   if (!visible.headings.some(branchHeading) || !visible.brandLinks?.some(b => nameKey(b.text) === expectedName && b.href === new URL(attr(brands[0], "href")!, current).href) ||
       !visible.addressTexts.some(v => JSON.stringify(contactAddress(v)) === addressIdentity) || !visible.phoneTexts?.some(v => normalizePublicCoursePhone(v) === canonicalPhone) || !visible.linkUrls.includes(links[0].value.url)) return fail();
@@ -267,8 +281,14 @@ export function readUScheduleLocationCatalog(html: string, sourceUrl: string, of
         ["location", "service"].some(part => all.filter(n => attr(n, "id") === `${part}_section` && n.parentNode === columnsOwned[0]).length !== 1)) return fail();
     const labels = all.filter(n => n.tagName === "label" && attr(n, "for") === "select_length");
     if (labels.length !== 1 || clean(text(labels[0])) !== "Choose Service Time" || hidden(labels[0])) return fail();
-    const grids = all.filter(n => classes(n).includes("time_choices")), choices = grids.length === 1 ? grids[0].parentNode : undefined;
-    if (!choices || !element(choices) || !classes(choices).includes("choices") || !choices.parentNode || !element(choices.parentNode) || !publicSurface(grids[0])) return fail();
+    // An exhausted initial day has no grid. Keep verifying the entire branch
+    // catalog before changing the date. This never establishes availability.
+    const grids = all.filter(n => classes(n).includes("time_choices"));
+    const empty = all.filter(n => classes(n).includes("choices") && classes(n).includes("no_times_avail") &&
+      publicSurface(n) && clean(text(n)).includes("Sorry, there are no times available for the selected criteria."));
+    const bootstrap = grids.length === 0 && empty.length === 1 && !all.some(n => classes(n).includes("timeslot"));
+    const choices = bootstrap ? empty[0] : grids.length === 1 && !empty.length ? grids[0].parentNode : undefined;
+    if (!choices || !element(choices) || !classes(choices).includes("choices") || !choices.parentNode || !element(choices.parentNode) || (!bootstrap && !publicSurface(grids[0]))) return fail();
     const cards = children(choices.parentNode).slice(children(choices.parentNode).indexOf(choices) + 1).filter(n => classes(n).includes("card") && publicSurface(n));
     const notes = all.filter(n => ["p", "li"].includes(n.tagName) && cards.some(c => within(n, c)) && !hidden(n) &&
       /\b(?:maximum|max|up to|only)\b/iu.test(text(n)) && /\b(?:people|players?|golfers?|persons?)\b/iu.test(text(n)) && /\bbays?\b/iu.test(text(n)));

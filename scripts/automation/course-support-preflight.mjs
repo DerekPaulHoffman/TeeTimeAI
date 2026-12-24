@@ -246,15 +246,16 @@ export function responderInvocation(
   scheduledCycle = false,
   courseDispatch = false,
   outdoorBackground = false,
-  outdoorAlerts = false
+  outdoorAlerts = false,
+  allCourses = false
 ) {
-  if (outdoorBackground && outdoorAlerts) throw new Error("Choose one outdoor scope.");
-  if ((outdoorBackground || outdoorAlerts) && !(scheduledCycle && courseDispatch)) throw new Error("Outdoor scope requires scheduled dispatch.");
+  if ([outdoorBackground, outdoorAlerts, allCourses].filter(Boolean).length > 1) throw new Error("Choose one outdoor scope.");
+  if ((outdoorBackground || outdoorAlerts || allCourses) && !(scheduledCycle && courseDispatch)) throw new Error("Outdoor scope requires scheduled dispatch.");
   const commandArgs = courseDispatch
     ? ["vercel", "env", "run", "-e", "production", "--", "npm", "run", "automation:course-dispatch", "--", "plan"]
     : baseResponderArgs;
   const responderArgs = scheduledCycle
-    ? [...commandArgs, "--scheduled-cycle", ...(outdoorBackground ? ["--outdoor-background"] : outdoorAlerts ? ["--outdoor-alerts"] : [])]
+    ? [...commandArgs, "--scheduled-cycle", ...(outdoorBackground ? ["--outdoor-background"] : outdoorAlerts ? ["--outdoor-alerts"] : allCourses ? ["--all-courses"] : [])]
     : commandArgs;
   if (platform === "win32") {
     return {
@@ -472,7 +473,8 @@ function main() {
         process.argv.includes("--scheduled-cycle"),
         process.argv.includes("--course-dispatch"),
         process.argv.includes("--outdoor-background"),
-        process.argv.includes("--outdoor-alerts")
+        process.argv.includes("--outdoor-alerts"),
+        process.argv.includes("--all-courses")
       );
       process.stdout.write(
         `${JSON.stringify(

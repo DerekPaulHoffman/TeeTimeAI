@@ -2,7 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prisma } from "@/lib/prisma";
 import { collectOfficialSiteEvidence } from "@/lib/automation/search-monitoring-discovery";
-import { outdoorSourceHints } from "@/lib/automation/outdoor-source-report";
+import { followOutdoorSourceHints } from "@/lib/automation/outdoor-source-report";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
@@ -19,6 +19,7 @@ type Row = {
 };
 type Result = Omit<Row, "website" | "metadata" | "timeZone"> & {
   version: 4;
+  navigationVersion?: number;
   checked: string;
   reason: string;
   urls: string[];
@@ -74,7 +75,7 @@ async function main() {
   const pending = rows
     .filter(
       (c) =>
-        !cache.has(c.id) ||
+        cache.get(c.id)?.navigationVersion !== 1 ||
         Date.parse(cache.get(c.id)!.checked) < Date.now() - 24 * 3600000,
     )
     .slice(0, process.argv.includes("--initial") ? 100 : 5);
@@ -110,7 +111,7 @@ async function main() {
             wp,
             website,
           );
-          hints = outdoorSourceHints(evidence);
+          hints = await followOutdoorSourceHints(website, course.name, evidence);
         } catch (e) {
           const msg = e instanceof Error ? e.message : "";
           hints.reason = /403|429|waiting room|challenge/i.test(msg)
@@ -141,6 +142,7 @@ async function main() {
       cache.set(course.id, {
         ...course,
         version: 4,
+        navigationVersion: 1,
         ...hints,
         checked: new Date().toISOString(),
       });

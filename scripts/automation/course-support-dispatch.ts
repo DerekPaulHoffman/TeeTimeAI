@@ -45,11 +45,12 @@ export function readDispatchArguments(args: readonly string[]) {
   const commands = new Set(["plan", "start", "bind", "cancel", "assignment", "continue", "continued"]);
   if (!command || !commands.has(command)) throw new Error("Use plan, start, bind, cancel, assignment, continue, or continued.");
   const allowedValues = new Set(["--assignment-ref", "--child-thread", "--max-starts", "--receipt-file", "--launcher-receipt", "--retry-sports-haus-once"]);
-  const allowedFlags = new Set(["--scheduled-cycle", "--confirmed-not-started", "--outdoor-background", "--outdoor-alerts"]);
+  const allowedFlags = new Set(["--scheduled-cycle", "--confirmed-not-started", "--outdoor-background", "--outdoor-alerts", "--all-courses"]);
   const outdoorBackground = options.includes("--outdoor-background");
   const outdoorAlerts = options.includes("--outdoor-alerts");
-  if (outdoorBackground && outdoorAlerts) throw new Error("Choose one outdoor scope.");
-  if ((outdoorBackground || outdoorAlerts) && (command !== "plan" || !options.includes("--scheduled-cycle"))) {
+  const allCourses = options.includes("--all-courses");
+  if ([outdoorBackground, outdoorAlerts, allCourses].filter(Boolean).length > 1) throw new Error("Choose one outdoor scope.");
+  if ((outdoorBackground || outdoorAlerts || allCourses) && (command !== "plan" || !options.includes("--scheduled-cycle"))) {
     throw new Error("Outdoor scope requires scheduled dispatch.");
   }
   for (let index = 0; index < options.length; index += 1) {
@@ -93,6 +94,7 @@ export function readDispatchArguments(args: readonly string[]) {
   }
   return { command, assignmentRef, childThreadId, launcherReceiptPath, maxStarts, ...(controlledRetryOf ? { controlledRetryOf } : {}),
     receiptFile, scheduledCycle: options.includes("--scheduled-cycle"), ...(outdoorBackground ? { outdoorBackground } : {}),
+    ...(allCourses ? { allCourses } : {}),
     ...(outdoorAlerts ? { outdoorAlerts } : {}) };
 }
 
@@ -154,23 +156,24 @@ export function selectCourseDispatchLegacyHandoff(inspection: LegacyInspection) 
 }
 
 export async function planCourseDispatchCycle(
-  input: { ownerThreadId: string; baseSha: string; maxStarts?: number; scheduledCycle: boolean; controlledRetryOf?: string; outdoorBackground?: boolean; outdoorAlerts?: boolean },
+  input: { ownerThreadId: string; baseSha: string; maxStarts?: number; scheduledCycle: boolean; controlledRetryOf?: string; outdoorBackground?: boolean; outdoorAlerts?: boolean; allCourses?: boolean },
   dependencies = {
     plan: planCourseSupportCourseDispatch,
     refresh: refreshPendingCustomerRecoveries,
     inspect: inspectCourseSupportQueue,
   },
 ) {
-  if (input.outdoorAlerts && !input.scheduledCycle) throw new Error("Outdoor alerts require scheduled dispatch.");
-  if (input.outdoorAlerts && !isGeneralDiscoveryEnabled()) {
+  if ((input.outdoorAlerts || input.allCourses) && !input.scheduledCycle) throw new Error("Outdoor alerts require scheduled dispatch.");
+  if ((input.outdoorAlerts || input.allCourses) && !isGeneralDiscoveryEnabled()) {
     throw new Error("Outdoor alert repair requires general course discovery.");
   }
   const plan = await dependencies.plan({
     ...(input.outdoorBackground ? { outdoorBackground: true } : {}),
+    ...(input.allCourses ? { allCourses: true } : {}),
     ...(input.outdoorAlerts ? { outdoorAlerts: true } : {}),
     ownerThreadId: input.ownerThreadId, baseSha: input.baseSha, maxStarts: input.maxStarts, ...(input.controlledRetryOf ? { controlledRetryOf: input.controlledRetryOf } : {}),
   });
-  if (input.outdoorBackground || input.outdoorAlerts || input.controlledRetryOf || !plan.acquired || !courseDispatchMayInspectLegacy(plan)) return plan;
+  if (input.outdoorBackground || input.outdoorAlerts || input.allCourses || input.controlledRetryOf || !plan.acquired || !courseDispatchMayInspectLegacy(plan)) return plan;
   // The plan's writer transition has committed before this legacy read.
   // Native reservations and pending active-future courses fence fallback.
   const customerRecovery = await dependencies.refresh();
@@ -234,7 +237,7 @@ async function main() {
         }
         try {
           let leads: ReturnType<typeof outdoorReviewLeads> = [];
-          if (input.outdoorAlerts || input.outdoorBackground) {
+          if (input.allCourses || input.outdoorAlerts || input.outdoorBackground) {
             try {
               if (process.env.USERPROFILE) leads = outdoorReviewLeads(JSON.parse(readFileSync(
                 resolve(process.env.USERPROFILE, ".codex", "automations",
@@ -250,6 +253,7 @@ async function main() {
         ownerThreadId, baseSha, maxStarts: input.maxStarts, controlledRetryOf: input.controlledRetryOf, scheduledCycle: input.scheduledCycle,
         outdoorBackground: input.outdoorBackground,
         outdoorAlerts: input.outdoorAlerts,
+        allCourses: input.allCourses,
       });
     } else if (input.command === "start") {
       result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef! });

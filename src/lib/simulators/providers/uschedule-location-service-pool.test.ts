@@ -88,6 +88,22 @@ describe("strict branch-contact public location service pool", () => {
     });
     expect(await executeExistingAdapterRecipe(recipe, { date: "2030-10-23", players: 2, durationMinutes: 60, timeZone: source.timeZone, startTime: "09:00", endTime: "18:00" }, f.deps)).toMatchObject({ status: "INCOMPLETE", slots: [] });
   });
+  it("allows an explicitly named second branch in the footer only with independent matching local links", () => {
+    const p=page();
+    p.html=p.html.replace("</h1>", "</h1><h1>Example Indoor Golf Club Example</h1>")
+      .replace("Book a tee time</a>",'Book in Example</a><a href="'+source.bookingUrl+'">Book A Tee Time in Example</a>'+
+        '<a href="'+source.bookingUrl.replace("[82]","[83]")+'">Book in West Town</a>');
+    p.visibleEvidence!.headings=["Example Indoor Golf Club Example","Example"];
+    const read=()=>deriveUScheduleOfficialLocation(source,p,true,undefined,{canonicalCoursePhone:phone});
+    expect(read()).toEqual(official());
+    const original=p.html;
+    for(const label of ["Book in Example","Book a tee time","Book a tee time in Example"]) {
+      p.html=original.replace("Book in West Town",label);
+      expect(read).toThrow();
+    }
+    p.html=original.replace("Example Indoor Golf Club Example</h1>","Example Indoor Golf Club Other</h1>");
+    expect(read).toThrow();
+  });
   it("binds an actual branch heading, canonical brand, full same suite, phone and exact location edge", () => {
     expect(official()).toMatchObject({ kind: "OFFICIAL_PUBLIC_LOCATION_CONTACT_V1", locationId: "82", locality: "example", region: "WA" });
     expect(page().visibleEvidence!.headings).toEqual(["Example, WA"]);

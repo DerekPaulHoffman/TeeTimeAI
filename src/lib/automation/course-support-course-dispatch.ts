@@ -527,6 +527,7 @@ async function readSportsHausRetry(tx: Prisma.TransactionClient, assignmentRef: 
 export async function planCourseSupportCourseDispatch(input: {
   outdoorBackground?: boolean;
   outdoorAlerts?: boolean;
+  allCourses?: boolean;
   ownerThreadId: string;
   baseSha: string;
   now?: Date;
@@ -541,9 +542,10 @@ export async function planCourseSupportCourseDispatch(input: {
   // Terminal learning failures enter the existing code-capable responder before
   // its ordinary bounded selection. This does not reopen a discovery attempt.
   const { reconcileDiscoveryEngineeringHandoffs } = await import("@/lib/course-discovery/engineering-repair");
-  if (input.outdoorBackground && input.outdoorAlerts) throw new Error("Choose one outdoor scope.");
+  if ([input.outdoorBackground, input.outdoorAlerts, input.allCourses].filter(Boolean).length > 1) throw new Error("Choose one outdoor scope.");
   const outdoorOnly = input.outdoorBackground === true || input.outdoorAlerts === true;
-  if (outdoorOnly && input.controlledRetryOf) throw new Error("Outdoor dispatch cannot retry simulator work.");
+  const scheduledScope = outdoorOnly || input.allCourses === true;
+  if (scheduledScope && input.controlledRetryOf) throw new Error("Outdoor dispatch cannot retry simulator work.");
   const handoffs = input.controlledRetryOf || input.outdoorBackground ? undefined :
     await reconcileDiscoveryEngineeringHandoffs(input.now, input.outdoorAlerts ? "OUTDOOR" : "ALL");
   return runWithCourseSupportWriterTransitionLease(async () => transaction(async (tx) => {
@@ -604,8 +606,8 @@ export async function planCourseSupportCourseDispatch(input: {
           // At two starts per ten minutes, twelve hours covers 144 courses.
           // Keep CT first among fresh courses, then rotate oldest attempts first.
           where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION,
-            startedAt: { gte: new Date(now.getTime() - (outdoorOnly ? 12 : 2) * 3600000) } },
-          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: outdoorOnly ? 360 : 64,
+            startedAt: { gte: new Date(now.getTime() - (scheduledScope ? 12 : 2) * 3600000) } },
+          orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: scheduledScope ? 360 : 64,
           select: { audit: true, outcome: true, startedAt: true },
         }),
         tx.coursePreference.findMany({ where: { courseId: { in: outdoorIds },
@@ -623,14 +625,14 @@ export async function planCourseSupportCourseDispatch(input: {
       for (const run of recent) {
         const prior = parseCourseDispatchAudit(run.audit);
         const target = prior?.target;
-        if (outdoorOnly && target?.detachedOutdoor && prior?.state === "CONSUMED" &&
+        if (scheduledScope && target?.detachedOutdoor && prior?.state === "CONSUMED" &&
             run.outcome === "claimed") {
           const key = target.incidentId + ":" + target.cycle;
           cycleStarts.set(key, (cycleStarts.get(key) ?? 0) + 1);
           if (prior.baseSha === input.baseSha)
             proofStarts.set(key, (proofStarts.get(key) ?? 0) + 1);
         }
-        if (outdoorOnly && target?.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
+        if (scheduledScope && target?.detachedOutdoor && run.outcome !== "base_changed_before_claim" &&
             !lastOutdoorAttempts.has(target.courseId)) {
           lastOutdoorAttempts.set(target.courseId, run.startedAt.getTime());
         }
@@ -643,7 +645,7 @@ export async function planCourseSupportCourseDispatch(input: {
       }
       // A local worklist only breaks ties between eligible, unclaimed
       // background courses. It never authorizes claims or provider writes.
-      const worklist = new Set(outdoorOnly ? (process.env.TEE_TIME_OUTDOOR_WORKLIST ?? "")
+      const worklist = new Set(scheduledScope ? (process.env.TEE_TIME_OUTDOOR_WORKLIST ?? "")
         .split(",").slice(0,100).filter(id=>/^c[a-z0-9]{20,32}$/.test(id)) : []);
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
         outdoorPriority: worklist.has(c.courseId) ? 1 : 0,
@@ -697,7 +699,7 @@ export async function planCourseSupportCourseDispatch(input: {
       // complete reference list below to keep active test courses out of
       // detached background work as well.
       const sourceSearchesByCourse = new Map([...refsByCourse].map(([courseId, refs]) =>
-        [courseId, refs.filter(ref => !input.outdoorAlerts || ref.teeSearch.trafficClass !== "TEST").map((ref) => ({
+        [courseId, refs.filter(ref => !(input.outdoorAlerts || input.allCourses) || ref.teeSearch.trafficClass !== "TEST").map((ref) => ({
           id: ref.teeSearch.id,
           scheduleVersion: ref.teeSearch.scheduleVersion,
           alertGeneration: ref.teeSearch.alertGeneration,
@@ -737,7 +739,7 @@ export async function planCourseSupportCourseDispatch(input: {
       const selection = selectCourseDispatchTargets({
         candidates: candidates.filter(c => {
           if (input.outdoorBackground) return c.activeRealSearchCount === 0 && !refsByCourse.has(c.courseId);
-          if (input.outdoorAlerts && refsByCourse.has(c.courseId)) return Boolean(sourceSearchesByCourse.get(c.courseId)?.length);
+          if ((input.outdoorAlerts || input.allCourses) && refsByCourse.has(c.courseId)) return Boolean(sourceSearchesByCourse.get(c.courseId)?.length);
           return true;
         }),
         sourceSearchesByCourse,
@@ -824,6 +826,7 @@ export async function planCourseSupportCourseDispatch(input: {
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
       eligibleCount,
+      ...(input.allCourses ? { courseAlertHandoffs: handoffs } : {}),
       ...(input.outdoorAlerts ? { outdoorAlertHandoffs: handoffs } : {}),
       continuationItems: continuation.continuationItems,
       continuationAttentionCount: continuation.attentionCount,

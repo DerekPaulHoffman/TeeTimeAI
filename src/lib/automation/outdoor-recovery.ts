@@ -180,3 +180,35 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     return [{...c,rank:lateRead && c.family==="SOURCE_MISSING"?-9:c.priority??rank,fingerprint,last:old?.checked??0,reason:r.reason}];
   }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
 }
+
+// These are observations for the operator, never technical dispositions.
+// A changed source can still trigger an independent automatic review.
+export function outdoorFinding(outcome:string) {
+  const notes: Record<string,string> = {
+    CITY_BOOKING_PAUSED: "The city has paused online reservations.",
+    COUNTY_BOOKING_404: "The county booking portal returned a missing page.",
+    SIGN_IN_LINK: "The booking link leads to sign-in. No public calendar was verified.",
+    PHONE: "The course directs golfers to call for tee times.",
+    WALK_IN: "The course describes walk-in play.",
+    RECHECK_REOPENING: "The course reports a closure or reservation pause.",
+    LISTING_MISMATCH: "The listing does not identify an individual golf calendar.",
+    VERIFY_PUBLIC_ACCESS: "Public access still needs confirmation.",
+    VERIFY_PLAYABLE_COURSE: "The site does not confirm an individual playable golf course.",
+    CHECK_COURSE_IDENTITY: "A possible calendar still needs an exact course match.",
+    NEEDS_RENDERED_REVIEW: "The public site needs a browser check for a dated calendar.",
+    NO_CORROBORATED_VENUE: "The course identity could not be verified.",
+    COURSE_WITHOUT_VERIFIED_CALENDAR: "The course was found without a verified public calendar.",
+    NO_VERIFIED_CALENDAR: "No public calendar was verified.",
+    CHECK_NEW_BOOKING_LINK: "The site advertises a booking link that needs verification.",
+  };
+  if (!Object.hasOwn(notes,outcome)) return;
+  return {latestMessage:notes[outcome], nextAction:
+    "The responder will check the official source again and verify any new public calendar before resuming monitoring."};
+}
+
+// Never repeatedly pair a failed item with its original batch. While its
+// cooldown runs the next independent candidates retain the usual capacity.
+export function isolateOutdoorFailures<T extends {id:string}>(items:T[], prior:Record<string,Attempt>) {
+  const failed=(c:T)=>prior[c.id]?.outcome==="WORKER_FAILED";
+  return items.length && failed(items[0]) ? items.slice(0,1) : items.filter(c=>!failed(c));
+}

@@ -214,6 +214,12 @@ describe("course support checkout refresh planning", () => {
 });
 
 describe("course support preflight process launch", () => {
+  it("forwards the unified schedule only as an exclusive course plan", () => {
+    expect(responderInvocation("win32", "cmd.exe", true, true, false, false, true).args.at(-1))
+      .toContain("plan --scheduled-cycle --all-courses");
+    expect(() => responderInvocation("win32", "cmd.exe", true, true, false, true, true)).toThrow();
+    expect(() => responderInvocation("win32", "cmd.exe", true, false, false, false, true)).toThrow();
+  });
   it("forwards the alert-first outdoor scope without broadening it to all providers", () => {
     expect(responderInvocation("win32", "cmd.exe", true, true, false, true).args.at(-1))
       .toContain("plan --scheduled-cycle --outdoor-alerts");

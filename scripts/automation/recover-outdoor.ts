@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { prisma } from "@/lib/prisma";
-import { calendarLead, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
@@ -39,9 +39,9 @@ async function main() {
       return;
     }
   }
-  const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;
+  const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     family:string;detectedBookingUrl:string|null;lateRead:boolean}[]>`
-    SELECT c.id,c.name,c.website,c.address,i.cycle,c."providerFamilyKey" family,c."detectedBookingUrl",
+    SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,c."providerFamilyKey" family,c."detectedBookingUrl",
       EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j.purpose='COURSE_VERIFICATION'
         AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."teeSearchId" IS NULL
         AND j.players=2
@@ -72,7 +72,7 @@ async function main() {
   const openings=await dueOpeningChecks(prisma,ids);
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
-      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v2");
+      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,manifest.version+"-calendar-v3");
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:JSON.stringify(["openings",c.cycle,c.url,manifest.version,...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])])}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=
@@ -80,8 +80,9 @@ async function main() {
   // Give failed preflight checks an hour to recover before looking
   // for more links. Do not let a duplicate work item bypass its cooldown.
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
-  const picks=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
+  const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
+  const picks=isolateOutdoorFailures<(typeof group)[number]>(group,prior);
   console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});
   if(!picks.length||!apply||!enabled()) return;
   const before=new Date();
@@ -139,6 +140,20 @@ async function main() {
     const finding=directory.get(c.id);
     if(finding && !failed && !probes.length && (finding!=="DIRECTORY_UNAVAILABLE" || outcome==="SOURCE_UNAVAILABLE"))
       outcome=finding;
+    const note = outdoorFinding(outcome);
+    if (note && venue && !failed && !probes.length && enabled()) {
+      await prisma.courseSupportIncident.updateMany({
+        where:{courseId:c.id, cycle:venue.cycle, revision:venue.revision, status:"NEEDS_HUMAN",
+          decisionAt:null, resolution:null, resolvedAt:null, activeBatchId:null, activeRealSearchCount:0,
+          humanReviewReason:{in:["AUTOMATION_STALLED","SOURCE_UNVERIFIED"]},
+          OR:[{latestMessage:null},{latestMessage:{not:note.latestMessage}}],
+          course:{isPublic:true, name:venue.name, website:venue.website, detectedBookingUrl:venue.detectedBookingUrl,
+            monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
+            preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+            offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}}}},
+        data:{...note,revision:{increment:1}},
+      });
+    }
     console.log(c.name,outcome);
     prior[c.id]={checked:Date.now(),fingerprint:c.fingerprint,outcome};
   }

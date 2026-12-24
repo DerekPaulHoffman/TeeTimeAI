@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { createUSchedulePublicReadPolicy, hasUScheduleStandardSimulatorBookingWitness,
   isUSchedulePublicRentalLabel, readUSchedulePublicPeopleControl } from "@/lib/automation/uschedule-public-read-policy";
 import { createUSchedulePublicSession } from "@/lib/automation/uschedule-public-session";
-import { fetchUScheduleRecipeAvailability, inspectUScheduleRecipeConfiguration } from "./uschedule";
+import { discoverUScheduleDefaultSimulatorBooking, inspectUScheduleDefaultSimulatorBooking,
+  fetchUScheduleRecipeAvailability, inspectUScheduleRecipeConfiguration } from "./uschedule";
+import { fetchSimulatorAvailability } from "./index";
 
 const source = "https://clients.uschedule.com/publicstudio/booking";
 const note = "Rates are per hour per simulator and NOT per person. Plan for 1 hour per person to play a full 18 hole round.";
 const priceHeading = `<h3><span>${note}</span></h3>`;
 const day = "2030-10-23";
+const defaultVenueName = "Fixture Golf Studio";
 const wall = (date: string, hour: number) => `${date.slice(5, 7)}${date.slice(8)}${date.slice(0, 4)}${hour}00`;
 function expandedPublicGrid(date: string) {
   const rows = Array.from({ length: 41 }, (_, index) => {
@@ -37,6 +40,80 @@ function document(date = day, people = 1, duration = 30, expanded = false) {
     </div></div></div></div><script>var chosenDate = new Date(${date.slice(0, 4)}, ${Number(date.slice(5, 7)) - 1}, ${Number(date.slice(8))});</script></body>`;
 }
 const headers = new Headers({ "content-type": "application/json", origin: new URL(source).origin, referer: source });
+describe("default public Simulator Booking provider integration", () => {
+  const metadata = { tenant: "publicstudio", serviceId: "27567", serviceName: "Simulator Booking" as const, venueName: defaultVenueName };
+  const html = (date = day, duration = 30) => document(date, 1, duration, true).replace('<body class="publicstudio">', `<body class="publicstudio"><h1>${defaultVenueName}</h1>`);
+  const input = { date: day, durationMinutes: 60, partySize: 1, timeZone: "America/New_York",
+    offering: { id: "offering", courseId: "course", bookingUrl: source, providerFamilyKey: "USCHEDULE_SIM_BOOKING", providerMetadata: metadata,
+      active: true, publicAccessStatus: "PUBLIC", maxPartySize: null, supportedDurationsMinutes: [60] } };
+  function transport(mutate?: (h: string, get: number) => string) {
+    let date = "2030-10-20", duration = 30, get = 0;
+    return vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      if (init?.method === "POST") {
+        const [{ Name, Value }] = JSON.parse(String(init.body));
+        if (Name === "length") duration = Number(Value);
+        if (Name === "start_date") date = `${Value.slice(6)}-${Value.slice(0, 2)}-${Value.slice(3, 5)}`;
+        return Response.json({ code: "refresh" });
+      }
+      get++;
+      const body = mutate?.(html(date, duration), get) ?? html(date, duration);
+      return new Response(body, { headers: { "content-type": "text/html", ...(get === 1 ? { "set-cookie": "ASP.NET_SessionId=OwnedFixture12345; HttpOnly" } : {}) } });
+    });
+  }
+  it("derives the selected ID from an exact venue without needing available times", async () => {
+    const page = html().replace('class="row time_choices"', 'class="no_times_avail"');
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(page, { headers: { "content-type": "text/html" } }));
+    expect(await discoverUScheduleDefaultSimulatorBooking(source, defaultVenueName, fetch)).toEqual(metadata);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1]?.method).toBe("GET");
+  });
+  it("routes normal availability through explicit one-hour and date refreshes", async () => {
+    const fetch = transport();
+    const result = await fetchSimulatorAvailability(input, fetch);
+    expect(result.complete).toBe(true); expect(result.slots).toHaveLength(41);
+    expect(result.slots.every(slot => slot.maxPartySize === null && slot.productId === "27567" &&
+      slot.endsAt.getTime() - slot.startsAt.getTime() === 3_600_000)).toBe(true);
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body))))
+      .toEqual([[{ Name: "length", Value: "60" }], [{ Name: "start_date", Value: "10/23/2030" }]]);
+  });
+  it.each([
+    ["wrong venue", (h: string) => h.replace(defaultVenueName, "Another Golf Studio")],
+    ["duplicate venue", (h: string) => h.replace("</h1>", `</h1><h1>${defaultVenueName}</h1>`) ],
+    ["hidden venue", (h: string) => h.replace("<h1>", "<h1 hidden>")],
+    ["wrong tenant", (h: string) => h.replace('class="publicstudio"', 'class="otherstudio"')],
+    ["member service", (h: string) => h.replace("Simulator Booking</option>", "Member Simulator Booking</option>")],
+    ["duplicate service", (h: string) => h.replace('value="27568"', 'value="27567"')],
+    ["pricing removed", (h: string) => h.replace(note, "Rates vary.")],
+    ["hidden price", (h: string) => h.replace(priceHeading, `<h3 hidden>${note}</h3>`) ],
+    ["per-person price", (h: string) => h.replace(priceHeading, `${priceHeading}<h3>Rates are per person.</h3>`) ],
+    ["wrong selected party", (h: string) => h.replace('<option selected>1</option>', '<option>1</option>').replace('<option >2</option>', '<option selected>2</option>')],
+  ] as const)("rejects %s before any public filter", async (_name, mutate) => {
+    expect(() => inspectUScheduleDefaultSimulatorBooking(mutate(html()), source, defaultVenueName)).toThrow();
+    const fetch = transport(h => mutate(h));
+    await expect(fetchSimulatorAvailability(input, fetch)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+  it.each([2, 3])("revalidates exact service identity after GET %s", async get => {
+    const fetch = transport((h, n) => n === get ? h.replaceAll('value="27567"', 'value="37567"') : h);
+    await expect(fetchSimulatorAvailability(input, fetch)).rejects.toMatchObject({ code: "INVALID_SOURCE" });
+  });
+  it("does not report a partial grid as a complete empty day", async () => {
+    const fetch = transport((h, n) => n === 3 ? h.replace('<text>29</text> more', '<text>28</text> more') : h);
+    await expect(fetchSimulatorAvailability(input, fetch)).rejects.toMatchObject({ code: "SCHEMA_CHANGED" });
+  });
+  it("returns an explicit complete empty date without requiring a fictitious grid", async () => {
+    const fetch = transport((h, n) => n === 3 ? h.replace(/<div class="choices pt-2">[\s\S]*?<script>/u,
+      '<div class="choices no_times_avail"><p>Sorry, there are no times available for the selected criteria.</p></div></div></div></div><script>') : h);
+    const result = await fetchSimulatorAvailability(input, fetch);
+    expect(result).toMatchObject({ complete: true, slots: [] });
+  });
+  it.each([
+    ["unchanged duration", (h: string) => h.replace('value="60" selected', 'value="60"').replace('value="30" ', 'value="30" selected ')],
+    ["unchanged date", (h: string) => h.replace('new Date(2030, 9, 23)', 'new Date(2030, 9, 20)')],
+  ] as const)("rejects %s after a successful refresh response", async (_name, mutate) => {
+    await expect(fetchSimulatorAvailability(input, transport((h, n) => n === 3 ? mutate(h) : h))).rejects.toBeInstanceOf(Error);
+  });
+});
 describe("selected standard public simulator booking", () => {
   it("reads the same public pricing witness in the fluid responsive layout", () => {
     const html = document().replace('class="container location-2641"', 'class="container-fluid"')

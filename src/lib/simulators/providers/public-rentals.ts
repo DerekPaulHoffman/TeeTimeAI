@@ -4,11 +4,14 @@ import { executeWhooshSimulator } from "@/lib/course-discovery/whoosh-simulator-
 import { whooshSimulatorMetadataSchema } from "@/lib/course-discovery/whoosh-simulator-source";
 import { complete, source, changed } from "./public-bay-calendars";
 import { uschedulePublicTenant } from "./public-configuration";
-import { fetchUScheduleRecipeAvailability } from "./uschedule";
+import { fetchUScheduleRecipeAvailability, fetchUScheduleDefaultSimulatorBooking } from "./uschedule";
 import type { SimulatorAvailabilityInput } from "./types";
 
-const simBooking = z.object({ tenant: z.string().min(3), serviceId: z.string().regex(/^[1-9]\d{0,9}$/u),
-  serviceName: z.literal("Sim Booking") }).strict();
+const simBooking = z.union([
+  z.object({ tenant: z.string().min(3), serviceId: z.string().regex(/^[1-9]\d{0,9}$/u), serviceName: z.literal("Sim Booking") }).strict(),
+  z.object({ tenant: z.string().min(3), serviceId: z.string().regex(/^[1-9]\d{0,9}$/u), serviceName: z.literal("Simulator Booking"),
+    venueName: z.string().trim().min(2).max(150) }).strict(),
+]);
 const agenda = z.object({ venueName: z.string().trim().min(2).max(150), facility: whooshSimulatorMetadataSchema }).strict();
 
 export async function fetchPublicRental(input: SimulatorAvailabilityInput, fetchImpl: typeof fetch) {
@@ -19,6 +22,7 @@ export async function fetchPublicRental(input: SimulatorAvailabilityInput, fetch
   if (offering.providerFamilyKey === "USCHEDULE_SIM_BOOKING") {
     const service = simBooking.safeParse(offering.providerMetadata);
     if (!service.success || uschedulePublicTenant(offering.bookingUrl) !== service.data.tenant) return source();
+    if (service.data.serviceName === "Simulator Booking") return fetchUScheduleDefaultSimulatorBooking(input, service.data, fetchImpl);
     return fetchUScheduleRecipeAvailability(input, service.data, fetchImpl);
   }
   const metadata = agenda.safeParse(offering.providerMetadata);

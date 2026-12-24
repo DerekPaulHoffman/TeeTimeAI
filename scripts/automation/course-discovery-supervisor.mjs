@@ -14,6 +14,7 @@ export const DISCOVERY_CONCURRENCY = 3;
 export const DISCOVERY_WORK_BUDGET_MS = 12 * 60_000;
 export const DISCOVERY_CLOCK_SKEW_MS = 5_000;
 export const DISCOVERY_MODEL_OVERLOAD_COOLDOWN_MS = 45_000;
+export const DISCOVERY_SUPERVISOR_WATCHDOG_MS = 90_000;
 function transientModelFailure(error) {
   const failure = error?.discoveryMetrics?.modelFailure;
   const stagehand = error?.code === "LOCAL_MODEL_TURN_FAILED" && error.discoveryMetrics?.framework === "Stagehand" &&
@@ -56,7 +57,7 @@ export function validateClaimedRecipeExecution(job, now = Date.now()) {
 
 /** Polling, leases and deadlines are controller-owned, independent of inference. */
 export function createCourseDiscoverySupervisor({ client, startWorker, executeRecipe, prepareWorker, readCalendar, mode, workerId = `discovery-${randomUUID()}`,
-  now = Date.now, onEvent = () => {}, readDrain = () => null, runtimeVersion,
+  now = Date.now, onEvent = () => {}, onFatal = () => {}, readDrain = () => null, runtimeVersion,
   timers = { setInterval, clearInterval, setTimeout, clearTimeout } }) {
   if (mode !== undefined && !DISCOVERY_WORKER_MODES.includes(mode)) throw discoveryError("DISCOVERY_WORKER_MODE_INVALID");
   const active = new Map();
@@ -65,6 +66,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   let pollTimer;
   let executionTimer;
   let pollPromise;
+  let pollController;
   let workerPrepared = false;
   let preparation;
   const ensureWorkerPrepared = async () => {
@@ -80,6 +82,37 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   };
   const emit = (event, detail = {}) => onEvent({ event, active: active.size, ...detail });
   const drainRequest = () => { try { return readDrain(); } catch { return null; } };
+
+  // A transport or browser may ignore cancellation. Never free its slot and
+  // admit overlapping work: stop this process and let its existing owner retry.
+  const fatalWatchdog = code => {
+    if (stopped) return;
+    stopped = true;
+    timers.clearInterval(pollTimer);
+    if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
+    const error = discoveryError(code);
+    pollController?.abort(error);
+    for (const entry of active.values()) entry.controller.abort(error);
+    emit("supervisor_watchdog_failed", { code, observedAt: new Date(now()).toISOString() });
+    onFatal(error);
+  };
+  const watched = async (operation, controller, code) => {
+    let timeout;
+    let rejectCancelled;
+    const cancelled = new Promise((_, reject) => { rejectCancelled = reject; });
+    const abort = () => rejectCancelled(controller.signal.reason ?? discoveryError("DISCOVERY_CANCELLED"));
+    controller.signal.addEventListener("abort", abort, { once: true });
+    if (controller.signal.aborted) abort();
+    timeout = timers.setTimeout(() => fatalWatchdog(code), DISCOVERY_SUPERVISOR_WATCHDOG_MS);
+    try { return await Promise.race([Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return operation(controller.signal);
+    }), cancelled]); }
+    finally {
+      timers.clearTimeout(timeout);
+      controller.signal.removeEventListener("abort", abort);
+    }
+  };
 
   // The server separates browser starts by five seconds. Ask once after
   // that window, or when a slot frees up. Keep idle polling unchanged and
@@ -282,56 +315,63 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   }
 
   let nextCalendarPoll = 0;
-  async function pollCalendars() {
+  async function pollCalendars(signal) {
     const key = "public-calendar";
     if (!readCalendar || !runtimeVersion || active.has(key) || now() < nextCalendarPoll || drainRequest()) return;
     nextCalendarPoll = now() + DISCOVERY_POLL_MS;
-    const { job } = await client.nextCalendar();
+    const { job } = await client.nextCalendar(signal);
     if (!job) nextCalendarPoll = now() + 30_000;
     if (!job || stopped || drainRequest()) return;
     const controller = new AbortController();
-    const promise = Promise.resolve().then(async () => {
+    const promise = watched(async () => {
       const result = await readCalendar(job, controller.signal);
       if (!controller.signal.aborted) await client.calendarResult(job, result, controller.signal);
-    }).catch(() => emit("calendar_refresh_failed")).finally(() => active.delete(key));
+    }, controller, "DISCOVERY_CALENDAR_WATCHDOG_EXPIRED")
+      .catch(() => emit("calendar_refresh_failed")).finally(() => active.delete(key));
     active.set(key, { controller, promise });
   }
 
   async function tick(executionsOnly = false) {
     if (stopped || polling) return;
     polling = true;
+    const controller = new AbortController();
+    pollController = controller;
     try {
-      while (!stopped && active.size < DISCOVERY_CONCURRENCY) {
-        if (drainRequest()) break;
-        if (client.nextExecution && executeRecipe) {
-          const { job: execution } = await client.nextExecution(workerId);
-          if (execution && !stopped) {
-            validateClaimedRecipeExecution(execution, now());
-            if (active.has(`execution:${execution.id}`)) { emit("duplicate_claim_rejected"); break; }
-            launch(execution, true);
-            checkWaitingExecutions(5_250);
-            continue;
+      await watched(async signal => {
+        while (!stopped && active.size < DISCOVERY_CONCURRENCY) {
+          if (drainRequest()) break;
+          if (client.nextExecution && executeRecipe) {
+            const { job: execution } = await client.nextExecution(workerId, signal);
+            if (stopped) break;
+            if (execution) {
+              validateClaimedRecipeExecution(execution, now());
+              if (active.has(`execution:${execution.id}`)) { emit("duplicate_claim_rejected"); break; }
+              launch(execution, true);
+              checkWaitingExecutions(5_250);
+              continue;
+            }
           }
+          if (executionsOnly) break;
+          // Warm recipes need no model catalog. Prepare cold-worker capability
+          // before claiming a job so a local prerequisite cannot consume an attempt.
+          await ensureWorkerPrepared();
+          if (stopped || drainRequest()) break;
+          const { job } = await client.next(workerId, signal);
+          if (stopped) break;
+          if (!job) {
+            await pollCalendars(signal);
+            break;
+          }
+          validateClaimedDiscoveryJob(job, now());
+          if (active.has(`discovery:${job.id}`)) { emit("duplicate_claim_rejected"); break; }
+          launch(job);
         }
-        if (executionsOnly) break;
-        // Warm recipes need no model catalog. Prepare cold-worker capability
-        // before claiming a job so a local prerequisite cannot consume an attempt.
-        await ensureWorkerPrepared();
-        if (stopped || drainRequest()) break;
-        const { job } = await client.next(workerId);
-        if (stopped) break;
-        if (!job) {
-          await pollCalendars();
-          break;
-        }
-        validateClaimedDiscoveryJob(job, now());
-        if (active.has(`discovery:${job.id}`)) { emit("duplicate_claim_rejected"); break; }
-        launch(job);
-      }
+      }, controller, "DISCOVERY_POLL_WATCHDOG_EXPIRED");
     } catch (error) {
       emit("poll_failed", { code: /^[A-Z_]+$/u.test(error?.code ?? "") ? error.code : "DISCOVERY_API_UNAVAILABLE" });
     } finally {
       polling = false;
+      if (pollController === controller) pollController = undefined;
       const drain = drainRequest();
       emit("poll_completed", { observedAt: new Date(now()).toISOString(),
         ...(mode ? { workerMode: mode } : {}),
@@ -351,6 +391,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     },
     async stop() {
       stopped = true;
+      pollController?.abort(discoveryError("DISCOVERY_CANCELLED"));
       timers.clearInterval(pollTimer);
       if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
       for (const entry of active.values()) entry.controller.abort(discoveryError("DISCOVERY_CANCELLED"));
@@ -370,6 +411,12 @@ async function main() {
   });
   const handlers = createCourseDiscoveryHandlers({ client, cwd, mode: process.env.COURSE_DISCOVERY_WORKER_MODE ?? "STAGEHAND_SOL" });
   const supervisor = createCourseDiscoverySupervisor({ ...handlers,
+    onFatal() {
+      // Abort listeners get a bounded cleanup window. A hung transport cannot
+      // keep Task Scheduler's existing nonzero-exit recovery from running.
+      process.exitCode = 1;
+      setTimeout(() => process.exit(1), 5_000);
+    },
     async readCalendar(job, signal) {
       const { require: load } = await import("tsx/cjs/api");
       return load("./simulator-calendar-reader.ts", import.meta.url).readCalendar(job, signal);

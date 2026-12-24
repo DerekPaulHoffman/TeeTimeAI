@@ -1,13 +1,19 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
+import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
+import { inspectPage } from "./outdoor-calendar-verification";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 
-// Research hints from the public collector only. No inferred links, navigation,
-// provider configuration, promotion or customer-facing data.
-export function outdoorSourceHints(evidence: {
+type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
   visibleText?: string;
   observedUrls: string[];
-}) {
+  finalUrl?: string;
+};
+
+// Research hints from the public collector only. No inferred links, navigation,
+// provider configuration, promotion or customer-facing data.
+export function outdoorSourceHints(evidence: SourceEvidence) {
   const candidates = new Map<string, number>();
   let account = false;
   const links = [
@@ -19,7 +25,7 @@ export function outdoorSourceHints(evidence: {
       .filter(
         (x) =>
           membersOnlyTeeTimeLabel(x.label) ||
-          /\b(?:member[s]? only|indoor|simulator|lesson|outing|tournament|cancel|waitlist|league|gift card)\b/i.test(
+          /\b(?:member[s]? only|indoor|simulator|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/i.test(
             x.label,
           ),
       )
@@ -27,7 +33,9 @@ export function outdoorSourceHints(evidence: {
   );
   for (const link of links) {
     if (
-      excluded.has(link.url) ||
+      membersOnlyTeeTimeLabel(link.label) ||
+      /\b(?:member[s]? only|indoor|simulator|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/i.test(link.label) ||
+      (excluded.has(link.url) && !link.label) ||
       !URL.canParse(link.url) ||
       unrelatedBookingLink(link)
     )
@@ -131,4 +139,61 @@ export function outdoorSourceHints(evidence: {
           ? "CHECK_PHONE"
           : "NEEDS_RENDERED_REVIEW";
   return { reason, urls };
+}
+
+// Research only: follow at most two explicitly linked official navigation
+// pages. Provider links are returned as leads, never fetched or assigned here.
+export async function followOutdoorSourceHints(
+  website: string,
+  courseName: string,
+  initial: SourceEvidence,
+  read: (url: string, website: string) => Promise<{ html: string; finalUrl: string }> = readOfficialOutdoorPage,
+) {
+  const first = outdoorSourceHints(initial);
+  if (!URL.canParse(website) || !URL.canParse(initial.finalUrl ?? website)) return first;
+  const home = new URL(website);
+  const root = new URL(initial.finalUrl ?? website);
+  if (root.hostname.replace(/^www\./, "") !== home.hostname.replace(/^www\./, "")) return first;
+  const safe = (url: string) => {
+    if (!URL.canParse(url)) return false;
+    const u = new URL(url);
+    return u.protocol === "https:" && u.origin === root.origin &&
+      !u.username && !u.password && !u.port && !u.search && !u.hash &&
+      /^\/[a-z0-9/_.-]*$/i.test(u.pathname) &&
+      !/account|sign[-_]?in|log[-_]?in|checkout|cart|payment|purchase|cancel|delete|register|members?|\.\./i.test(u.pathname) &&
+      !/\.(?:pdf|json|xml|js|css|png|jpe?g|svg)$/i.test(u.pathname);
+  };
+  const visited = new Set([root.href]);
+  let evidence = initial;
+  let result = first;
+  for (let depth = 0; depth < 2; depth++) {
+    const navigation = [...new Set((evidence.linkCandidates ?? [])
+      .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()))
+      .map(link => link.url))];
+    // A directory with competing courses or public/private choices needs
+    // course-specific evidence rather than selecting the first link.
+    if (navigation.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
+    if (navigation.length !== 1 || !safe(navigation[0]) || visited.has(navigation[0])) return result;
+    visited.add(navigation[0]);
+    let page;
+    try { page = await read(navigation[0], root.href); }
+    catch { return result; }
+    if (!safe(page.finalUrl) || (visited.has(page.finalUrl) && page.finalUrl !== navigation[0])) return result;
+    visited.add(page.finalUrl);
+    const facts = inspectPage(page.html, page.finalUrl, courseName);
+    const frames: string[] = [];
+    const visit = (node: DefaultTreeAdapterMap["node"]) => {
+      if ("tagName" in node && node.tagName === "iframe") {
+        const src = node.attrs.find(attr => attr.name === "src")?.value;
+        if (src && URL.canParse(src, page.finalUrl)) frames.push(new URL(src, page.finalUrl).href);
+      }
+      if ("childNodes" in node) node.childNodes.forEach(visit);
+    };
+    visit(parse(page.html));
+    evidence = { linkCandidates: facts.links, observedUrls: frames, visibleText: facts.text, finalUrl: page.finalUrl };
+    const next = outdoorSourceHints(evidence);
+    if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
+    result = next;
+  }
+  return result;
 }

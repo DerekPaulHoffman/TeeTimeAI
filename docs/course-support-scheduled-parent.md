@@ -1,22 +1,17 @@
 # Scheduled course-support bridge
 
-The ten-minute outdoor schedule invokes the existing storage guard and
-preflight once with `--run --scheduled-cycle --course-dispatch --outdoor-alerts`.
-This scope requires general discovery. It reconciles current, picked-up
-outdoor learner failures for real active alerts before selecting work.
-The plan's `outdoorAlertHandoffs` counts examined failures and newly linked
-incidents. A linked incident can still be waiting for its first retry or a
-free worker slot. Preserve that schedule and the original learning deadline.
-The worker heartbeat records `outdoor_alert_dispatch_complete` on a completed
-dispatch. Verify recovery from subsequent customer workflow evidence.
+The ten-minute schedule invokes the storage guard and preflight once with
+`--run --scheduled-cycle --course-dispatch --all-courses`. It requires general
+discovery. The plan reports current learner failures and linked incidents in
+`courseAlertHandoffs`. Linking alone does not prove monitoring.
 
-Give due customer repairs priority over the existing Connecticut-first
-background rotation. Continue only the original outdoor repair owners returned
-in this plan. Leave simulators to their separate owner and count their occupied
-slots. Do not run customer searches, edit preferences, force rechecks, or send
-email. The ordinary app workflows handle monitoring and delivery.
+Give due customer repairs priority across both outdoor and simulator courses.
+Keep the Connecticut-first outdoor rotation, shared limits and original owners.
+Use only the assigned public read-only repair and verification paths. Do not
+run customer searches, change alert settings, force rechecks or send emails.
+Keep both the initial learning deadline and the worker retry schedule intact.
 The narrower `--outdoor-background` option still excludes active searches and
-learner handoffs. Neither outdoor option falls through to legacy inspection.
+learner handoffs. No scoped schedule falls through to legacy inspection.
 
 New assigned workers execute through the human-authorized Desktop transport in
 `docs/course-support-desktop-worker.md`, using Sol/ChatGPT and First user Chrome.

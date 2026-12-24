@@ -3,7 +3,7 @@ import { readUScheduleNextAvailableView } from "./uschedule-public-view-control"
 import { createHash } from "node:crypto";
 import { readUSchedulePublicResourcePool } from "@/lib/simulators/providers/uschedule-public-resources";
 import { isUSchedulePublicHost } from "@/lib/simulators/providers/public-configuration";
-import { parseUScheduleLocationSource, readUScheduleLocationCatalog, USCHEDULE_LOCATION_CLIENT,
+import { parseUScheduleLocationSource, readUScheduleLocationCatalog, USCHEDULE_LOCATION_CLIENT, UPDATED_USCHEDULE_CLIENT_SHA256,
   type UScheduleOfficialLocationProof } from "@/lib/simulators/providers/uschedule-location-source";
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -292,7 +292,7 @@ export function createUSchedulePublicReadPolicy(context: { officialLocation?: US
       if ([...locationSources.values()].some(source => source.clientUrl === value)) {
         verifiedClients.delete(value);
         if (method === "GET" && status === 200 && /^(?:application|text)\/javascript(?:;|$)/iu.test(contentType) && Buffer.byteLength(body) <= 600_000 &&
-            createHash("sha256").update(body).digest("hex") === USCHEDULE_LOCATION_CLIENT.sha256) { verifiedClients.add(value); return true; }
+            new Set<string>([USCHEDULE_LOCATION_CLIENT.sha256, UPDATED_USCHEDULE_CLIENT_SHA256]).has(createHash("sha256").update(body).digest("hex"))) { verifiedClients.add(value); return true; }
         return false;
       }
       const url = scopedBooking(value);
