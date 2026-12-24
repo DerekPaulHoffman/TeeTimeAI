@@ -13,6 +13,28 @@ import sitemap from "./sitemap";
 describe("sitemap", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each([
+    ["california", ["CA", "CA", "CA", "CA", "CA"]],
+    ["colorado-and-new-mexico", ["CO", "NM", "NM", "NM", "NM"]],
+    ["new-england", ["ME", "ME", "NH", "RI", "VT"]],
+    ["dakotas", ["ND", "SD", "ND", "SD", "ND"]],
+    ["midwest", ["IA", "IL", "MI", "WI", "IL"]],
+    ["central-us", ["KS", "MO", "MO", "OK", "TN"]]
+  ] as const)("only lists %s with five supported public profiles", async (slug, states) => {
+    const profiles = states.map((stateCode, index) => ({
+      canonicalSlug: `course-${index}`,
+      updatedAt: new Date("2026-12-23"),
+      course: { stateCode, city: null, county: null, automationEligibility: "ALLOWED" }
+    }));
+    const url = `https://teetimespot.com/locations/${slug}`;
+    vi.mocked(prisma.courseProfile.findMany).mockResolvedValue(profiles as never);
+    expect((await sitemap()).filter(item => item.url === url)).toHaveLength(1);
+    profiles[0].course.automationEligibility = "BLOCKED";
+    const urls = (await sitemap()).map(item => item.url);
+    expect(urls).not.toContain(url);
+    expect(urls).toContain("https://teetimespot.com/courses/course-0");
+  });
+
   it("lists static routes, public current or stale profiles, and only qualified locations", async () => {
     const group = (stateCode: string, city: string, count = 5, automationEligibility = "ALLOWED") =>
       Array.from({ length: count }, (_, index) => ({

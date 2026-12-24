@@ -6,6 +6,26 @@ import LocationHubPage, { generateMetadata } from "./[...slug]/page";
 
 vi.mock("@/lib/prisma", () => ({ prisma: { course: { findMany: vi.fn() } } }));
 
+it("keeps New England course counts local and only links published state guides", async () => {
+  const profiles = (state: string, count: number) => Array.from({ length: count }, (_, id) => ({
+    id, name: "Course " + id, stateCode: state, bookingWindowDaysAhead: null,
+    automationEligibility: "ALLOWED",
+    profile: { canonicalSlug: `course-${id}-${state}`, profileVerifiedAt: null, updatedAt: new Date() }
+  }));
+  vi.mocked(prisma.course.findMany)
+    .mockResolvedValueOnce([...profiles("ME", 4), ...profiles("NH", 2).map(c => ({ ...c, id: c.id + 4 }))] as never)
+    .mockResolvedValueOnce(profiles("CT", 5) as never)
+    .mockResolvedValueOnce(profiles("MA", 4) as never);
+  const html = renderToStaticMarkup(await LocationHubPage({
+    params: Promise.resolve({ slug: ["new-england"] })
+  }));
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  expect(doc.querySelector('a[href="/locations/connecticut"]')).not.toBeNull();
+  expect(doc.querySelector('a[href="/locations/massachusetts"]')).toBeNull();
+  expect(doc.querySelectorAll(".location-course-list a")).toHaveLength(6);
+  expect(doc.querySelector(".knowledge-pills")?.textContent).toContain("6 public courses covered");
+});
+
 it("links guide-only courses separately without advertising alerts or increasing coverage", async () => {
   const profiles = Array.from({ length: 6 }, (_, id) => ({
     id, name: "Course " + id, city: "Charleston", stateCode: "SC", bookingWindowDaysAhead: null,
