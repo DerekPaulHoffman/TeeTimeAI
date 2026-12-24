@@ -226,8 +226,11 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
   const r=current.reservation,now=deps.now??(()=>new Date());
   if (!same(current,r) || r.transport!=="DIRECT_PUBLIC") return unconfirmedRevalidation(r,r.date,"LOCAL_RECIPE_REQUIRED",now());
   const started=now(),budget=AbortSignal.timeout(90000),deadline=deps.signal?AbortSignal.any([budget,deps.signal]):budget;let requests=0;
+  // A USchedule rental grid refreshes its date and service filters and
+  // then loads up to 16 pages (one refresh and one read per page).
+  const maxRequests=current.offering.providerFamilyKey==="USCHEDULE"?40:12;
   const fetchImpl:typeof fetch=(url,init)=>{
-    if (++requests>12 || deadline.aborted || +now()-+started>90000) throw Error("REVALIDATION_READ_BUDGET");
+    if (++requests>maxRequests || deadline.aborted || +now()-+started>90000) throw Error("REVALIDATION_READ_BUDGET");
     return (deps.fetchImpl??fetch)(url,{...init,signal:init?.signal?AbortSignal.any([init.signal,deadline]):deadline});
   };
   const read=async()=>{
@@ -241,6 +244,7 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
         date:r.date,timeZone:o.course.timeZone,durationMinutes:60,partySize:1},fetchImpl),end=now();
       if (!result.complete || result.observedAt<started || result.observedAt>end || result.slots.length>500 ||
           result.slots.some(s=>s.offeringId!==o.id || s.bookingUrl!==o.bookingUrl || !s.resourceId || !s.productId ||
+            o.providerFamilyKey==="USCHEDULE" && (s.resourceId!=="ANY" || s.productId!==(o.providerMetadata as {serviceId:string}).serviceId) ||
             +s.endsAt-+s.startsAt!==3600000 || s.startsAt<=end || getCourseLocalDate(s.startsAt,o.course.timeZone)!==r.date)) throw Error("UNCONFIRMED");
       const proof=unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",result.observedAt);
       return revalidationObservationSchema.parse({...proof,status:"VERIFIED",starts:result.slots.length,reason:undefined});
@@ -293,8 +297,15 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     const code=result.evidence.diagnostic?.simulatorError?.code;
     if (code && ["INVALID_SOURCE","SCHEMA_CHANGED","PUBLIC_SESSION_REQUIRED"].includes(code))
       return rejected(r,date,code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
+    // PlaybyPoint identifies a numbered bay by facility, resource and start.
+    // Its signed-out rental grid does not publish a separate service ID.
+    const adapter=current.active.recipe.engine==="EXISTING_ADAPTER"?current.active.recipe.adapter:null;
     if (!result.complete || !["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
-        result.slots.some(s=>!s.endsAt || !s.resourceId || !s.productId || s.bookingUrl!==o.bookingUrl ||
+        result.slots.some(s=>!s.endsAt || !s.resourceId || s.bookingUrl!==o.bookingUrl ||
+          (adapter?.family==="PLAYBYPOINT" ?
+            !r.adjacentDays || !adapter.resources.some(resource=>resource.id===s.resourceId) ||
+            s.sourceId!==["playbypoint",adapter.facilityId,s.resourceId,s.startsAt].join("-") :
+            !s.productId) ||
           Date.parse(s.endsAt)-Date.parse(s.startsAt)!==3600000 || Date.parse(s.startsAt)<=+now() ||
           getCourseLocalDate(new Date(s.startsAt),o.course.timeZone)!==date)) return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",now());
     const proof=unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",new Date(result.observedAt));

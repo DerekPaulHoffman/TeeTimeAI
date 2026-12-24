@@ -2,7 +2,7 @@
 import {randomUUID} from "node:crypto";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {getSimulatorOfferingSourceFingerprint} from "@/lib/simulators/source-fingerprint";
-const m=vi.hoisted(()=>({offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
+const m=vi.hoisted(()=>({landing:vi.fn(),offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
   raw:vi.fn(),recipe:vi.fn(),owned:vi.fn(),reconcile:vi.fn(),incidentUpdate:vi.fn(),availability:vi.fn(),configuration:vi.fn(),lease:vi.fn()}));
 vi.mock("@/lib/prisma",()=>{
   const tx={courseOffering:{findMany:m.offerList,findFirst:m.offer,update:m.offerUpdate},
@@ -11,6 +11,7 @@ vi.mock("@/lib/prisma",()=>{
 });
 vi.mock("@/lib/course-discovery/service",()=>({getActiveAccessRecipeInTransaction:m.recipe,isRetryableDiscoveryTransactionError:()=>false}));
 vi.mock("./simulator-support-incidents",()=>({hasSimulatorSupportOwnership:m.owned,reconcileSimulatorSupportIncidentFailure:m.reconcile}));
+vi.mock("./search-monitoring-discovery",()=>({readOfficialOutdoorPage:m.landing}));
 vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:m.lease,tryScheduledSimulatorResource:m.lease}));
 vi.mock("@/lib/simulators/providers",()=>({fetchSimulatorAvailability:m.availability,
   SimulatorAvailabilityError:class extends Error {constructor(readonly code:string){super(code);}}}));
@@ -136,6 +137,27 @@ it("separates capacity/transport ambiguity from a verified provider identity cha
   m.configuration.mockRejectedValue(new SimulatorAvailabilityError("SCHEMA_CHANGED","unparsed landing"));
   expect(await verifySimulatorRevalidationProvider(f.current,{now:()=>now})).toMatchObject({status:"UNCONFIRMED"});
 });
+it("allows the full public USchedule date pagination within a bounded request budget",async()=>{
+  const f=fixture(),bookingUrl="https://clients.uschedule.com/birdiebay/booking",evidenceUrl="https://www.birdiebayindoorgolf.com/";
+  const offering={...f.current.offering,bookingUrl,evidenceUrl,providerFamilyKey:"USCHEDULE",
+    providerMetadata:{tenant:"birdiebay",serviceName:"Hourly Simulator Rental",serviceId:"991"},
+    course:{...f.current.offering.course,name:"18 Shots Golf at Birdie Bay Indoor Golf",website:"https://18shotsgolf.com/",
+      address:"10706 NW Lakeshore Ave Ste 104, Vancouver, WA 98685, USA",timeZone:"America/Los_Angeles"}};
+  const current={...f.current,offering,reservation:{...f.reservation,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering)}};
+  m.landing.mockResolvedValue({finalUrl:evidenceUrl,html:'<p>Birdie Bay Indoor Golf Sean Lanyi 10706 NW Lakeshore Ave, Suite 104, Vancouver, WA 98685</p><a href="'+bookingUrl+'">Book a Bay</a>'});
+  const fetchImpl=vi.fn().mockResolvedValue({});
+  const result=(pages:number,productId:string)=>async (_:unknown,read:typeof fetch)=>{
+    for(let n=0;n<pages;n++) await read(bookingUrl);
+    return {complete:true,observedAt:now,slots:[{bookingUrl,offeringId:id,productId,resourceId:"ANY",
+      startsAt:new Date("2027-01-02T18:00:00Z"),endsAt:new Date("2027-01-02T19:00:00Z")}]};
+  };
+  m.availability.mockImplementationOnce(result(13,"991")).mockImplementationOnce(result(13,"992")).mockImplementationOnce(result(41,"991"));
+  const read=()=>verifySimulatorRevalidationProvider(current,{now:()=>now,fetchImpl});
+  expect(await read()).toMatchObject({status:"VERIFIED",starts:1});
+  expect(await read()).toMatchObject({status:"UNCONFIRMED"});
+  expect(await read()).toMatchObject({status:"UNCONFIRMED"});
+  expect(fetchImpl).toHaveBeenCalledTimes(13+13+40);
+});
 function methuenFixture() {
   const f=fixture(),offering={...f.offering,bookingUrl:"https://xgolfmethuen.as.me/schedule/0126eb1b",
     evidenceUrl:"https://xgolfmethuen.as.me/schedule/0126eb1b",providerMetadata:{ownerKey:"0126eb1b",rentalProductIds:["95403355"]},
@@ -224,6 +246,22 @@ it("keeps recipe revalidation on the saved method and permits a fully proved EMP
   expect(result).toMatchObject({status:"VERIFIED",starts:0,date:"2027-01-03"});
   expect(execute).toHaveBeenCalledWith(current.active.recipe,expect.objectContaining({date:"2027-01-03",durationMinutes:60}),expect.objectContaining({requestLease:m.lease}));
   expect(validRevalidationPair(r,[result,result],now)).toBeNull();
+});
+it("matches each numbered public bay to the saved facility, resource and start without a service ID",async()=>{
+  const f=fixture(),hash="b".repeat(64);
+  const r={...f.reservation,recipeId:"method",recipeHash:hash,transport:"LOCAL_RECIPE",adjacentDays:true};
+  const current={...f.current,offering:{...f.current.offering,activeAccessRecipeId:"method"},active:{record:{id:"method",hash},
+    recipe:{engine:"EXISTING_ADAPTER",adapter:{family:"PLAYBYPOINT",facilityId:"784",resources:[{id:"142"}]}},trustedContext:{}},reservation:r};
+  const startsAt="2027-01-02T15:00:00.000Z",slot={resourceId:"142",sourceId:"playbypoint-784-142-"+startsAt,
+    startsAt,endsAt:"2027-01-02T16:00:00.000Z",bookingUrl:f.offering.bookingUrl,availableSpots:1,capacity:null};
+  const check=(observation:typeof slot)=>observeSimulatorRevalidationRecipe(current as unknown as Parameters<typeof observeSimulatorRevalidationRecipe>[0],
+    false,{now:()=>now,execute:vi.fn().mockResolvedValue({status:"AVAILABLE",complete:true,sourceUrl:f.offering.bookingUrl,
+      observedAt:now.toISOString(),slots:[observation],evidence:{recipeHash:hash,venueVerified:true,dateVerified:true,
+        capacityVerified:true,durationVerified:true,completeVerified:true}})});
+  expect(await check(slot)).toMatchObject({status:"VERIFIED",starts:1});
+  for(const other of [{...slot,sourceId:"playbypoint-785-142-"+startsAt},{...slot,resourceId:"143",sourceId:"playbypoint-784-143-"+startsAt},
+    {...slot,startsAt:"2027-01-02T15:30:00.000Z",endsAt:"2027-01-02T16:30:00.000Z"}])
+    expect(await check(other)).toMatchObject({status:"UNCONFIRMED"});
 });
 it("revalidates the saved MINDBODY appointment grid on one date and its established daytime window",async()=>{
   const f=fixture(),hash="b".repeat(64),booking="https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9";
