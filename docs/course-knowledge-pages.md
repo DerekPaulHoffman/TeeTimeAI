@@ -1,5 +1,23 @@
 # Course knowledge page operations
 
+## Winhall guide, December 23, 2026
+
+[Stratton Mountain Golf Course](https://teetimespot.com/courses/stratton-mountain-golf-course-winhall-vt)
+rotates Mountain, Lake and Forest so golfers can play the remaining nine on its own.
+[The resort](https://blog.stratton.com/2026/08/this-weekend-at-stratton-august-7-9/)
+explains the rotation. [Stratton Magazine](https://strattonmagazine.com/outdoors/par-for-the-course/)
+describes the Lake opener and practice facilities.
+[Vermont Business Magazine](https://vermontbiz.com/news/2010/may/17/strattons-27-hole-championship-golf-course-opens-today)
+confirms public access.
+
+The saved guide and three source records matched the draft. The live page
+passed copy, metadata, canonical and GolfCourse checks at 390 and 1366 px.
+The directory, New England hub and sitemap included the guide. All 64 focused
+tests passed. Published guides rose from 294 to 295 and visible guides from
+319 to 320. Five actionable entries remain, down from six. Lakeside Village
+lacked a readable operator description and Short Beach kept its previous guide
+after the town page failed the source check.
+
 ## Regional course links, December 23, 2026
 
 California, Colorado and New Mexico, New England, the Dakotas, the Midwest
