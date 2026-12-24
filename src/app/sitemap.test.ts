@@ -13,6 +13,17 @@ import sitemap from "./sitemap";
 describe("sitemap", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("uses the actual editorial date only when it is newer than the profile", async () => {
+    const profiles = ["timberlin-golf-course-berlin-ct", "unrelated-course", "wintonbury-hills-golf-course-bloomfield-ct"]
+      .map((canonicalSlug, i) => ({
+        canonicalSlug, updatedAt: new Date(i === 2 ? "2027-01-02" : "2026-08-01"),
+        course: { stateCode: "CT", city: null, county: null, automationEligibility: "ALLOWED" }
+      }));
+    vi.mocked(prisma.courseProfile.findMany).mockResolvedValue(profiles as never);
+    expect((await sitemap()).filter(entry => entry.url.includes("/courses/")).map(entry => entry.lastModified))
+      .toEqual([new Date("2026-12-23"), profiles[1].updatedAt, profiles[2].updatedAt]);
+  });
+
   it.each([
     ["california", ["CA", "CA", "CA", "CA", "CA"]],
     ["colorado-and-new-mexico", ["CO", "NM", "NM", "NM", "NM"]],

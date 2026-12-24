@@ -18,6 +18,25 @@ tests passed. Published guides rose from 294 to 295 and visible guides from
 lacked a readable operator description and Short Beach kept its previous guide
 after the town page failed the source check.
 
+## Local course links and planning tips, December 23, 2026
+
+Course breadcrumbs keep the state link and include the city or county when
+the course appears in a qualified local guide. The initial audit covered
+86 links across nine guides. The visible path and BreadcrumbList share the
+same entries. Guide-only pages stay in the broader region.
+
+For the 16 courses Google had crawled but left out of its index, sourced
+planning answers live in `src/lib/course-profiles/round-tips.ts`. Only advance
+the editorial date after a material review. The sitemap and WebPage use the
+later of that date and the stored profile update. Guide-only copy cannot
+promote alerts.
+
+The [Kings Way rates](https://www.kingswaygc.com/course-rates/) and
+[Wintonbury Hills FAQ](https://www.wintonburyhillsgolf.com/wintonbury-hills-faqs/)
+give public booking windows. The guide uses those reviewed rules until a
+newer check or observation is available. These notes do not change course
+records, alert eligibility or the search schedule.
+
 ## Regional course links, December 23, 2026
 
 California, Colorado and New Mexico, New England, the Dakotas, the Midwest

@@ -3,6 +3,7 @@ import type { MetadataRoute } from "next";
 import { absoluteUrl } from "@/lib/seo";
 import { LOCATION_HUBS, LOCATION_HUB_MINIMUM_COURSES, matchesLocation } from "@/lib/course-profiles/locations";
 import { PUBLIC_COURSE_PROFILE_STATUSES } from "@/lib/course-profiles/service";
+import { coursePageModifiedAt } from "@/lib/course-profiles/round-tips";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -50,7 +51,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   return [
     ...STATIC_ROUTES.map((path) => ({ url: absoluteUrl(path) })),
-    ...profiles.map((profile) => ({ url: absoluteUrl(`/courses/${profile.canonicalSlug}`), lastModified: profile.updatedAt })),
+    ...profiles.map((profile) => ({
+      url: absoluteUrl(`/courses/${profile.canonicalSlug}`),
+      lastModified: coursePageModifiedAt(profile.canonicalSlug, profile.updatedAt)
+    })),
     ...locations
   ];
 }

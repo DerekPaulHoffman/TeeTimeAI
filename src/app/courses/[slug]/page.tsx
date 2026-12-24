@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Fragment } from "react";
 import "../../knowledge.css";
 import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
@@ -18,8 +19,8 @@ import {
   saturdayBookingExample
 } from "@/lib/course-profiles/presentation";
 import { getPublishedCourseProfile, getRelatedSupportedCourses } from "@/lib/course-profiles/service";
-import { getCourseRegion } from "@/lib/course-profiles/locations";
-import { getRoundTip } from "@/lib/course-profiles/round-tips";
+import { getCourseLocalGuide, getCourseRegion } from "@/lib/course-profiles/locations";
+import { coursePageModifiedAt, getCoursePreview, getPublishedWindow, getRoundTip } from "@/lib/course-profiles/round-tips";
 import { absoluteUrl, buildPageMetadata } from "@/lib/seo";
 import {
   buildCoursePriceEstimate,
@@ -40,7 +41,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { course, canonicalSlug } = result.profile;
   const place = [course.city, course.stateCode].filter(Boolean).join(", ");
   const supported = course.automationEligibility === "ALLOWED";
-  const tip = supported ? getRoundTip(canonicalSlug) : undefined;
+  const tip = getCoursePreview(canonicalSlug, supported);
   const direct = getInPersonOrContactGuidance(course);
   const days = course.bookingWindowDaysAhead;
   const windowHint = days && days > 0
@@ -66,28 +67,47 @@ export default async function CourseProfilePage({ params }: PageProps) {
 
   const { profile } = result;
   const { course } = profile;
-  const [related, history, stateHub] = await Promise.all([
+  const [related, history, stateHub, localHub] = await Promise.all([
     getRelatedSupportedCourses(course),
     getCourseHistory(course),
-    getCourseRegion(course.stateCode)
+    getCourseRegion(course.stateCode),
+    getCourseLocalGuide(course)
   ]);
+  const trail = [
+    { name: "Home", path: "/" },
+    { name: "Public courses", path: "/courses" },
+    ...(stateHub ? [stateHub] : []),
+    ...(localHub ? [{ name: localHub.shortName, path: localHub.path }] : [])
+  ];
   const supported = course.automationEligibility === "ALLOWED";
   const tip = getRoundTip(profile.canonicalSlug);
+  const preview = getCoursePreview(profile.canonicalSlug, supported);
   const heading = supported ? `${course.name} tee time alerts` : getCourseGuideTitle(course.name);
   const path = `/courses/${profile.canonicalSlug}`;
   const location = [course.city, course.stateCode].filter(Boolean).join(", ");
   const verifiedLabel = formatDate(profile.profileVerifiedAt);
   const directVisit = getInPersonOrContactGuidance(course);
-  const bookingWindow = directVisit ?? getBookingWindowPresentation(course);
+  const rule = directVisit ? undefined : getPublishedWindow(
+    profile.canonicalSlug, course.bookingWindowCheckedAt, course.bookingWindowObservedAt
+  );
+  const publicBooking = rule ? {
+    ...course,
+    bookingWindowDaysAhead: rule.days,
+    bookingReleaseTimeLocal: null,
+    bookingWindowEvidenceUrl: rule.source
+  } : course;
+  const windowReviewed = rule?.reviewed ?? course.bookingWindowCheckedAt ?? course.bookingWindowObservedAt;
+  const bookingWindow = directVisit ?? getBookingWindowPresentation(publicBooking);
   const bookingUrl = directVisit ? null : course.detectedBookingUrl;
   const unavailableCopy = supported ? null : getUnsupportedAlertCopy(
     course.automationReason, course.bookingAccessMode, course.bookingMethod
   );
   const courseType = formatCourseType(profile.courseType);
   const publicNotableFacts = getPublicFacilityFacts(profile.notableFacts);
-  const saturday = saturdayBookingExample(course);
-  const alertFaqs = [
-    ...(tip ? [{ question: tip.question, answer: tip.answer }] : []),
+  const saturday = saturdayBookingExample(publicBooking);
+  const alertFaqs: { question: string; answer: string; source?: string }[] = [
+    ...(tip ? [{ question: tip.question, answer: tip.answer, source: tip.source }] : []),
+    ...(tip?.followUp ? [tip.followUp] : []),
     ...(profile.accessSummary?.trim() ? [{
       question: `Who can play at ${course.name}?`,
       answer: profile.accessSummary
@@ -204,19 +224,16 @@ export default async function CourseProfilePage({ params }: PageProps) {
         name: heading,
         description: profile.overview,
         datePublished: profile.publishedAt?.toISOString(),
-        dateModified: profile.updatedAt.toISOString(),
+        dateModified: coursePageModifiedAt(profile.canonicalSlug, profile.updatedAt).toISOString(),
         mainEntity: { "@id": `${absoluteUrl(path)}#course` },
         breadcrumb: { "@id": `${absoluteUrl(path)}#breadcrumbs` }
       },
       {
         "@type": "BreadcrumbList",
         "@id": `${absoluteUrl(path)}#breadcrumbs`,
-        itemListElement: [
-          { "@type": "ListItem", position: 1, name: "Home", item: absoluteUrl("/") },
-          { "@type": "ListItem", position: 2, name: "Public course directory", item: absoluteUrl("/courses") },
-          ...(stateHub ? [{ "@type": "ListItem", position: 3, name: stateHub.name, item: absoluteUrl(stateHub.path) }] : []),
-          { "@type": "ListItem", position: stateHub ? 4 : 3, name: course.name, item: absoluteUrl(path) }
-        ]
+        itemListElement: [...trail, { name: course.name, path }].map((crumb, index) => ({
+          "@type": "ListItem", position: index + 1, name: crumb.name, item: absoluteUrl(crumb.path)
+        }))
       },
       {
         "@type": "FAQPage",
@@ -240,13 +257,16 @@ export default async function CourseProfilePage({ params }: PageProps) {
       <section className="knowledge-hero course-hero">
         <div className="knowledge-hero-inner">
           <nav aria-label="Breadcrumb" className="knowledge-breadcrumbs">
-            <Link href="/">Home</Link><span>/</span><Link href="/courses">Public courses</Link><span>/</span>{stateHub ? <><Link href={stateHub.path}>{stateHub.name}</Link><span>/</span></> : null}<span>{course.name}</span>
+            {trail.map(crumb => (
+              <Fragment key={crumb.path}><Link href={crumb.path}>{crumb.name}</Link><span aria-hidden="true">/</span></Fragment>
+            ))}
+            <span>{course.name}</span>
           </nav>
           <div className="knowledge-hero-copy">
             <p className="eyebrow">{supported ? "Public golf tee time alerts" : "Course guide only · Alerts unavailable"}</p>
             <h1>{heading}</h1>
             <p className="knowledge-location"><MapPin aria-hidden="true" size={17} />{location}</p>
-            <p className="knowledge-lede">{supported && tip ? tip.description : supported
+            <p className="knowledge-lede">{preview ? preview.description : supported
               ? `Get a free email when a public tee time matches your date, time window, and group size. You book directly with ${course.name}.`
               : profile.accessSummary}</p>
             <div className="knowledge-pills">
@@ -302,8 +322,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
             <p className="knowledge-kicker">{directVisit ? "Plan your visit" : "Tee time booking"}</p>
             <h2>{directVisit ? "Playing" : "Booking"} at {course.name}</h2>
             <div className="knowledge-callout"><CalendarClock aria-hidden="true" size={24} /><div><strong>{bookingWindow.title}</strong><p>{bookingWindow.copy}</p>{bookingWindow.sourceUrl && bookingWindow.sourceLabel ? <a href={bookingWindow.sourceUrl} rel="noreferrer" target="_blank">{bookingWindow.sourceLabel} <ExternalLink aria-hidden="true" size={14} /></a> : null}</div></div>
-            {course.bookingWindowCheckedAt || course.bookingWindowObservedAt ? (
-              <p className="knowledge-date">Booking details reviewed {formatDate(course.bookingWindowCheckedAt ?? course.bookingWindowObservedAt)}.</p>
+            {windowReviewed ? (
+              <p className="knowledge-date">Booking details reviewed {formatDate(windowReviewed)}.</p>
             ) : null}
           </section>
 
@@ -331,8 +351,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
                 <div key={faq.question}>
                   <h3>{faq.question}</h3>
                   <p>{faq.answer}</p>
-                  {tip && faq.question === tip.question && (
-                    <a href={tip.source} target="_blank" rel="noreferrer">
+                  {faq.source && (
+                    <a href={faq.source} target="_blank" rel="noreferrer">
                       See official course details <ExternalLink aria-hidden="true" size={14} />
                     </a>
                   )}

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import {
   getChildLocationHubs,
+  getCourseLocalGuide,
   getCourseRegion,
   getLocationHub,
   loadQualifiedLocationHub,
@@ -18,6 +19,34 @@ const mockedPrisma = vi.mocked(prisma, { deep: true });
 
 describe("location hub registry", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["CT", "Fairfield", null, "connecticut/fairfield-county"],
+    ["CT", "Southbury", null, "connecticut/new-haven-county"],
+    ["CT", "Berlin", null, "connecticut/hartford-county"],
+    ["AZ", "Scottsdale", null, "arizona/scottsdale"],
+    ["AZ", "Phoenix", null, "arizona/phoenix"],
+    ["MA", "Monson", null, "massachusetts/hampden-county"],
+    ["MA", "Buzzards Bay", "Plymouth", "massachusetts/plymouth-county"],
+    ["MA", null, "Worcester", "massachusetts/worcester-county"],
+    ["OH", "Cincinnati", null, "ohio/cincinnati"]
+  ])("links eligible courses in %s to %s or %s at the publication threshold", async (stateCode, city, county, slug) => {
+    const course = { stateCode, city, county, automationEligibility: "ALLOWED" };
+    mockedPrisma.course.count.mockResolvedValueOnce(5).mockResolvedValueOnce(4);
+    const guide = await getCourseLocalGuide(course);
+    expect(guide?.slug).toBe(slug);
+    mockedPrisma.course.findMany.mockResolvedValueOnce([]);
+    await loadQualifiedLocationHub(guide!);
+    expect(mockedPrisma.course.count.mock.calls[0][0]?.where).toEqual(mockedPrisma.course.findMany.mock.calls[0][0]?.where);
+    expect(await getCourseLocalGuide(course)).toBeUndefined();
+  });
+
+  it("skips local links and database reads for direct-only or out-of-area courses", async () => {
+    const course = { stateCode: "OH", city: "Cincinnati", county: null, automationEligibility: "BLOCKED" };
+    expect(await getCourseLocalGuide(course)).toBeUndefined();
+    expect(await getCourseLocalGuide({ ...course, stateCode: "KY", automationEligibility: "ALLOWED" })).toBeUndefined();
+    expect(mockedPrisma.course.count).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["california", ["CA"]],

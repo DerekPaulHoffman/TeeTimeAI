@@ -441,23 +441,33 @@ export function getChildLocationHubs(parent: LocationHub) {
   });
 }
 
+function locationCourseFilter(hub: LocationHub) {
+  return {
+    stateCode: hub.stateCode ?? { in: [...hub.stateCodes] },
+    ...(hub.county
+      ? { OR: [{ county: hub.county }, { city: { in: [...hub.municipalities] } }] }
+      : hub.municipalities ? { city: hub.municipalities[0] } : {}),
+    isPublic: true,
+    // Only top-level regions include a separate directory of direct-only guides.
+    ...(hub.municipalities ? { automationEligibility: "ALLOWED" as const } : {}),
+    profile: { status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] } }
+  };
+}
+
+export async function getCourseLocalGuide(course: Parameters<typeof matchesLocation>[1] & {
+  automationEligibility: string;
+}) {
+  if (course.automationEligibility !== "ALLOWED") return;
+  const local = Object.values(LOCATION_HUBS).find(hub => hub.municipalities && matchesLocation(hub, course));
+  if (!local) return;
+  // Use the listing's exact eligibility rules without fetching the entire guide on a course page.
+  const count = await prisma.course.count({ where: locationCourseFilter(local) });
+  return count >= LOCATION_HUB_MINIMUM_COURSES ? local : undefined;
+}
+
 export const loadQualifiedLocationHub = cache(async (hub: LocationHub) => {
   const profiles = await prisma.course.findMany({
-    where: {
-      stateCode: hub.stateCode ?? { in: [...hub.stateCodes] },
-      ...(hub.county
-        ? {
-            OR: [
-              { county: hub.county },
-              { city: { in: [...hub.municipalities] } }
-            ]
-          }
-        : hub.municipalities ? { city: hub.municipalities[0] } : {}),
-      isPublic: true,
-      // Only top-level regions include a separate directory of direct-only guides.
-      ...(hub.municipalities ? { automationEligibility: "ALLOWED" as const } : {}),
-      profile: { status: { in: [...PUBLIC_COURSE_PROFILE_STATUSES] } }
-    },
+    where: locationCourseFilter(hub),
     orderBy: [{ stateCode: "asc" }, { city: "asc" }, { name: "asc" }],
     select: {
       id: true,

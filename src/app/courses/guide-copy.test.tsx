@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import CourseProfilePage, { generateMetadata } from "./[slug]/page";
 import CourseDirectory from "./page";
 
+vi.mock("@/lib/prisma", () => ({ prisma: { course: { count: vi.fn().mockResolvedValue(5) } } }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 vi.mock("@/lib/course-profiles/history", () => ({
   getCourseHistory: async () => ({ status: "insufficient" })
