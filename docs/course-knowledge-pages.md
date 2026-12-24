@@ -1,5 +1,21 @@
 # Course knowledge page operations
 
+## Madison guide, December 24, 2026
+
+[Monona Golf Course](https://teetimespot.com/courses/monona-golf-course-madison-wi)
+offers a regulation nine on Madison's east side. [Madison Parks](https://www.cityofmadison.com/parks/golf/courses/monona)
+confirms par 36, grass practice tees and bunkers along the fairways and greens.
+The [city golf program](https://www.cityofmadison.com/parks/golf/about)
+welcomes residents and visitors.
+
+The saved guide, layout, par and both source records matched the draft.
+Live checks at 390 and 1366 px confirmed the copy, title, description,
+canonical URL and GolfCourse data. The directory, Midwest hub and sitemap
+included Monona. All 79 focused tests passed. Published guides rose from
+295 to 296 and visible guides from 320 to 321. The actionable queue fell
+from six to five. Short Beach retained its prior guide because Stratford's
+tour and rates pages exceeded the source reader's size limit.
+
 ## Winhall guide, December 23, 2026
 
 [Stratton Mountain Golf Course](https://teetimespot.com/courses/stratton-mountain-golf-course-winhall-vt)
