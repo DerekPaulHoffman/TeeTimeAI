@@ -5,6 +5,97 @@ import { PUBLIC_COURSE_PROFILE_STATUSES } from "@/lib/course-profiles/service";
 export const LOCATION_HUB_MINIMUM_COURSES = 5;
 
 export const LOCATION_HUBS = {
+  california: {
+    slug: "california",
+    path: "/locations/california",
+    name: "California",
+    shortName: "California",
+    // Use the same coverage check as the multi-state regions, even at exactly five courses.
+    stateCode: null,
+    stateCodes: ["CA"],
+    county: null,
+    municipalities: null,
+    description: "Find California tee times in Anaheim, Long Beach, Fountain Valley, San Clemente and Elk Grove. Set a free alert for an opening that fits your group.",
+    considerations: [
+      "For an Orange County round, compare Anaheim Hills and Mile Square in Fountain Valley. If you’re closer to Long Beach, check El Dorado Park before widening your search.",
+      "Playing near Sacramento? Start with Emerald Lakes in Elk Grove. Keep Southern California courses on a separate alert for that part of your trip."
+    ]
+  },
+  "colorado-and-new-mexico": {
+    slug: "colorado-and-new-mexico",
+    path: "/locations/colorado-and-new-mexico",
+    name: "Colorado and New Mexico",
+    shortName: "Colorado and New Mexico",
+    stateCode: null,
+    stateCodes: ["CO", "NM"],
+    county: null,
+    municipalities: null,
+    description: "Compare public golf in Westminster, Albuquerque and Santa Ana Pueblo. Find official booking links and get free tee time alerts at supported courses.",
+    considerations: [
+      "The University of New Mexico has separate listings for the North and Championship courses. Check the course name on the tee sheet before you choose a start.",
+      "For a Colorado round, look for Walnut Creek Golf Preserve in Westminster. If your trip also includes Albuquerque, set a separate window for the day you’ll be there."
+    ]
+  },
+  "new-england": {
+    slug: "new-england",
+    path: "/locations/new-england",
+    name: "New England",
+    shortName: "New England",
+    stateCode: null,
+    stateCodes: ["ME", "NH", "RI", "VT"],
+    county: null,
+    municipalities: null,
+    description: "Compare tee times in Maine, New Hampshire, Vermont and Rhode Island. Browse Connecticut and Massachusetts by area and set free alerts for public golf.",
+    considerations: [
+      "Near Portland, Maine, compare Sunset Ridge in Westbrook with Willowdale in Scarborough. For an early start farther north, check the drive to Val Halla or Toddy Brook.",
+      "Around Providence, look at Met Links in East Providence and the course guides for Lincoln and Coventry. Check opening dates before planning a spring round."
+    ]
+  },
+  dakotas: {
+    slug: "dakotas",
+    path: "/locations/dakotas",
+    name: "the Dakotas",
+    shortName: "Dakotas",
+    stateCode: null,
+    stateCodes: ["ND", "SD"],
+    county: null,
+    municipalities: null,
+    description: "Find public golf tee times in Fargo, North Dakota and Rapid City, South Dakota. Compare local courses and get a free email when a spot opens.",
+    considerations: [
+      "For a shorter round in Fargo, start with El Zagal Par 3. Compare Osgood, Prairiewood and Rose Creek if your group has more time.",
+      "In Rapid City, compare Hart Ranch, Meadowbrook and Rapid City Executive. Check the local time on the course calendar if you’re traveling from Fargo."
+    ]
+  },
+  midwest: {
+    slug: "midwest",
+    path: "/locations/midwest",
+    name: "the Midwest",
+    shortName: "Midwest",
+    stateCode: null,
+    stateCodes: ["IA", "IL", "MI", "WI"],
+    county: null,
+    municipalities: null,
+    description: "Explore public golf in Illinois, Iowa, Michigan and Wisconsin. Compare Madison tee times, find official course links and set free email alerts.",
+    considerations: [
+      "In Madison, Wisconsin, compare Odana Hills and The Glen for the same morning. If you’re playing in Madison, Illinois, look for Gateway National instead.",
+      "For a round on the Illinois side of the St. Louis area, compare the drive to Arlington Greens in Granite City with Columbia Bridges in Columbia."
+    ]
+  },
+  "central-us": {
+    slug: "central-us",
+    path: "/locations/central-us",
+    name: "the Central U.S.",
+    shortName: "Central U.S.",
+    stateCode: null,
+    stateCodes: ["KS", "MO", "OK", "TN"],
+    county: null,
+    municipalities: null,
+    description: "Find public tee times in Kansas City, Wichita, Oklahoma City and Nashville. Compare courses across the Kansas and Missouri state line and set free alerts.",
+    considerations: [
+      "Playing in Kansas City? Painted Hills is in Kansas. Swope Memorial and Heart of America are in Missouri. Check the drive from your starting point before ranking them together.",
+      "For a Nashville round, compare McCabe with the Two Rivers guide. Check each course’s booking instructions before deciding which tee sheet to watch."
+    ]
+  },
   "mid-atlantic": {
     slug: "mid-atlantic",
     path: "/locations/mid-atlantic",
@@ -341,6 +432,8 @@ export function getLocationHub(segments: string[]) {
 }
 
 export function getChildLocationHubs(parent: LocationHub) {
+  // Keep the existing state URLs and lists intact instead of duplicating their courses.
+  if (parent.slug === "new-england") return [LOCATION_HUBS.connecticut, LOCATION_HUBS.massachusetts];
   const childPrefix = `${parent.slug}/`;
   return Object.values(LOCATION_HUBS).filter((hub) => {
     if (!hub.slug.startsWith(childPrefix)) return false;
