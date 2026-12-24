@@ -64,7 +64,8 @@ const publicBays = z.object({
           title: z.string(),
         }),
       )
-      .length(4),
+      .min(4)
+      .max(5),
     available: z.array(interval).max(400),
     booked: z.array(interval).max(400),
   }),
@@ -72,15 +73,21 @@ const publicBays = z.object({
 export function readPublicBays(date: string, payload: unknown): CalendarDay {
   const { data } = publicBays.parse(payload);
   const ids = calendars.concord.resources;
+  // The public response also lists Bay 1. It is outside the reviewed public
+  // rental resources, so retain its identity but never emit its inventory.
+  const excluded = "1118";
   requireProof(
-    ids.every((id, i) => data.bays.some((b) => String(b.id) === id && b.title.split(" - ")[0] === "Bay " + (i + 2))),
+    new Set(data.bays.map(b => b.id)).size === data.bays.length &&
+    ids.every((id, i) => data.bays.some((b) => String(b.id) === id && b.title.split(" - ")[0] === "Bay " + (i + 2))) &&
+    data.bays.every(b => ids.includes(String(b.id)) || String(b.id) === excluded && b.title === "Bay 1"),
   );
   for (const t of [...data.available, ...data.booked]) {
-    requireProof(ids.includes(t.resourceId) && Date.parse(t.end) > Date.parse(t.start));
+    requireProof((ids.includes(t.resourceId) || t.resourceId === excluded && data.bays.some(b => String(b.id) === excluded)) && Date.parse(t.end) > Date.parse(t.start));
   }
   // Public start offers give the maximum available end on this specific bay.
   // Never derive starts from gaps or combine two different resources.
   const starts = data.available.flatMap((t) => {
+    if (!ids.includes(t.resourceId)) return [];
     const time = t.start.slice(11, 16),
       at = Date.parse(t.start),
       end = at + 3600000;

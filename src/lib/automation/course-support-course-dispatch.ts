@@ -826,7 +826,7 @@ export async function planCourseSupportCourseDispatch(input: {
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
       eligibleCount,
-      ...(input.allCourses ? { courseAlertHandoffs: handoffs } : {}),
+      ...(input.allCourses ? { scope: "ALL_COURSES", courseAlertHandoffs: handoffs } : {}),
       ...(input.outdoorAlerts ? { outdoorAlertHandoffs: handoffs } : {}),
       continuationItems: continuation.continuationItems,
       continuationAttentionCount: continuation.attentionCount,

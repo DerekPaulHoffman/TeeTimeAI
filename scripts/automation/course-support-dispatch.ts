@@ -272,7 +272,7 @@ async function main() {
       result = await getCourseSupportCourseDispatchAssignment({ assignmentRef: input.assignmentRef!, childThreadId: ownerThreadId });
     }
     if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
-      input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
+      input.allCourses ? "all_courses_dispatch_complete" : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, "course_dispatch_failed").catch(() => {});

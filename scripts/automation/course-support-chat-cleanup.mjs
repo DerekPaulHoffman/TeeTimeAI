@@ -10,14 +10,23 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 const samePath = (a, b) => typeof a === "string" && typeof b === "string" &&
   (process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
 
+// Page the original receipts on the ten-minute clock. Every receipt still
+// needs full native verification, even in a large installation. No receipt
+// or workspace is deleted here.
+export function receiptPage(entries, now = Date.now()) {
+  const size = 500;
+  if (entries.length <= size) return entries;
+  const offset = Math.floor(now / 600000) % Math.ceil(entries.length / size) * size;
+  return [...entries].sort((a,b) => a.name.localeCompare(b.name)).slice(offset, offset + size);
+}
+
 /** Original launcher receipts select only generated workers, never arbitrary chats. */
 export function readCourseChatCleanupCandidates(checkout) {
   const root = join(checkout, ".codex-artifacts");
   const entries = readdirSync(root, { withFileTypes: true }).filter(entry =>
     entry.isDirectory() && /^course-dispatch-course-assignment-[a-f0-9-]{36}$/iu.test(entry.name));
-  if (entries.length > 2000) fail("CLEANUP_RECEIPT_INVENTORY_LIMIT");
   const candidates = [];
-  for (const entry of entries) {
+  for (const entry of receiptPage(entries)) {
     try {
       const receipt = JSON.parse(readFileSync(join(root, entry.name, "supervisor", "launcher.receipt.private.json"), "utf8"));
       if (receipt.schemaVersion === 1 && receipt.status === "COMPLETED" && receipt.turnStatus === "completed" &&

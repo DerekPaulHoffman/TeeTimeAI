@@ -30,6 +30,7 @@
     "automation:place-review": "tsx scripts/automation/manage-google-place-review.ts",
     "automation:simulator-offerings": "tsx scripts/automation/manage-simulator-offerings.ts",
     "automation:verify-outdoor": "tsx scripts/automation/verify-outdoor.ts",
+    "automation:recover-simulator": "tsx scripts/automation/recover-simulator.ts",
     "automation:recover-outdoor": "tsx scripts/automation/recover-outdoor.ts",
     "automation:outdoor-source-report": "tsx scripts/automation/outdoor-source-report.ts",
     "automation:course-support": "tsx scripts/automation/course-support.ts",

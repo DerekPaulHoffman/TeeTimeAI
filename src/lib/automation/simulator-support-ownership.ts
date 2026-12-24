@@ -835,8 +835,11 @@ export async function reconcileExpiredSimulatorMetadataVerification(tx: Prisma.T
     const audit = run.parsed;
     const claim = audit?.simulatorClaim;
     if (run.status !== "RUNNING" || !audit || audit.state !== "CONSUMED" || audit.target.mode !== "SIMULATOR" ||
-        !audit.target.engineeringAuthority || audit.target.fullRepair || !claim || claim.phase !== "VERIFYING" ||
-        !claim.releaseSha || !claim.deployment || claim.plannedPaths.length || claim.recheckQueuedAt ||
+        audit.target.fullRepair || !claim || claim.phase !== "VERIFYING" ||
+        !claim.releaseSha || !claim.deployment || claim.plannedPaths.length ||
+        (!audit.target.engineeringAuthority && (audit.target.trafficClass !== "SYNTHETIC" || !claim.recheckQueuedAt ||
+          audit.target.searchRefs.length !== 1 || Date.parse(claim.leaseExpiresAt) + 86400000 > now.getTime())) ||
+        (audit.target.engineeringAuthority && claim.recheckQueuedAt) ||
         Date.parse(claim.leaseExpiresAt) + SIMULATOR_SUPPORT_LEASE_MS > now.getTime() ||
         audit.simulatorContinuation?.receipts.length) continue;
     const details = audit as CourseDispatchAudit & { simulatorEngineeringVerification?: unknown; simulatorRepairPending?: unknown };
@@ -846,6 +849,30 @@ export async function reconcileExpiredSimulatorMetadataVerification(tx: Prisma.T
     if (readSimulatorResearchState(audit.simulatorResearch, claim.sourceFingerprint).inFlight) continue;
     try { assertSimulatorSupportDeployment(claim.deployment, claim.releaseSha, now); }
     catch { continue; }
+    if (!audit.target.engineeringAuthority) {
+      // A stopped synthetic search cannot finish a queued recheck. Retire
+      // only its expired metadata-only ownership. Keep the incident open.
+      const ref = audit.target.searchRefs[0];
+      const offeringId = audit.target.offeringId;
+      if (!offeringId || verification || details.simulatorEngineeringVerification !== undefined) continue;
+      const ended = await tx.teeSearch.findFirst({where:{
+        id:ref.id, mode:"SIMULATOR", trafficClass:{in:["TEST","AUTOMATION"]}, syntheticMultiCycle:true,
+        status:{in:["COMPLETED","CANCELLED"]}, checkStatus:"STOPPED", checkLeaseToken:null,checkLeaseExpiresAt:null,
+        preferences:{some:{offeringId}},
+      },select:{id:true}});
+      if (!ended) continue;
+      const idle = await tx.courseOffering.findFirst({where:{id:offeringId,courseId:audit.target.courseId,
+        kind:"SIMULATOR",observationToken:null,discoveryJobs:{none:{activeTargetKey:{not:null}}},
+        simulatorSupportIncident:{id:audit.target.incidentId,status:"AUTO_INVESTIGATING",resolvedAt:null},
+        preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+      }});
+      if (!idle || getSimulatorOfferingSourceFingerprint(idle)!==claim.sourceFingerprint) continue;
+      const finished = await tx.automationRun.updateMany({where:{id:run.id,status:"RUNNING",completedAt:null,
+        audit:{equals:audit as unknown as Prisma.InputJsonValue}},
+        data:{status:"COMPLETED",completedAt:now,outcome:"simulator_source_withdrawn"}});
+      if (finished.count===1) {run.status="COMPLETED";closed++;}
+      continue;
+    }
     let source: Awaited<ReturnType<typeof lockSource>>;
     try { source = await lockSource(tx, audit, now); }
     catch (error) {

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { inspectCourseChatCleanup } from "../../../scripts/automation/course-support-chat-cleanup.mjs";
+import { inspectCourseChatCleanup, receiptPage } from "../../../scripts/automation/course-support-chat-cleanup.mjs";
 
 const threadId = "01a1894d-933d-7192-911a-093e0cb1a741";
 const turnId = "01a1894d-933d-7192-911a-093e0cb1a742";
@@ -69,4 +69,11 @@ describe("generated course chat cleanup", () => {
     const result = await inspectCourseChatCleanup({ client: { request }, candidates: [...archived, receipt], protectedThreadIds: [], now, limit: 1 });
     expect(result).toMatchObject({ inspected: 1, eligible: [{ threadId }] });
   });
+});
+it("inspects a bounded rotating window of large receipt inventories",()=>{
+  const entries=Array.from({length:2893},(_,i)=>({name:String(i)}));
+  const pages=Array.from({length:6},(_,i)=>receiptPage(i%2?[...entries].reverse():entries,i*600000));
+  expect(pages.every(rows=>rows.length<=500)).toBe(true);
+  expect(new Set(pages.flat()).size).toBe(2893);
+  expect(receiptPage(entries,3600000)).toEqual(pages[0]);
 });

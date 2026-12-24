@@ -198,6 +198,8 @@ export function outdoorFinding(outcome:string) {
     NEEDS_RENDERED_REVIEW: "The public site needs a browser check for a dated calendar.",
     NO_CORROBORATED_VENUE: "The course identity could not be verified.",
     COURSE_WITHOUT_VERIFIED_CALENDAR: "The course was found without a verified public calendar.",
+    NO_DIRECTORY_MATCH: "The public directory did not show a matching course calendar.",
+    READER_UNCONFIRMED: "The browser did not return a verified public schedule.",
     NO_VERIFIED_CALENDAR: "No public calendar was verified.",
     CHECK_NEW_BOOKING_LINK: "The site advertises a booking link that needs verification.",
   };

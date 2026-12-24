@@ -266,6 +266,11 @@ async function main() {
   )
     throw Error("Check database and arguments");
   const now = new Date();
+  if (responder && await prisma.teeSearch.count({where:{user:{clerkUserId:"synthetic-outdoor-verification-v1"},
+      mode:"OUTDOOR",trafficClass:"TEST",status:"ACTIVE"}})) {
+    console.log({apply,courses:[],deferred:"Outdoor verification in progress"});
+    return;
+  }
   const approved = new Set<string>();
   const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;day:string}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||

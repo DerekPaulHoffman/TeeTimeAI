@@ -150,7 +150,17 @@ async function sheetStarts(page: Page, key: "anthony" | "shattuck", date: string
   requireProof(
     (await page.getByRole("textbox", { name: "Date:", exact: true }).inputValue()) === label.ordinal + " " + label.year,
   );
-  requireProof((await page.getByRole("option", { name: "1 Hour", exact: true, selected: true }).count()) === 1);
+  if ((await page.getByRole("option", { name: "1 Hour", exact: true, selected: true }).count()) !== 1) {
+    // Snap replaces the duration choices with a disabled dash when a date
+    // has no remaining starts. Only a complete sheet with no future offer
+    // can corroborate that empty UI; a missing control never proves empty.
+    const duration = page.locator("#sim-session");
+    requireProof((await duration.count()) === 1 && (await duration.isDisabled()) &&
+      (await duration.locator("option").count()) === 1 && (await duration.innerText()).trim() === "—" &&
+      noFutureSheetStarts(key, date, sheets, new Date()) &&
+      (await page.getByRole("button", { name: /, 1 hr, .*Simulator \d+$/i, disabled: false }).count()) === 0);
+    return { date, starts: [] };
+  }
   const buttons = page.getByRole("button", { name: "View All Times", exact: true });
   const count = await buttons.count();
   requireProof(count <= venue.resources.length);
@@ -179,6 +189,22 @@ async function sheetStarts(page: Page, key: "anthony" | "shattuck", date: string
 }
 
 type Result = { days: CalendarDay[] } | { failure: "PAGE" | "IDENTITY" | "CALENDAR" | "TIMEOUT" };
+export function noFutureSheetStarts(key: "anthony" | "shattuck", date: string, sheets: Map<string, Set<string>>, now: Date) {
+  return calendars[key].resources.every(resource => {
+    const starts = sheets.get(date + "/" + resource);
+    return starts !== undefined && [...starts].every(time => +hourStart(date, time) <= +now);
+  });
+}
+export function calendarPageMatches(key: CalendarKey, raw: string, date: string) {
+  const root = calendars[key].root, u = new URL(raw);
+  if (key !== "anthony" && key !== "shattuck") return u.href === root;
+  return u.origin + u.pathname === root && !u.username && !u.password && !u.hash &&
+    [...u.searchParams.keys()].every(k => ["date", "session", "players"].includes(k) && u.searchParams.getAll(k).length === 1) &&
+    u.searchParams.get("date") === date && u.searchParams.get("players") === "1" &&
+    // Snap omits its default hour from some dated URLs. The exact 60-minute
+    // sheet still needs a selected 1 Hour UI or the corroborated empty UI.
+    (!u.searchParams.has("session") || u.searchParams.get("session") === "60");
+}
 export async function readCalendar(input: unknown, signal: AbortSignal): Promise<Result> {
   const job = calendarJob.parse(input);
   const { key, dates } = job;
@@ -298,21 +324,15 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
     }
     phase = "CALENDAR";
     let previous = localIsoDay(new Date());
-    const correctPage = () => {
-      const u = new URL(page.url());
-      return !snap
-        ? u.href === root
-        : u.origin + u.pathname === root &&
-            !u.hash &&
-            [...u.searchParams.keys()].every((k) => ["date", "session", "players"].includes(k)) &&
-            u.searchParams.get("date") === previous &&
-            u.searchParams.get("players") === "1" &&
-            u.searchParams.get("session") === "60";
-    };
+    const correctPage = () => calendarPageMatches(key, page.url(), previous);
     const collected: CalendarDay[] = [];
+    let snapDateSelected = false;
     for (const date of dates) {
-      if (key !== "concord" && previous !== date) {
+      // Snap's initial bare URL has not established a dated, one-hour,
+      // single-player view, even when its default date happens to be today.
+      if (key !== "concord" && (previous !== date || (snap && !snapDateSelected))) {
         if (!(await chooseDay(page, key, date, previous))) continue;
+        if (snap) snapDateSelected = true;
       }
       previous = date;
       const ready = () =>

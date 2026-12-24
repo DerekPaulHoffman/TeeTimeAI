@@ -2,10 +2,32 @@
 import { describe, expect, it } from "vitest";
 import { calendars, hourStart, validCalendarDays, venueClock } from "./browser-calendar";
 import { readAppointments, readHourSheet, readPublicBays } from "../../../scripts/automation/simulator-calendar-data";
-import { calendarRequest } from "../../../scripts/automation/simulator-calendar-reader";
+import { calendarPageMatches, calendarRequest, noFutureSheetStarts } from "../../../scripts/automation/simulator-calendar-reader";
 
 const date = "2026-12-19";
 describe("signed-out simulator calendar evidence", () => {
+  it("accepts Snap's default-hour dated URL while rejecting changed intent or unknown query values", () => {
+    for (const key of ["anthony", "shattuck"] as const) {
+      const root = calendars[key].root, dated = `${root}?date=${date}&players=1`;
+      expect(calendarPageMatches(key, dated, date)).toBe(true);
+      expect(calendarPageMatches(key, dated + "&session=60", date)).toBe(true);
+      for (const url of [root, `${root}?date=${date}`, dated + "&session=30", dated + "&session=", dated + "&unknown=1",
+        dated + "&players=1", dated + "#x", dated.replace("players=1", "players=2"), dated.replace(date, "2026-12-20")])
+        expect(calendarPageMatches(key, url, date), url).toBe(false);
+    }
+  });
+  it("requires every Snap resource sheet and no future public starts to corroborate a disabled empty day", () => {
+    const now = new Date("2026-12-19T17:00:00Z");
+    const sheets = new Map([[date + "/1703", new Set(["10:00", "12:00"])], [date + "/1704", new Set<string>()]]);
+    expect(noFutureSheetStarts("anthony", date, sheets, now)).toBe(true);
+    sheets.get(date + "/1704")!.add("12:01");
+    expect(noFutureSheetStarts("anthony", date, sheets, now)).toBe(false);
+    sheets.delete(date + "/1704");
+    expect(noFutureSheetStarts("anthony", date, sheets, now)).toBe(false);
+    expect(noFutureSheetStarts("shattuck", date, sheets, now)).toBe(false);
+    sheets.set(date + "/1737", new Set());
+    expect(noFutureSheetStarts("shattuck", date, sheets, now)).toBe(true);
+  });
   it("only admits exact reviewed read calls and distinguishes a day from a preview", () => {
     const url = calendars.concord.root + "fetch_availability";
     const query = { franchise_id: 462, booking_type: "booking", date };
@@ -72,6 +94,13 @@ describe("signed-out simulator calendar evidence", () => {
       }).starts;
     expect(read()).toEqual([{ resource: "1119", time: "08:00" }]);
     expect(read({ available: [{ ...block, end: date + "T08:30:00-05:00" }] })).toEqual([]);
+    const outside = { ...bays[0], id: 1118, title: "Bay 1" };
+    expect(read({ bays: [outside, ...bays], available: [{ ...block, resourceId: "1118" }, block] }))
+      .toEqual([{ resource: "1119", time: "08:00" }]);
+    expect(() => read({ bays: [outside, ...bays.slice(1)] })).toThrow();
+    expect(() => read({ bays: [{ ...outside, id: 9999 }, ...bays] })).toThrow();
+    expect(() => read({ bays: [bays[0], ...bays] })).toThrow();
+    expect(() => read({ bays: [outside, ...bays], available: [{ ...block, resourceId: "9999" }] })).toThrow();
     expect(() => read({ booked: [block] })).toThrow();
     expect(() => read({ bays: bays.map((b) => ({ ...b, memberships: [1] })) })).toThrow();
   });
