@@ -9496,6 +9496,133 @@ describe("course-support claim demand fencing", () => {
     },
   );
 
+  function stoppedBackgroundImplementationEntry(batchId: string) {
+    const history = remediationHistoryEntry({ consumed: false });
+    const attempt = {
+      ...history.batch.summary.closeout.remediationAttempts[0]!,
+      countsTowardOperationalNoProgress: true,
+      executionEvidence: {
+        claimedImplementationPaths: false, newReleaseRecorded: false, deploymentRecorded: false,
+        postProbeRecorded: false, providerAttemptRecorded: false, providerExecutionAttemptRecorded: false,
+        playbookAttemptRecorded: false, terminalResultRecorded: false, providerExecutionStarted: false,
+      },
+      actionExecution: { schemaVersion: 1, action: "IMPLEMENT_REUSABLE_SUPPORT",
+        state: "NOT_EXECUTED", reason: "IMPLEMENTATION_PROOF_MISSING" },
+    };
+    return {
+      id: `entry-${batchId}`, batchId, incidentId: "incident-1", courseId: "course-1", cycle: 1,
+      result: "NEEDS_HUMAN", proofSnapshot: null, verifiedAt: null, verifiedIncidentUpdatedAt: null,
+      createdAt: now, updatedAt: now, verificationRequests: [] as unknown[],
+      batch: {
+        id: batchId, status: "PARTIAL", providerFamilyKey: "CHRONOGOLF",
+        failureFingerprint: "v1:UNSUPPORTED_FAMILY:NEEDS_ADAPTER", baseSha,
+        releaseSha: null as string | null, deployedAt: null as Date | null,
+        verificationRuntimeHold: null as unknown, recheckDispatchKey: null as string | null,
+        recheckDispatchStartedAt: null as Date | null, recheckDispatchedAt: null as Date | null,
+        // Recovery persists its captured completion clock before Prisma updates
+        // the entry's updatedAt in the same transaction.
+        createdAt: new Date(now.getTime() - 60000), completedAt: new Date(now.getTime() - 1000) as Date | null,
+        revision: 2, updatedAt: now,
+        summary: {
+          dispatchAssignmentRef: "course-assignment-11111111-1111-1111-1111-111111111111",
+          dispatchCourseDigest: createHash("sha256").update("course-1").digest("hex"),
+          dispatchSourceSearchRefs: [] as unknown[], selectionLane: { schemaVersion: 1, lane: "BACKGROUND" },
+          plannedPaths: [] as string[],
+          remediation: { workMode: "IMPLEMENT_REUSABLE_SUPPORT", attempts: [{ ...attempt }] },
+          closeout: {
+            ...history.batch.summary.closeout, outcome: "needs_human", derivedOutcome: "needs_human",
+            reason: "expired_implementation_stopped_without_proof", remediationAttempts: [attempt],
+          },
+        },
+      },
+    };
+  }
+
+  it.each([
+    "unchanged", "one stop", "duplicate batch", "previous cycle", "other incident", "other course",
+    "changed source", "changed failure", "changed route", "active demand", "customer incident", "other lane",
+    "claimed paths", "request", "proof", "release", "deployment", "runtime hold", "recheck activity",
+    "consumed", "execution", "missing execution field", "other action state", "other action reason",
+    "other closeout", "not completed", "future completion", "intervening work", "reserved course",
+  ] as const)("bounds exact stopped background implementations: %s", async scenario => {
+    const latest = stoppedBackgroundImplementationEntry("stopped-2");
+    const previous = stoppedBackgroundImplementationEntry("stopped-1");
+    const incident = { ...incidentRecord({ engineeringOnly: true, preferences: [] }),
+      batchIncidents: [latest, previous] };
+    switch (scenario) {
+      case "one stop": incident.batchIncidents.pop(); break;
+      case "duplicate batch": previous.batchId = latest.batchId; previous.batch.id = latest.batch.id; break;
+      case "previous cycle": previous.cycle = 0; break;
+      case "other incident": previous.incidentId = "other-incident"; break;
+      case "other course": previous.courseId = "other-course"; break;
+      case "changed source": previous.batch.summary.closeout.remediationAttempts[0]!.providerSnapshotFingerprint = "a".repeat(64); break;
+      case "changed failure": previous.batch.summary.closeout.remediationAttempts[0]!.failureFingerprint = "different"; break;
+      case "changed route": previous.batch.summary.closeout.remediationAttempts[0]!.approach.playbookStage = null; break;
+      case "active demand": incident.activeRealSearchCount = 1; break;
+      case "customer incident": incident.engineeringOnly = false; break;
+      case "other lane": previous.batch.summary.selectionLane.lane = "ACTIVE_ALERT"; break;
+      case "claimed paths": previous.batch.summary.plannedPaths = ["src/lib/tee-times/adapters/example.ts"]; break;
+      case "request": previous.verificationRequests = [{}]; break;
+      case "proof": Object.assign(previous, { proofSnapshot: { kind: "PROVIDER" } }); break;
+      case "release": previous.batch.releaseSha = baseSha; break;
+      case "deployment": previous.batch.deployedAt = now; break;
+      case "runtime hold": previous.batch.verificationRuntimeHold = {}; break;
+      case "recheck activity": previous.batch.recheckDispatchStartedAt = now; break;
+      case "consumed": previous.batch.summary.closeout.remediationAttempts[0]!.consumed = true; break;
+      case "execution": previous.batch.summary.closeout.remediationAttempts[0]!.executionEvidence.claimedImplementationPaths = true; break;
+      case "missing execution field": Reflect.deleteProperty(previous.batch.summary.closeout.remediationAttempts[0]!.executionEvidence, "postProbeRecorded"); break;
+      case "other action state": previous.batch.summary.closeout.remediationAttempts[0]!.actionExecution.state = "EXECUTED"; break;
+      case "other action reason": previous.batch.summary.closeout.remediationAttempts[0]!.actionExecution.reason = "OTHER"; break;
+      case "other closeout": previous.batch.summary.closeout.reason = "batch_requeued"; break;
+      case "not completed": previous.batch.completedAt = null; break;
+      case "future completion": previous.batch.completedAt = new Date(now.getTime() + 1); break;
+      case "intervening work": latest.batch.summary.closeout.reason = "batch_requeued"; break;
+    }
+    prismaMocks.supportIncidentFindMany.mockResolvedValue([incident]);
+    mockMaterialChangeParking(incident);
+    const client = { ...monitoringTransactionClient,
+      courseSupportIncident: { ...monitoringTransactionClient.courseSupportIncident, findMany: prismaMocks.supportIncidentFindMany } };
+    const result = await listCourseSupportDispatchCandidates(now, client as never, {
+      parkExhaustedOrchestration: true,
+      occupiedCourseIds: scenario === "reserved course" ? new Set([incident.courseId]) : undefined,
+    });
+    if (scenario === "unchanged") {
+      expect(result).toEqual([]);
+      expect(prismaMocks.monitoringEventCreate).toHaveBeenCalledWith({ data: expect.objectContaining({
+        eventType: "HUMAN_REVIEW_REQUESTED", audit: expect.objectContaining({
+          reason: "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED", stoppedBackgroundImplementation: true,
+          orchestrationRetryBudgetExhausted: true, orchestrationAttemptLimit: 2, operationalRetryBudgetExhausted: false,
+        }),
+      }) });
+      expect(prismaMocks.supportIncidentUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ activeBatchId: null, revision: 3 }),
+        data: expect.objectContaining({ status: "NEEDS_HUMAN", nextAttemptAt: null }),
+      }));
+      expect(incident.batchIncidents.map(e => e.batch.summary.closeout.remediationAttempts[0]!.consumed)).toEqual([false, false]);
+      expect(prismaMocks.supportIncidentFindMany.mock.calls[0]?.[0]?.select?.batchIncidents?.select?.batch?.select)
+        .toMatchObject({ verificationRuntimeHold: true, recheckDispatchKey: true,
+          recheckDispatchStartedAt: true, recheckDispatchedAt: true });
+    } else {
+      expect(result).toMatchObject(["reserved course", "consumed"].includes(scenario) ? [] : [{ courseId: incident.courseId }]);
+      expect(prismaMocks.monitoringEventCreate).not.toHaveBeenCalled();
+    }
+    expect(prismaMocks.batchCreate).not.toHaveBeenCalled();
+  });
+
+  it("rejects an atomic claim when the second stopped background implementation appears after selection", async () => {
+    const latest = stoppedBackgroundImplementationEntry("stopped-2");
+    const previous = stoppedBackgroundImplementationEntry("stopped-1");
+    const incident = incidentRecord({ engineeringOnly: true, preferences: [] });
+    prismaMocks.supportIncidentFindMany
+      .mockResolvedValueOnce([{ ...incident, batchIncidents: [latest] }])
+      .mockResolvedValueOnce([{ ...incident, batchIncidents: [latest, previous] }]);
+    await expect(claimCourseSupportBatch({ ownerThreadId: "stopped-background-owner",
+      branch: "automation/course-support-stop-empty-repeats", baseSha, now,
+    })).rejects.toThrow("claimed action authority changed during claim");
+    expectClaimLocksBeforeCurrentIncidentRead();
+    expectNoClaimWrites();
+  });
+
   it("parks after two unchanged zero-work closeouts even when unrelated commits changed HEAD", async () => {
     const incident = {
       ...incidentRecord({ engineeringOnly: true, preferences: [] }),

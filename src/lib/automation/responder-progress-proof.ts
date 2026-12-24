@@ -2,12 +2,13 @@ import { z } from "zod";
 import { acuityCalendarRecoveryObservationSchema } from "./acuity-calendar-recovery";
 import { verifiedRentalPair } from "./simulator-background-check";
 import { addIsoDateDays } from "@/lib/courses/inventory-horizon";
+import { restoredRevalidation, revalidationReceiptSchema, revalidationVersion, validRevalidationPair } from "./simulator-revalidation-observation";
 
 const runtime = z.string().regex(/^[a-f0-9]{40}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.string().min(1).max(128);
 const revision = z.number().int().nonnegative();
-export const recoveryProofVersions = ["responder-outdoor-proof-v1", "simulator-calendar-recovery-v1", "simulator-public-recovery-v1"];
+export const recoveryProofVersions = ["responder-outdoor-proof-v1", "simulator-calendar-recovery-v1", "simulator-public-recovery-v1",revalidationVersion];
 export type StoredRecoveryProof = {
   id: string; promptVersion: string; runtimeVersion: string | null; outcome: string | null;
   startedAt: Date; completedAt: Date | null; audit: unknown;
@@ -36,6 +37,18 @@ export function verifyRecoveryReceipt(run: StoredRecoveryProof, checked: number,
       !Number.isFinite(completed) || completed > checked) return null;
   const ordered = (a:string,b:string,maxAge?:number) => Date.parse(a)>0 && Date.parse(a)<Date.parse(b) &&
     Date.parse(b)<=completed && (maxAge===undefined || completed-Date.parse(a)<=maxAge);
+  if (run.promptVersion===revalidationVersion) {
+    const parsed=revalidationReceiptSchema.safeParse(run.audit);
+    if (!parsed.success || run.outcome!==restoredRevalidation) return null;
+    const r=parsed.data,pair=validRevalidationPair(r,r.observations,new Date(completed));
+    if (!r.restore || r.outcome!=="VERIFIED" || r.reason || r.reservationId!==run.id ||
+        r.runtime!==run.runtimeVersion || Date.parse(r.checkedAt)!==completed || completed>=Date.parse(r.deadlineAt) ||
+        Date.parse(r.restore.failedAt)>=+run.startedAt || r.restore.failedRun===run.id ||
+        !pair || pair.some(p=>p.status!=="VERIFIED" || p.reason || p.starts<1 ||
+          Date.parse(p.observedAt)<+run.startedAt-5000 || Date.parse(p.observedAt)<=Date.parse(r.restore!.failedAt) ||
+          Date.parse(p.observedAt)>completed)) return null;
+    return {offeringId:r.offeringId,revision:r.revision+1,at:completed};
+  }
   if (run.promptVersion===recoveryProofVersions[0] && run.outcome==="outdoor_verified") {
     const parsed=outdoorAudit.safeParse(run.audit);
     if (!parsed.success) return null;

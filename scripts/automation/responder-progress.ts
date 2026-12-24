@@ -9,7 +9,7 @@ import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-r
 import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
-import { currentSimulatorRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
+import { currentSimulatorRevalidation, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
@@ -85,7 +85,7 @@ async function main(){
       course:{select:{timeZone:true,updatedAt:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion},orderBy:{startedAt:"desc"},select:{audit:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
-      promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified"]},
+      promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified",restoredRevalidation]},
       OR:[...roster.outdoor.map(id=>({audit:{path:["courseId"],equals:id}})),
         ...roster.simulators.map(id=>({audit:{path:["offeringId"],equals:id}}))]},
       orderBy:{id:"asc"},take:128,...(cursor?{cursor:{id:cursor},skip:1}:{}),

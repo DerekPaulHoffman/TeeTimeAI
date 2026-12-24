@@ -4,6 +4,7 @@ import {getSimulatorOfferingSourceFingerprint} from "@/lib/simulators/source-fin
 import {addIsoDateDays} from "@/lib/courses/inventory-horizon";
 
 export const revalidationVersion="simulator-scheduled-revalidation-v1";
+export const restoredRevalidation="simulator_revalidation_restored";
 export const revalidationIntervalMs=60*60_000;
 export const revalidationMaxAgeMs=100*60_000;
 export const revalidationLeaseMs=5*60_000;
@@ -11,13 +12,14 @@ export const revalidationReadStopMs=270000;
 export function canStartSimulatorRevalidation(elapsedMs:number) {return Number.isFinite(elapsedMs) && elapsedMs>=0 && elapsedMs<=45000;}
 export const revalidationOutcomes={VERIFIED:"simulator_revalidation_verified",UNCONFIRMED:"simulator_revalidation_unconfirmed",
   REGRESSION:"simulator_revalidation_regression"} as const;
-export const revalidationFinalOutcomes=Object.values(revalidationOutcomes);
+export const revalidationFinalOutcomes=[...Object.values(revalidationOutcomes),restoredRevalidation];
 const id=z.string().min(1).max(128),hash=z.string().regex(/^[a-f0-9]{64}$/),runtime=z.string().regex(/^[a-f0-9]{40}$/);
 export const revalidationReason=z.enum(["PROVIDER_CONFIG_CHANGED","PUBLIC_ACCESS_CHANGED","PROVIDER_UNCONFIRMED",
   "CAPACITY_BUSY","LOCAL_RECIPE_REQUIRED","UNSUPPORTED_SOURCE","RESERVATION_EXPIRED","SOURCE_SUPERSEDED"]);
 const binding={offeringId:id,revision:z.number().int().nonnegative(),sourceFingerprint:hash,courseUpdatedAt:z.iso.datetime(),
   recipeId:id.nullable(),recipeHash:hash.nullable(),runtime};
 export const revalidationReservationSchema=z.object({...binding,kind:z.literal("SIMULATOR_REVALIDATION_V1"),scheduled:z.literal(true),
+  restore:z.object({incidentId:id,incidentAt:z.iso.datetime(),failedAt:z.iso.datetime(),failedRun:id}).strict().optional(),
   reservationId:id,date:z.iso.date(),deadlineAt:z.iso.datetime(),nextCheckAt:z.iso.datetime(),
   transport:z.enum(["DIRECT_PUBLIC","LOCAL_RECIPE"]),adjacentDays:z.boolean(),failureCount:z.number().int().min(0).max(6),
 }).strict();
@@ -51,12 +53,14 @@ export type RevalidationCurrentOffering=CourseOffering & {course:{timeZone:strin
 export function currentSimulatorRevalidation(run:{status:string;outcome:string|null;runtimeVersion:string|null;
   completedAt:Date|null;audit:unknown}|null,current:RevalidationCurrentOffering,now:Date) {
   const parsed=revalidationReceiptSchema.safeParse(run?.audit);
-  if (!run || !parsed.success || run.status!=="COMPLETED" || run.outcome!==revalidationOutcomes.VERIFIED ||
+  if (!run || !parsed.success || run.status!=="COMPLETED" ||
+      run.outcome!==(parsed.data.restore?restoredRevalidation:revalidationOutcomes.VERIFIED) ||
       !run.completedAt || run.completedAt>now || !current.active || current.kind!=="SIMULATOR" ||
       current.publicAccessStatus!=="PUBLIC" || current.monitoringMode!=="AUTOMATIC" || current.automationEligibility!=="ALLOWED" ||
       current.monitoringState!=="HEALTHY" || current.publicCalendar || current.simulatorSupportIncident?.status!=="RESOLVED") return null;
   const receipt=parsed.data,checked=new Date(receipt.checkedAt),pair=validRevalidationPair(receipt,receipt.observations,checked);
   if (!pair || receipt.outcome!=="VERIFIED" || pair.some(p=>p.status!=="VERIFIED" || p.reason) ||
+      receipt.restore && pair.some(p=>!p.starts || Date.parse(p.observedAt)<=Date.parse(receipt.restore!.failedAt)) ||
       receipt.runtime!==run.runtimeVersion || +checked!==+run.completedAt || receipt.offeringId!==current.id ||
       +checked>=Date.parse(receipt.deadlineAt) || receipt.recipeId!==null && !receipt.recipeHash ||
       receipt.sourceFingerprint!==getSimulatorOfferingSourceFingerprint(current) || receipt.recipeId!==current.activeAccessRecipeId ||

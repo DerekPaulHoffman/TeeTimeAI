@@ -245,6 +245,12 @@ export async function scheduleOutdoorReviews(apply = false,
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
         and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
+        and (hint.unprocessed or not exists(select from "CourseMonitoringEvent" parked
+          where parked."incidentId"=i.id and parked."courseId"=c.id and parked."occurredAt"=m."stateChangedAt"
+            and parked."eventType"='HUMAN_REVIEW_REQUESTED' and parked.source='COURSE_SUPPORT_RESPONDER'
+            and parked.audit->>'reason'='ORCHESTRATION_RETRY_BUDGET_EXHAUSTED'
+            and parked.audit->'stoppedBackgroundImplementation'='true'::jsonb
+            and parked.audit->>'cycle'=i.cycle::text))
         and (i."nextAttemptAt" is null or i."nextAttemptAt" <= stamp.ts or hint.unprocessed)
         and exists(select from "CourseOffering" o where o."courseId"=c.id and o.active
           and o.kind='OUTDOOR' and o."publicAccessStatus"='PUBLIC')

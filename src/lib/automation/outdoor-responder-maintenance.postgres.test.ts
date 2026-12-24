@@ -173,5 +173,36 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       .toMatchObject({website:site,detectedBookingUrl:null,supportIncident:{status:"NEEDS_HUMAN",resolution:null}});
     expect(await client.courseAutomationDiscovery.count({where:{courseId:candidate.id,sourceUrl:site}})).toBe(1);
     expect(await client.courseMonitoringEvent.count({where:{courseId:candidate.id,eventType:"AUTOMATION_ATTEMPTED"}})).toBe(1);
+    const {dueParkedSources,parkedSourceLeads,parkedSourceVersion}=await import("./outdoor-parked-source");
+    const parkedAt=new Date(Date.now()-60000);
+    const parked=await client.course.create({data:{googlePlaceId:randomUUID(),name:"Test Course",latitude:41,longitude:-73,
+      timeZone:"America/New_York",stateCode:"CT",isPublic:true,website:"https://example.org/",
+      detectedBookingUrl:"https://foreupsoftware.com/index.php/booking/12345/",providerFamilyKey:"FOREUP",
+      offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED",stateChangedAt:parkedAt}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Test Course",
+        platformSnapshot:"UNKNOWN",status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED",
+        engineeringOnly:true,activeRealSearchCount:0}}},include:{supportIncident:true}});
+    const parkedIncident=parked.supportIncident!;
+    const marker=await client.courseMonitoringEvent.create({data:{courseId:parked.id,incidentId:parkedIncident.id,
+      source:"COURSE_SUPPORT_RESPONDER",eventType:"HUMAN_REVIEW_REQUESTED",occurredAt:parkedAt,
+      fromState:"AUTO_INVESTIGATING",toState:"ENGINEERING_VERIFICATION_NEEDED",message:"No provider work",
+      audit:{stoppedBackgroundImplementation:true,reason:"ORCHESTRATION_RETRY_BUDGET_EXHAUSTED",cycle:parkedIncident.cycle}}});
+    expect(await dueParkedSources(client)).toMatchObject([{id:parked.id}]);
+    expect((await scheduleOutdoorReviews()).some(r=>r.courseId===parked.id)).toBe(false);
+    const record={courseId:parked.id,incidentId:parkedIncident.id,event:marker.id,revision:parkedIncident.revision,
+      cycle:parkedIncident.cycle,updated:parked.updatedAt.toISOString(),changedLink:true,url:"https://www.chronogolf.com/club/test-course"};
+    const observe=async(signal:string)=>client.automationRun.create({data:{promptVersion:parkedSourceVersion,
+      status:"COMPLETED",completedAt:new Date(),outcome:signal,audit:{...record,signal}}});
+    await observe("PROVIDER_BOOKING_PAUSED");
+    expect(await dueParkedSources(client)).toEqual([]);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW");
+    const leads=await parkedSourceLeads(client);
+    expect(leads).toMatchObject([{id:parked.id,url:record.url}]);
+    expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(true);
+    await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{activeRealSearchCount:1}});
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(false);
   } finally {await client.$disconnect();}
 },30000);

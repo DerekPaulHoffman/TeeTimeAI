@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
+import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
@@ -133,7 +134,13 @@ async function main() {
       audit:{rows:watches.filter(row=>!picks.some(c=>c.id===row.courseId))}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
-  if(!picks.length) return;
+  if(!picks.length) {
+    if(process.env.SCHEDULED_VERIFICATION==="1") {
+      await checkParkedSources(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+        .catch(()=>console.warn("Parked course source check deferred."));
+    }
+    return;
+  }
   const before=new Date();
   const run = (batch:{id:string;name:string}[]) => new Promise<void>((resolve,reject)=>{
     const verificationEnv={...process.env};

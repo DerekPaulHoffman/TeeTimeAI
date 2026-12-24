@@ -3,10 +3,10 @@ import {randomUUID} from "node:crypto";
 import {beforeEach,expect,it,vi} from "vitest";
 import {getSimulatorOfferingSourceFingerprint} from "@/lib/simulators/source-fingerprint";
 const m=vi.hoisted(()=>({offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
-  raw:vi.fn(),recipe:vi.fn(),owned:vi.fn(),reconcile:vi.fn(),availability:vi.fn(),configuration:vi.fn(),lease:vi.fn()}));
+  raw:vi.fn(),recipe:vi.fn(),owned:vi.fn(),reconcile:vi.fn(),incidentUpdate:vi.fn(),availability:vi.fn(),configuration:vi.fn(),lease:vi.fn()}));
 vi.mock("@/lib/prisma",()=>{
   const tx={courseOffering:{findMany:m.offerList,findFirst:m.offer,update:m.offerUpdate},
-    automationRun:{findFirst:m.run,create:m.create,update:m.update},$queryRaw:m.raw};
+    automationRun:{findFirst:m.run,create:m.create,update:m.update},simulatorSupportIncident:{update:m.incidentUpdate},$queryRaw:m.raw};
   return {prisma:{...tx,$transaction:(callback:(db:unknown)=>unknown)=>callback(tx)}};
 });
 vi.mock("@/lib/course-discovery/service",()=>({getActiveAccessRecipeInTransaction:m.recipe,isRetryableDiscoveryTransactionError:()=>false}));
@@ -105,6 +105,58 @@ it("separates capacity/transport ambiguity from a verified provider identity cha
   m.configuration.mockRejectedValue(new SimulatorAvailabilityError("SCHEMA_CHANGED","unparsed landing"));
   expect(await verifySimulatorRevalidationProvider(f.current,{now:()=>now})).toMatchObject({status:"UNCONFIRMED"});
 });
+function methuenFixture() {
+  const f=fixture(),offering={...f.offering,bookingUrl:"https://xgolfmethuen.as.me/schedule/0126eb1b",
+    evidenceUrl:"https://xgolfmethuen.as.me/schedule/0126eb1b",providerMetadata:{ownerKey:"0126eb1b",rentalProductIds:["95403355"]},
+    course:{...f.offering.course,name:"X-Golf Methuen Indoor Golf & Bar",website:"https://playxgolf.com/locations/methuen/"}};
+  const reservation={...f.reservation,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering)};
+  m.configuration.mockResolvedValue({venueName:"X-Golf Methuen",configuration:{ownerKey:"0126eb1b",timeZone:"America/New_York",
+    rentals:[{id:"95403355",durationMinutes:60}]}});
+  return {...f,offering,reservation,current:{...f.current,offering,reservation}};
+}
+it("preserves Methuen's certified short provider name with the unchanged tenant and one-hour service",async()=>{
+  const f=methuenFixture();
+  expect(await verifySimulatorRevalidationProvider(f.current as unknown as Parameters<typeof verifySimulatorRevalidationProvider>[0],{now:()=>now}))
+    .toMatchObject({status:"VERIFIED",starts:0});
+  expect(m.availability).toHaveBeenCalledWith(expect.objectContaining({offering:expect.objectContaining({
+    bookingUrl:f.offering.bookingUrl,providerMetadata:{ownerKey:"0126eb1b",rentalProductIds:["95403355"]},
+  }),durationMinutes:60}),expect.any(Function));
+});
+it("keeps exact X-Golf Burlington names valid without introducing a suffix rule there",async()=>{
+  const f=fixture(),offering={...f.offering,bookingUrl:"https://indoorgolfburlington.as.me/schedule/f62b3e96",
+    evidenceUrl:"https://playxgolf.com/locations/burlington/",providerMetadata:{ownerKey:"f62b3e96",rentalProductIds:["123"]},
+    course:{...f.offering.course,name:"X-Golf Burlington",website:"https://playxgolf.com/locations/burlington/"}};
+  m.configuration.mockResolvedValue({venueName:"X-Golf Burlington",configuration:{ownerKey:"f62b3e96",timeZone:"America/New_York",
+    rentals:[{id:"123",durationMinutes:60}]}});
+  const current={...f.current,offering,reservation:{...f.reservation,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering)}};
+  expect(await verifySimulatorRevalidationProvider(current as unknown as Parameters<typeof verifySimulatorRevalidationProvider>[0],{now:()=>now}))
+    .toMatchObject({status:"VERIFIED"});
+});
+it("never promotes a name-only or uncertain Acuity signal into a regression",async()=>{
+  const f=methuenFixture(),read=()=>verifySimulatorRevalidationProvider(f.current as unknown as Parameters<typeof verifySimulatorRevalidationProvider>[0],{now:()=>now});
+  m.lease.mockResolvedValueOnce({acquired:false});
+  expect(await read()).toMatchObject({status:"UNCONFIRMED",reason:"CAPACITY_BUSY"});
+  for(const code of ["SCHEMA_CHANGED","INVALID_SOURCE","PUBLIC_SESSION_REQUIRED"] as const) {
+    m.availability.mockRejectedValueOnce(new SimulatorAvailabilityError(code,"uncertain availability"));
+    expect(await read()).toMatchObject({status:"UNCONFIRMED",reason:"PROVIDER_UNCONFIRMED"});
+  }
+  m.configuration.mockResolvedValue({venueName:"Another Display Name",configuration:{ownerKey:"0126eb1b",timeZone:"America/New_York",
+    rentals:[{id:"95403355",durationMinutes:60}]}});
+  expect(await read()).toMatchObject({status:"UNCONFIRMED"});
+});
+it("requires the actual certified product, timezone and tenant and cannot borrow the suffix across locations",async()=>{
+  const f=methuenFixture(),read=()=>verifySimulatorRevalidationProvider(f.current as unknown as Parameters<typeof verifySimulatorRevalidationProvider>[0],{now:()=>now});
+  for(const patch of [{ownerKey:"other123"},{timeZone:"America/Chicago"},{rentals:[{id:"95403355",durationMinutes:90}]},
+    {rentals:[{id:"99999999",durationMinutes:60}]}]) {
+    m.configuration.mockResolvedValue({venueName:"X-Golf Methuen",configuration:{ownerKey:"0126eb1b",timeZone:"America/New_York",
+      rentals:[{id:"95403355",durationMinutes:60}],...patch}});
+    expect(await read()).toMatchObject({status:"REJECTED",reason:"PROVIDER_CONFIG_CHANGED"});
+  }
+  m.configuration.mockResolvedValue({venueName:"X-Golf Methuen",configuration:{ownerKey:"0126eb1b",timeZone:"America/New_York",rentals:[{id:"95403355",durationMinutes:60}]}});
+  const wrong={...f.current,offering:{...f.offering,course:{...f.offering.course,website:"https://playxgolf.com/locations/burlington/"}}};
+  expect(await verifySimulatorRevalidationProvider(wrong as unknown as Parameters<typeof verifySimulatorRevalidationProvider>[0],{now:()=>now}))
+    .toMatchObject({status:"UNCONFIRMED"});
+});
 it.each(["VERIFIED","UNCONFIRMED","REJECTED"] as const)("records %s recurrence without creating new recovery credit",async status=>{
   const f=fixture(),proof=observations(f,status);
   m.run.mockResolvedValue({audit:f.reservation});
@@ -167,4 +219,49 @@ it("admits only the current immutable one-hour MINDBODY classic configuration",a
     m.recipe.mockResolvedValue({record:{id:"method",hash:"b".repeat(64)},recipe:{engine:"EXISTING_ADAPTER",adapter:{...adapter,...patch}}});
     expect(await reserveSimulatorRevalidation([id],runtime)).toBeNull();
   }
+});
+
+function sealedRegressionFixture() {
+  const f=fixture(),failedAt=new Date(+now-60000),incidentAt=new Date(+failedAt+1000);
+  const failureReservation={...f.reservation,deadlineAt:new Date(+failedAt+300000).toISOString()};
+  const rejected=observations(f,"REJECTED").map((p,i)=>({...p,observedAt:new Date(+failedAt-2000+i*1000).toISOString()}));
+  const failedRun={id:failureReservation.reservationId,runtimeVersion:runtime,status:"COMPLETED",audit:{...failureReservation,
+    checkedAt:failedAt.toISOString(),nextCheckAt:failedAt.toISOString(),failureCount:1,outcome:"REGRESSION",
+    reason:"PROVIDER_CONFIG_CHANGED",observations:rejected}};
+  const offering={...f.offering,monitoringState:"DEGRADED_RETRYING",monitoringRevision:5,lastFailureAt:failedAt,
+    simulatorSupportIncident:{id:"incident",status:"AUTO_INVESTIGATING",reason:"FETCH_FAILED",evidenceUrl:f.offering.evidenceUrl,
+      retryAt:failedAt,resolvedAt:null,updatedAt:incidentAt}};
+  const restore={incidentId:"incident",incidentAt:incidentAt.toISOString(),failedAt:failedAt.toISOString(),failedRun:failedRun.id};
+  const reservation={...f.reservation,reservationId:"simulator-revalidation-"+randomUUID(),revision:5,restore};
+  m.offer.mockResolvedValue(offering);
+  m.run.mockImplementation(async(input:{where:{outcome?:string}})=>input.where.outcome===revalidationOutcomes.REGRESSION?
+    failedRun:{audit:reservation});
+  const fresh=observations({...f,reservation} as typeof f).map(p=>({...p,starts:2}));
+  return {offering,reservation,fresh,failedAt,incidentAt};
+}
+it("restores only its sealed scheduled regression after two independent fresh positive reads",async()=>{
+  const f=sealedRegressionFixture();
+  expect((await settleSimulatorRevalidation(f.reservation,f.fresh)).outcome).toBe("VERIFIED");
+  expect(m.offerUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({where:expect.objectContaining({
+    id,monitoringState:"DEGRADED_RETRYING",monitoringRevision:5,observationToken:null,lastFailureAt:f.failedAt}),
+    data:{monitoringState:"HEALTHY",monitoringVerifiedAt:now,monitoringRevision:{increment:1}}}));
+  expect(m.incidentUpdate).toHaveBeenCalledExactlyOnceWith({where:{id:"incident",offeringId:id,updatedAt:f.incidentAt,
+    status:"AUTO_INVESTIGATING",reason:"FETCH_FAILED",resolvedAt:null},data:{status:"RESOLVED",resolvedAt:now,retryAt:null}});
+  expect(m.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
+    outcome:"simulator_revalidation_restored",audit:expect.objectContaining({restore:f.reservation.restore,outcome:"VERIFIED"})})}));
+  expect(m.reconcile).not.toHaveBeenCalled();
+});
+it.each(["empty","stale","before_failure"] as const)("does not restore a sealed regression with %s proof",async kind=>{
+  const f=sealedRegressionFixture();
+  const proof=f.fresh.map((p,i)=>kind==="empty"?{...p,starts:0}:kind==="stale"?
+    {...p,observedAt:new Date(+now-301000+i*1000).toISOString()}:
+    {...p,observedAt:new Date(+f.failedAt-2000+i*1000).toISOString()});
+  expect((await settleSimulatorRevalidation(f.reservation,proof)).outcome).toBe("UNCONFIRMED");
+  expect(m.offerUpdate).not.toHaveBeenCalled();expect(m.incidentUpdate).not.toHaveBeenCalled();
+  expect(m.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({outcome:revalidationOutcomes.UNCONFIRMED})}));
+});
+it("does not restore over a newly acquired support owner",async()=>{
+  const f=sealedRegressionFixture();m.owned.mockResolvedValue(true);
+  expect((await settleSimulatorRevalidation(f.reservation,f.fresh)).outcome).toBe("SUPERSEDED");
+  expect(m.offerUpdate).not.toHaveBeenCalled();expect(m.incidentUpdate).not.toHaveBeenCalled();expect(m.reconcile).not.toHaveBeenCalled();
 });

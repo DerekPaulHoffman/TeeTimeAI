@@ -50,8 +50,10 @@ const prismaMocks = vi.hoisted(() => ({
     updateMany: vi.fn(),
   },
   teeSearch: {
+    findFirst: vi.fn(),
     updateMany: vi.fn(),
   },
+  courseSetupReceipt: { findFirst: vi.fn() },
 }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMocks }));
@@ -986,6 +988,8 @@ describe("course monitoring watchdog", () => {
     prismaMocks.courseMonitoringStatus.findUnique.mockResolvedValue(null);
     prismaMocks.course.findUnique.mockResolvedValue(null);
     prismaMocks.teeSearch.updateMany.mockResolvedValue({ count: 1 });
+    prismaMocks.teeSearch.findFirst.mockResolvedValue(null);
+    prismaMocks.courseSetupReceipt.findFirst.mockResolvedValue(null);
     prismaMocks.courseMonitoringEvent.create.mockResolvedValue({
       id: "event-1",
     });
@@ -993,6 +997,83 @@ describe("course monitoring watchdog", () => {
     prismaMocks.courseMonitoringEvent.findUnique.mockResolvedValue(null);
     prismaMocks.courseProbe.findFirst.mockResolvedValue(null);
     prismaMocks.courseSupportIncident.findMany.mockResolvedValue([]);
+  });
+
+  function backgroundStoppedDemandFixture() {
+    const parkedAt = new Date("2026-07-27T15:45:00.000Z"), startedAt = new Date("2026-07-27T15:50:00.000Z");
+    // Promotion may already have cleared engineeringOnly before reconciliation.
+    const parked = incident({cycle:3,status:"NEEDS_HUMAN",engineeringOnly:false,activeRealSearchCount:1,
+      humanReviewReason:"AUTOMATION_STALLED",escalatedAt:parkedAt,nextAttemptAt:null,
+      escalationDeadlineAt:new Date("2026-07-27T16:30:00.000Z")});
+    prismaMocks.courseSupportIncident.findUnique.mockResolvedValue(parked);
+    prismaMocks.courseMonitoringStatus.findUnique.mockResolvedValue({courseId:"course-1",revision:3,
+      state:"ENGINEERING_VERIFICATION_NEEDED",stateChangedAt:parkedAt,nextAutomaticAttemptAt:null,
+      revalidationRequestedAt:null,failureFingerprint:parked.failureFingerprint});
+    prismaMocks.course.findUnique.mockResolvedValue(course(parked));
+    const endpoint={incidentId:parked.id,eventType:"HUMAN_REVIEW_REQUESTED",occurredAt:parkedAt,
+      audit:{cycle:3,customerState:"NEEDS_HUMAN_REVIEW",automationStalled:true,parkedUntilMaterialChange:true,
+        reason:"ORCHESTRATION_RETRY_BUDGET_EXHAUSTED",stoppedBackgroundImplementation:true}};
+    prismaMocks.courseMonitoringEvent.findFirst.mockResolvedValue(endpoint);
+    const search={id:"new-real-search",createdAt:startedAt,setupStartedAt:startedAt,
+      date:new Date("2026-08-02T00:00:00.000Z"),endTime:"17:00",preferences:[{id:"new-preference",offeringId:null}]};
+    prismaMocks.teeSearch.findFirst.mockResolvedValue(search);
+    prismaMocks.courseSetupReceipt.findFirst.mockResolvedValue({id:"new-setup-receipt"});
+    const input={courseId:"course-1",demandSearchId:search.id,source:"SEARCH_WORKFLOW" as const,now};
+    return {parked,parkedAt,startedAt,endpoint,search,input};
+  }
+
+  it("opens a later real saved request after a durably marked background implementation stop",async()=>{
+    const f=backgroundStoppedDemandFixture();
+    expect(await reconcileCourseMonitoringDeadline(f.input)).toEqual({outcome:"RETRYING",incidentId:f.parked.id});
+    expect(prismaMocks.teeSearch.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+      id:f.search.id,status:"ACTIVE",mode:"OUTDOOR",trafficClass:{notIn:expect.arrayContaining(["TEST","AUTOMATION"])},
+      preferences:{some:expect.objectContaining({courseId:"course-1"})},
+    })}));
+    expect(prismaMocks.courseSetupReceipt.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{
+      preferenceId:"new-preference",courseId:"course-1",offeringId:null,startedAt:f.startedAt,legacy:false,
+      OR:[{outcome:null},{outcome:"UNCONFIRMED"}],
+    }}));
+    expect(prismaMocks.courseSupportIncident.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where:expect.objectContaining({id:f.parked.id,cycle:3,revision:0,activeBatchId:null,status:"NEEDS_HUMAN"}),
+      data:expect.objectContaining({cycle:{increment:1},status:"AUTO_INVESTIGATING",engineeringOnly:false,
+        firstAffectedSearchId:f.search.id,nextAttemptAt:now}),
+    }));
+    expect(prismaMocks.courseMonitoringEvent.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
+      eventType:"REVALIDATION_REQUESTED",source:"SEARCH_WORKFLOW",idempotencyKey:"fresh-demand:new-setup-receipt",
+      audit:{reason:"NEW_SAVED_DEMAND",priorCycle:3,cycle:4,customerDataIncluded:false},
+    })}));
+    expect(prismaMocks.courseSupportBatch.updateMany).not.toHaveBeenCalled();
+    expect(prismaMocks.courseSupportVerificationRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing-marker","false-marker","different-reason","cron","no-demand-id","older-request","ended-window","no-receipt","no-current-preference","active-owner","operator-decision","lost-claim"])(
+    "keeps background parking protected for %s",async scenario=>{
+      const f=backgroundStoppedDemandFixture();
+      if(scenario==="missing-marker") delete (f.endpoint.audit as Partial<typeof f.endpoint.audit>).stoppedBackgroundImplementation;
+      if(scenario==="false-marker") f.endpoint.audit.stoppedBackgroundImplementation=false;
+      if(scenario==="different-reason") f.endpoint.audit.reason="UNCHANGED_ATTEMPT_ALREADY_RECORDED";
+      if(scenario==="older-request") prismaMocks.teeSearch.findFirst.mockResolvedValue({...f.search,createdAt:f.parkedAt,setupStartedAt:f.parkedAt});
+      if(scenario==="ended-window") prismaMocks.teeSearch.findFirst.mockResolvedValue({...f.search,date:new Date("2026-07-26T00:00:00.000Z")});
+      if(scenario==="no-receipt") prismaMocks.courseSetupReceipt.findFirst.mockResolvedValue(null);
+      if(scenario==="no-current-preference") prismaMocks.teeSearch.findFirst.mockResolvedValue({...f.search,preferences:[]});
+      if(scenario==="active-owner") prismaMocks.courseSupportIncident.findUnique.mockResolvedValue({...f.parked,activeBatchId:"owned-batch"});
+      if(scenario==="operator-decision") prismaMocks.courseSupportIncident.findUnique.mockResolvedValue({...f.parked,decisionAt:f.parkedAt});
+      if(scenario==="lost-claim") prismaMocks.courseSupportIncident.updateMany.mockResolvedValue({count:0});
+      const input={...f.input,...(scenario==="cron"?{source:"RECOVERY_CRON" as const}:{}),
+        ...(scenario==="no-demand-id"?{demandSearchId:undefined}:{})};
+      expect(await reconcileCourseMonitoringDeadline(input)).toEqual({outcome:"RETAINED_PARKED",incidentId:f.parked.id});
+      expect(prismaMocks.courseMonitoringStatus.updateMany).not.toHaveBeenCalled();
+      expect(prismaMocks.courseMonitoringEvent.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not accept a background-stop flag without durable same-cycle parking proof",async()=>{
+    const f=backgroundStoppedDemandFixture();
+    f.endpoint.audit.cycle=2;
+    await reconcileCourseMonitoringDeadline(f.input);
+    expect(prismaMocks.teeSearch.findFirst).not.toHaveBeenCalled();
+    expect(prismaMocks.courseSetupReceipt.findFirst).not.toHaveBeenCalled();
+    expect(prismaMocks.courseSupportIncident.updateMany.mock.calls.some(([call])=>call.data.cycle?.increment===1)).toBe(false);
   });
 
   it("isolates excess repair evidence from a new check while preserving ownership and strict verification", async () => {

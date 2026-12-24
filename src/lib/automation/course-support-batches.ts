@@ -648,6 +648,10 @@ const COURSE_SUPPORT_CANDIDATE_INCIDENT_SELECT = {
           summary: true,
           releaseSha: true,
           deployedAt: true,
+          verificationRuntimeHold: true,
+          recheckDispatchKey: true,
+          recheckDispatchStartedAt: true,
+          recheckDispatchedAt: true,
           createdAt: true,
           completedAt: true,
           revision: true,
@@ -2106,17 +2110,70 @@ function applyCourseSupportOperationalRetryBudget(input: {
 
 function applyCourseSupportOrchestrationRetryBudget(input: {
   route: CourseSupportRemediationRoute;
-  batchIncidents: readonly { batchId?: string; batch: { summary: unknown }; verificationRequests?: readonly { status: string; evidence: unknown }[] }[];
+  batchIncidents: CourseSupportCandidateIncident["batchIncidents"];
   courseId: string;
+  incidentId: string;
+  cycle: number;
+  engineeringOnly: boolean;
+  activeRealSearchCount: number;
+  providerFamilyKey: string;
+  now: Date;
   providerSnapshotFingerprint: string;
   failureFingerprint: string;
-}): CourseSupportRemediationRoute {
+}): CourseSupportRemediationRoute & { stoppedBackgroundImplementation?: true } {
   const { route, batchIncidents, courseId, providerSnapshotFingerprint, failureFingerprint } = input;
   if (route.workMode === "WAIT_FOR_MATERIAL_CHANGE" || !route.attemptSignature) return route;
 
   const recent = batchIncidents.slice(0, COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT);
   const batchIds = new Set(recent.map(entry => entry.batchId).filter(Boolean));
-  if (batchIds.size !== COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT || !recent.every(({ batch, verificationRequests }) => {
+  // A stopped, never-started background assignment did not consume provider
+  // work. It still consumes launch capacity. Bound this exact legacy closeout
+  // separately rather than fabricating execution or relaxing skipped-code rules.
+  const stoppedImplementationExhausted = input.engineeringOnly && input.activeRealSearchCount === 0 &&
+    route.workMode === "IMPLEMENT_REUSABLE_SUPPORT" && !route.materialChangeDetected &&
+    batchIds.size === COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT && recent.every(entry => {
+      const { batch } = entry;
+      const summary = asJsonObject(batch.summary);
+      const closeout = asJsonObject(summary.closeout);
+      const remediation = asJsonObject(summary.remediation);
+      const attempts = Array.isArray(closeout.remediationAttempts) ? closeout.remediationAttempts : [];
+      const planned = Array.isArray(remediation.attempts) ? remediation.attempts : [];
+      const attempt = asJsonObject(attempts[0]);
+      const claim = asJsonObject(planned[0]);
+      const execution = readExactCourseSupportDecisionExecutionEvidenceShape(attempt.executionEvidence);
+      const action = asJsonObject(attempt.actionExecution);
+      const courseRef = createCourseSupportRemediationCourseRef(courseId);
+      return entry.incidentId === input.incidentId && entry.courseId === courseId && entry.cycle === input.cycle &&
+        entry.batchId === batch.id && entry.result === "NEEDS_HUMAN" && entry.proofSnapshot === null &&
+        entry.verifiedAt === null && entry.verifiedIncidentUpdatedAt === null &&
+        Array.isArray(entry.verificationRequests) && entry.verificationRequests.length === 0 &&
+        batch.status === "PARTIAL" && batch.providerFamilyKey === input.providerFamilyKey &&
+        batch.failureFingerprint === failureFingerprint && /^[a-f0-9]{40}$/u.test(batch.baseSha) &&
+        batch.releaseSha === null && batch.deployedAt === null && batch.verificationRuntimeHold === null &&
+        batch.recheckDispatchKey === null && batch.recheckDispatchStartedAt === null && batch.recheckDispatchedAt === null &&
+        batch.completedAt instanceof Date && Number.isFinite(batch.completedAt.getTime()) && batch.completedAt <= input.now &&
+        entry.updatedAt instanceof Date && Number.isFinite(entry.updatedAt.getTime()) && entry.updatedAt <= input.now &&
+        asJsonObject(summary.selectionLane).lane === "BACKGROUND" &&
+        readAssignedCourseDigest(batch.summary) === createHash("sha256").update(courseId).digest("hex") &&
+        Array.isArray(summary.dispatchSourceSearchRefs) && summary.dispatchSourceSearchRefs.length === 0 &&
+        Array.isArray(summary.plannedPaths) && summary.plannedPaths.length === 0 &&
+        remediation.workMode === route.workMode &&
+        closeout.reason === "expired_implementation_stopped_without_proof" &&
+        closeout.outcome === "needs_human" && closeout.derivedOutcome === "needs_human" &&
+        closeout.remediationAttemptConsumed === false && attempts.length === 1 && planned.length === 1 &&
+        attempt.courseRef === courseRef && claim.courseRef === courseRef && attempt.consumed === false &&
+        attempt.countsTowardOperationalNoProgress === true &&
+        attempt.activeRealSearchCount === 0 && claim.activeRealSearchCount === 0 &&
+        attempt.runtimeVersion === batch.baseSha && claim.runtimeVersion === batch.baseSha &&
+        attempt.providerSnapshotFingerprint === providerSnapshotFingerprint && claim.providerSnapshotFingerprint === providerSnapshotFingerprint &&
+        attempt.failureFingerprint === failureFingerprint && claim.failureFingerprint === failureFingerprint &&
+        isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(attempt.approach), route.attemptSignature) &&
+        isSameCourseSupportRemediationApproach(parseCourseSupportRemediationApproach(claim.approach), route.attemptSignature) &&
+        execution !== null && Object.values(execution).every(value => value === false) &&
+        action.schemaVersion === 1 && action.action === "IMPLEMENT_REUSABLE_SUPPORT" &&
+        action.state === "NOT_EXECUTED" && action.reason === "IMPLEMENTATION_PROOF_MISSING";
+    });
+  if (!stoppedImplementationExhausted && (batchIds.size !== COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT || !recent.every(({ batch, verificationRequests }) => {
     if (verificationRequests?.some(request => request.status === "QUEUED" || request.status === "CHECKING" ||
         asJsonObject(request.evidence).providerExecution === true)) return false;
     const attempt = readPersistedCourseSupportRemediationAttemptRecord({ courseId, summary: batch.summary });
@@ -2132,7 +2189,7 @@ function applyCourseSupportOrchestrationRetryBudget(input: {
     return isCourseSupportCompletedBatchOrchestrationOnly({ courseId, summary: batch.summary }) && execution &&
       (Object.values(execution).every(value => value === false) ||
         isCourseSupportAssignedAdapterOrchestrationMiss({ approach: attempt.approach, executionEvidence: execution }));
-  })) return route;
+  }))) return route;
 
   return {
     ...route,
@@ -2142,6 +2199,7 @@ function applyCourseSupportOrchestrationRetryBudget(input: {
     requiresImplementationPath: false,
     retryBudget: null,
     reason: "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED",
+    ...(stoppedImplementationExhausted ? { stoppedBackgroundImplementation: true as const } : {}),
   };
 }
 
@@ -18268,6 +18326,8 @@ export async function parkCourseSupportCandidatesForMaterialChange(
               ...(route.reason === "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED" ? {
                 orchestrationRetryBudgetExhausted: true,
                 orchestrationAttemptLimit: COURSE_SUPPORT_ORCHESTRATION_ATTEMPT_LIMIT,
+                ...("stoppedBackgroundImplementation" in route && route.stoppedBackgroundImplementation === true
+                  ? { stoppedBackgroundImplementation: true } : {}),
               } : {}),
               customerDataIncluded: false,
             },
@@ -20435,6 +20495,9 @@ function buildCourseSupportCandidates(
         });
     const remediationRoute = sourceCompleteFinalizationRecovery ? nextRoute : applyCourseSupportOrchestrationRetryBudget({
       route: nextRoute, batchIncidents: currentCycleBatchIncidents, courseId: incident.courseId,
+      incidentId: incident.id, cycle: incident.cycle, engineeringOnly: incident.engineeringOnly,
+      activeRealSearchCount: Math.max(incident.activeRealSearchCount, currentDemand.activeRealSearchCount),
+      providerFamilyKey: incident.providerFamilyKey, now,
       providerSnapshotFingerprint, failureFingerprint: incident.failureFingerprint,
     });
     const actionPlan = buildCourseSupportClaimActionPlan({

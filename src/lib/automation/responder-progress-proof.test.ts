@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {expect,it} from "vitest";
+import {restoredRevalidation,revalidationVersion} from "./simulator-revalidation-observation";
 import {loadRecoveryProofPages,recoveryTimes,verifyRecoveryReceipt,type StoredRecoveryProof,type OutdoorProofProbe} from "./responder-progress-proof";
 const t=Date.parse("2026-12-24T03:00:00Z"), runtime="a".repeat(40), digest="b".repeat(64);
 const iso=(offset:number)=>new Date(t+offset).toISOString();
@@ -7,6 +8,24 @@ const run=(audit:unknown,patch:Partial<StoredRecoveryProof>={}):StoredRecoveryPr
   completedAt:new Date(t),runtimeVersion:runtime,promptVersion:"simulator-public-recovery-v1",outcome:"public_rental_verified",audit,...patch});
 const proof=(offset:number)=>({offeringId:"offering",revision:4,runtime,date:"2026-12-27",observedAt:iso(offset),starts:3,source:digest});
 const rental=()=>({scheduled:true,offeringId:"offering",incidentId:"incident",revision:4,reader:"deployed",observations:[proof(-60000),proof(-30000)]});
+it("requires two new positive reads for an automatic repair and never counts a routine refresh as a new fix",()=>{
+  const binding={offeringId:"offering",revision:6,runtime,sourceFingerprint:digest,courseUpdatedAt:iso(-500000),
+    recipeId:null,recipeHash:null,date:"2026-12-27",reservationId:"receipt"};
+  const observations=[-60000,-30000].map((offset,i)=>({...binding,kind:"SIMULATOR_REVALIDATION_OBSERVATION_V1",
+    observationId:"1b47090e-8d9a-4d74-8ca6-e6438af291a"+i,observedAt:iso(offset),status:"VERIFIED",starts:4}));
+  const restore={incidentId:"incident",incidentAt:iso(-300000),failedAt:iso(-300000),failedRun:"earlier"};
+  const audit={...binding,kind:"SIMULATOR_REVALIDATION_V1",scheduled:true,restore,deadlineAt:iso(100000),
+    nextCheckAt:iso(3600000),transport:"DIRECT_PUBLIC",adjacentDays:false,failureCount:0,checkedAt:iso(0),outcome:"VERIFIED",observations};
+  const patch={promptVersion:revalidationVersion,outcome:restoredRevalidation};
+  const receipt=verifyRecoveryReceipt(run(audit,patch),t);
+  expect(receipt).toEqual({offeringId:"offering",revision:7,at:t});
+  expect(recoveryTimes([receipt!,{offeringId:"offering",revision:5,at:t-400000}],{offeringId:"offering",revision:7}))
+    .toEqual({proof:t,firstRepair:t-400000});
+  for (const invalid of [{...audit,restore:undefined},{...audit,restore:{...restore,failedAt:iso(-1000)}},
+    {...audit,observations:[observations[0],observations[0]]},{...audit,reservationId:"other"},
+    {...audit,observations:[{...observations[0],starts:0},observations[1]]}])
+    expect(verifyRecoveryReceipt(run(invalid,patch),t)).toBeNull();
+});
 it("validates actual rental receipts and rejects placeholder, replayed, mismatched and future reads",()=>{
   const valid=rental();
   expect(verifyRecoveryReceipt(run(valid),t)).toEqual({offeringId:"offering",revision:5,at:t});

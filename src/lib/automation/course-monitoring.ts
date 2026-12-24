@@ -4798,12 +4798,18 @@ export async function reconcileCourseMonitoringDeadline(input: {
         status.nextAutomaticAttemptAt === null &&
         status.revalidationRequestedAt === null;
       if (parkedWithoutNewMaterial && durableMaterialChangeParking &&
-          asMonitoringJsonRecord(humanReviewEndpointEvent?.audit).reason === "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED") {
+          asMonitoringJsonRecord(humanReviewEndpointEvent?.audit).reason === "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED" &&
+          asMonitoringJsonRecord(humanReviewEndpointEvent?.audit).stoppedBackgroundImplementation !== true) {
         return { outcome: "RETAINED_PARKED" as const, incidentId: incident.id };
       }
       if (parkedWithoutNewMaterial && durableMaterialChangeParking &&
           humanReviewEndpointEvent?.occurredAt &&
-          asMonitoringJsonRecord(humanReviewEndpointEvent.audit).reason === "ORIGINAL_DEMAND_ENDED") {
+          (asMonitoringJsonRecord(humanReviewEndpointEvent.audit).reason === "ORIGINAL_DEMAND_ENDED" ||
+            (asMonitoringJsonRecord(humanReviewEndpointEvent.audit).reason === "ORCHESTRATION_RETRY_BUDGET_EXHAUSTED" &&
+              asMonitoringJsonRecord(humanReviewEndpointEvent.audit).stoppedBackgroundImplementation === true))) {
+        // A background-only no-progress stop cannot consume a later customer's
+        // setup attempt. The audit flag alone grants nothing: durable parking
+        // proof above and the exact fresh real-demand receipt below are required.
         const resumed = input.source === "SEARCH_WORKFLOW" && input.demandSearchId
           ? await reopenCourseSupportForNewDemand(transaction, {
               incident, status, courseTimeZone: course.timeZone, searchId: input.demandSearchId,

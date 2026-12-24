@@ -22,7 +22,7 @@ import {executeAccessRecipe} from "@/lib/course-discovery/executor";
 import {accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
 import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-appointment-grid";
-import {revalidationVersion,revalidationIntervalMs,revalidationLeaseMs,revalidationReservationSchema,
+import {revalidationVersion,revalidationIntervalMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
   revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,
   type RevalidationReservation,type RevalidationObservation} from "./simulator-revalidation-observation";
 export * from "./simulator-revalidation-observation";
@@ -39,8 +39,13 @@ export function simulatorRevalidationScope(ids:readonly string[],now:Date):Prism
 }
 // Null provider families can carry a verified immutable native method.
 const familyScope=(ids:readonly string[],now:Date):Prisma.CourseOfferingWhereInput=>({
-  ...simulatorRevalidationScope(ids,now),providerFamilyKey:undefined,
-  OR:[{providerFamilyKey:{not:browserFamily}},{providerFamilyKey:null,activeAccessRecipeId:{not:null}}],
+  ...simulatorRevalidationScope(ids,now),providerFamilyKey:undefined,monitoringState:undefined,simulatorSupportIncident:undefined,
+  AND:[
+    {OR:[{providerFamilyKey:{not:browserFamily}},{providerFamilyKey:null,activeAccessRecipeId:{not:null}}]},
+    {OR:[{monitoringState:"HEALTHY",simulatorSupportIncident:{status:"RESOLVED",resolvedAt:{not:null}}},
+      {monitoringState:"DEGRADED_RETRYING",lastFailureAt:{not:null},simulatorSupportIncident:{
+        status:"AUTO_INVESTIGATING",reason:"FETCH_FAILED",resolvedAt:null,retryAt:{lte:now}}}]},
+  ],
 });
 async function target(tx:Prisma.TransactionClient,id:string,now:Date) {
   const offering=await tx.courseOffering.findFirst({where:familyScope([id],now),include});
@@ -54,11 +59,31 @@ async function target(tx:Prisma.TransactionClient,id:string,now:Date) {
     if (!source || active.recipe.adapter.protocol!=="CLASSIC_APPOINTMENT_GRID" ||
         active.recipe.adapter.studioId!==source.studioId || active.recipe.adapter.durationMinutes!==60) return null;
   }
-  return {offering,active};
+  let restore:RevalidationReservation["restore"];
+  if(offering.monitoringState==="DEGRADED_RETRYING"){
+    // Only our own two conclusive failures can authorize this repair. An
+    // unrelated failure, changing source or ordinary support handoff cannot.
+    const failed=offering.lastFailureAt,incident=offering.simulatorSupportIncident;
+    if(!failed || incident.evidenceUrl!==offering.evidenceUrl || incident.retryAt?.getTime()!==+failed) return null;
+    const previous=await tx.automationRun.findFirst({where:{...latest(id),status:"COMPLETED",
+      completedAt:failed,outcome:revalidationOutcomes.REGRESSION},select:{audit:true,id:true,runtimeVersion:true}});
+    const receipt=revalidationReceiptSchema.safeParse(previous?.audit);
+    if(!previous || !receipt.success) return null;
+    const r=receipt.data,pair=validRevalidationPair(r,r.observations,failed);
+    if(r.restore || r.outcome!=="REGRESSION" || r.checkedAt!==failed.toISOString() || r.reservationId!==previous.id ||
+        r.runtime!==previous.runtimeVersion || r.revision+1!==offering.monitoringRevision || r.offeringId!==id ||
+        r.sourceFingerprint!==fingerprint(offering) || r.courseUpdatedAt!==offering.course.updatedAt.toISOString() ||
+        r.recipeId!==(active?.record.id??null) || r.recipeHash!==(active?.record.hash??null) ||
+        !pair || !pair.every(o=>o.status==="REJECTED" && o.reason===r.reason) ||
+        !["PUBLIC_ACCESS_CHANGED","PROVIDER_CONFIG_CHANGED"].includes(r.reason??"")) return null;
+    restore={incidentId:incident.id,incidentAt:incident.updatedAt.toISOString(),failedAt:r.checkedAt,failedRun:previous.id};
+  }
+  return {offering,active,...(restore?{restore}:{})};
 }
 export type SimulatorRevalidationTarget=NonNullable<Awaited<ReturnType<typeof target>>>;
 const latest=(id:string)=>({promptVersion:revalidationVersion,audit:{path:["offeringId"],equals:id}});
 const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering.id===r.offeringId &&
+  isDeepStrictEqual(o.restore,r.restore) &&
   o.offering.monitoringRevision===r.revision && fingerprint(o.offering)===r.sourceFingerprint &&
   o.offering.course.updatedAt.toISOString()===r.courseUpdatedAt && (o.active?.record.id??null)===r.recipeId &&
   (o.active?.record.hash??null)===r.recipeHash;
@@ -90,6 +115,7 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
       const {offering:o,active}=current,window=verificationWindow(o.bookingUrl!,o.course.timeZone,now);
       const id="simulator-revalidation-"+randomUUID();
       const audit=revalidationReservationSchema.parse({kind:"SIMULATOR_REVALIDATION_V1",scheduled:true,offeringId:o.id,
+        ...(current.restore?{restore:current.restore}:{}),
         reservationId:id,runtime,revision:o.monitoringRevision,sourceFingerprint:fingerprint(o),courseUpdatedAt:o.course.updatedAt.toISOString(),
         recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,date:window.date,
         deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
@@ -125,15 +151,32 @@ function rejected(r:RevalidationReservation,date:string,reason:"PROVIDER_CONFIG_
 const locationSchema=z.object({id:z.uuid(),name:z.string(),urlSlug:z.string(),address:z.string(),timezone:z.string(),bookingEnabled:z.boolean(),experiences:z.array(z.string())});
 const address=(s:string)=>s.trim().replace(/, USA$/," ").replace(/\s+/g," ").trim();
 class RevalidationIdentityChanged extends Error {}
+function matchesAcuityRevalidationName(o:SimulatorRevalidationTarget["offering"],providerName:string,ownerKey:string) {
+  if (providerName===o.course.name) return true;
+  // The original official-contact certification deliberately binds the short
+  // X-Golf provider name to a Places name ending in "Indoor Golf & Bar".
+  // Preserve that exact relationship only on its matching official location
+  // and tenant routes; this is not a fuzzy name or arbitrary alias allowance.
+  const match=/^X-Golf ([A-Za-z]{3,40}) Indoor Golf & Bar$/u.exec(o.course.name);
+  if (!match || providerName!=="X-Golf "+match[1]) return false;
+  const location=match[1].toLowerCase();
+  return o.course.website==="https://playxgolf.com/locations/"+location+"/" &&
+    o.bookingUrl==="https://xgolf"+location+".as.me/schedule/"+ownerKey && o.evidenceUrl===o.bookingUrl;
+}
 async function verifyDirectIdentity(current:SimulatorRevalidationTarget,fetchImpl:typeof fetch) {
   const o=current.offering,booking=o.bookingUrl!;
   if (o.providerFamilyKey==="ACUITY") {
-    const meta=z.object({ownerKey:z.string(),rentalProductIds:z.array(z.string()).min(1).max(20)}).strict().parse(o.providerMetadata);
+    const meta=z.object({ownerKey:z.string().regex(/^[a-zA-Z0-9]{4,40}$/u),
+      rentalProductIds:z.array(z.string().regex(/^[1-9]\d{0,11}$/u)).min(1).max(20)
+        .refine(ids=>new Set(ids).size===ids.length)}).strict().parse(o.providerMetadata);
     const cfg=await readAcuityPublicConfiguration({bookingUrl:booking,fetchImpl});
     if (!cfg) throw Error("UNCONFIRMED");
-    if (cfg.venueName!==o.course.name || cfg.configuration.ownerKey!==meta.ownerKey || cfg.configuration.timeZone!==o.course.timeZone ||
-        !cfg.configuration.rentals.some(r=>r.durationMinutes===60 && meta.rentalProductIds.includes(r.id)))
+    if (cfg.configuration.ownerKey!==meta.ownerKey || cfg.configuration.timeZone!==o.course.timeZone ||
+        !meta.rentalProductIds.every(id=>cfg.configuration.rentals.filter(r=>r.id===id && r.durationMinutes===60).length===1))
       throw new RevalidationIdentityChanged();
+    // An unexplained marketing/display-name difference is uncertain evidence,
+    // not proof that the certified public tenant or service stopped working.
+    if (!matchesAcuityRevalidationName(o,cfg.venueName,meta.ownerKey)) throw Error("UNCONFIRMED");
   } else if(o.providerFamilyKey==="USCHEDULE_SIM_BOOKING") {
     const fresh=await discoverUScheduleDefaultSimulatorBooking(booking,o.course.name,fetchImpl);
     if (!isDeepStrictEqual(fresh,o.providerMetadata)) throw new RevalidationIdentityChanged();
@@ -177,7 +220,11 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
       return revalidationObservationSchema.parse({...proof,status:"VERIFIED",starts:result.slots.length,reason:undefined});
     } catch(error) {
       if(error instanceof RevalidationIdentityChanged) return rejected(r,r.date,"PROVIDER_CONFIG_CHANGED",now());
-      if(identityVerified && error instanceof SimulatorAvailabilityError && ["INVALID_SOURCE","SCHEMA_CHANGED","PUBLIC_SESSION_REQUIRED"].includes(error.code))
+      // Acuity's public catalog is independently verified above. A subsequent
+      // session/schema/availability error does not prove that its unchanged
+      // certified service was withdrawn; retain it as unconfirmed instead.
+      if(identityVerified && current.offering.providerFamilyKey!=="ACUITY" && error instanceof SimulatorAvailabilityError &&
+          ["INVALID_SOURCE","SCHEMA_CHANGED","PUBLIC_SESSION_REQUIRED"].includes(error.code))
         return rejected(r,r.date,error.code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
       return unconfirmedRevalidation(r,r.date,error instanceof Error && error.message==="UNSUPPORTED_SOURCE"?"UNSUPPORTED_SOURCE":"PROVIDER_UNCONFIRMED",now());
     }
@@ -220,7 +267,7 @@ export async function settleSimulatorRevalidation(reservation:RevalidationReserv
     await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${reservation.offeringId} FOR UPDATE`;
     const now=await verificationTime(tx),current=await currentSimulatorRevalidationTarget(tx,{id:reservation.offeringId,
       reservationId:reservation.reservationId,revision:reservation.revision,runtime:reservation.runtime});
-    if (!current) {
+    if (!current || !isDeepStrictEqual(current.reservation,reservation)) {
       const owner=await tx.automationRun.findFirst({where:{id:reservation.reservationId,promptVersion:revalidationVersion,
         runtimeVersion:reservation.runtime,status:"RUNNING",outcome:reserved},select:{audit:true}});
       const saved=revalidationReservationSchema.safeParse(owner?.audit);
@@ -233,8 +280,9 @@ export async function settleSimulatorRevalidation(reservation:RevalidationReserv
       }
       return {outcome:"SUPERSEDED" as const};
     }
-    const pair=validRevalidationPair(reservation,observations,now),verified=!!pair && pair.every(p=>p.status==="VERIFIED" && !p.reason);
-    const regression=!!pair && pair.every(p=>p.status==="REJECTED" && p.reason===pair[0].reason) &&
+    const pair=validRevalidationPair(reservation,observations,now),verified=!!pair && pair.every(p=>p.status==="VERIFIED" &&
+      !p.reason && (!current.restore || (p.starts>0 && Date.parse(p.observedAt)>Date.parse(current.restore.failedAt))));
+    const regression=!current.restore && !!pair && pair.every(p=>p.status==="REJECTED" && p.reason===pair[0].reason) &&
       ["PROVIDER_CONFIG_CHANGED","PUBLIC_ACCESS_CHANGED"].includes(pair[0].reason??"");
     const outcome=verified?"VERIFIED":regression?"REGRESSION":"UNCONFIRMED",failures=verified?0:Math.min(6,reservation.failureCount+1);
     const parsed=z.array(revalidationObservationSchema).max(2).safeParse(observations);
@@ -247,8 +295,17 @@ export async function settleSimulatorRevalidation(reservation:RevalidationReserv
       await reconcileSimulatorSupportIncidentFailure(tx,{offeringId:reservation.offeringId,reason:"FETCH_FAILED",
         evidenceUrl:current.offering.evidenceUrl!,now,eligible:true});
     }
+    if(verified && current.restore) {
+      await tx.courseOffering.update({where:{id:reservation.offeringId,updatedAt:current.offering.updatedAt,
+        monitoringState:"DEGRADED_RETRYING",monitoringRevision:reservation.revision,observationToken:null,
+        lastFailureAt:new Date(current.restore.failedAt)},data:{monitoringState:"HEALTHY",monitoringVerifiedAt:now,
+          monitoringRevision:{increment:1}}});
+      await tx.simulatorSupportIncident.update({where:{id:current.restore.incidentId,offeringId:reservation.offeringId,
+        updatedAt:new Date(current.restore.incidentAt),status:"AUTO_INVESTIGATING",reason:"FETCH_FAILED",resolvedAt:null},
+        data:{status:"RESOLVED",resolvedAt:now,retryAt:null}});
+    }
     await tx.automationRun.update({where:{id:reservation.reservationId,status:"RUNNING",outcome:reserved},
-      data:{status:"COMPLETED",completedAt:now,outcome:revalidationOutcomes[outcome],audit}});
+      data:{status:"COMPLETED",completedAt:now,outcome:verified && current.restore?restoredRevalidation:revalidationOutcomes[outcome],audit}});
     return {outcome};
   },{timeout:10000,isolationLevel:"Serializable"});
 }
