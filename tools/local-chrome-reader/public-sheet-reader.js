@@ -228,7 +228,7 @@
     }
     return result(slots.length && slots.length<=200?"AVAILABLE":"READER_ERROR");
   }
-  const version=job=>job.courseKey==="falcon"?"public-sheet-v1":["meadows","trailhead"].includes(job.courseKey)?"public-sheet-v6":"public-sheet-v2";
+  const version=job=>job.courseKey==="falcon"?"public-sheet-v1":job.courseKey==="trailhead"?"public-sheet-v7":job.courseKey==="meadows"?"public-sheet-v6":"public-sheet-v2";
   function failureSnapshot(job,pageUrl,status) {
     if(!allowed(job,pageUrl) || !["READER_ERROR","ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(status)) return null;
     let renderFlags;

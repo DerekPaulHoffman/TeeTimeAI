@@ -89,7 +89,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
     result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":
-      ["meadows","trailhead"].includes(getLocalReaderCourseKey(url)??"")?"public-sheet-v6":"public-sheet-v2") &&
+      getLocalReaderCourseKey(url)==="trailhead"?"public-sheet-v7":
+      getLocalReaderCourseKey(url)==="meadows"?"public-sheet-v6":"public-sheet-v2") &&
     (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.pageTitle===c.name &&

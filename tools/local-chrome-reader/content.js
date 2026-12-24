@@ -577,10 +577,15 @@
           !reader.hasDatedCalendar?.(pending.job, location.href)) {
         await chooseTargetDate(pending.job.targetDate);
       }
-      const snapshotDeadline = Date.now() + 25_000;
+      const started = Date.now();
+      const trailhead = pending.job.courseKey === "trailhead";
+      let snapshotDeadline = started + (trailhead ? 35_000 : 25_000);
       if (reader.selectCalendarDate) {
         await reader.selectCalendarDate(document, pending.job, () => location.href, snapshotDeadline, delay);
       }
+      // Each GolfRev day advances independently. Leave time for the final
+      // empty notice to remain stable for five seconds even in a background tab.
+      if (trailhead) snapshotDeadline = Math.min(started + 50_000, Math.max(snapshotDeadline, Date.now() + 15_000));
       await waitForTargetPage(pending.job, reader, snapshotDeadline);
       if (typeof reader.prepareRenderedResults === "function") {
         await reader.prepareRenderedResults(document, window);

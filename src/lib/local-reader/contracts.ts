@@ -266,6 +266,7 @@ export function validateLocalReaderResultForJob(
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
       !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && ["public-sheet-v4","public-sheet-v5"].includes(result.readerVersion)) ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
+        (job.courseKey==="trailhead" && result.readerVersion==="public-sheet-v7") ||
         (["trailhead","meadows"].includes(job.courseKey) && result.readerVersion==="public-sheet-v6") ||
         (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||
       result.pageTitle!==publicSheets[job.courseKey].name ||

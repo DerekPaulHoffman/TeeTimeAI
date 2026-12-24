@@ -54,7 +54,8 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
                   WHEN j."courseKey"='lakeside' THEN 'public-sheet-v5'
-                  WHEN j."courseKey" IN ('meadows','trailhead') THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
+                  WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
+                  WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
       AND NOT EXISTS (SELECT FROM "CourseProbe" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND t.mode='OUTDOOR' AND t."trafficClass"='TEST'
           AND t."syntheticMultiCycle" AND p.outcome='MATCH_FOUND' AND p."runtimeVersion" IS NOT NULL
@@ -64,7 +65,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
               AND j."bookingUrl"=c."detectedBookingUrl"||'?date='||j."targetDate")
               OR (j."courseKey"='lakeside' AND j.result->>'readerVersion'='public-sheet-v5'
                 AND starts_with(j."bookingUrl",c."detectedBookingUrl"||'#date='))
-              OR (j."bookingUrl"=c."detectedBookingUrl" AND j.result->>'readerVersion' IN ('public-sheet-v2','public-sheet-v3','public-sheet-v6')))))
+              OR (j."bookingUrl"=c."detectedBookingUrl" AND j.result->>'readerVersion' IN ('public-sheet-v2','public-sheet-v3','public-sheet-v6','public-sheet-v7')))))
         GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2)
     ORDER BY c.id`;
   return rows.filter(c=>["TENFORE","QUICK18","TEEITUP"].includes(c.family) ||

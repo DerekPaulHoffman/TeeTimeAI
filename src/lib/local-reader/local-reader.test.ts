@@ -130,6 +130,7 @@ it("waits for the new GolfRev heading and explicit empty notice",async()=>{
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
   await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("unexpected wait")});
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+  expect(reader.readSnapshot(doc,url,job).readerVersion).toBe("public-sheet-v7");
   body.innerText="Wednesday, December 23, 2026\nNo times available.";
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
   body.innerText="Wednesday, December 23, 2026";
@@ -677,7 +678,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.47");
+    expect(manifest.version).toBe("1.13.48");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
