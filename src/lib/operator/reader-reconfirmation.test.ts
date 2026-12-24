@@ -1,12 +1,13 @@
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
-import { loadOperatorReaderReconfirmation } from "./reader-reconfirmation";
+import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 
-function fixture(retrospective = false) {
+function fixture(retrospective = false, membersports = false) {
   const now = new Date("2030-01-02T15:00:00Z"), runtime = "a".repeat(40), fingerprint = "b".repeat(64);
   const at = (seconds: number) => new Date(+now + seconds * 1000);
-  const url = "https://www.chronogolf.com/club/sample-golf-club", key = getLocalReaderCourseKey(url)!;
+  const url = membersports ? "https://app.membersports.com/tee-times/7128/8903/0/8/0" :
+    "https://www.chronogolf.com/club/sample-golf-club", key = getLocalReaderCourseKey(url)!;
   const floor = at(retrospective ? -180 : -600);
   const firstAt = at(retrospective ? -120 : -420), secondAt = at(retrospective ? -60 : -360);
   const pair = { firstId: "first", secondId: "second", firstObservedAt: firstAt.toISOString(), observedAt: secondAt.toISOString() };
@@ -17,7 +18,7 @@ function fixture(retrospective = false) {
     course: { detectedBookingUrl: url, updatedAt: at(-1200), supportIncident: { id: "incident", cycle: 1, revision: 3 },
       monitoringStatus: { revision: 4 } } };
   const evidence: Record<string, unknown> = { kind: "PROVIDER_VERIFICATION", providerExecution: true,
-    adapterKey: "LOCAL_READER:CHRONOGOLF_RENDERED", runtimeVersion: runtime, releaseSha: runtime,
+    adapterKey: membersports ? "LOCAL_READER:MEMBERSPORTS_RENDERED" : "LOCAL_READER:CHRONOGOLF_RENDERED", runtimeVersion: runtime, releaseSha: runtime,
     providerSnapshotFingerprint: fingerprint, outcome: "NO_MATCH", observedAt: retrospective ? at(-300).toISOString() : pair.observedAt,
     ...(!retrospective ? { readerPair: pair } : {}) };
   const firstCompleted = new Date(+firstAt + 1000), secondCompleted = new Date(+secondAt + 1000);
@@ -62,8 +63,9 @@ describe("recent detached reader reconfirmation", () => {
     expect(f.runs).not.toHaveBeenCalled();
     expect(f.readers).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["first", "second"] } } }));
     const query = f.requests.mock.calls[0][0] as unknown as { where: { completedAt: { gte: Date; lte: Date } }; take: number };
-    expect(query.where.completedAt).toEqual({ gte: new Date(+f.now - 7 * 86400000), lte: f.now });
-    expect(query.take).toBe(1025);
+    expect(query.where.completedAt).toEqual({ gte: new Date(outdoorReaderReconfirmationCampaignStart), lte: f.now });
+    expect(query.take).toBe(2);
+    expect(query).toHaveProperty("distinct", ["courseId"]);
     expect((f.requests.mock.calls[0][0] as unknown as { where: { course: object } }).where.course).not.toHaveProperty("preferences");
   });
   it("permits a delayed active admission only when both jobs agree on a floor after discovery", async () => {
@@ -112,4 +114,71 @@ describe("recent detached reader reconfirmation", () => {
       if (scenario === "mode") f.jobs[1].sourceContext.mode = "active";
       expect(await f.load()).toEqual(new Set(["course"]));
     });
+});
+
+function followupFixture(membersports = true) {
+  const f = fixture(true, membersports), at = (seconds: number) => new Date(+f.now + seconds * 1000);
+  const prior = structuredClone(f.jobs[0]);
+  prior.id = "prior-error"; prior.result.jobId = prior.id; prior.result.status = "READER_ERROR";
+  const original = { ...structuredClone(f.run), status: "FAILED", outcome: "reader_reconfirmation_failed",
+    completedAt: at(-100), audit: { ...structuredClone(f.audit), checkedAt: at(-100).toISOString(), failure: "READER_TERMINAL" } };
+  f.run.id = "outdoor-reader-date-request";
+  f.audit.targetDate = "2030-01-04";
+  f.audit.runtime = "c".repeat(40); f.run.runtimeVersion = f.audit.runtime;
+  f.audit.notBefore = at(-90).toISOString(); f.audit.deadlineAt = new Date(+at(-90) + 40 * 60000).toISOString();
+  const error = { jobId: prior.id, targetDate: original.audit.targetDate, observedAt: prior.result.observedAt };
+  Object.assign(f.audit, { priorReaderError: error });
+  f.pair.firstObservedAt = at(-70).toISOString(); f.pair.observedAt = at(-40).toISOString();
+  f.audit.observations = [{ jobId: f.pair.firstId, observedAt: f.pair.firstObservedAt }, { jobId: f.pair.secondId, observedAt: f.pair.observedAt }];
+  f.jobs.forEach((job, index) => {
+    job.targetDate = f.audit.targetDate;
+    job.bookingUrl = getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players, f.audit.bookingUrl);
+    Object.assign(job.sourceContext, { targetDate: f.audit.targetDate, runtime: f.audit.runtime, notBefore: f.audit.notBefore });
+    job.createdAt = index === 0 ? at(-90) : at(-69);
+    job.claimedAt = index === 0 ? at(-71) : at(-68);
+    job.completedAt = index === 0 ? at(-69) : at(-39);
+    job.result.observedAt = index === 0 ? f.pair.firstObservedAt : f.pair.observedAt;
+  });
+  f.runs.mockResolvedValue([original, f.run]);
+  f.readers.mockResolvedValue([...f.jobs, prior]);
+  return { ...f, original, prior, error };
+}
+
+describe("one-time MemberSports date followup proof", () => {
+  it("accepts a fresh successful pair after the exact first signed reader error, with a different runtime", async () => {
+    const f = followupFixture();
+    expect(await f.load()).toEqual(new Set());
+    expect(f.runs).toHaveBeenCalledOnce();
+    expect(f.runs).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      id: { in: ["outdoor-reader-reconfirmation-request", "outdoor-reader-date-request"] },
+    }) }));
+    expect(f.readers).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["first", "second", "prior-error"] } } }));
+    expect(f.original.runtimeVersion).not.toBe(f.run.runtimeVersion);
+  });
+  it.each(["non-membersports", "missing-original", "wrong-failure", "wrong-outcome", "unsigned", "second-error", "foreign-context",
+    "wrong-job", "same-date", "too-far", "source-drift", "early-followup", "missing-pair"])("rejects %s followup", async scenario => {
+    const f = followupFixture(scenario !== "non-membersports");
+    if (scenario === "missing-original") f.runs.mockResolvedValue([f.run]);
+    if (scenario === "wrong-failure") f.original.audit.failure = "EXPIRED";
+    if (scenario === "wrong-outcome") f.original.outcome = "reader_reconfirmation_superseded";
+    if (scenario === "unsigned") f.prior.result.evidenceAnchor = "NONE";
+    if (scenario === "second-error") f.prior.sourceContext.step = "SECOND";
+    if (scenario === "foreign-context") f.prior.sourceContext.runtime = f.audit.runtime;
+    if (scenario === "wrong-job") f.error.jobId = "unrelated";
+    if (scenario === "same-date") f.audit.targetDate = f.original.audit.targetDate;
+    if (scenario === "too-far") f.audit.targetDate = "2030-01-10";
+    if (scenario === "source-drift") f.audit.incidentRevision++;
+    if (scenario === "early-followup") f.audit.notBefore = new Date(+f.original.completedAt - 1).toISOString();
+    if (scenario === "missing-pair") f.readers.mockResolvedValue([f.jobs[0], f.prior]);
+    expect(await f.load()).toEqual(new Set(["course"]));
+  });
+  it("keeps an unconfirmed campaign restoration pending past seven days", async () => {
+    const f = fixture(true); f.runs.mockResolvedValue([]);
+    const later = new Date(+f.now + 8 * 86400000);
+    expect(await loadOperatorReaderReconfirmation(f.db, ["course"], later)).toEqual(new Set(["course"]));
+    expect(f.requests.mock.calls[0][0]).toMatchObject({ where: {
+      completedAt: { gte: new Date(outdoorReaderReconfirmationCampaignStart), lte: later },
+      course: { supportIncident: { resolvedAt: { gte: new Date(outdoorReaderReconfirmationCampaignStart), lte: later } } },
+    }, distinct: ["courseId"], take: 2 });
+  });
 });

@@ -22,6 +22,69 @@ describe("bounded official booking navigation", () => {
   const initial = (urls = [home + "tee-times/"]) => ({ finalUrl: home, observedUrls: [],
     linkCandidates: urls.map(url => ({ url, label: "Book Tee Times" })) });
 
+  it("follows the encoded-space official tee-time page and retains only a newly advertised calendar", async () => {
+    const detail = home + "Tee%20Times.html", reads: string[] = [];
+    expect(outdoorSourceHints(initial([detail])).urls).toEqual([detail]);
+    const result = await followOutdoorSourceHints(home, "Town Golf Course", {
+      ...initial([detail]), visibleText: "Call the golf shop for tee times.",
+    }, async url => {
+      reads.push(url);
+      return { finalUrl: url, html: `<h1>Town Golf Course</h1><a href="${calendar}">Book Tee Times</a>` };
+    });
+    expect(reads).toEqual([detail]);
+    expect(result).toEqual({ reason: "CHECK_COURSE_IDENTITY", urls: [calendar] });
+  });
+
+  it("preserves phone-only evidence when the encoded page still requests a call or cannot be read", async () => {
+    const source = { ...initial([home + "Tee%20Times.html"]), visibleText: "Call the golf shop for tee times." };
+    for (const html of ["Please call the shop to reserve tee times.", '<a href="tel:5555551212">Book Tee Times</a><p>Call for tee times.</p>']) {
+      expect(await followOutdoorSourceHints(home, "Town Golf Course", source, async finalUrl => ({ finalUrl, html })))
+        .toEqual({ reason: "CHECK_PHONE", urls: [] });
+    }
+    expect(await followOutdoorSourceHints(home, "Town Golf Course", source, async () => { throw Error("unavailable"); }))
+      .toEqual({ reason: "CHECK_PHONE", urls: [] });
+  });
+
+  it("keeps the existing two-page budget for encoded-space navigation", async () => {
+    const reads: string[] = [];
+    const result = await followOutdoorSourceHints(home, "Town Golf Course", initial([home + "Tee%20Times.html"]), async url => {
+      reads.push(url);
+      return { finalUrl: url, html: `<a href="/More%20Tee%20Times${reads.length}.html">Book Tee Times</a>` };
+    });
+    expect(reads).toEqual([home + "Tee%20Times.html", home + "More%20Tee%20Times1.html"]);
+    expect(result.urls).not.toContain(calendar);
+  });
+
+  it.each(["/../tee-times/", "/golf/./tee-times/", "/golf/../tee-times/", "/%2e%2e/tee-times/",
+    "/%252e%252e/tee-times/", "/tee%2ftimes/", "/tee%2Ftimes/", "/tee%5ctimes/", "/tee%255ctimes/",
+    "/tee%00times/", "/tee%0atimes/", "/tee%09times/", "/Tee%2520Times.html", "/%20..%20/tee-times/",
+    "/golf//tee-times/", "/golf\\tee-times/", "/sign%20in/tee-times/"])("rejects unsafe encoded or traversing navigation %s", async path => {
+    const url = home.slice(0, -1) + path, reads: string[] = [];
+    expect(outdoorSourceHints(initial([url])).urls).toEqual([]);
+    await followOutdoorSourceHints(home, "Town Golf Course", initial([url]), async finalUrl => {
+      reads.push(finalUrl); return { finalUrl, html: `<a href="${calendar}">Book Tee Times</a>` };
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it.each(["https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://town.local/", "https://town.internal/",
+    "https://town..example/", "https://user:pass@town.example/", "https://town.example:8443/"])("does not follow an unsafe source authority %s", async unsafeHome => {
+    const url = unsafeHome + "Tee%20Times.html", reads: string[] = [];
+    expect(outdoorSourceHints({ observedUrls: [], linkCandidates: [{ url, label: "Book Tee Times" }] }).urls).toEqual([]);
+    await followOutdoorSourceHints(unsafeHome, "Town Golf Course", { finalUrl: unsafeHome, observedUrls: [],
+      linkCandidates: [{ url, label: "Book Tee Times" }] }, async finalUrl => {
+      reads.push(finalUrl); return { finalUrl, html: `<a href="${calendar}">Book Tee Times</a>` };
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it("rejects an encoded-space intermediate page that redirects off site", async () => {
+    const source = { ...initial([home + "Tee%20Times.html"]), visibleText: "Call for tee times." };
+    expect(await followOutdoorSourceHints(home, "Town Golf Course", source, async () => ({
+      finalUrl: "https://other.example/Tee%20Times.html", html: `<a href="${calendar}">Book Tee Times</a>`,
+    }))).toEqual({ reason: "CHECK_PHONE", urls: [] });
+  });
+
   it("observes a pause separately from a still-advertised link and notices reopening at the same URL", async () => {
     const linked={...initial([calendar]),visibleText:"Online reservations will be paused for the next several months."};
     expect(outdoorSourceHints(linked)).toEqual({reason:"RESERVATIONS_PAUSED",urls:[calendar]});

@@ -77,10 +77,21 @@ async function source(tx: DB, input: ReaderPairInput, now: Date, owner?: PairOwn
     if (course.preferences.length > 10 || course.preferences.some(({ teeSearch }) =>
       !teeSearch || teeSearch.status !== "PAUSED" || teeSearch.trafficClass !== "TEST" || teeSearch.checkStatus !== "STOPPED" ||
       teeSearch.date.toISOString().slice(0, 10) >= today)) return null;
-    const checkpoint = await tx.automationRun.findUnique({
-      where: { id: "outdoor-reader-reconfirmation-" + input.requestId },
-      select: { status: true, runtimeVersion: true, startedAt: true, promptVersion: true },
+    const select = { status: true, runtimeVersion: true, startedAt: true, promptVersion: true, outcome: true, audit: true };
+    let checkpoint = await tx.automationRun.findUnique({
+      where: { id: "outdoor-reader-reconfirmation-" + input.requestId }, select,
     });
+    if (checkpoint?.status === "FAILED" && checkpoint.outcome === "reader_reconfirmation_failed" &&
+        getLocalReaderCourseKey(input.bookingUrl)?.startsWith("membersports:")) {
+      const prior = checkpoint.audit;
+      if (!prior || typeof prior !== "object" || Array.isArray(prior) || prior.failure !== "READER_TERMINAL" ||
+          prior.bookingUrl !== input.bookingUrl || prior.sourceFingerprint !== input.fingerprint ||
+          typeof prior.targetDate !== "string" || prior.targetDate >= input.targetDate) return null;
+      checkpoint = await tx.automationRun.findUnique({ where: { id: "outdoor-reader-date-" + input.requestId }, select });
+      const next = checkpoint?.audit;
+      if (!next || typeof next !== "object" || Array.isArray(next) || next.targetDate !== input.targetDate ||
+          next.sourceFingerprint !== input.fingerprint || next.requestId !== input.requestId || !next.priorReaderError) return null;
+    }
     if (!checkpoint || checkpoint.status !== "RUNNING" || checkpoint.runtimeVersion !== input.runtime ||
         checkpoint.promptVersion !== "outdoor-reader-reconfirmation-v1" ||
         checkpoint.startedAt.getTime() !== input.notBefore.getTime()) return null;
@@ -204,6 +215,25 @@ async function read(tx: DB, input: ReaderPairInput, binding: Source, now: Date) 
     firstId: first.id, secondId: second.id, readerVersion: b.result.readerVersion,
     slots: buildLocalReaderSlots(input.courseId, b.result),
   };
+}
+
+// MemberSports can show only siblings on a sparse day. A failed group read
+// permits one different date for engineering, never an empty-day inference.
+export async function signedGroupReaderError(
+  tx: DB, input: ReaderPairInput, course: { name: string; address: string | null }, failedAt: Date,
+) {
+  if (input.mode !== "retrospective") return null;
+  const binding = bindCourse(input, course);
+  if (!binding?.courseKey.startsWith("membersports:")) return null;
+  const first = await tx.localReaderJob.findUnique({ where: { verificationKey: key(input, "FIRST") } });
+  if (!first || first.bookingUrl !== binding.bookingUrl || !first.bookingUrl.endsWith("/" + input.targetDate) ||
+      !first.completedAt || !first.claimedAt || first.completedAt > failedAt ||
+      pair.safeParse(first.sourceContext).data?.notBefore !== input.notBefore.toISOString()) return null;
+  const result = observation(first, input, binding, failedAt);
+  if (result.status !== "TERMINAL" || result.resultStatus !== "READER_ERROR" ||
+      result.readerVersion !== "membersports-rendered-v1" ||
+      localReaderResultSchema.safeParse(first.result).data?.pageUrl !== first.bookingUrl) return null;
+  return { jobId: first.id, targetDate: input.targetDate, observedAt: first.claimedAt.toISOString() };
 }
 
 async function databaseTime(tx: DB) {

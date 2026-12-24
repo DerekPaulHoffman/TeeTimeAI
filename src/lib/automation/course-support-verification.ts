@@ -12,11 +12,13 @@ import type {
 
 import { prisma } from "@/lib/prisma";
 import { normalizeTimeZone } from "@/lib/timezones";
+import { getBookingWindowForTargetDate, MAX_BOOKING_WINDOW_DAYS_AHEAD } from "@/lib/courses/booking-window";
 
 import { getCourseLocalDateStorageBoundary } from "./date-boundary";
 import { getCourseSupportEffectiveVerificationEndpoint } from "./course-support-verification-deadline";
 import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-provider-fingerprint";
 import { readVerifiedReaderPair } from "@/lib/local-reader/reader-pair";
+import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 export { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-provider-fingerprint";
 import {
   AUTOMATION_PLAYBOOK_VERSION,
@@ -469,8 +471,10 @@ export async function scheduleCourseSupportVerificationRequests(input: {
         }
 
         const provider = buildProviderSnapshot(entry.course);
-        const intent = buildCourseSupportVerificationIntent(
-          entry.course.timeZone,
+        const intent = await buildDetachedVerificationIntent(
+          transaction,
+          buildDetachedEligibilityInput({ batch, batchIncident: entry,
+            courseId: entry.courseId, course: entry.course, releaseSha }),
           now,
         );
         eligible.push({
@@ -796,9 +800,11 @@ export async function claimCourseSupportVerificationRequest(input: {
       const providerSnapshotChanged =
         provider.providerSnapshotFingerprint !==
         request.providerSnapshotFingerprint;
-      const intent = buildCourseSupportVerificationIntent(
-        request.course.timeZone,
+      const intent = await buildDetachedVerificationIntent(
+        transaction,
+        buildDetachedEligibilityInputFromRequest(request),
         now,
+        request,
       );
       const leaseToken = randomUUID();
       const leaseExpiresAt = new Date(
@@ -2064,6 +2070,79 @@ export function buildCourseSupportVerificationIntent(
     timeZone: normalizedTimeZone,
     players: COURSE_SUPPORT_VERIFICATION_PLAYERS,
   };
+}
+
+// A group calendar may show only sibling courses today. This diagnostic date
+// changes neither customer demand nor the reader's exact course/date contract.
+async function buildDetachedVerificationIntent(
+  transaction: Prisma.TransactionClient,
+  input: DetachedEligibilityInput,
+  now: Date,
+  previous?: VerificationExecutionRow,
+): Promise<CourseSupportVerificationIntent> {
+  const course = input.course;
+  const intent = buildCourseSupportVerificationIntent(course.timeZone, now);
+  const url = course.detectedBookingUrl;
+  const key = getLocalReaderCourseKey(url);
+  const summary = asJsonRecord(input.batchSummary);
+  const remediation = asJsonRecord(summary.remediation);
+  const attempts = remediation.attempts;
+  const specialRoute =
+    ["STARTED_LOCAL_READER_CONTINUATION", "MATERIAL_CHANGE_REOPENED", "CLASSIFICATION_READY"].includes(String(remediation.reason)) ||
+    summary.sourceCompleteFinalizationRecovery !== undefined ||
+    (Array.isArray(attempts) && attempts.some((value) => {
+      const attempt = asJsonRecord(value);
+      return attempt.deferredFailureHandoff !== undefined ||
+        attempt.deferredFailureHandoffSource !== undefined ||
+        attempt.deferredFailureHandoffAdmission !== undefined ||
+        attempt.sourceCompleteFinalizationRecovery !== undefined ||
+        attempt.readerEvidenceRenewal !== undefined;
+    }));
+  if (
+    normalizeProviderFamilyKey(course.providerFamilyKey) !== "MEMBERSPORTS" ||
+    !course.isPublic || !url || !key?.startsWith("membersports:") ||
+    !/^https:\/\/app\.membersports\.com\/tee-times\/[1-9]\d*\/[1-9]\d*\/0\/[18]\/0$/u.test(url) ||
+    getLocalReaderJobUrl(key, intent.targetDateLocal, intent.players, url) !== `${url}/${intent.targetDateLocal}` ||
+    !["UNKNOWN", "PUBLIC_SIGNED_OUT"].includes(course.bookingAccessMode) ||
+    !["UNKNOWN", "ALLOWED"].includes(course.automationEligibility) ||
+    course.automationReason !== "NONE" ||
+    !["UNKNOWN", "PUBLIC_ONLINE"].includes(course.bookingMethod) ||
+    input.incident.activeRealSearchCount !== 0 || input.incident.earliestTargetDate !== null ||
+    specialRoute || getCurrentCourseSupportFactualFinalEvent({
+      attemptLedger: input.incident.attemptLedger, cycle: input.incident.cycle,
+      firstSeenAt: input.incident.firstSeenAt, runtimeVersion: input.releaseSha, now,
+    }) ||
+    (previous && previous.providerSnapshotFingerprint !== buildCourseSupportProviderSnapshotFingerprint(course))
+  ) return intent;
+
+  const days = course.bookingWindowDaysAhead;
+  // Unknown windows impose no known restriction; an explicit shorter window wins.
+  if (days !== null && (!Number.isInteger(days) || days < 0 || days > MAX_BOOKING_WINDOW_DAYS_AHEAD)) return intent;
+  const offset = Math.min(2, days ?? 2);
+  const latest = new Date(`${intent.targetDateLocal}T00:00:00.000Z`);
+  latest.setUTCDate(latest.getUTCDate() + offset);
+  if (offset > 0 && (getBookingWindowForTargetDate(latest, course)?.opensAt.getTime() ?? 0) > now.getTime()) {
+    latest.setUTCDate(latest.getUTCDate() - 1);
+  }
+  const targetDateLocal = latest.toISOString().slice(0, 10);
+  const windowEnd = new Date(`${intent.targetDateLocal}T00:00:00.000Z`);
+  windowEnd.setUTCDate(windowEnd.getUTCDate() + (days ?? 2));
+  const demand = await transaction.teeSearch.count({
+    where: { status: { in: ["ACTIVE", "PAUSED"] },
+      preferences: { some: { courseId: input.courseId } } },
+  });
+  if (demand !== 0) return intent;
+  if (previous && previous.timeZone === intent.timeZone && previous.players === intent.players &&
+      previous.startTimeLocal === intent.startTimeLocal && previous.endTimeLocal === intent.endTimeLocal &&
+      /^\d{4}-\d{2}-\d{2}$/u.test(previous.targetDateLocal) &&
+      Number.isFinite(Date.parse(previous.targetDateLocal)) &&
+      new Date(previous.targetDateLocal).toISOString().slice(0, 10) === previous.targetDateLocal &&
+      previous.targetDateLocal >= intent.targetDateLocal &&
+      previous.targetDateLocal <= windowEnd.toISOString().slice(0, 10) &&
+      (getBookingWindowForTargetDate(previous.targetDateLocal, course)?.opensAt.getTime() ?? 0) <= now.getTime()) {
+    return { ...intent, targetDateLocal: previous.targetDateLocal };
+  }
+  return { ...intent, targetDateLocal };
 }
 
 

@@ -32,6 +32,8 @@ export const sampleSchema = z.object({
   rentalCoverageSince:z.number().positive().optional(),
   ownerGapCheckedAt:z.number().positive().optional(),
   ownerGapLastId:z.string().min(1).max(128).optional(),
+  calendarGapCheckedAt:z.number().positive().optional(),
+  calendarGapSeenIds:z.array(z.string().min(1).max(128)).max(64).optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),

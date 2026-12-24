@@ -1,4 +1,5 @@
 import {beforeEach,afterEach,expect,it,vi} from "vitest";
+import {Prisma} from "@prisma/client";
 import {reconfirmLegacyOutdoorReaders,inspectLegacyOutdoorReaderReconfirmation,
   outdoorReaderReconfirmationSchema,outdoorReaderReconfirmed,outdoorReaderReconfirmationVersion} from "./outdoor-reader-reconfirmation";
 import {buildCourseSupportProviderSnapshotFingerprint} from "./course-support-provider-fingerprint";
@@ -6,7 +7,9 @@ import {buildCourseSupportProviderSnapshotFingerprint} from "./course-support-pr
 const mocks=vi.hoisted(()=>({pair:vi.fn(),lock:vi.fn(),clock:vi.fn()}));
 vi.mock("@/lib/local-reader/reader-pair",()=>({ensureReaderPair:mocks.pair}));
 vi.mock("./course-monitoring",()=>({acquireCourseMonitoringWriteLockInTransaction:mocks.lock}));
-vi.mock("./rental-verification-writes",()=>({verificationTime:mocks.clock}));
+vi.mock("./rental-verification-writes",async importOriginal=>({
+  ...await importOriginal<typeof import("./rental-verification-writes")>(),verificationTime:mocks.clock,
+}));
 const now=new Date("2026-12-24T18:00:00Z"),runtime="b".repeat(40),legacy="a".repeat(40);
 const at=(offset:number)=>new Date(+now+offset);
 const checkpointId="outdoor-reader-reconfirmation-legacy-request";
@@ -200,6 +203,39 @@ it("terminalizes an ineligible head once while admitting the next eligible reque
   expect(mocks.pair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({requestId:"other-request"}));
   await reconfirmLegacyOutdoorReaders(d.db,runtime);
   expect(d.create).toHaveBeenCalledTimes(2);
+});
+
+const conflict=()=>new Prisma.PrismaClientKnownRequestError("retry", {code:"P2034",clientVersion:"test"});
+it("retries a rolled-back settlement with fresh ownership and the same two readings",async()=>{
+  const d=database();
+  await reconfirmLegacyOutdoorReaders(d.db,runtime);
+  vi.setSystemTime(at(600000));
+  mocks.pair.mockClear().mockResolvedValue(success());
+  d.update.mockRejectedValueOnce(conflict());
+  await reconfirmLegacyOutdoorReaders(d.db,runtime);
+  expect(d.update).toHaveBeenCalledTimes(2);
+  expect(mocks.lock).toHaveBeenCalledTimes(4);
+  expect(mocks.pair).toHaveBeenCalledTimes(1);
+  expect(d.checkpoint()).toMatchObject({status:"COMPLETED",outcome:outdoorReaderReconfirmed});
+});
+
+it("stops a conflicted write if scheduled authority is withdrawn",async()=>{
+  const d=database();
+  let allowed=true;
+  d.create.mockImplementationOnce(async()=>{allowed=false;throw conflict();});
+  await reconfirmLegacyOutdoorReaders(d.db,runtime,()=>allowed);
+  expect(d.create).toHaveBeenCalledTimes(1);
+  expect(mocks.pair).not.toHaveBeenCalled();
+});
+
+it("still admits the next course after the first runs out of retries",async()=>{
+  const d=database();
+  d.query.mockResolvedValueOnce([{id:"stuck",courseId:"other"}]).mockResolvedValueOnce([{id:d.row.id,courseId:d.row.courseId}]);
+  for(let i=0;i<5;i++) d.transaction.mockRejectedValueOnce(conflict());
+  await expect(reconfirmLegacyOutdoorReaders(d.db,runtime)).rejects.toThrow("write was deferred");
+  expect(d.transaction).toHaveBeenCalledTimes(6);
+  expect(mocks.pair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:d.row.courseId}));
+  expect(d.checkpoint()?.status).toBe("RUNNING");
 });
 
 it("does no work when scheduled authority is disabled",async()=>{

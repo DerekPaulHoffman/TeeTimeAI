@@ -45,3 +45,35 @@ export async function hasCalendarCoverageGapSince(since:Date,until:Date,
     status:"COMPLETED",outcome:calendarCoverageGapOutcome,startedAt:{gt:since,lte:until},completedAt:{lte:until}},
     orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true}});
 }
+
+/** Calendar writers have a10s transaction and an80s lease. Acceptance overlap
+ * covers a commit behind the last report cursor; the larger indexed start
+ * window also includes failure receipts stamped with their lease start.
+ * No owner/provider lock is acquired. Unknown/truncated history interrupts the
+ * streak while advancing a safe cursor; IDs prevent repeat interruptions. */
+export async function readCalendarInterruptions(input:{since:Date;seenIds?:readonly string[];continuitySince:Date},
+  database:Pick<typeof prisma,"$transaction">=prisma) {
+  const seen=input.seenIds??[],valid=(at:Date)=>at instanceof Date && Number.isFinite(+at);
+  if(!valid(input.since) || !valid(input.continuitySince) || seen.length>64 || new Set(seen).size!==seen.length ||
+      seen.some(id=>!id || id.length>128)) throw Error("Calendar interruption cursor unavailable");
+  return database.$transaction(async tx=>{
+    const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() at time zone 'utc' AS now`;
+    if(!valid(clock?.now) || +input.since>+clock.now+5000 || +input.continuitySince>+clock.now+5000)
+      throw Error("Calendar interruption clock unavailable");
+    const until=clock.now,upper=new Date(+until+5000),lower=new Date(+input.since-30000);
+    const rows=await tx.automationRun.findMany({where:{status:"COMPLETED",
+      OR:[{promptVersion:calendarCoverageGapVersion,outcome:calendarCoverageGapOutcome},
+        {promptVersion:"simulator-calendar-failure-v1",outcome:"public_calendar_read_failed"}],
+      startedAt:{gte:new Date(+input.since-120000),lte:upper},completedAt:{gte:lower,lte:upper}},
+      orderBy:[{startedAt:"asc"},{id:"asc"}],take:65,select:{id:true,startedAt:true,completedAt:true}});
+    if(rows.length>64 || new Set(rows.map(row=>row.id)).size!==rows.length || rows.some(row=>
+      !row.id || row.id.length>128 || !valid(row.startedAt) || !row.completedAt || !valid(row.completedAt) ||
+      +row.startedAt<+input.since-120000 || row.startedAt>upper || row.completedAt<lower || row.completedAt>upper ||
+      row.completedAt<row.startedAt || +row.completedAt-+row.startedAt>90000))
+      return {gap:true,checkedAt:+until,seenIds:[]};
+    // A known old outage before the current streak must not restart it merely
+    // because optional cursor fields were absent in an earlier v6 sample.
+    const gap=rows.some(row=>!seen.includes(row.id) && +row.completedAt!>=+input.continuitySince-5000);
+    return {gap,checkedAt:+until,seenIds:rows.map(row=>row.id)};
+  },{timeout:10000,isolationLevel:"ReadCommitted"});
+}

@@ -208,10 +208,19 @@ export function calendarPageMatches(key: CalendarKey, raw: string, date: string)
     // sheet still needs a selected 1 Hour UI or the corroborated empty UI.
     (!u.searchParams.has("session") || u.searchParams.get("session") === "60");
 }
-export async function readCalendar(input: unknown, signal: AbortSignal): Promise<Result> {
+// Chrome startup and first paint slow down together when the host is busy.
+// Spend only the unused part of this lease. Never navigate twice or extend it.
+export function calendarPhaseBudget(phase: "launch" | "navigation", left: number) {
+  const reserve = phase === "launch" ? 35_000 : 20_000;
+  if (!Number.isFinite(left) || left < 1000) throw Error("Calendar deadline elapsed");
+  return Math.min(phase === "launch" ? 25_000 : 35_000, Math.max(Math.min(left, 5000), left - reserve));
+}
+export async function readCalendar(input: unknown, signal: AbortSignal,
+  progress?: (stage: "LAUNCH" | "NAVIGATION" | "IDENTITY" | "CALENDAR") => void): Promise<Result> {
   const job = calendarJob.parse(input);
   const { key, dates } = job;
   const remaining = Math.min(70_000, Date.parse(job.deadline) - Date.now() - 3000);
+  const finishBy = Date.now() + remaining;
   if (remaining < 1000 || signal.aborted) return { failure: "TIMEOUT" };
   const cancel = new AbortController();
   const stop = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(remaining)]);
@@ -229,12 +238,13 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
         ),
       ),
     ) as Record<string, string>;
+    progress?.("LAUNCH");
     browser = await launchPublicReadBrowser({
       channel: "chrome",
       headless: false,
       env,
       args: ["--disable-quic", "--start-minimized"],
-      timeout: 15000,
+      timeout: calendarPhaseBudget("launch", finishBy - Date.now()),
       proxy: { server: proxy.server, bypass: "<-loopback>" },
     });
     stop.throwIfAborted();
@@ -318,9 +328,13 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
         failed = true;
       }
     });
-    const visit = await page.goto(root, { waitUntil: "domcontentloaded", timeout: 20000 });
+    progress?.("NAVIGATION");
+    const visit = await page.goto(root, {
+      waitUntil: "domcontentloaded", timeout: calendarPhaseBudget("navigation", finishBy - Date.now()),
+    });
     requireProof(visit?.status() === 200 && page.url() === root);
     phase = "IDENTITY";
+    progress?.(phase);
     if (snap) {
       await page.getByText(calendars[key].name, { exact: true }).first().waitFor();
       requireProof((await page.locator("body").innerText()).includes(calendars[key].address));
@@ -335,6 +349,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal): Promise
       requireProof(/1 Hour/i.test(await page.title()));
     }
     phase = "CALENDAR";
+    progress?.(phase);
     let previous = localIsoDay(new Date());
     let backNineThrough = backNineKey ? addDays(previous, calendars[backNineKey].backNine.rangeDays - 1) : null;
     let rangeAdvances = 0;

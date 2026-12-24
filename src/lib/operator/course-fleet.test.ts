@@ -66,23 +66,25 @@ beforeEach(() => {
 
 describe("operator course fleet loader", () => {
   it("keeps a recent detached reader restoration awaiting proof in both detail and totals", async () => {
+    const guardNow = new Date("2026-12-30T14:00:00Z");
     const row = courseRow();
     Object.assign(row.supportIncident, { status: "RESOLVED", resolution: "MONITORING_RESTORED",
-      resolvedAt: new Date(+NOW - 60000), engineeringOnly: false });
-    Object.assign(row.monitoringStatus, { state: "HEALTHY", lastSuccessfulAt: new Date(+NOW - 60000) });
+      resolvedAt: new Date(+guardNow - 60000), engineeringOnly: false });
+    Object.assign(row.monitoringStatus, { state: "HEALTHY", lastSuccessfulAt: new Date(+guardNow - 60000) });
     prismaMocks.courseFindMany.mockResolvedValue([row]);
     // Exact request metadata was selected, but no complete pair payload can be
     // hydrated. Reporting must stay conservative even with HEALTHY persisted.
     prismaMocks.verificationRequestFindMany.mockImplementation(async ({ select }) => select.evidence ? [] : [{
       id: "reader-request", courseId: row.id, updatedAt: NOW, course: { supportIncident: row.supportIncident },
     }]);
-    const detail = await loadOperatorCourseFleet({ now: NOW });
+    const detail = await loadOperatorCourseFleet({ now: guardNow });
     expect(detail.courses[0]).toMatchObject({ priorityGroup: "WATCH", readerReconfirmationPending: true,
       statusLabel: "Awaiting reader reconfirmation", automationQueueState: "RECOVERY_REQUIRED" });
     expect(detail.counts).toMatchObject({ working: 0, watch: 1 });
-    expect(await loadOperatorCourseFleetCounts({ now: NOW })).toEqual(detail.counts);
+    expect(await loadOperatorCourseFleetCounts({ now: guardNow })).toEqual(detail.counts);
+    expect((await loadOperatorCourseFleet({ now: new Date(+guardNow + 8 * 86400000) })).counts).toMatchObject({ working: 0, watch: 1 });
     prismaMocks.verificationRequestFindMany.mockResolvedValue([]);
-    expect((await loadOperatorCourseFleet({ now: NOW })).counts).toMatchObject({ working: 1, watch: 0 });
+    expect((await loadOperatorCourseFleet({ now: guardNow })).counts).toMatchObject({ working: 1, watch: 0 });
   });
 
   it("keeps aggregate evidence and the detailed fleet aligned for a source recheck after parking", async () => {

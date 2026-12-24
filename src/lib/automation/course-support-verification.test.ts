@@ -979,6 +979,161 @@ beforeEach(() => {
   prismaMocks.requestFindMany.mockResolvedValue([]);
 });
 
+describe("detached MemberSports group-calendar intent", () => {
+  const bookingUrl = "https://app.membersports.com/tee-times/7128/8903/0/8/0";
+  function memberSportsCourse(overrides: Record<string, unknown> = {}) {
+    return course({
+      providerFamilyKey: "MEMBERSPORTS", detectedBookingUrl: bookingUrl,
+      bookingAccessMode: "UNKNOWN", bookingMethod: "UNKNOWN",
+      automationEligibility: "UNKNOWN", bookingWindowDaysAhead: null,
+      bookingWindowSource: null, bookingMetadata: null, ...overrides,
+    });
+  }
+  async function schedule(overrides: Record<string, unknown> = {}, summary: unknown = null,
+    at = now, incidentOverrides: Record<string, unknown> = {}) {
+    prismaMocks.batchFindUnique.mockResolvedValue({
+      ...request().batchIncident.batch, summary,
+      incidents: [{ ...request().batchIncident, incident: incident(incidentOverrides),
+        course: memberSportsCourse(overrides) }],
+    });
+    await scheduleCourseSupportVerificationRequests({ batchId: "batch-1", releaseSha, now: at });
+    return prismaMocks.requestCreateMany.mock.calls.at(-1)?.[0]?.data[0];
+  }
+  function queued(overrides: Record<string, unknown> = {}, courseOverrides: Record<string, unknown> = {}) {
+    const selected = memberSportsCourse(courseOverrides);
+    return request({ status: "QUEUED", revision: 0, leaseToken: null,
+      leaseExpiresAt: null, nextAttemptAt: now, targetDateLocal: "2026-07-23",
+      course: selected, providerSnapshotFingerprint: fingerprint(selected), ...overrides });
+  }
+  async function claim(value = queued(), at = now) {
+    prismaMocks.requestFindUnique.mockResolvedValue(value);
+    return claimCourseSupportVerificationRequest({ requestId: "request-1", expectedRevision: 0,
+      runtimeVersion: releaseSha, now: at });
+  }
+
+  it("uses the course-local day plus two for an exact public dated scope without a known restriction", async () => {
+    const data = await schedule({}, null, new Date("2026-07-21T02:00:00.000Z"));
+    expect(data).toMatchObject({ targetDateLocal: "2026-07-22", players: 1,
+      startTimeLocal: "06:00", endTimeLocal: "20:00" });
+    expect(prismaMocks.activeSearchCount).toHaveBeenLastCalledWith({ where: {
+      status: { in: ["ACTIVE", "PAUSED"] }, preferences: { some: { courseId: "course-1" } },
+    } });
+  });
+
+  it.each([[0, "2026-07-21"], [1, "2026-07-22"], [2, "2026-07-23"], [7, "2026-07-23"]])(
+    "honors a known %i-day booking window", async (days, targetDateLocal) => {
+      expect(await schedule({ bookingWindowDaysAhead: days })).toMatchObject({ targetDateLocal });
+    },
+  );
+
+  it("stays inside a known window before its course-local release time", async () => {
+    expect(await schedule({ bookingWindowDaysAhead: 2, bookingReleaseTimeLocal: "09:00" }))
+      .toMatchObject({ targetDateLocal: "2026-07-22" });
+    await expect(claim(queued({}, { bookingWindowDaysAhead: 2, bookingReleaseTimeLocal: "09:00" })))
+      .resolves.toMatchObject({ claimed: true, intent: { targetDateLocal: "2026-07-22" } });
+  });
+
+  it.each([
+    { detectedBookingUrl: bookingUrl + "/" },
+    { detectedBookingUrl: bookingUrl + "?date=2026-07-23" },
+    { detectedBookingUrl: bookingUrl + "/2026-07-23" },
+    { detectedBookingUrl: "https://app.membersports.com/tee-times/7128/8903/0" },
+    { detectedBookingUrl: "https://app.membersports.com/tee-times/7128/8903/0/9/0" },
+    { detectedBookingUrl: "https://user:secret@app.membersports.com/tee-times/7128/8903/0/8/0" },
+    { detectedBookingUrl: "https://app.membersports.com/checkout/7128/8903" },
+    { providerFamilyKey: "CPS" },
+    { bookingAccessMode: "ACCOUNT_REQUIRED" },
+    { bookingAccessMode: "CAPTCHA_OR_QUEUE" },
+    { bookingMethod: "PHONE_ONLY" },
+    { automationReason: "ACCOUNT_REQUIRED" },
+    { automationEligibility: "BLOCKED" },
+    { bookingWindowDaysAhead: -1 },
+    { bookingWindowDaysAhead: 1.5 },
+  ])("keeps the ordinary day for non-exact or restricted scope %j", async (overrides) => {
+    expect(await schedule(overrides)).toMatchObject({ targetDateLocal: "2026-07-21" });
+    expect(prismaMocks.activeSearchCount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["STARTED_LOCAL_READER_CONTINUATION", "MATERIAL_CHANGE_REOPENED", "CLASSIFICATION_READY"])(
+    "preserves the ordinary intent for the authored %s route", async (reason) => {
+      expect(await schedule({}, { remediation: { reason } })).toMatchObject({ targetDateLocal: "2026-07-21" });
+      expect(prismaMocks.activeSearchCount).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not change a deferred handoff's date even with incomplete admission markers", async () => {
+    expect(await schedule({}, { remediation: { attempts: [{ deferredFailureHandoffSource: {} }] } }))
+      .toMatchObject({ targetDateLocal: "2026-07-21" });
+  });
+
+  it("uses the exact public signed-out nine-hole route too", async () => {
+    expect(await schedule({ bookingAccessMode: "PUBLIC_SIGNED_OUT",
+      detectedBookingUrl: bookingUrl.replace("/0/8/0", "/0/1/0") }))
+      .toMatchObject({ targetDateLocal: "2026-07-23" });
+  });
+
+  it.each(["ACTIVE", "PAUSED"])("keeps today when a fresh %s preference exists", async () => {
+    prismaMocks.activeSearchCount.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    expect(await schedule()).toMatchObject({ targetDateLocal: "2026-07-21" });
+  });
+
+  it("keeps today for active customer progression", async () => {
+    prismaMocks.activeSearchCount.mockResolvedValueOnce(1);
+    expect(await schedule({}, null, now, { activeRealSearchCount: 1,
+      earliestTargetDate: new Date("2026-07-25T00:00:00Z") }))
+      .toMatchObject({ targetDateLocal: "2026-07-21" });
+    expect(prismaMocks.activeSearchCount).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the stored independent-pair date through claims and retries", async () => {
+    await expect(claim()).resolves.toMatchObject({ claimed: true,
+      intent: { targetDateLocal: "2026-07-23" } });
+    await expect(claim(queued({ status: "RETRYABLE_FAILED", targetDateLocal: "2026-07-22" })))
+      .resolves.toMatchObject({ claimed: true, intent: { targetDateLocal: "2026-07-22" } });
+  });
+
+  it("preserves a stored later date within an explicitly known booking window", async () => {
+    await expect(claim(queued({ targetDateLocal: "2026-07-24" }, { bookingWindowDaysAhead: 7 })))
+      .resolves.toMatchObject({ claimed: true, intent: { targetDateLocal: "2026-07-24" } });
+  });
+
+  it("does not pick a later diagnostic date across a course-local midnight retry", async () => {
+    await expect(claim(queued(), new Date("2026-07-22T04:01:00.000Z")))
+      .resolves.toMatchObject({ claimed: true, intent: { targetDateLocal: "2026-07-23" } });
+  });
+
+  it("does not write a changed intent when the fresh demand read is unavailable", async () => {
+    prismaMocks.activeSearchCount.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("unavailable"));
+    await expect(schedule()).rejects.toThrow("unavailable");
+    expect(prismaMocks.requestCreateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["2026-07-20", "2026-07-24", "2026-02-30", "invalid"])(
+    "replaces an invalid or out-of-range retry date %s with the bounded diagnostic date", async (targetDateLocal) => {
+      await expect(claim(queued({ targetDateLocal }))).resolves.toMatchObject({ claimed: true,
+        intent: { targetDateLocal: "2026-07-23" } });
+    },
+  );
+
+  it("keeps today on provider scope drift instead of carrying a prior diagnostic date", async () => {
+    await expect(claim(queued({ providerSnapshotFingerprint: "f".repeat(64) })))
+      .resolves.toMatchObject({ claimed: true, intent: { targetDateLocal: "2026-07-21" } });
+  });
+
+  it("does not reset the diagnostic date during pre-execution and post-discovery validation", async () => {
+    const selected = memberSportsCourse();
+    prismaMocks.requestFindUnique.mockResolvedValue(request({ course: selected,
+      providerSnapshotFingerprint: fingerprint(selected), targetDateLocal: "2026-07-23" }));
+    for (const purpose of ["PRE_EXECUTION", "POST_DISCOVERY"] as const) {
+      await expect(attachCourseSupportVerificationProviderSnapshot({ requestId: "request-1",
+        expectedRevision: 1, leaseToken: "lease-1", runtimeVersion: releaseSha, purpose, now }))
+        .resolves.toMatchObject({ attached: true, intent: { targetDateLocal: "2026-07-23" } });
+      expect(prismaMocks.requestUpdateMany.mock.calls.at(-1)?.[0]?.data)
+        .not.toHaveProperty("targetDateLocal");
+    }
+  });
+});
+
 describe("course-support verification intent and fingerprint", () => {
   it("generates a bounded one-player intent on the course-local current day", () => {
     expect(

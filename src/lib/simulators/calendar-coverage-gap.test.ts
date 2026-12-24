@@ -3,7 +3,7 @@ import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { expect, it, vi } from "vitest";
 import { calendarMaxAge, calendars, venueClock } from "./browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "./source-fingerprint";
-import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
+import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion, hasCalendarCoverageGapSince,readCalendarInterruptions } from "./calendar-coverage-gap";
 import { measure } from "@/lib/automation/responder-progress";
 
 const accepted=new Date("2026-12-30T17:00:00Z"),version="a".repeat(40);
@@ -61,4 +61,40 @@ it("uses a single bounded lookup and interrupts a fresh progress sample after an
     .toMatchObject({since:null,interruptions:["Monitoring interruption since last report"]});
   findFirst.mockResolvedValue(null);
   expect(await hasCalendarCoverageGapSince(after,new Date(+after+600000),database)).toBe(false);
+});
+
+function cursorFixture() {
+  let clock=+accepted;
+  const findMany=vi.fn().mockResolvedValue([]),raw=vi.fn(async()=>[{now:new Date(clock)}]);
+  const database={$transaction:async(work:(tx:unknown)=>Promise<unknown>)=>work({$queryRaw:raw,automationRun:{findMany}})} as unknown as NonNullable<Parameters<typeof readCalendarInterruptions>[1]>;
+  return {database,findMany,raw,advance:(ms:number)=>{clock+=ms;}};
+}
+it("catches a gap committed after the prior query with an acceptance timestamp before its cursor",async()=>{
+  const f=cursorFixture(),since=new Date(+accepted-600000),continuitySince=new Date(+since-600000);
+  const first=await readCalendarInterruptions({since,continuitySince},f.database);expect(first.gap).toBe(false);
+  f.advance(600000);
+  f.findMany.mockResolvedValue([{id:"late-gap",startedAt:new Date(+accepted-1000),completedAt:new Date(+accepted-1000)}]);
+  const second=await readCalendarInterruptions({since:new Date(first.checkedAt),seenIds:first.seenIds,continuitySince},f.database);
+  expect(second.gap).toBe(true);expect(second.seenIds).toEqual(["late-gap"]);
+  expect(f.findMany).toHaveBeenLastCalledWith(expect.objectContaining({take:65,where:expect.objectContaining({
+    startedAt:{gte:new Date(+accepted-120000),lte:new Date(+accepted+605000)},
+    completedAt:{gte:new Date(+accepted-30000),lte:new Date(+accepted+605000)}})}));
+  expect((await readCalendarInterruptions({since:new Date(first.checkedAt),seenIds:second.seenIds,continuitySince},f.database)).gap).toBe(false);
+});
+it("includes lease-start failure receipts and preserves a legitimate short v6 streak on cursor adoption",async()=>{
+  const f=cursorFixture();f.findMany.mockResolvedValue([{id:"old-failure",startedAt:new Date(+accepted-90000),completedAt:new Date(+accepted-20000)}]);
+  const input={since:new Date(+accepted-1000),continuitySince:new Date(+accepted-10000)};
+  expect((await readCalendarInterruptions(input,f.database)).gap).toBe(false);
+  f.findMany.mockResolvedValue([{id:"new-failure",startedAt:new Date(+accepted-70000),completedAt:new Date(+accepted-1000)}]);
+  expect((await readCalendarInterruptions(input,f.database)).gap).toBe(true);
+  expect(f.findMany).toHaveBeenLastCalledWith(expect.objectContaining({where:expect.objectContaining({OR:expect.arrayContaining([
+    {promptVersion:"simulator-calendar-failure-v1",outcome:"public_calendar_read_failed"}])})}));
+});
+it("fails safely on truncated, invalid or future cursor evidence",async()=>{
+  const f=cursorFixture(),input={since:new Date(+accepted-1000),continuitySince:new Date(+accepted-600000)};
+  f.findMany.mockResolvedValue(Array.from({length:65},(_,i)=>({id:"gap-"+i,startedAt:accepted,completedAt:accepted})));
+  expect(await readCalendarInterruptions(input,f.database)).toEqual({gap:true,checkedAt:+accepted,seenIds:[]});
+  f.findMany.mockResolvedValue([{id:"bad",startedAt:accepted,completedAt:new Date(+accepted-1)}]);
+  expect((await readCalendarInterruptions(input,f.database)).gap).toBe(true);
+  await expect(readCalendarInterruptions({...input,since:new Date(+accepted+5001)},f.database)).rejects.toThrow("clock unavailable");
 });

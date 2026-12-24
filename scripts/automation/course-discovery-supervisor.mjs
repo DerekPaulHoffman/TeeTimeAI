@@ -352,8 +352,26 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     calendarRetries = 0;
     const controller = new AbortController();
     const promise = watched(async () => {
-      const result = await readCalendar(job, controller.signal);
-      if (!controller.signal.aborted) await client.calendarResult(job, result, controller.signal);
+      const began = now();
+      let phase = "START";
+      const times = {};
+      const result = await readCalendar(job, controller.signal, stage => {
+        if (["LAUNCH","NAVIGATION","IDENTITY","CALENDAR"].includes(stage)) {
+          phase = stage;
+          times[stage] = Math.max(0, now() - began);
+        }
+      });
+      if (!controller.signal.aborted) {
+        const elapsedMs = Math.max(0, now() - began);
+        await client.calendarResult(job, result, controller.signal);
+        // Only closed status values and timings. Never log a URL, token, payload or page error.
+        emit("calendar_reported", {
+          calendar: ["anthony","shattuck","mullys","berlin","concord"].includes(job.key) ? job.key : "unknown",
+          outcome: ["PAGE","TIMEOUT","IDENTITY","CALENDAR"].includes(result?.failure) ? result.failure
+            : Array.isArray(result?.days) && result.days.length ? "READ" : "UNKNOWN",
+          phase, times, elapsedMs, observedAt: new Date(now()).toISOString(),
+        });
+      }
     }, controller, "DISCOVERY_CALENDAR_WATCHDOG_EXPIRED")
       .catch(() => emit("calendar_refresh_failed")).finally(() => {
         active.delete(key);
@@ -453,9 +471,9 @@ async function main() {
       process.exitCode = 1;
       setTimeout(() => process.exit(1), 5_000);
     },
-    async readCalendar(job, signal) {
+    async readCalendar(job, signal, progress) {
       const { require: load } = await import("tsx/cjs/api");
-      return load("./simulator-calendar-reader.ts", import.meta.url).readCalendar(job, signal);
+      return load("./simulator-calendar-reader.ts", import.meta.url).readCalendar(job, signal, progress);
     },
     runtimeVersion: process.env.COURSE_DISCOVERY_RUNTIME_SHA,
     readDrain: createRuntimeDrainReader({ path: process.env.COURSE_DISCOVERY_DRAIN_PATH,

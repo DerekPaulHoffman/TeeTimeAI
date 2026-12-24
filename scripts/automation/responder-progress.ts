@@ -15,7 +15,7 @@ import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
-import { hasCalendarCoverageGapSince } from "@/lib/simulators/calendar-coverage-gap";
+import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
 import { readReaderHeartbeatGapsSince, liveReaderBuildId, liveReaderVersion } from "@/lib/local-reader/heartbeat-gap";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
@@ -112,12 +112,13 @@ async function main(){
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
-  const acceptedCalendarGap=previous && await hasCalendarCoverageGapSince(new Date(previous.checked),new Date(checked));
+  const calendarGaps=await readCalendarInterruptions({since:new Date(previous?.calendarGapCheckedAt??previous?.checked??checked),
+    seenIds:previous?.calendarGapSeenIds,continuitySince:new Date(previous?.since??previous?.checked??checked)});
   const readerGaps=await readReaderHeartbeatGapsSince(previous && (previous.evidenceVersion??0)>=4 && previous.readerGapCheckedAt
     ?new Date(previous.readerGapCheckedAt):undefined,prisma,previous?.readerGapLastId);
   const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
     rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
-    calendarStatus.unhealthyGap || acceptedCalendarGap ||
+    calendarStatus.unhealthyGap || calendarGaps.gap ||
     !!await prisma.courseMonitoringEvent.findFirst({where:{courseId:{in:verifiedOutdoor.map(o=>o.id)},occurredAt:{gt:new Date(previous.checked),lte:new Date(checked)},
       toState:{not:"HEALTHY"}},select:{id:true}}));
   // A historical rescue is not ongoing verification. The browser calendars
@@ -173,6 +174,7 @@ async function main(){
     rentalCoverageSince,rentalIntervalCovered:confirmations.every(c=>c.covered),
     ownerGap:ownerGaps.gap,ownerGapCheckedAt:ownerGaps.checkedAt,
     ...(ownerGaps.gapId?{ownerGapLastId:ownerGaps.gapId}:{}),
+    calendarGapCheckedAt:calendarGaps.checkedAt,calendarGapSeenIds:calendarGaps.seenIds,
     deferredRentals:confirmations.filter(c=>c.delayed && c.current).length,
     intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",

@@ -2,10 +2,17 @@
 import { describe, expect, it } from "vitest";
 import { calendars, hourStart, validCalendarDays, venueClock } from "./browser-calendar";
 import { readAppointments, readHourSheet, readPublicBays, readReviewedBackNineFranchise } from "../../../scripts/automation/simulator-calendar-data";
-import { calendarPageMatches, calendarRequest, noFutureSheetStarts } from "../../../scripts/automation/simulator-calendar-reader";
+import { calendarPageMatches, calendarPhaseBudget, calendarRequest, noFutureSheetStarts } from "../../../scripts/automation/simulator-calendar-reader";
 
 const date = "2026-12-19";
 describe("signed-out simulator calendar evidence", () => {
+  it("uses spare time for slow startup and navigation within one existing lease", () => {
+    expect(calendarPhaseBudget("launch", 70000)).toBe(25000);
+    expect(calendarPhaseBudget("navigation", 65000)).toBe(35000);
+    expect(calendarPhaseBudget("navigation", 45000)).toBe(25000);
+    expect(calendarPhaseBudget("navigation", 2000)).toBe(2000);
+    for (const left of [0, -100, Number.NaN, 999]) expect(() => calendarPhaseBudget("launch", left)).toThrow();
+  });
   it("accepts Snap's default-hour dated URL while rejecting changed intent or unknown query values", () => {
     for (const key of ["anthony", "shattuck"] as const) {
       const root = calendars[key].root, dated = `${root}?date=${date}&players=1`;

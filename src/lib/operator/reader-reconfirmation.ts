@@ -3,9 +3,10 @@ import { z } from "zod";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl, isAllowedLocalReaderUrl } from "@/lib/local-reader/course-key";
 
-const week = 7 * 86400000;
+export const outdoorReaderReconfirmationCampaignStart = "2026-12-23T00:00:00.000Z";
 const id = z.string().min(1).max(128), iso = z.iso.datetime(), hash = z.string().regex(/^[a-f0-9]{64}$/);
 const pairSchema = z.object({ firstId: id, secondId: id, firstObservedAt: iso, observedAt: iso }).strict();
+const priorReaderErrorSchema = z.object({ jobId: id, targetDate: z.iso.date(), observedAt: iso }).strict();
 const contextSchema = z.object({ kind: z.literal("READER_PAIR_V1"), courseId: id, bookingUrl: z.url(),
   targetDate: z.iso.date(), players: z.number().int().min(1).max(4), requestId: id,
   runtime: z.string().regex(/^[a-f0-9]{40}$/), fingerprint: hash, mode: z.enum(["active", "retrospective"]),
@@ -30,6 +31,7 @@ type Job = Prisma.LocalReaderJobGetPayload<{ select: typeof jobFields }>;
 type Binding = { courseId: string; requestId: string; bookingUrl: string; targetDate: string; players: number;
   runtime: string; fingerprint: string; mode: "active" | "retrospective"; notBefore: string };
 type Pair = z.infer<typeof pairSchema>;
+type PriorError = { evidence: z.infer<typeof priorReaderErrorSchema>; binding: Binding; completedAt: Date };
 export type ReconfirmationDatabase = Pick<Prisma.TransactionClient, "courseSupportVerificationRequest" | "automationRun" | "localReaderJob">;
 
 /** Read stored signed results only. Distinct IDs alone do not prove two reads. */
@@ -63,21 +65,43 @@ export function validOperatorReaderPair(pair: Pair, binding: Binding, jobs: read
   });
 }
 
-/** No reads for ordinary fleet rows. The only extra history is the last seven
- * days of exact detached reader restorations, followed by their named jobs. */
+function validPriorReaderError(prior: PriorError, jobs: readonly Job[]) {
+  const job = jobs.find(row => row.id === prior.evidence.jobId), binding = prior.binding;
+  const key = getLocalReaderCourseKey(binding.bookingUrl), context = contextSchema.safeParse(job?.sourceContext);
+  const result = localReaderResultSchema.safeParse(job?.result), observed = Date.parse(prior.evidence.observedAt);
+  return !!job && !!key && key.startsWith("membersports:") && context.success && result.success &&
+    Object.entries(binding).every(([field, value]) => context.data[field as keyof typeof context.data] === value) &&
+    context.data.step === "FIRST" && context.data.predecessorId === null && job.status === "COMPLETED" &&
+    job.teeSearchId === null && job.purpose === "COURSE_VERIFICATION" && !!job.deviceId &&
+    job.courseId === binding.courseId && job.targetDate === binding.targetDate && job.players === binding.players &&
+    job.courseKey === key && prior.evidence.targetDate === binding.targetDate &&
+    job.bookingUrl === getLocalReaderJobUrl(key, binding.targetDate, binding.players, binding.bookingUrl) &&
+    clock(job.claimedAt) && clock(job.completedAt) && +job.createdAt >= Date.parse(binding.notBefore) &&
+    +job.createdAt <= +job.claimedAt && +job.claimedAt <= observed && observed <= +job.completedAt &&
+    +job.completedAt <= +job.jobExpiresAt && job.completedAt <= prior.completedAt &&
+    result.data.evidenceAnchor === "SERVER_CLAIM" && result.data.jobId === job.id && result.data.courseKey === key &&
+    result.data.status === "READER_ERROR" && result.data.observedAt === prior.evidence.observedAt &&
+    result.data.slots.length === 0 && isAllowedLocalReaderUrl(key, result.data.pageUrl);
+}
+
+/** No reads for ordinary fleet rows. Campaign membership does not expire into
+ * working coverage. Select one latest restoration per course, then named jobs. */
 export async function loadOperatorReaderReconfirmation(database: ReconfirmationDatabase, courseIds: string[], now: Date) {
   const pending = new Set<string>();
   if (!courseIds.length) return pending;
+  if (new Set(courseIds).size > 1024) throw new Error("READ_FAILED");
   const requests = await database.courseSupportVerificationRequest.findMany({
     where: { courseId: { in: courseIds }, status: "SUCCEEDED", outcome: { in: ["MATCH_FOUND", "NO_MATCH"] },
-      completedAt: { gte: new Date(+now - week), lte: now },
+      completedAt: { gte: new Date(outdoorReaderReconfirmationCampaignStart), lte: now },
       AND: [{ evidence: { path: ["kind"], equals: "PROVIDER_VERIFICATION" } },
         { evidence: { path: ["adapterKey"], string_starts_with: "LOCAL_READER:" } }],
       course: { supportIncident: { status: "RESOLVED", resolution: "MONITORING_RESTORED",
-        activeRealSearchCount: 0, activeBatchId: null, decisionAt: null, resolvedAt: { gte: new Date(+now - week), lte: now } },
+        activeRealSearchCount: 0, activeBatchId: null, decisionAt: null,
+        resolvedAt: { gte: new Date(outdoorReaderReconfirmationCampaignStart), lte: now } },
         monitoringStatus: { state: "HEALTHY" } },
       batchIncident: { result: "RESTORED", batch: { status: { in: ["SUCCEEDED", "PARTIAL"] }, searchDispatches: { none: {} } } } },
-    orderBy: [{ completedAt: "desc" }, { id: "desc" }], take: 1025, select: requestFields,
+    distinct: ["courseId"], orderBy: [{ courseId: "asc" }, { completedAt: "desc" }, { id: "desc" }],
+    take: new Set(courseIds).size + 1, select: requestFields,
   });
   if (requests.length > 1024) throw new Error("READ_FAILED");
   const latest = new Map<string, Request>();
@@ -90,11 +114,12 @@ export async function loadOperatorReaderReconfirmation(database: ReconfirmationD
   const payloadById = new Map(payloads.map(row => [row.id, row]));
   const legacy = selected.filter(request => payloadById.has(request.id) && !record(payloadById.get(request.id)?.evidence).readerPair);
   const audits = legacy.length ? await database.automationRun.findMany({
-    where: { id: { in: legacy.map(r => "outdoor-reader-reconfirmation-" + r.id) },
-      promptVersion: "outdoor-reader-reconfirmation-v1", status: "COMPLETED", outcome: "outdoor_reader_reconfirmed" },
+    where: { id: { in: legacy.flatMap(r => ["outdoor-reader-reconfirmation-" + r.id, "outdoor-reader-date-" + r.id]) },
+      promptVersion: "outdoor-reader-reconfirmation-v1", status: { in: ["COMPLETED", "FAILED"] },
+      outcome: { in: ["outdoor_reader_reconfirmed", "reader_reconfirmation_failed"] } },
     select: { id: true, promptVersion: true, status: true, outcome: true, runtimeVersion: true, completedAt: true, audit: true },
   }) : [];
-  const bindings: { request: Request; pair: Pair; binding: Binding }[] = [];
+  const bindings: { request: Request; pair: Pair; binding: Binding; prior?: PriorError }[] = [];
   for (const request of selected) {
     const payload = payloadById.get(request.id), evidence = record(payload?.evidence), incident = request.course.supportIncident;
     if (!payload || +payload.updatedAt !== +request.updatedAt || !clock(request.completedAt) || !incident ||
@@ -108,10 +133,37 @@ export async function loadOperatorReaderReconfirmation(database: ReconfirmationD
     let pair = pairSchema.safeParse(evidence.readerPair);
     let mode: Binding["mode"] = "active", runtime = request.releaseSha, targetDate = request.targetDateLocal;
     let notBefore = request.discoveryAttemptedAt?.toISOString() ?? "";
+    let prior: PriorError | undefined;
     if (evidence.readerPair !== undefined) {
       if (!pair.success || evidence.observedAt !== pair.data.observedAt || Date.parse(pair.data.observedAt) > +request.completedAt) continue;
     } else {
-      const run = audits.find(row => row.id === "outdoor-reader-reconfirmation-" + request.id), audit = record(run?.audit);
+      const original = audits.find(row => row.id === "outdoor-reader-reconfirmation-" + request.id);
+      const originalAudit = record(original?.audit);
+      let run = original, audit = originalAudit;
+      if (original?.status === "FAILED" && original.outcome === "reader_reconfirmation_failed" && originalAudit.failure === "READER_TERMINAL") {
+        const next = audits.find(row => row.id === "outdoor-reader-date-" + request.id), nextAudit = record(next?.audit);
+        const error = priorReaderErrorSchema.safeParse(nextAudit.priorReaderError);
+        const bindingFields = ["schemaVersion", "courseId", "requestId", "incidentId", "cycle", "incidentRevision", "monitoringRevision",
+          "courseUpdatedAt", "sourceFingerprint", "bookingUrl", "players", "legacyCompletedAt"];
+        if (!getLocalReaderCourseKey(request.course.detectedBookingUrl)?.startsWith("membersports:") || !next || !error.success ||
+            original.promptVersion !== "outdoor-reader-reconfirmation-v1" || !clock(original.completedAt) || original.completedAt > now ||
+            originalAudit.checkedAt !== original.completedAt.toISOString() || original.runtimeVersion !== originalAudit.runtime ||
+            typeof originalAudit.runtime !== "string" || !/^[a-f0-9]{40}$/.test(originalAudit.runtime) ||
+            typeof originalAudit.notBefore !== "string" || !iso.safeParse(originalAudit.notBefore).success ||
+            Date.parse(originalAudit.notBefore) < +request.completedAt ||
+            typeof originalAudit.deadlineAt !== "string" || Date.parse(originalAudit.deadlineAt) - Date.parse(originalAudit.notBefore) !== 40 * 60000 ||
+            +original.completedAt < Date.parse(originalAudit.notBefore) || +original.completedAt >= Date.parse(originalAudit.deadlineAt) ||
+            !z.iso.date().safeParse(originalAudit.targetDate).success || error.data.targetDate !== originalAudit.targetDate ||
+            typeof nextAudit.targetDate !== "string" || !z.iso.date().safeParse(nextAudit.targetDate).success ||
+            Date.parse(nextAudit.targetDate) <= Date.parse(error.data.targetDate) ||
+            Date.parse(nextAudit.targetDate) > Date.parse(error.data.targetDate) + 7 * 86400000 ||
+            typeof nextAudit.notBefore !== "string" || Date.parse(nextAudit.notBefore) < +original.completedAt ||
+            bindingFields.some(field => originalAudit[field] === undefined || originalAudit[field] !== nextAudit[field])) continue;
+        prior = { evidence: error.data, completedAt: original.completedAt, binding: { courseId: request.courseId, requestId: request.id,
+          bookingUrl: request.course.detectedBookingUrl, players: request.players, fingerprint: request.providerSnapshotFingerprint,
+          targetDate: error.data.targetDate, mode: "retrospective", runtime: originalAudit.runtime, notBefore: originalAudit.notBefore } };
+        run = next; audit = nextAudit;
+      }
       const observations = Array.isArray(audit.observations) ? audit.observations.map(record) : [];
       pair = pairSchema.safeParse({ firstId: observations[0]?.jobId, secondId: observations[1]?.jobId,
         firstObservedAt: observations[0]?.observedAt, observedAt: observations[1]?.observedAt });
@@ -132,12 +184,13 @@ export async function loadOperatorReaderReconfirmation(database: ReconfirmationD
     }
     if (pair.success) bindings.push({ request, pair: pair.data, binding: { courseId: request.courseId, requestId: request.id,
       bookingUrl: request.course.detectedBookingUrl, targetDate, players: request.players, runtime,
-      fingerprint: request.providerSnapshotFingerprint, mode, notBefore } });
+      fingerprint: request.providerSnapshotFingerprint, mode, notBefore }, ...(prior ? { prior } : {}) });
   }
-  const jobIds = [...new Set(bindings.flatMap(({ pair }) => [pair.firstId, pair.secondId]))];
+  const jobIds = [...new Set(bindings.flatMap(({ pair, prior }) => [pair.firstId, pair.secondId, ...(prior ? [prior.evidence.jobId] : [])]))];
   const jobs = jobIds.length ? await database.localReaderJob.findMany({ where: { id: { in: jobIds } }, select: jobFields }) : [];
-  for (const { request, pair, binding } of bindings) {
-    if (validOperatorReaderPair(pair, binding, jobs.filter(job => job.id === pair.firstId || job.id === pair.secondId), now)) {
+  for (const { request, pair, binding, prior } of bindings) {
+    if ((!prior || (prior.evidence.jobId !== pair.firstId && prior.evidence.jobId !== pair.secondId && validPriorReaderError(prior, jobs))) &&
+        validOperatorReaderPair(pair, binding, jobs.filter(job => job.id === pair.firstId || job.id === pair.secondId), now)) {
       pending.delete(request.courseId);
     }
   }

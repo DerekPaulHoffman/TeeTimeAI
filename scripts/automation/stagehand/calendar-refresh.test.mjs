@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCourseDiscoverySupervisor } from "../course-discovery-supervisor.mjs";
 
-function calendarHarness(nextCalendar) {
+function calendarHarness(nextCalendar, read, onEvent) {
   let clock = Date.now(), drain = null;
   const seen = [], wakes = new Map();
   const supervisor = createCourseDiscoverySupervisor({
@@ -19,7 +19,8 @@ function calendarHarness(nextCalendar) {
       calendarResult: async job => seen.push("saved " + job)
     },
     executeRecipe: async () => assert.fail("no work"),
-    readCalendar: async job => { seen.push("read " + job); return {}; },
+    readCalendar: read ?? (async job => { seen.push("read " + job); return {}; }),
+    onEvent,
   });
   async function wake() {
     const [[fn,delay]] = [...wakes];
@@ -30,6 +31,24 @@ function calendarHarness(nextCalendar) {
   }
   return {sup:supervisor,seen,wakes,wake,drain:()=>{ drain = {nonce:"update"}; }};
 }
+
+test("reports closed timing stages only after delivery without copying reader data",async()=>{
+  const events = [];
+  const h = calendarHarness(() => ({job:{key:"mullys",leaseToken:"private"}}), async (_job,_signal,progress) => {
+    progress("LAUNCH"); progress("NAVIGATION"); progress("private");
+    return {failure:"PAGE",detail:"private"};
+  }, event => events.push(event));
+  await h.sup.start();
+  await new Promise(resolve => setImmediate(resolve));
+  const saved = events.filter(e => e.event === "calendar_reported");
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].calendar,"mullys");
+  assert.equal(saved[0].phase,"NAVIGATION");
+  assert.deepEqual(saved[0].times,{LAUNCH:0,NAVIGATION:0});
+  assert.equal(saved[0].outcome,"PAGE");
+  assert.ok(!JSON.stringify(saved).includes("private"));
+  await h.sup.stop();
+});
 
 test("a history collision gets two short retries behind alerts without launching discovery",async()=>{
   const h = calendarHarness(()=>({job:null,retryCalendar:true}));

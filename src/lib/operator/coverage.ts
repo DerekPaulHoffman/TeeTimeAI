@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { loadOperatorReaderReconfirmation } from "./reader-reconfirmation";
+import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 
 export type Evidence = {
   id: string;
@@ -103,7 +103,7 @@ export async function loadCoverage(now: Date) {
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
   const pending = await loadOperatorReaderReconfirmation(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
-    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= +now - 7 * 86400000).map(row => row.id), now);
+    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)).map(row => row.id), now);
   for (const row of rows) if (pending.has(row.id) && row.mode === "OUTDOOR") {
     row.readerReconfirmationPending = true;
     row.repair = "Awaiting reconfirmation";

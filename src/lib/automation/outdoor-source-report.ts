@@ -49,6 +49,23 @@ export function outdoorSourceReportDue(row:{navigationVersion?:number;semanticVe
 
 // Research hints from the public collector only. No inferred links, navigation,
 // provider configuration, promotion or customer-facing data.
+function publicSourceHost(url: URL) {
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(url.hostname) &&
+    !/(?:^|\.)(?:localhost|local|localdomain|internal)$/i.test(url.hostname);
+}
+
+// Admit only encoded spaces, never encoded syntax. Inspect the original path
+// before URL parsing can erase dot segments or reinterpret backslashes.
+function publicSourcePath(value: string, url: URL) {
+  if (value.length > 2048 || /[\\\s\x00-\x1f\x7f]/u.test(value)) return null;
+  const raw = /^https?:\/\/[^/?#]+([^?#]*)/i.exec(value)?.[1] || "/";
+  if (raw.length > 512 || /%(?!20)/i.test(raw) || raw.includes("//")) return null;
+  const path = raw.replace(/%20/gi, " ");
+  if (!/^\/[a-z0-9 /_.-]*$/i.test(path) || path.split("/").some(segment => /^\.{1,2}$/.test(segment.trim())) ||
+      url.pathname.replace(/%20/gi, " ") !== path) return null;
+  return path;
+}
+
 export function outdoorSourceHints(evidence: SourceEvidence) {
   const candidates = new Map<string, number>();
   let account = false;
@@ -77,6 +94,7 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     )
       continue;
     const u = new URL(link.url);
+    const publicPath = publicSourcePath(link.url, u);
     // An explicitly linked booking calendar is distinct from a waitlist.
     // Discard an old day embedded in the website's button.
     if (/^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(link.url) &&
@@ -89,17 +107,17 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
       u.username ||
       u.password ||
       u.port ||
-      !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) ||
+      !publicSourceHost(u) ||
       /(?:^|\.)(?:facebook|instagram|youtube|google|noteefy|uschedule)\./i.test(
         u.hostname,
       ) ||
-      !/^\/[a-z0-9/_.-]*$/i.test(u.pathname) ||
+      publicPath === null ||
       /[a-z0-9_-]{48,}|\.(?:pdf|png|jpg|css|js|svg|gif|ico|webp|woff2?|json|xml|webmanifest|map)$/i.test(
         u.pathname,
       )
     )
       continue;
-    const description = (link.label + " " + u.pathname).replace(/[-_]/g, " ");
+    const description = (link.label + " " + publicPath).replace(/[-_]/g, " ");
     const tee = /\btee\s*times?\b/i.test(description);
     if (
       /\b(?:sign[ -]?in|log[ -]?in|account|checkout|cart|pay|purchase|cancel|members?|admin|password|token|register|simulator|lesson|outings?|events?|tournaments?|leagues?|polic(?:y|ies)|waitlist|gift cards?)\b/i.test(
@@ -196,22 +214,30 @@ export async function followOutdoorSourceHints(
   if (!URL.canParse(website) || !URL.canParse(initial.finalUrl ?? website)) return first;
   const home = new URL(website);
   const root = new URL(initial.finalUrl ?? website);
-  if (root.hostname.replace(/^www\./, "") !== home.hostname.replace(/^www\./, "")) return first;
+  if (!publicSourceHost(home) || !publicSourceHost(root) || home.username || home.password || home.port ||
+      root.username || root.password || root.port || publicSourcePath(website, home) === null ||
+      publicSourcePath(initial.finalUrl ?? website, root) === null ||
+      root.hostname.replace(/^www\./, "") !== home.hostname.replace(/^www\./, "")) return first;
   const safe = (url: string) => {
     if (!URL.canParse(url)) return false;
     const u = new URL(url);
+    const path = publicSourcePath(url, u);
     return u.protocol === "https:" && u.origin === root.origin &&
-      !u.username && !u.password && !u.port && !u.search && !u.hash &&
-      /^\/[a-z0-9/_.-]*$/i.test(u.pathname) &&
-      !/account|sign[-_]?in|log[-_]?in|checkout|cart|payment|purchase|cancel|delete|register|members?|\.\./i.test(u.pathname) &&
+      publicSourceHost(u) && !u.username && !u.password && !u.port && !u.search && !u.hash && path !== null &&
+      !/account|sign[ _-]?in|log[ _-]?in|checkout|cart|payment|purchase|cancel|delete|register|members?|\.\./i.test(path) &&
       !/\.(?:pdf|json|xml|js|css|png|jpe?g|svg)$/i.test(u.pathname);
   };
   const visited = new Set([root.href]);
-  const retainLead=(hints:ReturnType<typeof outdoorSourceHints>)=>hints.reason==="RESERVATIONS_PAUSED"&&hints.urls.length===1&&
-    new URL(hints.urls[0]).protocol==="https:"&&new URL(hints.urls[0]).origin!==root.origin?
-    {...hints,reason:"CHECK_COURSE_IDENTITY"}:hints;
+  const retainLead=(hints:ReturnType<typeof outdoorSourceHints>, text:string|undefined)=>{
+    const phone=outdoorSourceHints({observedUrls:[],visibleText:text});
+    if(phone.reason==="CHECK_PHONE" && hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 &&
+      new URL(hints.urls[0]).origin===root.origin) return phone;
+    return hints.reason==="RESERVATIONS_PAUSED"&&hints.urls.length===1&&
+      new URL(hints.urls[0]).protocol==="https:"&&new URL(hints.urls[0]).origin!==root.origin?
+      {...hints,reason:"CHECK_COURSE_IDENTITY"}:hints;
+  };
   let evidence = initial;
-  let result = retainLead(first);
+  let result = retainLead(first,initial.visibleText);
   for (let depth = 0; depth < 2; depth++) {
     const navigation = [...new Set((evidence.linkCandidates ?? [])
       .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()))
@@ -249,7 +275,7 @@ export async function followOutdoorSourceHints(
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
     if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
-    result = retainLead(next);
+    result = retainLead(next,evidence.visibleText);
   }
   return result;
 }

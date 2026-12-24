@@ -94,6 +94,12 @@ it("allows unattended continuity while never-repaired venues remain unverified o
   expect(countRecoveries([{kind:"outdoor",proof:null,healthy:false}],t).regressions).toBe(0);
   expect(countRecoveries([{kind:"outdoor",proof:null,firstRepair:t-1000,healthy:true}],t).regressions).toBe(1);
 });
+it("adopts optional calendar cursors without resetting a legitimate short v6 streak",()=>{
+  const previous=measure(tick(),null);
+  expect(sampleSchema.safeParse(previous).success).toBe(true);
+  const next=measure({...tick(t+600000),calendarGapCheckedAt:t+600000,calendarGapSeenIds:["old-gap"]},previous);
+  expect(sampleSchema.parse(next)).toMatchObject({evidenceVersion:6,since:t,samples:2,calendarGapSeenIds:["old-gap"]});
+});
 it("retains v5 as prior observation because old closed owner deadlines cannot be reconstructed",()=>{
   const old={...measure(tick(),null),evidenceVersion:5 as const};
   const complete=measure(tick(t+600000),old);

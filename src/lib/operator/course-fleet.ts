@@ -10,7 +10,7 @@ import {
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
 import { loadOperatorSourceWatches } from "./source-watches";
-import { loadOperatorReaderReconfirmation } from "./reader-reconfirmation";
+import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 
 import {
   buildCourseInventory,
@@ -613,7 +613,7 @@ function recentRestorationIds(courses: readonly { id: string; supportIncident: {
   status: string; resolution: string | null; resolvedAt: Date | null; engineeringOnly: boolean; activeRealSearchCount: number;
 } | null }[], now: Date) {
   return courses.filter(({ supportIncident: i }) => i?.status === "RESOLVED" && i.resolution === "MONITORING_RESTORED" &&
-    i.activeRealSearchCount === 0 && i.resolvedAt && +i.resolvedAt >= +now - 7 * 86400000 && i.resolvedAt <= now)
+    i.activeRealSearchCount === 0 && i.resolvedAt && +i.resolvedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart) && i.resolvedAt <= now)
     .map(course => course.id);
 }
 

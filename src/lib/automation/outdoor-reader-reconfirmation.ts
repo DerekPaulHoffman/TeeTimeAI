@@ -1,16 +1,18 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { ensureReaderPair, type ReaderPairInput } from "@/lib/local-reader/reader-pair";
+import { ensureReaderPair, signedGroupReaderError, type ReaderPairInput } from "@/lib/local-reader/reader-pair";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
 import { getCourseLocalDate, addIsoDateDays } from "@/lib/courses/inventory-horizon";
+import { getBookingWindowForTargetDate, MAX_BOOKING_WINDOW_DAYS_AHEAD } from "@/lib/courses/booking-window";
 import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-provider-fingerprint";
 import { acquireCourseMonitoringWriteLockInTransaction } from "./course-monitoring";
-import { verificationTime } from "./rental-verification-writes";
+import { rentalWrites, verificationTime } from "./rental-verification-writes";
 
 export const outdoorReaderReconfirmationVersion="outdoor-reader-reconfirmation-v1";
 export const outdoorReaderReconfirmed="outdoor_reader_reconfirmed";
 export const outdoorReaderReconfirmationHorizon=40*60_000;
 const prefix="outdoor-reader-reconfirmation-";
+const datePrefix="outdoor-reader-date-";
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 const sha=z.string().regex(/^[a-f0-9]{40}$/);
 const id=z.string().min(1).max(128);
@@ -24,6 +26,7 @@ export const outdoorReaderReconfirmationSchema=z.object({
   observations:z.tuple([z.object({jobId:id,observedAt:iso}).strict(),z.object({jobId:id,observedAt:iso}).strict()]).optional(),
   readerVersion:z.string().min(1).max(100).optional(),availabilityCount:z.number().int().min(0).max(500).optional(),
   failure:z.enum(["EXPIRED","SUPERSEDED","READER_TERMINAL","INVALID_PAIR"]).optional(),
+  priorReaderError:z.object({ jobId:id,targetDate:z.iso.date(),observedAt:iso }).strict().optional(),
 }).strict();
 type Audit=z.infer<typeof outdoorReaderReconfirmationSchema>;
 type Database=Pick<Prisma.DefaultPrismaClient,"$queryRaw"|"$transaction">;
@@ -69,13 +72,14 @@ function validCandidate(r:Candidate,now:Date) {
 // before LIMIT, so old receipts cannot monopolize this bounded scheduled lane.
 function scope(now:Date,requestId?:string) {
   return Prisma.sql`
-    select r.id,r."courseId" from "CourseSupportVerificationRequest" r
+    select r.id,r."courseId",coalesce(a.status='FAILED',false) as "anotherDate" from "CourseSupportVerificationRequest" r
     join "CourseSupportBatchIncident" bi on bi.id=r."batchIncidentId" and bi."courseId"=r."courseId"
     join "CourseSupportBatch" b on b.id=bi."batchId"
     join "Course" c on c.id=r."courseId"
     join "CourseSupportIncident" i on i.id=bi."incidentId" and i."courseId"=c.id and i.cycle=bi.cycle
     join "CourseMonitoringStatus" m on m."courseId"=c.id
     left join "AutomationRun" a on a.id=${prefix}||r.id
+    left join "AutomationRun" followup on followup.id=${datePrefix}||r.id
     where r.status='SUCCEEDED' and r.outcome in ('MATCH_FOUND','NO_MATCH')
       and r."completedAt" between ${new Date(+now-7*86400000)} and ${now}
       and bi.result='RESTORED' and b.status in ('SUCCEEDED','PARTIAL') and b."completedAt"<=${now}
@@ -86,7 +90,14 @@ function scope(now:Date,requestId?:string) {
       and r.evidence->>'kind'='PROVIDER_VERIFICATION' and r.evidence->'providerExecution'='true'::jsonb
       and r.evidence->>'adapterKey' like 'LOCAL_READER:%'
       and not(r.evidence ? 'readerPair')
-      and (a.id is null or (a.status='RUNNING' and a."promptVersion"=${outdoorReaderReconfirmationVersion}))
+      and (a.id is null or (a.status='RUNNING' and a."promptVersion"=${outdoorReaderReconfirmationVersion})
+        or (a.status='FAILED' and a."promptVersion"=${outdoorReaderReconfirmationVersion}
+          and a.outcome='reader_reconfirmation_failed' and a.audit->>'failure'='READER_TERMINAL'
+          and r.evidence->>'adapterKey'='LOCAL_READER:MEMBERSPORTS' and (followup.id is null or followup.status='RUNNING')
+          and exists(select from "LocalReaderJob" error_job where error_job."courseId"=c.id
+            and error_job."sourceContext"->>'kind'='READER_PAIR_V1' and error_job."sourceContext"->>'step'='FIRST'
+            and error_job."sourceContext"->>'mode'='retrospective' and error_job."sourceContext"->>'requestId'=r.id
+            and error_job."sourceContext"->>'notBefore'=a.audit->>'notBefore' and error_job.result->>'status'='READER_ERROR')))
       and not exists(select from "LocalReaderJob" j where j."courseId"=c.id
         and j."sourceContext"->>'kind'='READER_PAIR_V1' and j."sourceContext"->>'mode'='active'
         and j."sourceContext"->>'requestId'=r.id)
@@ -128,6 +139,40 @@ function binding(r:Candidate,a:Audit) {
     r.course.supportIncident!.revision===a.incidentRevision && r.course.monitoringStatus!.revision===a.monitoringRevision;
 }
 
+type Selected = { id: string; courseId: string; anotherDate?: boolean };
+
+async function groupFallback(tx: Prisma.TransactionClient, r: Candidate, now: Date) {
+  const prior = await tx.automationRun.findUnique({ where: { id: prefix + r.id } });
+  if (!prior || prior.status !== "FAILED" || prior.promptVersion !== outdoorReaderReconfirmationVersion ||
+      prior.outcome !== "reader_reconfirmation_failed" || !prior.completedAt || prior.completedAt > now) return null;
+  const parsed = outdoorReaderReconfirmationSchema.safeParse(prior.audit);
+  if (!parsed.success) return null;
+  const a = parsed.data;
+  if (!binding(r, a) || a.priorReaderError || a.failure !== "READER_TERMINAL" ||
+      prior.runtimeVersion !== a.runtime || prior.startedAt.toISOString() !== a.notBefore ||
+      a.checkedAt !== prior.completedAt.toISOString() || +prior.completedAt >= Date.parse(a.deadlineAt) ||
+      Date.parse(a.deadlineAt) - Date.parse(a.notBefore) !== outdoorReaderReconfirmationHorizon ||
+      object(r.evidence).adapterKey !== "LOCAL_READER:MEMBERSPORTS" || !getLocalReaderCourseKey(a.bookingUrl)?.startsWith("membersports:")) return null;
+  const priorReaderError = await signedGroupReaderError(tx, {
+    requestId: r.id, courseId: r.courseId, targetDate: a.targetDate, bookingUrl: a.bookingUrl, players: r.players,
+    runtime: a.runtime, fingerprint: a.sourceFingerprint, notBefore: new Date(a.notBefore), mode: "retrospective",
+  }, r.course, prior.completedAt);
+  if (!priorReaderError) return null;
+  // Only a detached diagnostic. Avoid both a nearly exhausted day and
+  // the immediately following date, which can also be closed. Respect any
+  // shorter published window and never change a golfer's requested date.
+  const today = getCourseLocalDate(now, r.course.timeZone);
+  const windowDays = r.course.bookingWindowDaysAhead ?? 2;
+  if (!Number.isInteger(windowDays) || windowDays < 1 || windowDays > MAX_BOOKING_WINDOW_DAYS_AHEAD) return null;
+  let targetDate = addIsoDateDays(today, Math.min(2, windowDays));
+  if ((getBookingWindowForTargetDate(targetDate, r.course)?.opensAt.getTime() ?? 0) > +now) {
+    targetDate = addIsoDateDays(targetDate, -1);
+  }
+  if (targetDate <= today) return null;
+  if (targetDate <= a.targetDate || targetDate > addIsoDateDays(a.targetDate, 7)) return null;
+  return { priorReaderError, targetDate };
+}
+
 /** No incident/source/search mutation. Only bounded, versioned proof receipts.
  * Provider work always runs after the short ownership transaction has ended. */
 export async function reconfirmLegacyOutdoorReaders(db:Database,runtime:string,enabled=()=>true,
@@ -135,21 +180,29 @@ export async function reconfirmLegacyOutdoorReaders(db:Database,runtime:string,e
   if(!sha.safeParse(runtime).success||!enabled()) return;
   // Pending checkpoints must be settled even after their source, owner or
   // seven-day admission window changes. They cannot depend on the new-work gate.
-  const pending=await db.$queryRaw<{id:string;courseId:string}[]>`
+  const pending=await db.$queryRaw<Selected[]>`
     /* outdoor_reader_reconfirmation_pending */
-    select a.audit->>'requestId' id,a.audit->>'courseId' as "courseId" from "AutomationRun" a
+    select a.audit->>'requestId' id,a.audit->>'courseId' as "courseId",
+      a.id=${datePrefix}||(a.audit->>'requestId') as "anotherDate" from "AutomationRun" a
     where a."promptVersion"=${outdoorReaderReconfirmationVersion} and a.status='RUNNING'
-      and a.id=${prefix}||(a.audit->>'requestId') and a.audit->>'courseId' is not null
+      and a.id in (${prefix}||(a.audit->>'requestId'),${datePrefix}||(a.audit->>'requestId')) and a.audit->>'courseId' is not null
     order by a."startedAt",a.id limit 2`;
-  const fresh=pending.length<2?await db.$queryRaw<{id:string;courseId:string}[]>(scope(new Date())):[];
+  const fresh=pending.length<2?await db.$queryRaw<Selected[]>(scope(new Date())):[];
   if([pending,fresh].some(rows=>rows.length>2||new Set(rows.map(r=>r.id)).size!==rows.length||
       rows.some(r=>!id.safeParse(r.id).success||!id.safeParse(r.courseId).success))) throw Error("Reader reconfirmation queue unavailable");
   const rows=[...pending,...fresh.filter(r=>!pending.some(p=>p.id===r.id))].slice(0,2);
   if(rows.length>2 || new Set(rows.map(r=>r.id)).size!==rows.length) throw Error("Reader reconfirmation queue unavailable");
+  // Reacquire ownership and reread the source on a serialization conflict.
+  // Only replay rolled-back database work. Never repeat a provider call here.
+  const retry = rentalWrites();
+  let deferred = false;
+  const write = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) =>
+    retry(async () => enabled() ? db.$transaction(work, {isolationLevel:"Serializable",timeout:10000}) : null)
+      .catch(() => { deferred = true; return null; });
   for(const row of rows) {
     if(!enabled()) return;
-    const checkpointId=prefix+row.id;
-    const audit=await db.$transaction(async tx=>{
+    const checkpointId=(row.anotherDate ? datePrefix : prefix)+row.id;
+    const audit=await write(async tx=>{
       await acquireCourseMonitoringWriteLockInTransaction(tx,row.courseId);
       const now=await verificationTime(tx),saved=await tx.automationRun.findUnique({where:{id:checkpointId}});
       if(saved && (saved.status!=="RUNNING"||saved.promptVersion!==outdoorReaderReconfirmationVersion)) return null;
@@ -157,9 +210,14 @@ export async function reconfirmLegacyOutdoorReaders(db:Database,runtime:string,e
       const rejectNew=()=>tx.automationRun.create({data:{id:checkpointId,promptVersion:outdoorReaderReconfirmationVersion,runtimeVersion:runtime,
         auditSchemaVersion:1,startedAt:now,completedAt:now,status:"FAILED",outcome:"reader_reconfirmation_ineligible",
         audit:{schemaVersion:1,requestId:row.id,courseId:row.courseId,checkedAt:now.toISOString(),failure:"SUPERSEDED"}}});
+      const alternate = row.anotherDate && r ? await groupFallback(tx, r, saved?.startedAt ?? now) : null;
       if(saved) {
         const parsed=outdoorReaderReconfirmationSchema.safeParse(saved.audit);
         if(!parsed.success || !r || !binding(r,parsed.data) || parsed.data.runtime!==runtime || saved.runtimeVersion!==runtime ||
+            (row.anotherDate ? !alternate || parsed.data.targetDate!==alternate.targetDate ||
+              parsed.data.priorReaderError?.jobId!==alternate.priorReaderError.jobId ||
+              parsed.data.priorReaderError.observedAt!==alternate.priorReaderError.observedAt ||
+              parsed.data.priorReaderError.targetDate!==alternate.priorReaderError.targetDate : !!parsed.data.priorReaderError) ||
             Date.parse(parsed.data.notBefore)!==+saved.startedAt ||
             Date.parse(parsed.data.deadlineAt)!==Date.parse(parsed.data.notBefore)+outdoorReaderReconfirmationHorizon ||
             Date.parse(parsed.data.deadlineAt)<=+now) {
@@ -169,30 +227,31 @@ export async function reconfirmLegacyOutdoorReaders(db:Database,runtime:string,e
         }
         return parsed.data;
       }
-      if(!r || !getLocalReaderCourseKey(r.course.detectedBookingUrl)) {
+      if(!r || (row.anotherDate && !alternate) || !getLocalReaderCourseKey(r.course.detectedBookingUrl)) {
         // A source that failed its locked preflight is never a proof. Record
         // its one-shot failure so an ineligible head cannot starve later work.
         await rejectNew();
         return null;
       }
       const today=getCourseLocalDate(now,r.course.timeZone);
-      const targetDate=r.targetDateLocal<today?addIsoDateDays(today,1):r.targetDateLocal;
+      const targetDate=alternate?.targetDate ?? (r.targetDateLocal<today?addIsoDateDays(today,1):r.targetDateLocal);
       if(!z.iso.date().safeParse(targetDate).success || targetDate>addIsoDateDays(today,7)) {await rejectNew();return null;}
       const a=outdoorReaderReconfirmationSchema.parse({schemaVersion:1,courseId:r.courseId,requestId:r.id,
         incidentId:r.course.supportIncident!.id,cycle:r.batchIncident.cycle,incidentRevision:r.course.supportIncident!.revision,
         monitoringRevision:r.course.monitoringStatus!.revision,courseUpdatedAt:r.course.updatedAt.toISOString(),
         sourceFingerprint:r.providerSnapshotFingerprint,bookingUrl:r.course.detectedBookingUrl,targetDate,players:r.players,
+        ...(alternate ? { priorReaderError: alternate.priorReaderError } : {}),
         runtime,notBefore:now.toISOString(),deadlineAt:new Date(+now+outdoorReaderReconfirmationHorizon).toISOString(),legacyCompletedAt:r.completedAt!.toISOString()});
       await tx.automationRun.create({data:{id:checkpointId,promptVersion:outdoorReaderReconfirmationVersion,runtimeVersion:runtime,
         auditSchemaVersion:1,startedAt:now,heartbeatAt:now,status:"RUNNING",outcome:"reader_reconfirmation_pending",audit:a}});
       return a;
-    },{isolationLevel:"Serializable",timeout:10000});
+    });
     if(!audit || !enabled()) continue;
     const result=await pair({courseId:audit.courseId,bookingUrl:audit.bookingUrl,targetDate:audit.targetDate,players:audit.players,
       runtime,requestId:audit.requestId,fingerprint:audit.sourceFingerprint,notBefore:new Date(audit.notBefore),mode:"retrospective"}).catch(()=>null);
     if(!enabled()) return;
     if(!result || result.status==="PENDING") continue;
-    await db.$transaction(async tx=>{
+    await write(async tx=>{
       await acquireCourseMonitoringWriteLockInTransaction(tx,row.courseId);
       const now=await verificationTime(tx),r=await candidate(tx,row.id,now);
       const first=result.status==="COMPLETED"?result.firstObservedAt:null,second=result.status==="COMPLETED"?result.observedAt:null;
@@ -205,6 +264,7 @@ export async function reconfirmLegacyOutdoorReaders(db:Database,runtime:string,e
         {...audit,checkedAt:now.toISOString(),failure:!r||!binding(r,audit)?"SUPERSEDED":result.status==="TERMINAL"?"READER_TERMINAL":"INVALID_PAIR"};
       await tx.automationRun.updateMany({where:{id:checkpointId,promptVersion:outdoorReaderReconfirmationVersion,status:"RUNNING",runtimeVersion:runtime},
         data:{status:valid?"COMPLETED":"FAILED",completedAt:now,outcome:valid?outdoorReaderReconfirmed:"reader_reconfirmation_failed",audit:final}});
-    },{isolationLevel:"Serializable",timeout:10000});
+    });
   }
+  if (deferred) throw Error("A reader verification write was deferred");
 }
