@@ -74,8 +74,8 @@ export default async function CourseProfilePage({ params }: PageProps) {
     getCourseLocalGuide(course)
   ]);
   const trail = [
-    { name: "Home", path: "/" },
-    { name: "Public courses", path: "/courses" },
+    { name: "Home", path: "/" as const },
+    { name: "Public courses", path: "/courses" as const },
     ...(stateHub ? [stateHub] : []),
     ...(localHub ? [{ name: localHub.shortName, path: localHub.path }] : [])
   ];
