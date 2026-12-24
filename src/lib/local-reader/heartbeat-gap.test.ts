@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
-import {acknowledgeReaderActivity,readReaderHeartbeatGapsSince,liveReaderBuildId,liveReaderVersion,
+import {acknowledgeReaderActivity,readReaderHeartbeatGapsSince,readReaderProgress,liveReaderBuildId,liveReaderVersion,
   readerHeartbeatGapOutcome,readerHeartbeatGapVersion,readerHeartbeatMaxAge} from "./heartbeat-gap";
 
 const now=new Date("2026-12-30T17:00:00Z"),runtime="a".repeat(40);
@@ -101,4 +101,95 @@ it("detects a newly committed gap in the watermark millisecond without replaying
   expect(findFirst).toHaveBeenLastCalledWith(expect.objectContaining({where:expect.objectContaining({
     startedAt:{gte:now,lte:now},id:{not:"same-ms-gap"},
   })}));
+});
+
+function upgradeFixture(age=30000) {
+  const deviceId="signed-device-under-test";
+  const old={readerVersion:"1.10.0",buildId:"chrome-extension-1.10.0",lastSeenAt:new Date(+now-age)};
+  const live={readerVersion:liveReaderVersion,buildId:liveReaderBuildId,lastSeenAt:now};
+  let registered=old;
+  const events:{id:string;runtimeVersion:string;startedAt:Date;audit:Record<string,unknown>}[]=[];
+  const tx={
+    $queryRaw:vi.fn(async()=>[{currentTime:now}]),
+    localReaderAgent:{
+      findUnique:vi.fn(async()=>registered),
+      findFirst:vi.fn(async({select})=>select.deviceId?{deviceId,lastSeenAt:registered.lastSeenAt}:
+        registered.buildId===liveReaderBuildId?{lastSeenAt:registered.lastSeenAt}:null),
+    },
+    localReaderJob:{findFirst:vi.fn(async()=>null as {id:string}|null)},
+    automationRun:{
+      createMany:vi.fn(async({data})=>{events.push(...data);return{count:1};}),
+      findFirst:vi.fn(async()=>null as {id:string}|null),
+      findMany:vi.fn(async({where})=>events.filter(e=>!where.id?.notIn.includes(e.id))),
+    },
+  };
+  const db={localReaderAgent:tx.localReaderAgent,$transaction:vi.fn(async run=>run(tx))} as unknown as
+    NonNullable<NonNullable<Parameters<typeof acknowledgeReaderActivity>[2]>["database"]>;
+  const poll=(next=live,write=async()=>{registered=next;})=>acknowledgeReaderActivity({
+    ...next,deviceId,now:next.lastSeenAt,previous:registered},write,{runtime,database:db,acceptedAt:()=>now});
+  const anchor=async()=>({
+    readerBuildId:old.buildId,readerGapCheckedAt:+now-600000,chrome:+now-620000,
+    readerDeviceDigest:(await readReaderProgress(null,db)).readerDeviceDigest,
+  });
+  return {tx,db,events,old,live,poll,anchor,deviceId};
+}
+
+it("proves a single forward signed update with the same idle device and an atomic clock cursor",async()=>{
+  const f=upgradeFixture(readerHeartbeatMaxAge),anchor=await f.anchor();
+  await f.poll();
+  expect(f.events).toHaveLength(1);
+  expect(JSON.stringify(f.events)).not.toContain(f.deviceId);
+  expect(f.tx.localReaderJob.findFirst).toHaveBeenCalledWith({where:{deviceId:f.deviceId,status:"LEASED",
+    jobExpiresAt:{gt:now},leaseExpiresAt:{gt:now}},select:{id:true}});
+  const report=await readReaderProgress(anchor,f.db);
+  expect(report).toMatchObject({gap:false,chrome:+now,readerDeviceDigest:anchor.readerDeviceDigest,
+    readerUpgradeId:f.events[0].id,readerTransitionIds:[f.events[0].id]});
+  expect(f.tx.automationRun.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+    OR:expect.arrayContaining([{audit:{path:["buildId"],equals:f.old.buildId}}])})}));
+  const next=await readReaderProgress({...anchor,readerBuildId:liveReaderBuildId,chrome:+now,readerGapCheckedAt:+now,
+    readerTransitionIds:report.readerTransitionIds},f.db);
+  expect(next.gap).toBe(false);
+  expect(next.readerUpgradeId).toBeUndefined();
+});
+it("cannot bridge an outage or a stale former build that checked in before the upgrade",async()=>{
+  for(const chained of [false,true]) {
+    const f=upgradeFixture(7*60000),anchor=await f.anchor();
+    if(chained) await f.poll({...f.old,lastSeenAt:new Date(+now-30000)});
+    await f.poll();
+    expect(f.events).toHaveLength(chained?2:1);
+    expect(await readReaderProgress(anchor,f.db)).toMatchObject({gap:true,readerUpgradeId:undefined});
+  }
+});
+it("detects a rollback followed by a return even when the reports show the same build",async()=>{
+  const f=upgradeFixture(),anchor={...await f.anchor(),readerBuildId:liveReaderBuildId};
+  await f.poll({...f.live,lastSeenAt:new Date(+now-20000)});
+  f.events.length=0;
+  await f.poll({...f.old,lastSeenAt:new Date(+now-10000)});
+  await f.poll();
+  expect(f.events).toHaveLength(2);
+  expect(await readReaderProgress(anchor,f.db)).toMatchObject({gap:true,readerUpgradeId:undefined});
+});
+it("denies cross-build continuity for missing or mismatched identity, live leases, gaps and altered receipts",async()=>{
+  const f=upgradeFixture(),anchor=await f.anchor();
+  await f.poll();
+  for(const patch of [{readerDeviceDigest:undefined},{readerDeviceDigest:"a".repeat(64)},{readerBuildId:"chrome-extension-1.9.0"},
+      {chrome:+now-1},{readerGapCheckedAt:+now+1}]) {
+    const sample=readReaderProgress({...anchor,...patch},f.db);
+    if(patch.readerGapCheckedAt) await expect(sample).rejects.toThrow("watermark");
+    else expect((await sample).readerUpgradeId).toBeUndefined();
+  }
+  f.tx.automationRun.findFirst.mockResolvedValueOnce({id:"gap-on-old-build"});
+  expect(await readReaderProgress(anchor,f.db)).toMatchObject({gap:true,readerUpgradeId:undefined});
+  f.events[0].runtimeVersion="c".repeat(40);
+  expect(await readReaderProgress(anchor,f.db)).toMatchObject({gap:true,readerUpgradeId:undefined});
+  const busy=upgradeFixture(),prior=await busy.anchor();
+  busy.tx.localReaderJob.findFirst.mockResolvedValueOnce({id:"active"});
+  await busy.poll();
+  expect(await readReaderProgress(prior,busy.db)).toMatchObject({gap:true,readerUpgradeId:undefined});
+});
+it("never emits an upgrade when the heartbeat loses its conditional write",async()=>{
+  const f=upgradeFixture();
+  const error=Object.assign(new Error("superseded"),{code:"P2025"});
+  await expect(f.poll(f.live,async()=>{throw error;})).rejects.toBe(error);
+  expect(f.tx.automationRun.createMany).not.toHaveBeenCalled();
 });

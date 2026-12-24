@@ -43,6 +43,10 @@
   }
 
   function isTargetDateVisible(documentRoot, pageUrl, targetDate) {
+    return matchesDate(documentRoot, pageUrl, targetDate, false);
+  }
+
+  function matchesDate(documentRoot, pageUrl, targetDate, outsideWindow) {
     try {
       const url = new URL(pageUrl);
       if (url.hostname !== "www.chronogolf.com" ||
@@ -61,28 +65,72 @@
       // Desktop uses a selected calendar day, mobile uses a read-only field.
       // Require agreement when both are rendered during a layout transition.
       const inputs = Array.from(documentRoot.querySelectorAll("input[readonly]"));
-      const selected = Array.from(documentRoot.querySelectorAll('[aria-selected="true"][aria-label^="Choose "]'));
+      const selected = Array.from(documentRoot.querySelectorAll(
+        '[aria-selected="true"][aria-label^="Choose "], [aria-selected="true"][aria-label^="Not available "]',
+      ));
       const full = date.toLocaleDateString("en-US", { ...options, weekday: "long", year: "numeric" });
+      if (outsideWindow && !selected.some(day => day.getClientRects().length > 0)) return false;
       return (inputs.length > 0 || selected.length > 0) &&
         inputs.every(input => labels.has(normalizeText(input.value))) &&
-        selected.every(day => normalizeText(day.getAttribute("aria-label"))
-          .replace(/(\d)(?:st|nd|rd|th),/, "$1,") === "Choose " + full);
+        selected.every(day => (!outsideWindow || day.getAttribute("aria-disabled") === "true") &&
+          normalizeText(day.getAttribute("aria-label")).replace(/(\d)(?:st|nd|rd|th),/, "$1,") ===
+          (outsideWindow ? "Not available " : "Choose ") + full);
     } catch {
       return false;
     }
   }
 
-  function hasEmptyNotice(documentRoot) {
+  // The public calendar adds default filters on hydration. An active filter
+  // or a different date can make a perfectly open sheet look unavailable.
+  function isUnfilteredCalendar(job, pageUrl) {
+    if (!isAllowedPageUrl(job, pageUrl)) return false;
+    const url = new URL(pageUrl);
+    const defaults = new Map([["date",job.targetDate],["step","teetimes"],["deals","false"],
+      ["coursesIds",""],["holes",""],["groupSize","0"]]);
+    return !url.port && !url.hash && url.searchParams.has("date") && url.searchParams.has("step") &&
+      Array.from(url.searchParams).every(([key,value]) =>
+        defaults.get(key) === value && url.searchParams.getAll(key).length === 1);
+  }
+
+  function readHistoryWindow(documentRoot, pageUrl, job) {
+    if (job?.historyWindowCheck !== true || !isUnfilteredCalendar(job, pageUrl) ||
+        !matchesDate(documentRoot, pageUrl, job.targetDate, true) ||
+        documentRoot.querySelector("[data-testid='teeTimeCard'], [aria-busy='true']")) return null;
+    const body = normalizeText(documentRoot.body?.innerText);
+    if (CHALLENGE_TEXT.test(body) || hasEmptyNotice(documentRoot) || /\bsold out\b/i.test(body)) return null;
+    const notices = Array.from(documentRoot.querySelectorAll("h3")).filter(heading =>
+      heading.getClientRects().length > 0 && normalizeText(heading.innerText) === "Reservations available soon");
+    const limits = notices.map(heading =>
+      /As a public player, you can book up to (\d{1,2}) days? in advance with this course, and this selected date is outside of your booking range\./
+        .exec(normalizeText(heading.parentElement?.innerText))?.[1]);
+    const days = Number(limits[0]);
+    if (!Number.isInteger(days) || days > 30 || !limits.every(value => value === String(days)) ||
+        !body.includes("Public players can book up to " + days + (days === 1 ? " day" : " days") + " in advance at this course.")) {
+      return null;
+    }
+    return {
+      ...result(job.courseKey, "READER_ERROR", job.bookingUrl, "Outside public booking window", []),
+      readerVersion: "chronogolf-history-window-v1",
+      historyWindowDaysAhead: days,
+    };
+  }
+
+  function hasEmptyNotice(documentRoot, pageUrl, job) {
     if (/\bno tee times (?:found|available)\b/i.test(normalizeText(documentRoot.body?.innerText))) {
       return true;
     }
-    return Array.from(documentRoot.querySelectorAll("h3")).some(heading =>
-      heading.getClientRects().length > 0 &&
-      normalizeText(heading.innerText) === "New tee times coming soon" &&
-      normalizeText(heading.parentElement?.innerText).includes(
-        "New tee times will be released for booking shortly."
-      )
-    );
+    return Array.from(documentRoot.querySelectorAll("h3")).some(heading => {
+      if (!heading.getClientRects().length) return false;
+      const title = normalizeText(heading.innerText);
+      const message = normalizeText(heading.parentElement?.innerText);
+      if (title === "Sold out") {
+        return message === "Sold out Select another date to check available tee times." &&
+          isUnfilteredCalendar(job, pageUrl) && isTargetDateVisible(documentRoot, pageUrl, job.targetDate) &&
+          !documentRoot.querySelector("[data-testid='teeTimeCard'], [aria-busy='true']");
+      }
+      return title === "New tee times coming soon" &&
+        message.includes("New tee times will be released for booking shortly.");
+    });
   }
 
   // The same public calendar can render native buttons or role-based controls.
@@ -157,7 +205,7 @@
     }
 
     const cards = renderedCards(documentRoot);
-    if (!cards.length && !hasEmptyNotice(documentRoot)) {
+    if (!cards.length && !hasEmptyNotice(documentRoot, pageUrl, job)) {
       return result(courseKey, "READER_ERROR", pageUrl, pageTitle || courseName, []);
     }
     const parsed = cards.map((card) => parseCard(card, job));
@@ -201,6 +249,7 @@
     countRenderedSlots: (documentRoot) => renderedCards(documentRoot).length,
     isAllowedPageUrl,
     isTargetDateVisible,
+    readHistoryWindow,
     hasEmptyNotice,
     readSnapshot,
   };

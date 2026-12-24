@@ -674,6 +674,8 @@ async function submitPendingResult(tabId, pending) {
     await setLastStatus(
       sourceResult || result.status === "AVAILABLE" || result.status === "NO_AVAILABILITY"
         ? "COMPLETED"
+        : pending.job.historyWindowCheck && result.readerVersion === "chronogolf-history-window-v1"
+        ? "NOT_OPEN"
         : result.status,
       resultDetail
     );

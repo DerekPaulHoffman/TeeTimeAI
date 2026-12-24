@@ -16,7 +16,7 @@ import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
-import { readReaderHeartbeatGapsSince, liveReaderBuildId, liveReaderVersion } from "@/lib/local-reader/heartbeat-gap";
+import { readReaderProgress, liveReaderBuildId } from "@/lib/local-reader/heartbeat-gap";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const home=join(process.env.USERPROFILE!, ".codex");
@@ -79,9 +79,8 @@ async function main(){
   const start=new Date(roster.since);
   const proofUntil=new Date();
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
-  const [worker,reader,calendars,outdoor,rentals,last,proofs]=await Promise.all([
+  const [worker,calendars,outdoor,rentals,last,proofs]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
-    prisma.localReaderAgent.findFirst({where:{buildId:liveReaderBuildId,readerVersion:liveReaderVersion},orderBy:{lastSeenAt:"desc"},select:{lastSeenAt:true}}),
     prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
       OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
       include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
@@ -100,9 +99,10 @@ async function main(){
       orderBy:{id:"asc"},take:128,...(cursor?{cursor:{id:cursor},skip:1}:{}),
       select:{id:true,startedAt:true,outcome:true,audit:true,completedAt:true,promptVersion:true,runtimeVersion:true}})),
   ]);
-  const checked=Date.now();
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
+  const readerGaps=await readReaderProgress(previous && (previous.evidenceVersion??0)>=4?previous:null);
+  const checked=Date.now();
   const dispatch=worker?.lastOutcome===completedDispatch?+(worker.lastCompletedAt??0):0;
   const completions=previous?.since && checked-previous.checked<=maxSampleGap && dispatch<=checked
     ? await interveningDispatches(prisma,previous.dispatch,dispatch,maxSampleGap).catch(()=>[]) : [];
@@ -123,8 +123,6 @@ async function main(){
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
   const calendarGaps=await readCalendarInterruptions({since:new Date(previous?.calendarGapCheckedAt??previous?.checked??checked),
     seenIds:previous?.calendarGapSeenIds,continuitySince:new Date(previous?.since??previous?.checked??checked)});
-  const readerGaps=await readReaderHeartbeatGapsSince(previous && (previous.evidenceVersion??0)>=4 && previous.readerGapCheckedAt
-    ?new Date(previous.readerGapCheckedAt):undefined,prisma,previous?.readerGapLastId);
   const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
     rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
     calendarStatus.unhealthyGap || calendarGaps.gap ||
@@ -175,7 +173,10 @@ async function main(){
       .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,complete:outdoor.length===27 && rentals.length===8,
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
+    readerTransitionUnverified:readerGaps.unverifiedTransition,
     readerGapCheckedAt:readerGaps.checkedAt,
+    readerDeviceDigest:readerGaps.readerDeviceDigest,readerUpgradeId:readerGaps.readerUpgradeId,
+    readerTransitionIds:readerGaps.readerTransitionIds,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
     classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
@@ -188,7 +189,7 @@ async function main(){
     intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),
-    chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,nativeReader,
+    chrome:readerGaps.chrome,calendars:calendarStatus.calendars,nativeReader,
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),
     removed:read("storage.log").split(/\r?\n/).filter(line=>line.endsWith(" removed") &&

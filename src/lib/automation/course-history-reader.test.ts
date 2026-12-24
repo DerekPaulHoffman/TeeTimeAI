@@ -1,8 +1,9 @@
 // @vitest-environment node
-import type { Prisma } from "@prisma/client";
+import type { LocalReaderJob, Prisma } from "@prisma/client";
 import { expect, it, vi } from "vitest";
 import { CHRONOGOLF_READ_CLIENTS } from "@/lib/course-discovery/chronogolf-source";
-import { historyCooldown, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
+import { finishHistoryReader, historyCooldown, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
+import type { LocalReaderResult } from "@/lib/local-reader/contracts";
 
 const getRecipe = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/course-discovery/service", () => ({ getActiveAccessRecipeInTransaction: getRecipe }));
@@ -85,4 +86,70 @@ it("keeps the server and the affected club on hold during authentication backoff
   expect(historyCooldown("CHRONOGOLF", "held", now, true).OR).toContainEqual({ courseId: "held" });
   expect(historyCooldown("CHRONOGOLF", "held", now, false).OR).toBeUndefined();
   expect(historyCooldown("TEEITUP", "held", now, true).OR).toBeUndefined();
+});
+
+async function settleWindow(options: {
+  job?: Partial<LocalReaderJob>; result?: Partial<LocalReaderResult>; timeZone?: string; stale?: boolean;
+} = {}) {
+  const observedAt = new Date("2026-12-24T16:00:00Z");
+  const profile = "https://www.chronogolf.com/club/sample-golf-club";
+  const url = profile + "?date=2026-12-30&step=teetimes";
+  const key = "chronogolf:sample-golf-club";
+  const job = { id: "job", courseKey: key, bookingUrl: url, courseId: "course", purpose: "COURSE_HISTORY",
+    teeSearchId: null, players: 2, targetDate: "2026-12-30", claimedAt: observedAt,
+    sourceContext: { family: "CHRONOGOLF", sourceHash: "a".repeat(64), queuedAt: observedAt.toISOString(),
+      revision: 1, updatedAt: observedAt.toISOString(), interval: 120 }, ...options.job } as LocalReaderJob;
+  const result: LocalReaderResult = { jobId: "job", courseKey: key, pageUrl: url, pageTitle: "Sample Club",
+    readerVersion: "chronogolf-history-window-v1", status: "READER_ERROR", slots: [],
+    evidenceAnchor: "SERVER_CLAIM", observedAt: observedAt.toISOString(), historyWindowDaysAhead: 4,
+    ...options.result };
+  const findFirst = vi.fn().mockResolvedValue(options.stale ? null : {
+    course: { id: "course", timeZone: options.timeZone ?? "America/New_York", detectedBookingUrl: profile,
+      bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: profile }, activeAccessRecipeId: null },
+    observations: [],
+  });
+  const updateMany = vi.fn();
+  const tx = { courseAvailabilityDay: { findFirst, updateMany } } as unknown as Prisma.TransactionClient;
+  vi.stubEnv("COURSE_HISTORY_ENABLED", "true");
+  try { await finishHistoryReader(tx, job, result, observedAt); }
+  finally { vi.unstubAllEnvs(); }
+  return updateMany;
+}
+
+it.each([
+  [4, "America/New_York", "2026-12-26T05:00:00Z"],
+  [5, "America/Chicago", "2026-12-25T06:00:00Z"],
+  [0, "America/Los_Angeles", "2026-12-30T08:00:00Z"],
+] as const)("defers only the sampled date to local midnight for a %i day window", async (days, timeZone, expected) => {
+  const update = await settleWindow({ timeZone, result: { historyWindowDaysAhead: days } });
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    where: { courseId: "course", playDate: new Date("2026-12-30"), sourceHash: "a".repeat(64),
+      providerFamily: "CHRONOGOLF", lastAttemptAt: new Date("2026-12-24T16:00:00Z"), outcome: "READER_PENDING" },
+    data: { outcome: "NOT_OPEN", lastAttemptAt: new Date("2026-12-24T16:00:00Z"),
+      nextCheckAt: new Date(expected), cooldownUntil: null },
+  });
+});
+
+it("rejects unproven or already released windows without reporting an empty sheet", async () => {
+  const changes: Partial<LocalReaderResult>[] = [
+    { historyWindowDaysAhead: 6 }, { historyWindowDaysAhead: -1 }, { historyWindowDaysAhead: 1.5 },
+    { historyWindowDaysAhead: 31 }, { historyWindowDaysAhead: undefined }, { status: "NO_AVAILABILITY" },
+    { readerVersion: "chronogolf-rendered-v1" }, { pageUrl: "https://www.chronogolf.com/club/sample-golf-club" },
+    { jobId: "other" }, { courseKey: "chronogolf:other" }, { evidenceAnchor: undefined },
+    { observedAt: "2026-12-24T16:01:00.000Z" },
+  ];
+  for (const result of changes) {
+    const update = await settleWindow({ result });
+    expect(update.mock.calls[0][0].data).toMatchObject({ outcome: "READER_ERROR", failures: { increment: 1 } });
+  }
+  const invalidZone = await settleWindow({ timeZone: "Invalid/Zone" });
+  expect(invalidZone.mock.calls[0][0].data.outcome).toBe("READER_ERROR");
+});
+
+it("does not settle a stale, mismatched or non-history claim as a calendar window", async () => {
+  for (const job of [{ purpose: "ALERT_CHECK" as const }, { purpose: "COURSE_VERIFICATION" as const },
+    { teeSearchId: "customer" }, { players: 1 }, { targetDate: "2026-12-31" }]) {
+    expect(await settleWindow({ job })).not.toHaveBeenCalled();
+  }
+  expect(await settleWindow({ stale: true })).not.toHaveBeenCalled();
 });

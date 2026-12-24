@@ -94,7 +94,7 @@ async function main() {
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // Browser window handling has no bearing on provider strategy or cooldowns.
-  const strategyRelease=manifest.version==="1.13.51"?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,

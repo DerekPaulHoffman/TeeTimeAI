@@ -1187,6 +1187,13 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
   return null;
 }
 
+// Derive the scope again from the database on submission. A device may never
+// turn an alert or coverage check into a history deferral.
+function historyWindowScope(job: Pick<LocalReaderJob, "purpose" | "teeSearchId" | "courseKey">) {
+  return job.purpose === "COURSE_HISTORY" && job.teeSearchId === null && job.courseKey.startsWith("chronogolf:")
+    ? { historyWindowCheck: true as const } : {};
+}
+
 export async function claimNextLocalReaderJob(
   input: string | LocalReaderAgentHandshake,
 ) {
@@ -1235,6 +1242,7 @@ export async function claimNextLocalReaderJob(
       leaseExpiresAt: leaseExpiresAt.toISOString(),
       courseName: readerCourse.courseName,
       bookingUrl: candidate.bookingUrl,
+      ...historyWindowScope(candidate),
       courseRules: getLocalReaderCourseRules(courseKey),
       cardTextIncludes: [...readerCourse.cardTextIncludes],
       requiredCapability: {
@@ -1364,6 +1372,7 @@ export async function completeLocalReaderJob(input: {
       expiresAt: current.jobExpiresAt.toISOString(),
       courseName: readerCourse.courseName,
       bookingUrl: current.bookingUrl,
+      ...historyWindowScope(current),
       cardTextIncludes: [...readerCourse.cardTextIncludes],
       requiredCapability: {
         key: current.requiredCapabilityKey ?? capability.key,
@@ -1829,6 +1838,8 @@ async function recordReaderHeartbeat(
     await acknowledgeReaderActivity({...handshake,now,previous},database=>database.localReaderAgent.upsert({
       where: {
         deviceId: handshake.deviceId,
+        // A fast same-build poll cannot undo a concurrent signed upgrade.
+        ...(!readerDeploymentChanged ? {readerVersion:handshake.readerVersion,buildId:handshake.buildId} : {}),
         OR: [
           { lastSeenAt: { lt: now } },
           {

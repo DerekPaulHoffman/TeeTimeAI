@@ -122,3 +122,35 @@ it("does not retry an elapsed course-local date", async () => {
   await collectCourseHistory();
   expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
 });
+
+it.each([
+  { outcome: "NOT_OPEN", sourceHash: hash, providerFamily: "CHRONOGOLF", queued: 0 },
+  { outcome: "NOT_OPEN", sourceHash: "old", providerFamily: "CHRONOGOLF", queued: 1 },
+  { outcome: "NOT_OPEN", sourceHash: "old", providerFamily: "TEEITUP", queued: 0 },
+  { outcome: "READER_ERROR", sourceHash: "old", providerFamily: "CHRONOGOLF", queued: 0 },
+])("respects $providerFamily $outcome backoff except a replaced rendered window ($queued queued)",
+  async ({ outcome, sourceHash, providerFamily, queued }) => {
+    const day = { ...row, playDate: new Date("2030-01-03"), outcome, sourceHash, providerFamily,
+      nextCheckAt: new Date("2030-01-03T05:00:00Z"), failures: 2, successfulReads: 3 };
+    const today = { ...row, outcome: "CHECKED", lastAttemptAt: now, nextCheckAt: new Date(+now + 600_000) };
+    mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [today, day] }]);
+    mocks.courseAvailabilityDay.findUnique.mockResolvedValue(day);
+    expect(await collectCourseHistory()).toMatchObject({ queued });
+    expect(mocks.queue).toHaveBeenCalledTimes(queued);
+    if (queued) {
+      expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
+      expect(mocks.courseAvailabilityDay.updateMany.mock.calls[0][0].data).toMatchObject({
+        sourceHash: hash, outcome: "READER_PENDING", failures: 0, successfulReads: 0, observations: [],
+      });
+    }
+  });
+
+it("rechecks a deferred day at its earliest local release and revalidates it before queueing", async () => {
+  const day = { ...row, outcome: "NOT_OPEN", nextCheckAt: now };
+  mocks.course.findMany.mockResolvedValue([{ ...course, bookingWindowDaysAhead: 0, availabilityDays: [day] }]);
+  mocks.courseAvailabilityDay.findUnique.mockResolvedValueOnce({ ...day, nextCheckAt: new Date(+now + 60_000) });
+  await collectCourseHistory();
+  expect(mocks.queue).not.toHaveBeenCalled();
+  mocks.courseAvailabilityDay.findUnique.mockResolvedValueOnce(day);
+  expect(await collectCourseHistory()).toMatchObject({ queued: 1 });
+});

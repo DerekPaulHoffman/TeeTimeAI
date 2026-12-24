@@ -13,14 +13,17 @@ async function readPublicPage(options: {
   nativeButtons?: boolean;
   suspendedDialog?: "open" | "closed";
   calendar?: "mobile" | "desktop" | "wrong" | "absent";
-  empty?: "waiting" | "no-times" | "blank";
+  empty?: "waiting" | "no-times" | "blank" | "sold-out" | "window";
+  history?: boolean;
+  query?: string;
+  change?: (sheet: Element) => void;
 } = {}) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-16T16:00:00Z"));
   const pageUrl = "https://www.chronogolf.com/club/overlook-golf-club?date=2026-09-19&step=teetimes";
   const job = { id: "controlled-job", courseKey: "chronogolf:overlook-golf-club",
     courseName: "Overlook Golf Club", bookingUrl: pageUrl, targetDate: "2026-09-19",
-    players: options.players ?? 3, cardTextIncludes: [] };
+    historyWindowCheck: options.history, players: options.players ?? 3, cardTextIncludes: [] };
   const calendar = options.calendar === "desktop"
     ? '<div aria-selected="true" aria-label="Choose Saturday, September 19th, 2026">19</div>'
     : options.calendar === "absent" ? ""
@@ -36,13 +39,21 @@ async function readPublicPage(options: {
     if (options.empty) {
       const sheet = document.querySelector("#sheet")!;
       if (options.empty === "no-times") sheet.textContent = "No tee times found";
-      if (options.empty === "waiting") {
-        sheet.innerHTML = "<h3>New tee times coming soon</h3><p>New tee times will be released for booking shortly.</p>";
+      if (options.empty === "window" || options.empty === "waiting" || options.empty === "sold-out") {
+        if (options.empty === "window") {
+          sheet.innerHTML = '<div aria-selected="true" aria-disabled="true" aria-label="Not available Saturday, September 19th, 2026">19</div>' +
+            '<span>Public players can book up to 2 days in advance at this course.</span>' +
+            '<h3>Reservations available soon</h3> <p>As a public player, you can book up to 2 days in advance with this course, and this selected date is outside of your booking range. Select another date, or come back later to book your spot!</p>';
+          Object.defineProperty(sheet.querySelector("[aria-selected]")!, "getClientRects", { value: () => [{}] });
+        } else if (options.empty === "sold-out") {
+          sheet.innerHTML = "<h3>Sold out</h3> <p>Select another date to check available tee times.</p>";
+        } else sheet.innerHTML = "<h3>New tee times coming soon</h3><p>New tee times will be released for booking shortly.</p>";
         const heading = sheet.querySelector("h3")!;
         Object.defineProperty(heading, "getClientRects", { value: () => [{}] });
         for (const element of [sheet, heading]) {
           Object.defineProperty(element, "innerText", { get() { return this.textContent; } });
         }
+        options.change?.(sheet);
       }
       return;
     }
@@ -79,7 +90,7 @@ async function readPublicPage(options: {
   else renderCards();
   const results: Array<{ status: string; slots: Array<{startsAtLocal: string}> }> = [];
   runInNewContext(readerSource + "\n" + contentSource, {
-    document, location: new URL(pageUrl), URL, Date, CSS: { escape: (s: string) => s },
+    document, location: new URL(pageUrl + (options.query ?? "")), URL, Date, CSS: { escape: (s: string) => s },
     setTimeout, window: { setTimeout }, HTMLSelectElement,
     chrome: { storage: { local: { get: async () => ({ pendingJobs: { "1": { job } } }) } },
       runtime: { onMessage: { addListener: vi.fn() }, sendMessage: async (message: {type: string; result?: typeof results[number]}) => {
@@ -123,8 +134,32 @@ describe("Chronogolf group capacity through the complete content reader", () => 
   it.each(["wrong", "absent"] as const)("rejects cards when the selected day is %s", async calendar => {
     expect(await readPublicPage({calendar})).toMatchObject({status: "READER_ERROR", slots: []});
   });
-  it.each(["waiting", "no-times"] as const)("accepts a dated %s notice without claiming openings", async empty => {
+  it.each(["waiting", "no-times", "sold-out"] as const)("accepts a dated %s notice without claiming openings", async empty => {
     expect(await readPublicPage({calendar: "desktop", empty})).toMatchObject({status: "NO_AVAILABILITY", slots: []});
+  });
+  it("requires a dated unfiltered sellout message with its exact supporting text", async () => {
+    for (const options of [{query:"&coursesIds=another"}, {calendar:"wrong" as const},
+      {change:(sheet:Element) => sheet.querySelector("p")!.remove()}]) {
+      expect(await readPublicPage({empty:"sold-out", ...options})).toMatchObject({status:"READER_ERROR", slots:[]});
+    }
+  });
+  it("forwards only a stable disabled public date to the history collector, with no availability", async () => {
+    const result = await readPublicPage({empty:"window", history:true, query:"&holes=&coursesIds=&deals=false&groupSize=0"});
+    expect(result).toMatchObject({status:"READER_ERROR", slots:[], historyWindowDaysAhead:2,
+      pageUrl:"https://www.chronogolf.com/club/overlook-golf-club?date=2026-09-19&step=teetimes",
+      observedAt:"2026-09-16T16:00:02.000Z", readerVersion:"chronogolf-history-window-v1"});
+  });
+  it("keeps conflicting, transient and unscoped notices out of availability and scheduling", async () => {
+    for (const options of [{history:false}, {calendar:"wrong" as const}, {calendar:"desktop" as const},
+      {query:"&date=2026-09-18"}, {query:"&groupSize=4"},
+      {change:(sheet:Element) => {sheet.querySelector("span")!.textContent = "Public players can book up to 7 days in advance at this course.";}},
+      {change:(sheet:Element) => sheet.querySelector("[aria-selected]")!.setAttribute("aria-disabled","false")},
+      {change:(sheet:Element) => setTimeout(() => sheet.querySelector("h3")!.remove(), 1_500)}]) {
+      const result = await readPublicPage({empty:"window", history:true, ...options});
+      expect(result).toMatchObject({status:"READER_ERROR", slots:[]});
+      expect(result).not.toHaveProperty("historyWindowDaysAhead");
+    }
+    expect(await readPublicPage({empty:"window", history:true, challenge:true})).toMatchObject({status:"ACCESS_CHALLENGE"});
   });
   it("keeps a blank calendar unverified", async () => {
     expect(await readPublicPage({empty: "blank"})).toMatchObject({status: "READER_ERROR", slots: []});

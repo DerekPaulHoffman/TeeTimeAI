@@ -38,6 +38,12 @@ function sourceHash(course: Candidate, family: string, reader = false) {
   ])).digest("hex");
 }
 
+// A calendar's public advance limit is not a provider cooldown. A replacement
+// source can be checked immediately. Other failures keep their existing backoff.
+function outdatedWindow(row: { outcome: string; providerFamily: string; sourceHash: string }, hash: string) {
+  return row.providerFamily === "CHRONOGOLF" && row.outcome === "NOT_OPEN" && row.sourceHash !== hash;
+}
+
 async function plan(now: Date) {
   const courses = await prisma.course.findMany({
     where: eligible, orderBy: { id: "asc" },
@@ -74,7 +80,7 @@ async function plan(now: Date) {
     for (const { date, interval } of samplingDates(course, now)) {
       const prior = course.availabilityDays.find(d => d.playDate.toISOString().startsWith(date));
       // Shorten ordinary intervals as play approaches. Never shorten error backoff.
-      const due = !prior ? Date.parse(date) - 15 * day :
+      const due = !prior || outdatedWindow(prior, reader ? renderedSource : directSource) ? Date.parse(date) - 15 * day :
         prior.outcome === "CHECKED" ? Math.min(+prior.nextCheckAt, +prior.lastAttemptAt + interval * minute)
           : +prior.nextCheckAt;
       // Give one proven timeout the same date again within this course. Keep
@@ -104,9 +110,9 @@ async function sample(task: Task, now: Date) {
     })
   ]);
   if (cooling) return "cooling";
-  if (!fresh || (prior && prior.nextCheckAt > now &&
-      (prior.outcome !== "CHECKED" || +prior.lastAttemptAt + interval * minute > +now))) return "skipped";
   const hash = sourceHash(course, family, task.reader);
+  if (!fresh || (prior && prior.nextCheckAt > now && !outdatedWindow(prior, hash) &&
+      (prior.outcome !== "CHECKED" || +prior.lastAttemptAt + interval * minute > +now))) return "skipped";
   const previous = prior?.sourceHash === hash ? prior : null;
   const state = {
     providerFamily: family, sourceHash: hash, lastAttemptAt: now,

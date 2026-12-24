@@ -769,7 +769,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.51");
+    expect(manifest.version).toBe("1.13.52");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
@@ -1832,6 +1832,20 @@ describe("local Chrome reader contract", () => {
         `${job.bookingUrl}?date=2026-07-27&step=teetimes`
       )
     ).toBe(false);
+  });
+
+  it("accepts the window diagnostic only for the exact dated history claim without availability", () => {
+    const base = dynamicChronogolfJob();
+    const job = { ...base, historyWindowCheck: true as const, bookingUrl: base.bookingUrl + "?date=" + base.targetDate + "&step=teetimes" };
+    const result = { jobId: job.id, courseKey: job.courseKey, status: "READER_ERROR" as const,
+      observedAt: job.requestedAt, pageUrl: job.bookingUrl, pageTitle: "Outside public booking window",
+      slots: [], readerVersion: "chronogolf-history-window-v1", historyWindowDaysAhead: 2 };
+    expect(() => validateLocalReaderResultForJob(job, result)).not.toThrow();
+    expect(() => validateLocalReaderResultForJob({ ...job, historyWindowCheck: undefined }, result)).toThrow();
+    for (const change of [{readerVersion:"chronogolf-rendered-v1"}, {status:"NO_AVAILABILITY" as const},
+      {pageUrl:base.bookingUrl}, ...[undefined, 1.5, -1, 31].map(historyWindowDaysAhead => ({ historyWindowDaysAhead }))]) {
+      expect(() => validateLocalReaderResultForJob(job, {...result, ...change})).toThrow();
+    }
   });
 
   it("recognizes the official Hyde Park Chronogolf profile", () => {

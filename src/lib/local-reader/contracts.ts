@@ -107,6 +107,7 @@ export const localReaderJobSchema = z
     courseName: z.string().min(1).max(160),
     courseRules: z.custom<ReturnType<typeof getLocalReaderCourseRules>>().optional(),
     bookingUrl: z.string().url(),
+    historyWindowCheck: z.literal(true).optional(),
     cardTextIncludes: z.array(z.string().min(1).max(80)).max(4),
     requiredCapability: z
       .object({
@@ -128,6 +129,10 @@ export const localReaderJobSchema = z
       return;
     }
     const rules = getLocalReaderCourseRules(job.courseKey);
+    if (job.historyWindowCheck && (!job.courseKey.startsWith("chronogolf:") ||
+        job.bookingUrl !== getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players))) {
+      context.addIssue({code:"custom", path:["historyWindowCheck"], message:"Expected a dated Chronogolf history job"});
+    }
     if (job.courseRules !== undefined && !isDeepStrictEqual(job.courseRules, rules)) {
       context.addIssue({
         code: "custom",
@@ -209,11 +214,17 @@ export const localReaderResultSchema = z
     pageUrl: z.string().url(),
     pageTitle: z.string().min(1).max(200),
     renderFlags: z.string().regex(/^[01]{7}$/).optional(),
+    historyWindowDaysAhead: z.number().int().min(0).max(30).optional(),
     slots: z.array(localReaderSlotSchema).max(200),
     readerVersion: z.string().min(1).max(64)
   })
   .strict()
   .superRefine((result, context) => {
+    const historyWindow = result.readerVersion === "chronogolf-history-window-v1";
+    if (historyWindow !== (result.historyWindowDaysAhead !== undefined) ||
+        (historyWindow && (result.status !== "READER_ERROR" || !result.courseKey.startsWith("chronogolf:")))) {
+      context.addIssue({code:"custom", path:["historyWindowDaysAhead"], message:"Unexpected history window diagnostic"});
+    }
     if (result.renderFlags!==undefined && (!["lakeside","trailhead","meadows"].includes(result.courseKey) ||
         !["ACCESS_CHALLENGE","READER_ERROR","PAGE_MISMATCH"].includes(result.status)))
       context.addIssue({code:"custom",path:["renderFlags"],message:"Unexpected calendar diagnostics"});
@@ -267,6 +278,9 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (result.historyWindowDaysAhead !== undefined && (!job.historyWindowCheck || result.pageUrl !== job.bookingUrl)) {
+    throw new Error("The history window does not belong to the dated history job");
+  }
   if (isPublicSheet(job.courseKey) && (result.pageUrl!==job.bookingUrl ||
       (job.courseKey==="lakeside" && (!["public-sheet-v2","public-sheet-v4","public-sheet-v5"].includes(result.readerVersion) ||
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||

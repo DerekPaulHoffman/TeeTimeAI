@@ -44,6 +44,9 @@ export const sampleSchema = z.object({
   calendarGapCheckedAt:z.number().positive().optional(),
   calendarGapSeenIds:z.array(z.string().min(1).max(128)).max(64).optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
+  readerDeviceDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  readerUpgradeId:z.string().regex(/^reader-transition-[a-f0-9]{64}$/).optional(),
+  readerTransitionIds:z.array(z.string().min(1).max(128)).max(5).optional(),
   nativeReader:nativeReaderSchema.optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
@@ -79,10 +82,11 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   paused:boolean; complete:boolean; intervention:boolean;
   healthy:boolean; unhealthyGap:boolean;
   readerGap?:boolean;
+  readerTransitionUnverified?:boolean;
   ownerGap?:boolean;
   rentalIntervalCovered?:boolean;
 }, previous: Progress | null): Progress {
-  const {paused,complete,intervention,healthy,unhealthyGap,readerGap,ownerGap,rentalIntervalCovered,...sample} = input;
+  const {paused,complete,intervention,healthy,unhealthyGap,readerGap,readerTransitionUnverified,ownerGap,rentalIntervalCovered,...sample} = input;
   const {checked,dispatch,chrome,calendars,worktrees,freeGB} = sample;
   const interruptions:string[] = [];
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
@@ -96,7 +100,8 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   if (intervention) interruptions.push("Manual intervention");
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
-  if (readerGap) interruptions.push("Chrome reader heartbeat interruption since last report");
+  if (readerTransitionUnverified) interruptions.push("Chrome reader continuity unverified during update");
+  else if (readerGap) interruptions.push("Chrome reader heartbeat interruption since last report");
   if(ownerGap) interruptions.push("Overdue responder owner since last report");
   if(!sample.ownerGapCheckedAt) interruptions.push("Responder owner history unavailable");
   if (!sample.workerEvidenceAvailable || sample.overdueWorkers===undefined) interruptions.push("Worker status unavailable");
@@ -117,7 +122,12 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const chain=[previous?.dispatch??0,...(sample.interveningDispatches??[]),dispatch];
   const dispatchCovered=chain.every((at,i)=>i===0 || (at>=chain[i-1] && at-chain[i-1]<=maxSampleGap));
   const reportCovered=previous && checked>previous.checked && checked-previous.checked<=maxSampleGap;
-  const continuous=comparable && reportCovered && dispatchCovered && previous.readerBuildId===sample.readerBuildId;
+  // The locked heartbeat snapshot only supplies an upgrade id for the exact
+  // previous device and build. Never borrow it from a prior observation.
+  const sameReader=previous && (previous.readerBuildId===sample.readerBuildId ||
+    !!sample.readerUpgradeId && !!previous.readerDeviceDigest && previous.readerDeviceDigest===sample.readerDeviceDigest &&
+    previous.readerUpgradeId!==sample.readerUpgradeId);
+  const continuous=comparable && reportCovered && dispatchCovered && sameReader;
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
     ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" : "Chrome reader build changed"
     : undefined;

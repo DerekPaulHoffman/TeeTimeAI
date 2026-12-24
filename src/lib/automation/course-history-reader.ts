@@ -5,6 +5,8 @@ import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, reader
 import type { LocalReaderResult } from "@/lib/local-reader/contracts";
 import { detachedHistoryOnly, historyPredecessor } from "@/lib/local-reader/history-observation";
 import { minute, observations, updateOpenings } from "@/lib/course-profiles/sampling";
+import { getBookingWindowForTargetDate } from "@/lib/courses/booking-window";
+import { isValidTimeZone } from "@/lib/timezones";
 import { claimProviderSlot } from "./provider-request-lease";
 import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
@@ -144,6 +146,20 @@ export async function reserveHistoryReader(tx: Prisma.TransactionClient, job: Lo
   return Boolean(await claimProviderSlot(tx, read.family, true, token, now, expiresAt));
 }
 
+// A public advance limit establishes only the earliest day worth checking.
+// Do not infer a release hour, modify the course, or count a calendar read.
+function historyWindowRelease(job: LocalReaderJob, result: LocalReaderResult, timeZone: string, observedAt: Date) {
+  const days = result.historyWindowDaysAhead;
+  if (job.purpose !== "COURSE_HISTORY" || job.teeSearchId !== null || !job.courseKey.startsWith("chronogolf:") ||
+      result.readerVersion !== "chronogolf-history-window-v1" || result.status !== "READER_ERROR" || result.slots.length ||
+      result.jobId !== job.id || result.courseKey !== job.courseKey || result.pageUrl !== job.bookingUrl ||
+      result.evidenceAnchor !== "SERVER_CLAIM" || !job.claimedAt || +job.claimedAt !== +observedAt ||
+      result.observedAt !== observedAt.toISOString() || !isValidTimeZone(timeZone) ||
+      days === undefined || !Number.isInteger(days) || days < 0 || days > 30) return null;
+  const window = getBookingWindowForTargetDate(job.targetDate, { timeZone, bookingWindowDaysAhead: days });
+  return window && window.opensAt > observedAt ? window.opensAt : null;
+}
+
 // Only called after the signed device result, URL, date, player count, lease
 // and timing have all been validated. The browser's displayed group size and
 // mixed rates are insufficient for foursome or green fee claims.
@@ -152,13 +168,24 @@ export async function finishHistoryReader(tx: Prisma.TransactionClient, job: Loc
   const read = await currentRead(tx, job);
   if (!read) return;
   const { where, interval, row } = read;
-  const success = result.status === "AVAILABLE" || result.status === "NO_AVAILABILITY";
-  const cooldownUntil = result.status === "ACCESS_CHALLENGE" ? new Date(+observedAt + 60 * minute) : null;
+  const windowReceipt = result.historyWindowDaysAhead !== undefined || result.readerVersion === "chronogolf-history-window-v1";
+  if (windowReceipt && read.family === "CHRONOGOLF") {
+    const release = historyWindowRelease(job, result, row.course.timeZone, observedAt);
+    if (release) {
+      await tx.courseAvailabilityDay.updateMany({ where, data: {
+        lastAttemptAt: observedAt, outcome: "NOT_OPEN", nextCheckAt: release, cooldownUntil: null,
+      } });
+      return;
+    }
+  }
+  const status = windowReceipt ? "READER_ERROR" : result.status;
+  const success = status === "AVAILABLE" || status === "NO_AVAILABILITY";
+  const cooldownUntil = status === "ACCESS_CHALLENGE" ? new Date(+observedAt + 60 * minute) : null;
   const nextCheckAt = cooldownUntil ?? new Date(+observedAt + (success ? interval : 60) * minute);
   await tx.courseAvailabilityDay.updateMany({ where, data: {
     lastAttemptAt: observedAt, nextCheckAt, cooldownUntil,
-    outcome: success ? "CHECKED" : result.status,
-    failures: success ? 0 : result.status === "BOOKING_PAUSED" ? undefined : { increment: 1 },
+    outcome: success ? "CHECKED" : status,
+    failures: success ? 0 : status === "BOOKING_PAUSED" ? undefined : { increment: 1 },
     ...(success ? {
       successfulReads: { increment: 1 },
       observations: updateOpenings(observations.parse(row.observations), result.slots.map(slot => ({

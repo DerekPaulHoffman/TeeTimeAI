@@ -88,6 +88,21 @@ it("retains v3 as prior observations and starts new live-reader evidence",()=>{
     restartReason:"Chrome reader build changed"});
   expect(measure({...tick(t+600000),readerGap:true},current)).toMatchObject({since:null,
     interruptions:["Chrome reader heartbeat interruption since last report"]});
+    expect(measure({...tick(t+600000),readerGap:true,readerTransitionUnverified:true},current)).toMatchObject({since:null,
+      interruptions:["Chrome reader continuity unverified during update"]});
+});
+it("only carries a build change across an observed device binding with a fresh transition receipt",()=>{
+  const readerDeviceDigest="d".repeat(64),readerUpgradeId="reader-transition-"+"a".repeat(64);
+  const prior=measure({...tick(),readerDeviceDigest},null);
+  const next={...tick(t+600000),readerDeviceDigest,readerUpgradeId,readerBuildId:"new-build"};
+  expect(sampleSchema.parse(measure(next,prior))).toMatchObject({samples:2,since:t,readerUpgradeId});
+  for(const patch of [{readerDeviceDigest:undefined},{readerDeviceDigest:"b".repeat(64)},{readerUpgradeId}]) {
+    expect(measure(next,{...prior,...patch})).toMatchObject({samples:1,restartReason:"Chrome reader build changed"});
+  }
+  expect(measure({...next,readerGap:true},prior).since).toBeNull();
+  expect(measure({...next,chrome:t},prior).since).toBeNull();
+  expect(measure({...next,checked:t+maxSampleGap+1,dispatch:t+maxSampleGap,chrome:t+maxSampleGap,calendars:t+maxSampleGap},prior))
+    .toMatchObject({samples:1,restartReason:"Missed progress report"});
 });
 const [oldRelease,firstRelease,nextRelease,latestRelease]=["a","b","c","d"].map(s=>s.repeat(40));
 const previousV6=()=>measure({...tick(t-600000),rentalCoverageSince:t-600000},null);

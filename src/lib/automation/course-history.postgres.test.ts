@@ -10,6 +10,7 @@ import { claimNextLocalReaderJob, completeLocalReaderJob, expireOverdueLocalRead
 import { settleInvalidHistoryResult } from "@/lib/local-reader/invalid-history-result";
 import { queueHistoryRead } from "./course-history-reader";
 import { samplingDates } from "@/lib/course-profiles/sampling";
+import { zonedDateTimeToDate } from "@/lib/timezones";
 
 const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
 let db: PrismaClient;
@@ -294,6 +295,7 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     const claim = async () => {
       const claimed = await claimNextLocalReaderJob(reader);
       if (!claimed || "purpose" in claimed || claimed.id !== job.id) throw new Error("Expected exact detached history claim");
+      expect(claimed).toMatchObject({ historyWindowCheck: true });
       claimedTokens.add(claimed.leaseToken);
       const leased = await db.localReaderJob.findUniqueOrThrow({ where: { id: job.id } });
       expect(leased.claimedAt).not.toEqual(original.updatedAt);
@@ -326,6 +328,33 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     };
     return { courseId, reader, date, job, original, markerWhere, marker, history, claim, report, unchangedProduct, cleanup };
   }
+
+  it("defers a signed Chronogolf window without recording absence or changing product state", async () => {
+    const f = await detachedHistoryFixture();
+    try {
+      const day = await f.history();
+      const sightings = [{ start: +day.playDate, first: +day.lastAttemptAt - 600_000,
+        last: +day.lastAttemptAt - 600_000, returns: 0 }];
+      await db.courseAvailabilityDay.update({
+        where: { courseId_playDate: { courseId: f.courseId, playDate: day.playDate } },
+        data: { successfulReads: 2, failures: 1, observations: sightings },
+      });
+      const claimed = await f.claim();
+      const receipt = f.report(claimed);
+      const result = { ...receipt.result, slots: [], status: "READER_ERROR" as const,
+        readerVersion: "chronogolf-history-window-v1", historyWindowDaysAhead: 0 };
+      await expect(completeLocalReaderJob({ ...receipt, result })).resolves.toMatchObject({ searchId: null });
+      const settled = await db.localReaderJob.findUniqueOrThrow({ where: { id: f.job.id } });
+      expect(settled).toMatchObject({ status: "COMPLETED", result: null, resultExpiresAt: null, teeSearchId: null });
+      expect(await f.history()).toMatchObject({
+        outcome: "NOT_OPEN", lastAttemptAt: settled.claimedAt, cooldownUntil: null,
+        nextCheckAt: zonedDateTimeToDate(f.date + "T00:00:00", course.timeZone),
+        successfulReads: 2, failures: 1, observations: sightings,
+      });
+      expect(await f.marker()).toMatchObject({ updatedAt: f.original.updatedAt, leaseExpiresAt: f.original.leaseExpiresAt });
+      await f.unchangedProduct();
+    } finally { await f.cleanup(); }
+  });
 
   it.each(["success", "invalid"] as const)("restores an unknown terminal fence after signed history %s without reconciling product state", async outcome => {
     const f = await detachedHistoryFixture();

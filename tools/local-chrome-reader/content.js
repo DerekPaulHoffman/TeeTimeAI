@@ -432,11 +432,22 @@
     let slotCount = 0;
     let slotsStableSince = null;
     let emptyStableSince = null;
+    let windowNotice = null;
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
       if (CHALLENGE_TEXT.test(body) || reader?.isAccessChallenge?.(document)) {
         throw new Error("The public page displayed an access challenge.");
+      }
+      if (job.historyWindowCheck && reader.readHistoryWindow) {
+        const notice = reader.readHistoryWindow(document, location.href, job);
+        if (!notice) windowNotice = null;
+        else {
+          if (windowNotice?.days !== notice.historyWindowDaysAhead) {
+            windowNotice = { days: notice.historyWindowDaysAhead, since: now };
+          }
+          if (now - windowNotice.since >= 2_000) return notice;
+        }
       }
       // On a split calendar an unrelated date in the page text cannot
       // replace a missing or stale selection. Dated slots still prove themselves.
@@ -472,7 +483,7 @@
         !ezLinksStillLoading &&
         currentSlotCount === 0 &&
         (emptyCpsDay || /\b(?:no tee times|no availability|no results)\b/i.test(body) ||
-          reader?.hasEmptyNotice?.(document) === true)
+          reader?.hasEmptyNotice?.(document, location.href, job) === true)
       ) {
         emptyStableSince ??= now;
         if (now - emptyStableSince >= 5_000) return;
@@ -586,7 +597,15 @@
       // Each GolfRev day advances independently. Leave time for the final
       // empty notice to remain stable for five seconds even in a background tab.
       if (trailhead) snapshotDeadline = Math.min(started + 50_000, Math.max(snapshotDeadline, Date.now() + 15_000));
-      await waitForTargetPage(pending.job, reader, snapshotDeadline);
+      const notice = await waitForTargetPage(pending.job, reader, snapshotDeadline);
+      if (notice) {
+        const latest = reader.readHistoryWindow(document, location.href, pending.job);
+        if (latest?.historyWindowDaysAhead !== notice.historyWindowDaysAhead) {
+          throw new Error("The calendar window changed while reading.");
+        }
+        await chrome.runtime.sendMessage({ type: "LOCAL_READER_RESULT", result: latest });
+        return;
+      }
       if (typeof reader.prepareRenderedResults === "function") {
         await reader.prepareRenderedResults(document, window);
       }
