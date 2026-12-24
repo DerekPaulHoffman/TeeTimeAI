@@ -119,8 +119,9 @@ export function tryBackgroundProviderRead<T>(family: string, worker: () => Promi
   }, 1);
 }
 
-// Recheck demand at each direct calendar read or individual browser resource
-// of a scheduled, previously supported simulator. Keep all
+// Recheck demand at each direct calendar read or browser turn. Up to four
+// already queued same-origin scripts/styles can share one serial turn.
+// Documents, data and form requests always claim separately. Keep all
 // history, discovery, and the rolling calendar on their existing slot.
 export function tryScheduledSimulatorResource<T>(family: string, worker: () => Promise<T>) {
   return runWithProviderRequestLease(family, worker, {

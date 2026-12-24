@@ -8,7 +8,8 @@ import { promisify } from "node:util";
 import { chromium, type CDPSession } from "@playwright/test";
 import { describe, expect, it, vi } from "vitest";
 import { createAddressPinnedPublicFetchTransport } from "@/lib/automation/address-pinned-public-fetch";
-import { createCourseDiscoveryBrowserSession, discoveryDefiniteUncorrelatedPostDenial, discoveryBrowserRequestLimit, discoveryBrowserActionSchema, discoveryPublicAnchorKind, discoveryPublicChoiceKind, normalizeDiscoveryNavigationUrl, publicHeaderFailureDiagnostic, redactDiscoveryFailureUrl, redactDiscoveryJson, redactDiscoveryRequestUrl, sameDiscoveryMainDocument } from "./browser-session";
+import { createCourseDiscoveryBrowserSession, discoveryDefiniteUncorrelatedPostDenial, discoveryAssetLeaseOrigin, discoveryBrowserRequestLimit, discoveryBrowserActionSchema, discoveryPublicAnchorKind, discoveryPublicChoiceKind, normalizeDiscoveryNavigationUrl, publicHeaderFailureDiagnostic, redactDiscoveryFailureUrl, redactDiscoveryJson, redactDiscoveryRequestUrl, sameDiscoveryMainDocument } from "./browser-session";
+import { createSimulatorBrowserRequestQueue } from "../automation/simulator-browser-request-queue";
 import { isAnonymousBrowserReadPost } from "@/lib/automation/simulator-interactive-browser";
 import mindbodyObserved from "./fixtures/mindbody-appointment-grid-observed.json";
 import * as nativeBrowser from "./native-public-browser";
@@ -79,6 +80,32 @@ describe("discovery browser public protocol", () => {
     const readPost = vi.fn(() => false);
     expect(discoveryDefiniteUncorrelatedPostDenial(request, documentUrl, readPost, () => true)).toBe(mode === "unsafe URL");
     expect(readPost).not.toHaveBeenCalled();
+  });
+  it("shares short serial turns only for the native appointment reader's first-party scripts and styles", async () => {
+    const deps = { fixedReaderProfile: "MINDBODY_APPOINTMENTS", browserTransport: "NATIVE_CHROME" } as const;
+    const url = new URL("https://clients.mindbodyonline.com/asset.js");
+    for (const other of [{}, { browserTransport: deps.browserTransport }, { fixedReaderProfile: deps.fixedReaderProfile }])
+      expect(discoveryAssetLeaseOrigin(other, url, "GET", "script")).toBeUndefined();
+    expect(discoveryAssetLeaseOrigin(deps, new URL("https://example.org/a.js"), "GET", "script")).toBeUndefined();
+    expect(discoveryAssetLeaseOrigin(deps, url, "POST", "script")).toBeUndefined();
+    for (const type of ["document", "fetch", "xhr", "image", "other"])
+      expect(discoveryAssetLeaseOrigin(deps, url, "GET", type)).toBeUndefined();
+    let turns = 0, active = 0;
+    const queue = createSimulatorBrowserRequestQueue(async (_host, work) => {
+      turns++;
+      return { acquired: true, value: await work() };
+    }, new AbortController().signal);
+    const read = (type: string) => queue.run(url.hostname, async () => {
+      expect(++active).toBe(1);
+      await Promise.resolve();
+      active--;
+      return turns;
+    }, undefined, discoveryAssetLeaseOrigin(deps, url, "GET", type));
+    try {
+      const assets = Array.from({ length: 67 }, (_, i) => read(i % 2 ? "script" : "stylesheet"));
+      const results = await Promise.all([...assets, read("document"), read("xhr"), read("script")]);
+      expect(results.slice(-4)).toEqual([17, 18, 19, 20]);
+    } finally { await queue.waitForIdle(); queue.dispose(); }
   });
   it("keeps the generic request allocation and grants only the private fixed Mindbody profile", () => {
     const source = mindbodyObserved.source, input = { initialUrls: [source.bookingUrl], timeZone: source.timeZone, venueName: source.venueName,

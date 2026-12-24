@@ -278,7 +278,8 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
 }
 
 export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
-  deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date}={}) {
+  deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date;
+    onIncompleteGrid?:(detail:{stage:string;pendingReads?:number;elapsedMs?:number})=>void}={}) {
   const r=current.reservation,o=current.offering,now=deps.now??(()=>new Date());
   const date=second && r.adjacentDays?addIsoDateDays(r.date,1):r.date;
   if (!same(current,r) || !current.active || r.transport!=="LOCAL_RECIPE") return unconfirmedRevalidation(r,date,"UNSUPPORTED_SOURCE",now());
@@ -301,6 +302,11 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     // PlaybyPoint identifies a numbered bay by facility, resource and start.
     // Its signed-out rental grid does not publish a separate service ID.
     const adapter=current.active.recipe.engine==="EXISTING_ADAPTER"?current.active.recipe.adapter:null;
+    // Keep this diagnostic local. Never put URLs or raw errors in scheduled
+    // output or change the proof or retry decision based on pending assets.
+    const grid=result.evidence.diagnostic?.mindbodyReplay;
+    if(!result.complete && adapter?.family==="MINDBODY" && grid)
+      deps.onIncompleteGrid?.({stage:grid.stage,pendingReads:grid.pendingReads,elapsedMs:grid.elapsedMs});
     if (!result.complete || !["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
         result.slots.some(s=>!s.endsAt || !s.resourceId || s.bookingUrl!==o.bookingUrl ||
           (adapter?.family==="PLAYBYPOINT" ?

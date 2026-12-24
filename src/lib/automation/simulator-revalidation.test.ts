@@ -276,6 +276,16 @@ it("revalidates the saved MINDBODY appointment grid on one date and its establis
     .toMatchObject({status:"VERIFIED",starts:0,date:r.date});
   expect(execute).toHaveBeenCalledWith(current.active.recipe,expect.objectContaining({date:r.date,startTime:"10:00",endTime:"14:00",durationMinutes:60}),
     expect.objectContaining({deadlineAt:new Date(+now+120000),requestLease:m.lease}));
+  const onIncompleteGrid=vi.fn();
+  execute.mockResolvedValue({status:"INCOMPLETE",complete:false,sourceUrl:booking,observedAt:now.toISOString(),slots:[],
+    evidence:{recipeHash:hash,venueVerified:false,dateVerified:false,capacityVerified:false,durationVerified:false,completeVerified:false,
+      diagnostic:{code:"MINDBODY_NATIVE_CAPTURE_FAILURE",mindbodyReplay:{stage:"WAIT_GRID",pendingReads:67,elapsedMs:12000,
+        rawBytes:1234,rawHtmlClosed:true}}}});
+  const failed=await observeSimulatorRevalidationRecipe(current as unknown as Parameters<typeof observeSimulatorRevalidationRecipe>[0],
+    false,{execute,now:()=>now,onIncompleteGrid});
+  expect(onIncompleteGrid).toHaveBeenCalledWith({stage:"WAIT_GRID",pendingReads:67,elapsedMs:12000});
+  expect(failed).toMatchObject({status:"UNCONFIRMED",starts:0,reason:"PROVIDER_UNCONFIRMED",date:r.date});
+  expect(failed).not.toHaveProperty("stage");
 });
 it("admits only the current immutable one-hour MINDBODY classic configuration",async()=>{
   const f=fixture(),offering={...f.offering,bookingUrl:"https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9",

@@ -144,7 +144,9 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
       if (!fresh || await release()!==runtime) break;
       const deadlineAt=new Date(Date.now()+Math.max(0,revalidationReadStopMs-process.uptime()*1000));
       if(+deadlineAt<=Date.now()) break;
-      if(r.transport==="LOCAL_RECIPE") observations.push(await observeSimulatorRevalidationRecipe(fresh,n===1,{deadlineAt}));
+      if(r.transport==="LOCAL_RECIPE") observations.push(await observeSimulatorRevalidationRecipe(fresh,n===1,{
+        deadlineAt,onIncompleteGrid:detail=>console.log({incompleteGrid:current.offering.course.name,date:r.date,read:n+1,...detail}),
+      }));
       else {
         try {
           const response=await fetch(origin+"/api/automation/simulator-support/revalidation",{method:"POST",redirect:"error",

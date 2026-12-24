@@ -6,6 +6,24 @@ afterEach(() => vi.useRealTimers());
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
 
 describe("interactive browser request capacity", () => {
+  it("rechecks capacity before the next asset when one slow read spends the turn", async () => {
+    vi.useFakeTimers();
+    const origin = "https://clients.mindbodyonline.com";
+    let leases = 0;
+    const queue = createSimulatorBrowserRequestQueue(async (_host, work) => {
+      leases++;
+      return { acquired: true, value: await work() };
+    }, new AbortController().signal);
+    const slow = queue.run("host", async () => {
+      await Promise.resolve();
+      vi.setSystemTime(Date.now() + 1500);
+      return leases;
+    }, undefined, origin);
+    const next = queue.run("host", async () => leases, undefined, origin);
+    expect(await Promise.all([slow, next])).toEqual([1, 2]);
+    await queue.waitForIdle();
+    queue.dispose();
+  });
   it("keeps up to four queued same-origin assets serial without passing a data read or another origin", async () => {
     const controller = new AbortController();
     let turns = 0, active = 0;

@@ -262,6 +262,17 @@ export type DiscoveryBrowserSessionDependencies = {
   /** Private fixed source inspection, never an action/recipe/model setting. */
   sourceInspectionOnly?: true;
 };
+// This only groups already admitted static reads. The fixed appointment reader
+// otherwise spends most of its two minutes acquiring leases for page assets
+// before it can even advance the calendar to the requested day.
+export function discoveryAssetLeaseOrigin(
+  deps: Pick<DiscoveryBrowserSessionDependencies, "allowOfficialShopBookingLink" | "fixedReaderProfile" | "browserTransport">,
+  url: URL, method: string, type: string,
+) {
+  if (method !== "GET" || (type !== "script" && type !== "stylesheet")) return;
+  if (deps.allowOfficialShopBookingLink || (deps.fixedReaderProfile === "MINDBODY_APPOINTMENTS" &&
+      deps.browserTransport === "NATIVE_CHROME" && url.origin === "https://clients.mindbodyonline.com")) return url.origin;
+}
 export function discoveryBrowserRequestLimit(input: { initialUrls: string[]; timeZone?: string; venueName?: string; venueAddress?: string; venueOfficialUrl?: string;
   requestedInput?: AccessExecutionInput }, deps: Pick<DiscoveryBrowserSessionDependencies, "fixedReaderProfile" | "browserTransport" | "localCapabilities">) {
   if (deps.fixedReaderProfile === undefined) return PUBLIC_BROWSER_REQUEST_LIMIT;
@@ -860,8 +871,7 @@ export async function createCourseDiscoveryBrowserSession(input: {
         const buffer = Buffer.from(await response.arrayBuffer());
         if (buffer.length > responseLimit) throw new Error("BODY_LIMIT");
         return { status: response.status, headers: Object.fromEntries(response.headers), buffer };
-      }, request.signal, deps.allowOfficialShopBookingLink && method === "GET" &&
-        ["script", "stylesheet"].includes(request.resourceType()) ? url.origin : undefined);
+      }, request.signal, discoveryAssetLeaseOrigin(deps, url, method, request.resourceType()));
       if (request.signal?.aborted) {
         // A fully captured old response still spends the cumulative byte
         // budget, but a retired document cannot publish evidence/authority.
