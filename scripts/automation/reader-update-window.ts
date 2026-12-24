@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarWindow, ownsReaderWindow } from "@/lib/automation/reader-update-window";
+import { calendarWindow, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
@@ -25,7 +25,8 @@ async function windowStatus() {
   try {
     for(;;) {
       const now=new Date();
-      const [worker,receipt,chrome,repair,batch,discovery,job,calendars]=await p.$transaction([
+      const checks=readerCalendarQueries(now);
+      const [worker,receipt,chrome,repair,batch,discovery,job,offerings,calendarLease]=await p.$transaction([
         p.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"},
           select:{desiredState:true,lastStartedAt:true,lastCompletedAt:true,lastOutcome:true,runnerVersion:true}}),
         p.automationRun.findFirst({where:{promptVersion:"responder-dispatch-completed-v1"},orderBy:{startedAt:"desc"},
@@ -38,13 +39,13 @@ async function windowStatus() {
         p.courseDiscoveryJob.findFirst({where:{status:"RUNNING",OR:[{deadlineAt:{gt:now}},
           {deadlineAt:null},{leaseExpiresAt:{gt:now}}]},select:{id:true}}),
         p.localReaderJob.findFirst({where:{status:"LEASED",OR:[{jobExpiresAt:{gt:now}},{leaseExpiresAt:{gt:now}}]},select:{id:true}}),
-        p.simulatorCalendar.findMany({take:41,select:{readerVersion:true,failure:true,observedAt:true,leaseExpiresAt:true,
-          offering:{select:{monitoringState:true}}}}),
+        p.courseOffering.findMany(checks.offerings),
+        p.simulatorCalendar.findFirst(checks.lease),
       ],{isolationLevel:"RepeatableRead"});
       if(!enabled() || !ownsReaderWindow(worker,receipt,owner,target,Date.now()))return "DISPATCH_REQUIRED";
       if(!chrome || Date.now()-+chrome.lastSeenAt>120000)return "CHROME_REQUIRED";
       if(repair || batch || discovery || job)return "WORK_ACTIVE";
-      if(calendarWindow(calendars,installed,Date.now(),stage==="drained"))return "IDLE";
+      if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
       if(stage==="drained" || Date.now()>=deadline)return "WAIT_FOR_CALENDARS";
       await delay(4000);
     }

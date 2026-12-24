@@ -1,11 +1,34 @@
 import type { AutomationRun, AutomationWorkerState, SimulatorCalendar } from "@prisma/client";
+import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
 type Parent = Pick<AutomationWorkerState,"desiredState"|"lastOutcome"|"lastStartedAt"|"lastCompletedAt"|"runnerVersion">;
 type Dispatch = Pick<AutomationRun,"id"|"completedAt"|"startedAt"|"outcome"|"runtimeVersion"|"status"|"ownerThreadId">;
-type Calendar = Pick<SimulatorCalendar,"readerVersion"|"leaseExpiresAt"|"observedAt"|"failure"> & {
-  offering: { monitoringState: string };
+type CalendarOffering = {
+  monitoringState: string;
+  publicCalendar: Pick<SimulatorCalendar,"readerVersion"|"leaseExpiresAt"|"observedAt"|"failure"> | null;
 };
+
+// Match nextPublicCalendar's approved targets and eligibleCalendar's monitoring
+// mode. Start at the offering so a missing first read cannot look healthy.
+const candidateLimit = 8;
+export function readerCalendarQueries(now: Date) {
+  return {
+    offerings: {
+      where: {
+        kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC", monitoringMode: "AUTOMATIC",
+        providerFamilyKey: browserFamily, bookingUrl: { in: Object.values(calendars).map(c => c.booking) },
+      },
+      take: candidateLimit + 1,
+      select: {
+        monitoringState: true,
+        publicCalendar: { select: { readerVersion: true, failure: true, observedAt: true, leaseExpiresAt: true } },
+      },
+    },
+    // A venue may leave the managed set while a browser read is still running.
+    lease: { where: { leaseExpiresAt: { gt: now } }, select: { offeringId: true } },
+  } as const;
+}
 
 // Only the same native scheduled parent that finished the latest combined
 // dispatch can maintain an idle learner. A newer start invalidates that right.
@@ -21,11 +44,12 @@ export function ownsReaderWindow(worker: Parent|null, receipt: Dispatch|null, ow
 // Reserve just over two minutes for drain and restart, then one slot per
 // calendar in due order. Never let a partial list, a failed read, or a lease
 // look like an idle calendar. Check again after the supervisor has drained.
-export function calendarWindow(rows: Calendar[], installed: string, now: number, drained: boolean) {
-  if (!rows.length || rows.length>40) return false;
+export function calendarWindow(rows: CalendarOffering[], installed: string, now: number, drained: boolean,
+  lease: Pick<SimulatorCalendar,"offeringId"> | null) {
+  if (lease || !rows.length || rows.length>candidateLimit) return false;
   const ages:number[]=[];
-  for(const r of rows) {
-    if(!r.observedAt || r.failure!==null || r.readerVersion!==installed || r.offering.monitoringState!=="HEALTHY" ||
+  for(const {publicCalendar:r,monitoringState} of rows) {
+    if(!r?.observedAt || r.failure!==null || r.readerVersion!==installed || monitoringState!=="HEALTHY" ||
         r.leaseExpiresAt && +r.leaseExpiresAt>now) return false;
     ages.push(now-+r.observedAt);
   }

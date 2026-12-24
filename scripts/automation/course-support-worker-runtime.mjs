@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { seedLockedNpmCache } from "./course-support-package-cache.mjs";
 
 import {
+  approvedCourseSupportResponderCheckouts,
   inspectGeneratedPrismaClient,
   inspectPlaywrightChromiumRuntime,
   playwrightChromiumRuntimeSmokeTimeoutMs
@@ -185,6 +186,48 @@ function runtimeVersionProbe(run, command, args, settings, pattern) {
   }
 }
 
+// A Desktop message can arrive after another release. Only the exact original
+// outdoor child may finish offline setup on its unchanged launch commit.
+// Assignment and claim still have independent server-side ownership checks.
+function matchesBoundLaunch(path, { checkout, selected, thread, branch, head, originMain, readGit, approved }) {
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+  const suffix = branch?.slice("automation/course-support-".length);
+  if (!isAbsolute(path) || !selected || !approved.some(root => samePath(selected, root)) ||
+      !uuid.test(thread) || !uuid.test(suffix) || branch !== "automation/course-support-" + suffix ||
+      !/^[a-f0-9]{40}$/.test(head) || !/^[a-f0-9]{40}$/.test(originMain)) return false;
+  try {
+    const dir = resolve(selected, ".codex-artifacts", "course-dispatch-course-assignment-" + suffix, "supervisor");
+    if (resolve(path) !== resolve(dir, "supervisor.receipt.private.json") ||
+        !isPrivateWorkerPath(selected, dir) || isPrivateWorkerPath(checkout, dir)) return false;
+    function local(name, limit) {
+      const file = resolve(dir, name);
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit || !isPrivateWorkerPath(dir, file)) throw Error("INVALID_RECEIPT");
+      return readFileSync(file);
+    }
+    const record = JSON.parse(local("supervisor.receipt.private.json", 32768).toString("utf8"));
+    const launcher = JSON.parse(local("launcher.receipt.private.json", 65536).toString("utf8"));
+    const marker = local("launcher.receipt.private.json.first-turn-started", 0);
+    const prompt = local("worker.prompt.private.md", 262144);
+    if (![record, launcher].every(r => r.schemaVersion === 1 && r.status === "DESKTOP_REQUESTED" &&
+          r.executionMode === "DESKTOP" && r.baseSha === head) ||
+        record.mode !== "OUTDOOR" || record.assignmentRef !== "course-assignment-" + suffix ||
+        !uuid.test(record.parentThreadId) || record.parentThreadId === thread ||
+        record.childThreadId !== thread || launcher.threadId !== thread ||
+        record.workerBranch !== branch || launcher.branch !== branch ||
+        ![record.workerCheckout, launcher.cwd].every(p => isAbsolute(p) && samePath(p, checkout)) ||
+        !isAbsolute(record.selectedCheckout) || !samePath(record.selectedCheckout, selected) ||
+        launcher.model !== "gpt-6.1-sol" || launcher.authentication !== "ChatGPT" || launcher.historyMode !== "legacy" ||
+        launcher.approvalPolicy !== "never" || launcher.sandbox?.type !== "dangerFullAccess" ||
+        launcher.activePermissionProfile?.id !== ":danger-full-access" || launcher.approvalRequests !== 0 ||
+        marker.length !== 0 || launcher.promptSha256 !== record.promptSha256 ||
+        !prompt.includes(record.assignmentRef) || createHash("sha256").update(prompt).digest("hex") !== record.promptSha256) return false;
+    return (originMain === head || readGit(["merge-base", "--is-ancestor", head, originMain]) === "") &&
+      readGit(["rev-parse", "HEAD"]) === head && readGit(["branch", "--show-current"]) === branch &&
+      readGit(["rev-parse", "origin/main"]) === originMain;
+  } catch { return false; }
+}
+
 function inspectWorkerRuntimeState(options = {}, dependencies = {}, setupAuthority = null) {
   const checkout = canonical(options.checkout || process.cwd());
   const selectedCheckout = options.selectedCheckout ? canonical(options.selectedCheckout) : null;
@@ -224,6 +267,12 @@ function inspectWorkerRuntimeState(options = {}, dependencies = {}, setupAuthori
     bindingMatches,
     dependenciesPrivate
   };
+  if (options.boundSupervisor !== undefined) {
+    guards.boundLaunchVerified = matchesBoundLaunch(options.boundSupervisor, {
+      checkout, selected: selectedCheckout, thread: environment.CODEX_THREAD_ID, branch, head, originMain, readGit,
+      approved: dependencies.approvedCheckouts ?? approvedCourseSupportResponderCheckouts
+    });
+  }
   if (setupAuthority) {
     guards.setupHeadUnchanged = head === setupAuthority.head;
     guards.setupBranchUnchanged = branch === setupAuthority.branch;
@@ -244,7 +293,7 @@ function inspectWorkerRuntimeState(options = {}, dependencies = {}, setupAuthori
   const receipt = {
     mode: "inspect", observedAt: new Date().toISOString(), runtime: runtimeReceipt, guards, client, browser, vercel,
     prepareEligible: Object.entries(guards).every(([name, passed]) =>
-      (setupAuthority && name === "atLocalOriginMain") || passed) && Boolean(runtimeReceipt.nodeVersion && runtimeReceipt.npmVersion),
+      ((setupAuthority || guards.boundLaunchVerified) && name === "atLocalOriginMain") || passed) && Boolean(runtimeReceipt.nodeVersion && runtimeReceipt.npmVersion),
     setupRequired: runtime.status !== "available" || !runtimeReceipt.nodeVersion || !runtimeReceipt.npmVersion || !bindingMatches || !dependenciesPrivate || client.status !== "current" || !browser.executableAvailable || vercel.status !== "current"
   };
   return { receipt, authority: { head, branch } };
@@ -278,7 +327,8 @@ export function establishCourseSupportWorkerBinding(options = {}, dependencies =
   };
   const receipt = (outcome, exitCode = 2, bindingAction) => ({ mode: "establish_binding", observedAt: new Date().toISOString(), outcome, exitCode, guards,
     ...(bindingAction ? { bindingAction } : {}) });
-  if (!Object.entries(guards).every(([name, passed]) => name === "bindingMatches" || passed)) return receipt("guard_rejected");
+  if (!Object.entries(guards).every(([name, passed]) => name === "bindingMatches" ||
+      (name === "atLocalOriginMain" && guards.boundLaunchVerified) || passed)) return receipt("guard_rejected");
   try {
     if (existsSync(childPath)) {
       const childBinding = parseBinding(readFileSync(childPath));
@@ -516,9 +566,11 @@ function main(args) {
     const arg = args[index];
     if (arg === "--prepare") { if (establishBinding) throw new Error("INVALID_ARGUMENT"); prepare = true; }
     else if (arg === "--establish-binding") { if (prepare || establishBinding) throw new Error("INVALID_ARGUMENT"); establishBinding = true; }
+    else if (arg === "--bound-supervisor" && args[index + 1] && !options.boundSupervisor) options.boundSupervisor = args[++index];
     else if ((arg === "--checkout" || arg === "--selected-checkout") && args[index + 1]) options[arg === "--checkout" ? "checkout" : "selectedCheckout"] = args[++index];
     else throw new Error("INVALID_ARGUMENT");
   }
+  if (options.boundSupervisor && !establishBinding && !prepare) throw new Error("INVALID_ARGUMENT");
   const receipt = establishBinding ? establishCourseSupportWorkerBinding(options) : prepare ? prepareCourseSupportWorkerRuntime(options) : inspectCourseSupportWorkerRuntime(options);
   console.log(JSON.stringify(receipt, null, 2));
   process.exitCode = establishBinding ? receipt.exitCode : prepare ? (receipt.outcome === "prepared" ? 0 : 2) : (receipt.setupRequired ? 2 : 0);

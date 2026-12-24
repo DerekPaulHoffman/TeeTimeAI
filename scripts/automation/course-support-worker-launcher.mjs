@@ -78,7 +78,7 @@ export function assertUnusedWorkerThread(thread, expectedId, historyMode) {
   }
 }
 
-export function assertOwnedWorkerCheckout(cwd, root = ROOT, git = execFileSync, { allowDetached = false } = {}) {
+export function assertOwnedWorkerCheckout(cwd, root = ROOT, git = execFileSync, { allowDetached = false, boundDesktop = null } = {}) {
   if (!isAbsolute(cwd)) throw failure("ABSOLUTE_WORKER_CHECKOUT_REQUIRED");
   const read = (checkout, args) => git("git", args, {
     cwd: checkout, encoding: "utf8", windowsHide: true, timeout: WORKER_RPC_TIMEOUT_MS,
@@ -92,9 +92,29 @@ export function assertOwnedWorkerCheckout(cwd, root = ROOT, git = execFileSync, 
   const common = realpathSync(resolve(canonical, read(canonical, ["rev-parse", "--git-common-dir"])));
   const rootCommon = realpathSync(resolve(root, read(root, ["rev-parse", "--git-common-dir"])));
   const gitDir = realpathSync(read(canonical, ["rev-parse", "--absolute-git-dir"]));
+  // Only the post-bind Desktop handoff supplies this receipt, after checking
+  // its prepared child. Never switch the worker to the newer shared ref.
+  const acceptsBoundBase = () => {
+    const receipt = boundDesktop;
+    if (allowDetached || receipt?.schemaVersion !== 1 || receipt.mode !== "OUTDOOR" ||
+        receipt.executionMode !== "DESKTOP" || receipt.status !== "DESKTOP_READY" ||
+        !UUID.test(receipt.childThreadId ?? "") || !UUID.test(receipt.parentThreadId ?? "") ||
+        receipt.childThreadId === receipt.parentThreadId || samePath(canonical, root) ||
+        !/^course-assignment-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(receipt.assignmentRef ?? "") ||
+        branch !== `automation/course-support-${receipt.assignmentRef.slice("course-assignment-".length)}` ||
+        receipt.workerBranch !== branch || receipt.baseSha !== baseSha || !/^[a-f0-9]{40}$/.test(currentMain) ||
+        !isAbsolute(receipt.workerCheckout ?? "") || !samePath(receipt.workerCheckout, canonical) ||
+        !isAbsolute(receipt.selectedCheckout ?? "") || !samePath(receipt.selectedCheckout, root)) return false;
+    try {
+      return read(canonical, ["merge-base", "--is-ancestor", baseSha, currentMain]) === "" &&
+        read(canonical, ["rev-parse", "HEAD"]) === baseSha && read(canonical, ["branch", "--show-current"]) === branch &&
+        read(canonical, ["rev-parse", "origin/main"]) === currentMain && read(canonical, ["status", "--porcelain"]) === "";
+    }
+    catch { return false; }
+  };
   if (!samePath(canonical, top) || !samePath(common, rootCommon) || samePath(common, gitDir) ||
       (!/^automation\/course-support-[a-z0-9][a-z0-9-]*$/.test(branch) && !(allowDetached && branch === "")) || !/^[a-f0-9]{40}$/i.test(baseSha) ||
-      baseSha !== currentMain || read(canonical, ["status", "--porcelain"])) {
+      read(canonical, ["status", "--porcelain"]) || (baseSha !== currentMain && !acceptsBoundBase())) {
     throw failure("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
   }
   return { cwd: canonical, branch, baseSha };

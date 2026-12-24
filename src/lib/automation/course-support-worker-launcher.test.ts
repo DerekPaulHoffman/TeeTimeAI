@@ -324,6 +324,43 @@ describe("worker environment and acknowledgement guards", () => {
     expect(() => assertUnusedWorkerThread({ ...f.thread, turns: [{}] }, THREAD, "paginated")).toThrow();
   });
 
+  it("admits a newer shared main only for a clean, bound outdoor Desktop worker on its exact launch commit", () => {
+    const f = fixture(), selected = fixture().cwd;
+    const id = "12345678-1234-4234-8234-123456789abc", head = "a".repeat(40), main = "b".repeat(40);
+    const branch = "automation/course-support-" + id;
+    const receipt = {schemaVersion:1, executionMode:"DESKTOP", status:"DESKTOP_READY", mode:"OUTDOOR",
+      childThreadId:THREAD, parentThreadId:"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      assignmentRef:"course-assignment-" + id, workerBranch:branch, baseSha:head,
+      workerCheckout:f.cwd,selectedCheckout:selected};
+    let ancestor = true;
+    const values:Record<string,string> = {
+      "rev-parse --show-toplevel": f.cwd, "branch --show-current": branch, "rev-parse HEAD": head,
+      "rev-parse origin/main": main, "rev-parse --git-common-dir": tmpdir(),
+      "rev-parse --absolute-git-dir": f.cwd, "status --porcelain": "",
+    };
+    const git = vi.fn((_cmd:string,args:string[])=>{
+      if(args[0]==="merge-base"){
+        if(!ancestor) throw Error("Diverged");
+        return "";
+      }
+      return values[args.join(" ")];
+    });
+    const check=(change:object={})=>assertOwnedWorkerCheckout(f.cwd,selected,git,{boundDesktop:{...receipt,...change}});
+    expect(()=>assertOwnedWorkerCheckout(f.cwd,selected,git)).toThrow("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
+    for(const patch of [{status:"BOUND"},{executionMode:"NATIVE_CLI"},{mode:"SIMULATOR"},{workerCheckout:selected},
+      {selectedCheckout:f.cwd},{childThreadId:""},{baseSha:main},{workerBranch:branch+"-other"},{assignmentRef:"course-assignment-"+THREAD}])
+      expect(()=>check(patch)).toThrow("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
+    expect(git.mock.calls.some(([,args])=>args[0]==="merge-base")).toBe(false);
+    expect(check()).toMatchObject({branch,baseSha:head});
+    expect(git.mock.calls.filter(([,args])=>args[0]==="merge-base").map(([,args])=>args))
+      .toEqual([["merge-base","--is-ancestor",head,main]]);
+    values["status --porcelain"]=" M edited";
+    expect(()=>check()).toThrow("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
+    values["status --porcelain"]="";
+    ancestor=false;
+    expect(()=>check()).toThrow("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
+  });
+
   it("inspects only a clean linked named task branch at origin/main without Git optional locks", () => {
     const f = fixture();
     const git = vi.fn((_binary: string, args: string[], options: { cwd: string; env: Record<string, string> }) => {

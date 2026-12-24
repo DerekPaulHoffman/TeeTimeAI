@@ -190,6 +190,79 @@ function fixture() {
   return { root, checkout, selectedCheckout, options: { checkout, selectedCheckout, cwd: checkout, environment }, dependencies };
 }
 
+function boundOutdoorFixture() {
+  const { checkout, selectedCheckout, options: initial, dependencies: deps } = fixture();
+  const child = "aaaaaaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
+  const suffix = "11111111-2222-7333-8444-555555555555";
+  const assignmentRef = "course-assignment-" + suffix, branch = "automation/course-support-" + suffix;
+  const dir = join(selectedCheckout, ".codex-artifacts", "course-dispatch-" + assignmentRef, "supervisor");
+  mkdirSync(dir, { recursive: true });
+  const boundSupervisor = join(dir, "supervisor.receipt.private.json");
+  const prompt = "Original " + assignmentRef;
+  const shared = { schemaVersion: 1, status: "DESKTOP_REQUESTED", executionMode: "DESKTOP",
+    baseSha: "a".repeat(40), promptSha256: createHash("sha256").update(prompt).digest("hex") };
+  const worker = { ...shared, mode:"OUTDOOR", assignmentRef, parentThreadId:"bbbbbbbb-bbbb-7ccc-8ddd-eeeeeeeeeeee",
+    childThreadId:child, workerCheckout:checkout, selectedCheckout, workerBranch:branch };
+  writeFileSync(boundSupervisor, JSON.stringify(worker));
+  const launcher = join(dir, "launcher.receipt.private.json");
+  writeFileSync(launcher, JSON.stringify({...shared, threadId:child, cwd:checkout, branch, model:"gpt-6.1-sol",
+    authentication:"ChatGPT", historyMode:"legacy", approvalPolicy:"never", sandbox:{type:"dangerFullAccess"},
+    activePermissionProfile:{id:":danger-full-access"}, approvalRequests:0}));
+  writeFileSync(launcher + ".first-turn-started", "");
+  writeFileSync(join(dir, "worker.prompt.private.md"), prompt);
+  const options = {...initial, boundSupervisor, environment:{...initial.environment, CODEX_THREAD_ID:child}};
+  const dependencies = {...deps, approvedCheckouts:[selectedCheckout]};
+  const original = dependencies.runCommand.getMockImplementation()!;
+  const git = {branch,ancestor:true};
+  dependencies.runCommand.mockImplementation((command,args)=>{
+    if (command==="git") {
+      if(args.join(" ")==="branch --show-current") return {status:0,stdout:git.branch};
+      if(args.join(" ")==="rev-parse origin/main") return {status:0,stdout:"b".repeat(40)};
+      if(args[0]==="merge-base") return {status:git.ancestor?0:1,stdout:""};
+    }
+    return original(command,args);
+  });
+  const project = join(checkout,".vercel","project.json");
+  unlinkSync(project);
+  return {options,dependencies,dir,project,git,worker,launcher};
+}
+
+it("completes offline binding and setup on the original Desktop launch after main advances",()=>{
+  const {options,dependencies,project}=boundOutdoorFixture();
+  const binding=establishCourseSupportWorkerBinding(options,dependencies);
+  expect(binding).toMatchObject({outcome:"binding_ready",bindingAction:"created",
+    guards:{boundLaunchVerified:true,atLocalOriginMain:false,bindingMatches:false}});
+  expect(existsSync(project)).toBe(true);
+  expect(prepareCourseSupportWorkerRuntime(options,dependencies)).toMatchObject({outcome:"prepared",
+    guards:{atLocalOriginMain:false,boundLaunchVerified:true,setupHeadUnchanged:true,setupBranchUnchanged:true}});
+  expect(JSON.stringify(binding)).not.toContain(options.boundSupervisor);
+  writeFileSync(project,JSON.stringify({projectId:"other",orgId:"private-team"}));
+  expect(establishCourseSupportWorkerBinding(options,dependencies)).toMatchObject({outcome:"binding_mismatch"});
+  expect(prepareCourseSupportWorkerRuntime(options,dependencies)).toMatchObject({outcome:"guard_rejected"});
+});
+
+it.each(["legacy","other child","other checkout","other branch","different base","simulator","diverged",
+  "missing marker","changed prompt","unbound","wrong path","shared receipt"])("refuses stale setup for %s",reason=>{
+  const {options,dependencies,project,git,dir,worker,launcher}=boundOutdoorFixture();
+  if(reason==="other child") options.environment.CODEX_THREAD_ID=worker.parentThreadId;
+  if(reason==="other branch") git.branch="automation/course-support-other";
+  if(reason==="other checkout") dependencies.approvedCheckouts=[];
+  if(reason==="different base") worker.baseSha="c".repeat(40);
+  if(reason==="simulator") worker.mode="SIMULATOR";
+  if(reason==="diverged") git.ancestor=false;
+  if(reason==="missing marker") unlinkSync(launcher+".first-turn-started");
+  if(reason==="changed prompt") writeFileSync(join(dir,"worker.prompt.private.md"),"changed");
+  if(reason==="unbound") worker.status="DESKTOP_READY";
+  writeFileSync(options.boundSupervisor,JSON.stringify(worker));
+  if(reason==="wrong path") options.boundSupervisor=launcher;
+  if(reason==="shared receipt") linkSync(launcher,join(dir,"duplicate"));
+  const input=reason==="legacy"?{...options,boundSupervisor:undefined}:options;
+  expect(establishCourseSupportWorkerBinding(input,dependencies)).toMatchObject({outcome:"guard_rejected"});
+  expect(existsSync(project)).toBe(false);
+  writeFileSync(project,readFileSync(join(options.selectedCheckout,".vercel/project.json")));
+  expect(prepareCourseSupportWorkerRuntime(input,dependencies)).toMatchObject({outcome:"guard_rejected",stages:[]});
+});
+
 function writeVercelFixture(checkout: string, version = "62.2.0") {
   const directory = join(checkout, "node_modules", "vercel");
   mkdirSync(join(directory, "dist"), { recursive: true });

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { calendarWindow, ownsReaderWindow } from "./reader-update-window";
+import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
+import { calendarWindow, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
 const target="a".repeat(40), old="b".repeat(40), now=Date.parse("2026-12-24T08:00:00Z");
@@ -26,17 +27,35 @@ it("requires the latest successful all-course tick and the same native parent",(
   }
 });
 
+const rows=[2,60,95,115,150].map(age=>({monitoringState:"HEALTHY",publicCalendar:{
+  readerVersion:old,observedAt:new Date(now-age*1000),failure:null,leaseExpiresAt:null}}));
+
+it("scopes freshness to managed offerings without filtering out missing or failed calendars",()=>{
+  const {offerings,lease}=readerCalendarQueries(new Date(now));
+  expect(offerings.where).toEqual({
+    kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
+    providerFamilyKey:browserFamily,bookingUrl:{in:Object.values(calendars).map(c=>c.booking)},
+  });
+  expect(lease.where).toEqual({leaseExpiresAt:{gt:new Date(now)}});
+  expect(offerings.take).toBe(9);
+  for(const drained of [false,true]){
+    expect(calendarWindow(rows,old,now,drained,{offeringId:"archived"})).toBe(false);
+    expect(calendarWindow([...rows,{monitoringState:"HEALTHY",publicCalendar:null}],old,now,drained,null)).toBe(false);
+    expect(calendarWindow([...rows,{...rows[0],monitoringState:"FAILED"}],old,now,drained,null)).toBe(false);
+    expect(calendarWindow(Array(offerings.take).fill(rows[0]),old,now,drained,null)).toBe(false);
+  }
+});
+
 it("budgets for all active calendars and checks again after draining",()=>{
-  const rows=[2,60,95,115,150].map(age=>({readerVersion:old,observedAt:new Date(now-age*1000),
-    failure:null,leaseExpiresAt:null,offering:{monitoringState:"HEALTHY"}}));
-  expect(calendarWindow(rows,old,now,false)).toBe(true);
-  expect(calendarWindow(rows,old,now+6000,false)).toBe(false);
-  expect(calendarWindow(rows,old,now+25000,true)).toBe(true);
-  expect(calendarWindow(rows,old,now+40000,true)).toBe(false);
-  expect(calendarWindow([],old,now,false)).toBe(false);
-  expect(calendarWindow(Array(5).fill(rows[4]),old,now,false)).toBe(false);
+  expect(calendarWindow(rows,old,now,false,null)).toBe(true);
+  expect(calendarWindow(rows,old,now+6000,false,null)).toBe(false);
+  expect(calendarWindow(rows,old,now+25000,true,null)).toBe(true);
+  expect(calendarWindow(rows,old,now+40000,true,null)).toBe(false);
+  expect(calendarWindow([],old,now,false,null)).toBe(false);
+  expect(calendarWindow(Array(5).fill(rows[4]),old,now,false,null)).toBe(false);
   for(const patch of [{leaseExpiresAt:new Date(now+10000)},{readerVersion:target},{observedAt:null},
-    {observedAt:new Date(now+1000)},{offering:{monitoringState:"FAILED"}},{failure:"timed out"}]){
-    expect(calendarWindow([...rows.slice(1),{...rows[0],...patch}],old,now,true)).toBe(false);
+    {observedAt:new Date(now+1000)},{failure:"timed out"}]){
+    const row={...rows[0],publicCalendar:{...rows[0].publicCalendar,...patch}};
+    expect(calendarWindow([...rows.slice(1),row],old,now,true,null)).toBe(false);
   }
 });

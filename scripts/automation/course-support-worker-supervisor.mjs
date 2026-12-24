@@ -169,13 +169,35 @@ export async function dispatchCourseSupportWorker(input, files, dependencies = {
   }
 }
 
+const setupSteps = ["--establish-binding", "--prepare"];
+function desktopSetupArguments(action, selected, receiptPath) {
+  const quote = value => "'" + value.replaceAll("'", "''") + "'";
+  return `${action} --selected-checkout ${quote(selected)} --bound-supervisor ${quote(receiptPath)}`;
+}
+
+function desktopSetupInstructions(prompt, validated, receiptPath) {
+  if (validated.executionMode !== "DESKTOP" || validated.mode !== "OUTDOOR" ||
+      (validated.owned.branch && validated.owned.branch !==
+        `automation/course-support-${validated.assignmentRef.slice("course-assignment-".length)}`)) return prompt;
+  for (const action of setupSteps) {
+    const existing = `${action} --selected-checkout ${validated.selected}`;
+    const args = desktopSetupArguments(action, validated.selected, receiptPath);
+    // The same private receipt must be present in both commands before
+    // hashing. Do not edit an already prepared prompt during Desktop admission.
+    prompt = prompt.includes(existing) ? prompt.replaceAll(existing, () => args)
+      : prompt + "\n\nFor the " + action + " setup step use these exact worker runtime arguments in PowerShell: " + args;
+  }
+  return prompt;
+}
+
 /** One invocation owns one durable assignment. An unknown creation is never replayed. */
 export async function superviseCourseSupportWorker(input, dependencies = {}) {
   const validated = validateSupervisorInput(input, dependencies);
-  const prompt = workerInstructions(validated.mode, validated.selected, validated.assignmentRef, dependencies);
+  const receiptPath = join(validated.output, "supervisor.receipt.private.json");
+  const prompt = desktopSetupInstructions(workerInstructions(validated.mode, validated.selected, validated.assignmentRef, dependencies),
+    validated, receiptPath);
   const marker = join(validated.output, "supervisor.started.private");
   closeSync(openSync(marker, "wx", 0o600));
-  const receiptPath = join(validated.output, "supervisor.receipt.private.json");
   const launcherReceiptPath = join(validated.output, "launcher.receipt.private.json");
   const promptPath = join(validated.output, "worker.prompt.private.md");
   const receipt = { schemaVersion: 1, assignmentRef: validated.assignmentRef, mode: validated.mode,
@@ -264,10 +286,16 @@ export function claimPreparedDesktopWorker(input, dependencies = {}) {
       launcher.historyMode !== "legacy" || !same(launcher.cwd ?? "", supervisor.workerCheckout ?? "")) fail("DESKTOP_NATIVE_PROOF_CHANGED");
   assertFullAccessAcknowledgement(launcher, supervisor.workerCheckout);
   if ((dependencies.inspectPreparedCli ?? readWorkerCliVersion)(launcher.cliPath) !== launcher.cliVersion) fail("WORKER_RECEIPT_RUNTIME_CHANGED");
-  const owned = (dependencies.inspectWorker ?? assertOwnedWorkerCheckout)(supervisor.workerCheckout, supervisor.selectedCheckout);
-  if (owned.baseSha !== supervisor.baseSha || owned.branch !== supervisor.workerBranch) fail("WORKER_BASE_CHANGED");
   const prompt = readFileSync(join(directory, "worker.prompt.private.md"), "utf8");
   if (createHash("sha256").update(prompt).digest("hex") !== supervisor.promptSha256) fail("WORKER_PROMPT_CHANGED");
+  // Older prompts have no receipt-aware setup and still need exact main.
+  const boundDesktop = supervisor.mode === "OUTDOOR" && setupSteps.every(action =>
+    prompt.includes(desktopSetupArguments(action, supervisor.selectedCheckout, input.receiptPath))) ? supervisor : null;
+  const owned = dependencies.inspectWorker
+    ? dependencies.inspectWorker(supervisor.workerCheckout, supervisor.selectedCheckout)
+    : assertOwnedWorkerCheckout(supervisor.workerCheckout, supervisor.selectedCheckout, dependencies.workerGit ?? execFileSync,
+      { boundDesktop });
+  if (owned.baseSha !== supervisor.baseSha || owned.branch !== supervisor.workerBranch) fail("WORKER_BASE_CHANGED");
   const runtime = (dependencies.resolveRuntime ?? resolveCourseSupportWorkerRuntime)();
   if (runtime.status !== "available") fail("PARENT_RUNTIME_UNAVAILABLE");
   const firstPrompt = buildWorkerFirstTurnPrompt(prompt, launcher.threadId, runtime.nodePath);

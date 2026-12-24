@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimPreparedDesktopWorker, dispatchCourseSupportWorker, readSupervisorArguments, superviseCourseSupportWorker, validateSupervisorInput, workerInstructions } from "../../../scripts/automation/course-support-worker-supervisor.mjs";
@@ -91,6 +92,52 @@ describe("course worker launch supervisor", () => {
     expect(f.deps.prepare).not.toHaveBeenCalled();
     expect(JSON.parse(readFileSync(join(f.output, "supervisor.receipt.private.json"), "utf8")))
       .toMatchObject({ status: "ATTENTION", failedAt: "BRANCH_PREPARING", failureCode: "BRANCH_EXISTS" });
+  });
+
+  it("passes both quoted setup arguments through the hashed outdoor prompt after main advances", async () => {
+    const f = fixture();
+    const outputDir = f.output+" worker's receipts";
+    renameSync(f.output,outputDir);
+    f.deps.inspectWorker.mockReturnValueOnce({ cwd: f.worker, branch: "", baseSha: SHA });
+    f.deps.readFile.mockReturnValueOnce(readFileSync("docs/course-support-assigned-worker.md","utf8"));
+    const result = await superviseCourseSupportWorker({...f.input,outputDir,executionMode:"DESKTOP"}, f.deps);
+    const input={receiptPath:result.receiptPath,parentThreadId:PARENT,expectedChildThreadId:CHILD,expectedAssignmentRef:REF};
+    const branch = "automation/course-support-"+REF.slice("course-assignment-".length);
+    const values:Record<string,string>={
+      "rev-parse --show-toplevel":f.worker,"branch --show-current":branch,"rev-parse HEAD":SHA,
+      "rev-parse origin/main":"b".repeat(40),"rev-parse --git-common-dir":tmpdir(),
+      "rev-parse --absolute-git-dir":f.worker,"status --porcelain":"",
+    };
+    const workerGit=vi.fn((_cmd:string,args:string[])=>args[0]==="merge-base" ? "" : values[args.join(" ")]);
+    const promptPath=join(outputDir,"worker.prompt.private.md");
+    const stored=readFileSync(promptPath,"utf8");
+    const supervisor=JSON.parse(readFileSync(result.receiptPath,"utf8"));
+    const legacy=stored.replaceAll("--bound-supervisor","--legacy");
+    writeFileSync(promptPath,legacy);
+    writeFileSync(result.receiptPath,JSON.stringify({...supervisor,promptSha256:createHash("sha256").update(legacy).digest("hex")}));
+    expect(()=>claimPreparedDesktopWorker(input,{...f.deps,inspectWorker:undefined,workerGit}))
+      .toThrow("OWNED_CLEAN_LINKED_WORKTREE_REQUIRED");
+    expect(existsSync(join(outputDir,"launcher.receipt.private.json.first-turn-started"))).toBe(false);
+    writeFileSync(result.receiptPath,JSON.stringify(supervisor));
+    writeFileSync(promptPath,stored);
+    const prepared=claimPreparedDesktopWorker(input,{...f.deps,inspectWorker:undefined,workerGit});
+    expect(workerGit.mock.calls.some(([,args])=>args[0]==="merge-base")).toBe(true);
+    const escaped=result.receiptPath.replaceAll("'","''");
+    for (const action of ["--establish-binding","--prepare"]) {
+      expect(stored).toContain(action+" --selected-checkout '"+f.selected.replaceAll("'","''")+"' --bound-supervisor '"+escaped+"'");
+    }
+    expect(prepared.prompt).toContain(stored);
+    expect(stored.match(/--bound-supervisor '/g)).toHaveLength(2);
+    expect(f.deps.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps simulator and legacy setup on exact-main admission", async () => {
+    for (const mode of ["SIMULATOR", "legacy"] as const) {
+      const f=fixture(mode==="SIMULATOR" ? mode : undefined);
+      if(mode==="SIMULATOR")f.deps.inspectWorker.mockReturnValueOnce({cwd:f.worker,branch:"",baseSha:SHA});
+      await superviseCourseSupportWorker({...f.input,executionMode:mode==="SIMULATOR"?"DESKTOP":"NATIVE_CLI"},f.deps);
+      expect(readFileSync(join(f.output,"worker.prompt.private.md"),"utf8")).not.toContain("--bound-supervisor '");
+    }
   });
 
   it("does not admit detached native legacy workers or another named task branch", () => {
