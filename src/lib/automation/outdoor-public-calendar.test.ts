@@ -1,5 +1,7 @@
 import {expect,it,vi} from "vitest";
-import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledCalendar,reviewedPublicCalendar} from "./outdoor-public-calendar";
+import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledCalendar,readCandidateCalendar,reviewedPublicCalendar} from "./outdoor-public-calendar";
+import {inspectDirectories} from "./outdoor-directory-recovery";
+import {assertDirectory} from "../local-reader/outdoor-directory";
 import {checkOutdoorSource,outdoorReadTarget} from "./outdoor-followup";
 
 const venue={family:"SOURCE_MISSING",address:null,website:"https://example.org/",name:"Green Valley Golf Club",detectedBookingUrl:null};
@@ -36,6 +38,95 @@ const source={purpose:"OUTDOOR_DIRECTORY",directory:"omaha",readerVersion:"direc
 const job={id:"signed",deviceId:"device",claimedAt:now,completedAt:now,status:"COMPLETED",result:source};
 type Store=Parameters<typeof currentCityEntry>[0];
 const db=(record:unknown)=>({localReaderJob:{findFirst:async()=>record}} as unknown as Store);
+const scheduled={...city,id:"test",incidentId:"incident",cycle:3,revision:4,incidentStatus:"AUTO_INVESTIGATING" as const};
+function scheduledReview(course:typeof scheduled,url:string) {
+  const event={courseId:course.id,incidentId:course.incidentId,eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
+    evidenceUrl:url,toState:"AUTO_INVESTIGATING",occurredAt:now,
+    audit:{action:"outdoor_scheduled_review_v1",cycle:course.cycle,priorReason:"AUTOMATION_STALLED"}};
+  const current={website:course.website,address:course.address,bookingMetadata:null,monitoringStatus:{stateChangedAt:now}};
+  const find=vi.fn(async():Promise<typeof current|null>=>current);
+  const reserved=vi.fn(async():Promise<{id:string}|null>=>null);
+  const store={course:{findFirst:find},automationRun:{findFirst:reserved},courseMonitoringEvent:{findUnique:async()=>event}};
+  return {store,event,find,reserved};
+}
+
+it("refreshes an expired Omaha directory only for a current unowned review and checks it again on handoff",async()=>{
+  const {store,event,find,reserved}=scheduledReview(scheduled,calendar);
+  const enqueue=vi.fn(async({create}:{create:object})=>({id:"signed",...create}));
+  const client={...store,$queryRaw:async()=>[{now:new Date()}],localReaderJob:{
+    findFirst:async()=>null,upsert:enqueue,findUnique:async()=>({...job,jobExpiresAt:new Date(Date.now()+20000)})}} as unknown as Store;
+  expect((await inspectDirectories(client,[scheduled])).get(scheduled.id)).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+    updatedAt:scheduled.updatedAt,preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+    supportIncident:expect.objectContaining({cycle:3,revision:4,activeBatchId:null,activeRealSearchCount:0})})}));
+  const row=enqueue.mock.calls[0][0].create as Parameters<typeof assertDirectory>[1];
+  expect(row.sourceContext).toMatchObject({cycle:3,review:{incidentId:"incident",revision:4,url:calendar}});
+  await expect(assertDirectory(client,row)).resolves.toMatchObject({directory:"omaha"});
+  reserved.mockResolvedValueOnce({id:"new-owner"});
+  await expect(assertDirectory(client,row)).rejects.toThrow("assignment changed");
+  find.mockResolvedValueOnce(null);
+  await expect(assertDirectory(client,row)).rejects.toThrow("assignment changed");
+  event.evidenceUrl=calendar+"2";
+  await expect(assertDirectory(client,row)).rejects.toThrow("assignment changed");
+  event.occurredAt=new Date(+now-1);
+  await inspectDirectories(client,[scheduled]);
+  expect(enqueue).toHaveBeenCalledOnce();
+});
+
+it("will not fall back to a stale Omaha hint, a paused receipt or a different calendar",async()=>{
+  const {store}=scheduledReview(scheduled,calendar);
+  const read=vi.fn(async()=>{throw Error("No substitute official source");});
+  const request=vi.fn(async()=>Response.json([{id:41,name:city.name,address:city.address,timeZone:city.timeZone}]));
+  const check=(record:unknown,at:Date)=>readCandidateCalendar({...store,...db(record)} as unknown as Store,scheduled,at,read,request);
+  expect(await check(job,new Date(+now+59*60000))).toMatchObject({city:{jobId:job.id,url:calendar}});
+  const later=new Date(+now+61*60000);
+  expect(await check(job,later)).toBeNull();
+  const fresh={...job,claimedAt:later,completedAt:later,result:{...source,observedAt:later.toISOString()}};
+  expect(await check({...fresh,result:{...fresh.result,paused:true}},later)).toBeNull();
+  expect(await check({...fresh,result:{...fresh.result,bookingLinks:[{...entry,url:calendar+"2"}]}},later)).toBeNull();
+  expect(await check(fresh,later)).toMatchObject({city:{url:calendar,observedAt:later}});
+  expect(read).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("rediscovers a direct calendar after promotion and checks the provider against the exact current review",async()=>{
+  const direct={...scheduled,name:"Green Valley Golf Club",website:"https://green.example/",
+    address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const {store,event,reserved}=scheduledReview(direct,target);
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Green Valley Golf Club</h1><a href="'+target+'">Book Tee Times</a>'}));
+  const facility={id:41,name:direct.name,address:direct.address,timeZone:direct.timeZone};
+  const request=vi.fn(async()=>Response.json([facility]));
+  const check=(course:Parameters<typeof readCandidateCalendar>[1]=direct)=>
+    readCandidateCalendar(store as unknown as Store,course,now,read,request);
+  expect(await check({...direct,incidentStatus:"NEEDS_HUMAN"})).toMatchObject({sheet:{metadata:{bookingBaseUrl:target}}});
+  expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:target}},city:null});
+  request.mockResolvedValueOnce(Response.json([{...facility,id:42}]));
+  expect(await check()).toBeNull();
+  event.evidenceUrl=target+"2";
+  expect(await check()).toBeNull();
+  expect(request).toHaveBeenCalledTimes(3);
+  read.mockClear();
+  reserved.mockResolvedValueOnce({id:"owned"});
+  expect(await check()).toBeNull();
+  event.occurredAt=new Date(+now-1);
+  expect(await check()).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+it("uses the current official county page after a scheduled review without replacing the stored website",async()=>{
+  const county={...scheduled,name:"Liberty Lake Golf Course",website:"http://www.spokanecounty.org/1210/Liberty-Lake",
+    address:"24403 E Sprague Ave, Liberty Lake, WA 99019, USA",timeZone:"America/Los_Angeles"};
+  const url="https://liberty-lake.book.teeitup.com/?course=41";
+  const {store}=scheduledReview(county,url);
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Liberty Lake Golf Course</h1><a href="'+url+'">Tee Times</a>'}));
+  const facility={id:41,name:county.name,address:county.address,timeZone:county.timeZone};
+  const result=await readCandidateCalendar(store as unknown as Store,county,now,read,async()=>Response.json([facility]));
+  expect(result?.sheet.metadata.bookingBaseUrl).toBe(url);
+  const official="https://www.spokanecounty.gov/1210/Liberty-Lake";
+  expect(read).toHaveBeenCalledWith(official,official);
+  expect(county.website).toContain("spokanecounty.org");
+});
 it("requires a fresh, uniquely named signed entry on an unpaused directory",async()=>{
   expect(await currentCityEntry(db(job),city,now)).toEqual({jobId:job.id,url:calendar,observedAt:now});
   for(const delta of [{deviceId:null},{status:"LEASED"},{claimedAt:new Date(+now-1)},{completedAt:null},

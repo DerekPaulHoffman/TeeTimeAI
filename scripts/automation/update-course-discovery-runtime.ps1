@@ -6,6 +6,7 @@ param(
   [string]$ProductionSchemaEnvFile,
   [switch]$ReviewedSearchPackages,
   [ValidatePattern('^\d+\.\d+\.\d+$')][string]$InstalledReaderVersion,
+  [switch]$ScheduledMaintenance,
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,7 @@ $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $ps5 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $manager = Join-Path $PSScriptRoot 'manage-course-discovery-task.ps1'
 function AssertInstalledReader([string]$source,[string]$installed,[string]$version,[string[]]$changes) {
-  # This operator-only path verifies an already released Chrome reader. It
+  # This check verifies an already released Chrome reader. It
   # never installs files or changes extension identity, permissions or setup.
   if(-not $version){throw 'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED'}
   $manifest = Get-Content -LiteralPath (Join-Path $source 'manifest.json') -Raw | ConvertFrom-Json
@@ -106,6 +107,33 @@ function WaitIdle([string]$Expected,[DateTimeOffset]$Since,[int]$Seconds) {
   throw 'RUNTIME_DRAIN_OR_STARTUP_NOT_PROVED'
 }
 
+function AssertScheduledIdle($State) {
+  if($State.action -cne 'Inspect' -or $State.apply -ne $false -or $State.exists -ne $true -or
+     $State.taskName -cne 'Tee Time Spot Course Discovery' -or $State.taskPath -cne '\TeeTimeSpot\' -or
+     $State.state -cne 'Running' -or $State.restartPrerequisites -cne 'PRESENT' -or $State.ready -ne $true -or
+     $State.runtimeVersion -cne $oldHead -or $State.workerMode -cne 'STAGEHAND_SOL' -or
+     $State.heartbeatStatus -cne 'fresh' -or $State.pollStatus -cne 'completed' -or $State.activeOperations -ne 0 -or
+     $State.drained -eq $true -or $State.PSObject.Properties['drainNonce'] -or -not $State.lastHeartbeatAt){
+    throw 'MAINTENANCE_READER_BUSY'
+  }
+  $age=([DateTimeOffset]::UtcNow-[DateTimeOffset]$State.lastHeartbeatAt).TotalSeconds
+  if($age -lt 0 -or $age -gt 60){throw 'MAINTENANCE_READER_BUSY'}
+}
+function AssertScheduledWindow([string]$Stage) {
+  $script:phase='CHECK_MAINTENANCE_WINDOW'
+  $currentReceipt=Get-Content -LiteralPath $activationPath -Raw|ConvertFrom-Json
+  if($currentReceipt.headSha -cne $oldHead -or $currentReceipt.workspacePath -ine $runtimeRoot -or
+    $currentReceipt.enabled -ne $true -or $currentReceipt.productionOrigin -cne 'https://teetimespot.com' -or
+    $currentReceipt.taskName -cne $task.TaskName -or $currentReceipt.taskPath -cne $task.TaskPath -or
+    $currentReceipt.model -cne 'gpt-6.1-sol' -or $currentReceipt.authentication -cne 'ChatGPT sign-in' -or
+    $currentReceipt.runtimeMode -cne 'STAGEHAND_SOL' -or (GitText $sourceRoot @('rev-parse','HEAD')) -cne $RuntimeVersion -or
+    (GitText $sourceRoot @('status','--porcelain'))){throw 'ACTIVE_SOL_READER_SCOPE_REQUIRED'}
+  $window=NativeText $node @('--import','tsx',(Join-Path $PSScriptRoot 'reader-update-window.ts'),$Stage,$oldHead,$RuntimeVersion)
+  if($window -cin @('DISPATCH_REQUIRED','CHROME_REQUIRED','WAIT_FOR_CALENDARS','WORK_ACTIVE','PAUSED')){
+    throw ('MAINTENANCE_'+$window)
+  }
+  if($window -cne 'IDLE'){throw 'MAINTENANCE_INSPECTION_FAILED'}
+}
 function WaitUpdatedRuntimeStartup([DateTimeOffset]$Since) {
   try { return (WaitIdle $RuntimeVersion $Since 90) }
   catch {
@@ -167,6 +195,14 @@ try {
   if((GitText $sourceRoot @('remote','get-url','origin')) -cne (GitText $runtimeRoot @('remote','get-url','origin'))){throw 'RUNTIME_REPOSITORY_CHANGED'}
   if((GitText $runtimeRoot @('status','--porcelain'))){throw 'DIRTY_MANAGED_RUNTIME'}
   $oldHead=GitText $runtimeRoot @('rev-parse','HEAD')
+  if($ScheduledMaintenance){
+    $managed=Join-Path $env:USERPROFILE '.codex\worktrees\learn-course-availability\TeeTimeAI'
+    if(-not $Apply -or $ProductionSchemaEnvFile -or $ReviewedSearchPackages -or $InstalledReaderVersion -or
+       $runtimeRoot -ine $managed -or $private -ine (Join-Path $env:USERPROFILE '.codex\private\course-discovery') -or
+       $activation.headSha -cne $oldHead -or $sourceRoot -ine 'C:\dev\TeeTimeAI-responder-self-healing' -or
+       (Get-Location).Path -ine $sourceRoot){throw 'ACTIVE_SOL_READER_SCOPE_REQUIRED'}
+    $DrainMinutes=1
+  }
   [void](GitText $runtimeRoot @('fetch','origin','main'))
   [void](GitText $runtimeRoot @('merge-base','--is-ancestor',$oldHead,$RuntimeVersion))
   $differences=GitText $runtimeRoot @('diff','--name-only',$oldHead,$RuntimeVersion)
@@ -174,6 +210,9 @@ try {
   $readerChanges=@($differences -split '\r?\n'|Where-Object{$_ -match '^tools/local-chrome-reader/'})
   if($readerChanges.Count){
     $phase='VERIFY_INSTALLED_READER'
+    if($ScheduledMaintenance){
+      $InstalledReaderVersion=(Get-Content -LiteralPath 'C:\dev\TeeTimeAI\tools\local-chrome-reader\manifest.json' -Raw|ConvertFrom-Json).version
+    }
     AssertInstalledReader (Join-Path $sourceRoot 'tools\local-chrome-reader') 'C:\dev\TeeTimeAI\tools\local-chrome-reader' $InstalledReaderVersion $readerChanges
   }
   $packageChanges=@($differences -split '\r?\n'|Where-Object{$_ -match '^(?:package(?:-lock)?\.json|prisma/)'})
@@ -205,7 +244,9 @@ try {
     } finally { Pop-Location }
   }
   $phase='QUALIFY_RELEASE'
-  $proof=(NativeText $node @((Join-Path $PSScriptRoot 'course-discovery-runtime-release.mjs'),'--runtime-sha',$RuntimeVersion) -ReleaseProof)|ConvertFrom-Json
+  $proofArgs=@((Join-Path $PSScriptRoot 'course-discovery-runtime-release.mjs'),'--runtime-sha',$RuntimeVersion)
+  if($ScheduledMaintenance){$proofArgs+='--no-wait'}
+  $proof=(NativeText $node $proofArgs -ReleaseProof)|ConvertFrom-Json
   if($proof.runtimeVersion -cne $RuntimeVersion -or $proof.ciConclusion -cne 'success'){throw 'EXACT_RELEASE_PROOF_REQUIRED'}
   $phase='VALIDATE_READER'
   $validation=(NativeText $ps5 @('-NoProfile','-NonInteractive','-File',$wrapper,'-WorkspacePath',$runtimeRoot,'-ConfigPath',$config,'-NodePath',$node,'-ValidateOnly'))|ConvertFrom-Json
@@ -217,17 +258,39 @@ try {
   if($state.workerMode -cne 'STAGEHAND_SOL'){throw 'CURRENT_STAGEHAND_MODE_REQUIRED'}
   if($oldHead -ceq $RuntimeVersion){@{outcome='already_current';runtimeVersion=$RuntimeVersion;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
   if(-not $Apply){@{outcome='ready_to_update';fromRuntimeVersion=$oldHead;runtimeVersion=$RuntimeVersion;apply=$false;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
+  if($ScheduledMaintenance){
+    AssertScheduledIdle $state
+    AssertScheduledWindow 'before'
+  }
   $phase='ACQUIRE_UPDATE_LOCK';$mutationAttempted=$true
   $lockStream=[IO.File]::Open((Join-Path $private 'runtime-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
   $phase='CAPTURE_CONFIGURATION'
   $configHash=(Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash;$taskHash=TaskDigest
   $phase='VALIDATE_SINGLETON'
   $oldProcesses=@(Supervisors);if($oldProcesses.Count -ne 1){throw 'SINGLE_MANAGED_SUPERVISOR_REQUIRED'}
+  if($ScheduledMaintenance){
+    AssertScheduledIdle (InspectRuntime)
+    if((GitText $runtimeRoot @('rev-parse','HEAD')) -cne $oldHead){throw 'MANAGED_RUNTIME_CHANGED_DURING_DRAIN'}
+  }
   $requestedAt=[DateTimeOffset]::UtcNow
   [void](WaitIdle $oldHead $requestedAt ($DrainMinutes*60))
   RefreshDrain
   $phase='REVALIDATE_DRAINED_RUNTIME'
   if((GitText $runtimeRoot @('rev-parse','HEAD')) -cne $oldHead -or (GitText $runtimeRoot @('status','--porcelain'))){throw 'MANAGED_RUNTIME_CHANGED_DURING_DRAIN'}
+  if($ScheduledMaintenance){
+    if((GitText $sourceRoot @('ls-remote','origin','refs/heads/main')).Split()[0] -cne $RuntimeVersion){
+      throw 'CURRENT_PUBLISHED_RUNTIME_REQUIRED'
+    }
+    AssertScheduledWindow 'drained'
+    $confirmed=InspectRuntime
+    $liveProcesses=@(Supervisors)
+    if(-not $confirmed.ready -or $confirmed.drainNonce -cne $nonce -or $confirmed.drained -ne $true -or
+      $confirmed.activeOperations -ne 0 -or $confirmed.runtimeVersion -cne $oldHead -or
+      (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $configHash -or (TaskDigest) -cne $taskHash -or
+      $liveProcesses.Count -ne 1 -or $liveProcesses[0].ProcessId -ne $oldProcesses[0].ProcessId){
+      throw 'MANAGED_RUNTIME_CHANGED_DURING_DRAIN'
+    }
+  }
   $phase='STOP_MANAGED_TASK';$taskStopAttempted=$true
   [void](NativeText $ps5 @('-NoProfile','-NonInteractive','-File',$manager,'-Action','Stop','-Apply'));$stoppedByUs=$true
   try {
@@ -277,6 +340,8 @@ try {
   # cross the diagnostic boundary. Attempt flags precede potentially mutating
   # calls; stateChanged=false alone is not proof that no mutation occurred.
   $codes=@('ORIGINAL_NATIVE_OWNER_REQUIRED','EXPECTED_RUNNING_MANAGED_TASK_REQUIRED','MANAGED_TASK_ACTION_CHANGED',
+    'MAINTENANCE_READER_BUSY','MAINTENANCE_DISPATCH_REQUIRED','MAINTENANCE_CHROME_REQUIRED','MAINTENANCE_WAIT_FOR_CALENDARS',
+    'MAINTENANCE_WORK_ACTIVE','MAINTENANCE_PAUSED','MAINTENANCE_INSPECTION_FAILED',
     'MANAGED_TASK_PATHS_CHANGED','ACTIVE_SOL_READER_SCOPE_REQUIRED','CLEAN_COMMITTED_SOURCE_REQUIRED','OWNED_SOURCE_BRANCH_REQUIRED',
     'CURRENT_PUBLISHED_RUNTIME_REQUIRED','RUNTIME_REPOSITORY_CHANGED','DIRTY_MANAGED_RUNTIME','MANAGED_RUNTIME_CHECKOUT_MISSING',
     'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED','EXACT_RELEASE_PROOF_REQUIRED','RUNTIME_VALIDATION_FAILED',

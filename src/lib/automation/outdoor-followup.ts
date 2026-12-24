@@ -97,7 +97,10 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     const response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
     await response.body?.cancel();
     if(response.status===404)readers.observe?.({kind:"portal",url:portal,httpStatus:404,reason:"COUNTY_BOOKING_404"});
-    return response.status===404?"COUNTY_BOOKING_404":response.ok?"VERIFY_REOPENED_COUNTY_PORTAL":"COUNTY_PORTAL_UNAVAILABLE";
+    // The county shares one portal. A successful HTTP request is a change in
+    // reachability only. It cannot identify either course or prove availability.
+    if(response.status===200)readers.observe?.({kind:"reachablePortal",url:portal,httpStatus:200,reason:"VERIFY_REOPENED_COUNTY_PORTAL"});
+    return response.status===404?"COUNTY_BOOKING_404":response.status===200?"VERIFY_REOPENED_COUNTY_PORTAL":"COUNTY_PORTAL_UNAVAILABLE";
   }
   if(!c.website) return await lookup()?"CHECK_MATCHING_VENUE":"NO_CORROBORATED_VENUE";
   const seasonalSource=balloonFiestaSource(c);

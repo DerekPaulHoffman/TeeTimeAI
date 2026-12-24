@@ -4,7 +4,7 @@ import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
-import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledCalendar} from "@/lib/automation/outdoor-public-calendar";
+import {currentCityEntry,findPublicCalendar,matchesScheduledCalendar,readCandidateCalendar} from "@/lib/automation/outdoor-public-calendar";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
 import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
@@ -216,7 +216,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
   createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean}) {
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
-  const scheduled=source.municipal && source.family==="TEEITUP" && candidate.incidentStatus==="AUTO_INVESTIGATING";
+  const scheduled=source.family==="TEEITUP" && candidate.incidentStatus==="AUTO_INVESTIGATING";
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
@@ -348,10 +348,9 @@ async function main() {
       const officialSite=readTarget.website;
       if(rotation && c.bookingMethod==="UNKNOWN" && !m &&
           (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")) {
-        const city=await currentCityEntry(prisma,c,new Date()).catch(()=>null);
-        const sheet=city ? await cityPublicCalendar(c,city.url).catch(()=>null) :
-          c.incidentStatus==="NEEDS_HUMAN" || countyCoursePage(c) ? await findPublicCalendar(readTarget).catch(()=>null) : null;
-        if(sheet) {
+        const calendar=await readCandidateCalendar(prisma,c,new Date()).catch(()=>null);
+        if(calendar) {
+          const {city,sheet}=calendar;
           const result=await fetchCourseTeeSheet({...c,detectedBookingUrl:sheet.metadata.bookingBaseUrl,
             detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,
             bookingMetadata:sheet.metadata},date,2,false).catch(()=>null);
@@ -796,9 +795,9 @@ async function main() {
             if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
                 candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
                 candidate.incidentStatus!==original.incidentStatus || date.toISOString()!==read.day ||
-                (candidate.incidentStatus!=="NEEDS_HUMAN" && !municipal) ||
+                (candidate.incidentStatus!=="NEEDS_HUMAN" && sheet.family!=="TEEITUP") ||
                 (city && (!freshCity || freshCity.jobId!==city.jobId || freshCity.url!==url || +freshCity.observedAt!==+city.observedAt)) ||
-                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:now,jobId:city?.jobId??null,municipal})) {
+                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:city?.observedAt??now,jobId:city?.jobId??null,municipal})) {
               courses.splice(i,1);
               continue;
             }

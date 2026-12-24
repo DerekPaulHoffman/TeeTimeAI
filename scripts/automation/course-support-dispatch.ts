@@ -314,7 +314,7 @@ async function main() {
         input.allCourses ? completedDispatch : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
       // Missing evidence may reset the observation period. It must never drop
       // the launch plan or cause the dispatcher to claim the same work again.
-      if (input.allCourses) await saveDispatchCompletion(prisma, worker, baseSha)
+      if (input.allCourses) await saveDispatchCompletion(prisma, worker, baseSha, ownerThreadId)
         .catch(() => console.warn("Dispatch history unavailable. Preserving the completed plan."));
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);

@@ -18,6 +18,8 @@ it("records a full scheduled dispatch even with no assignments and reads only co
   const { db, createMany, findMany } = database();
   await saveDispatchCompletion(db, worker, sha);
   const entry = createMany.mock.calls[0][0].data[0];
+  await saveDispatchCompletion(db, worker, sha, "native-parent");
+  expect(createMany.mock.calls[1][0].data[0]).toEqual({...entry, ownerThreadId:"native-parent"});
   expect(entry).toEqual({ id: "responder-dispatch-completed-v1-" + +at,
     promptVersion: "responder-dispatch-completed-v1", runtimeVersion: sha,
     startedAt: at, completedAt: at, outcome: completedDispatch, status: "COMPLETED" });

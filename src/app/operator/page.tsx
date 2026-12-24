@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { AUTOMATION_WORKERS, isAutomationWorkerOverdue } from "@/lib/automation/worker-state";
 import { maxSampleGap, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
@@ -168,6 +169,8 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   const watches=overview.incidents.filter(i=>i.sourceWatch)
     .sort((a,b)=>+a.sourceWatch!.nextAt - +b.sourceWatch!.nextAt);
   const openWork=overview.incidents.filter(i=>!i.sourceWatch);
+  const workers = overview.operations.workers.map(worker => workerHealth(worker, overview.generatedAt));
+  const responder = workers.find(worker => worker.workerKey === AUTOMATION_WORKERS.COURSE_SUPPORT.workerKey);
   return (
     <main className={`operator-page ops-workspace ops-${tab}`}>
       <header className="operator-header">
@@ -221,7 +224,9 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
           eyebrow="Monitoring work queue"
           id="course-work-heading"
           title="What needs attention"
-          supporting="Start with golfer impact, then see each course's current state and whether automation or a person acts next."
+          supporting={<a href="#workers-heading">{responder
+            ? `Responder · ${responder.value} · ${responder.detail}`
+            : "Responder health unavailable"}</a>}
         />
         <ResponderProgress sample={progress} now={checkedAt} />
         <CourseFleetSummary overview={overview} />
@@ -530,42 +535,17 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
 
       <section aria-labelledby="workers-heading" className="operator-section">
         <SectionHeading
-          eyebrow="Durable control plane"
+          eyebrow="Worker health"
           id="workers-heading"
           title="Automation workers"
-          supporting="Engineering worker health is tracked independently from golfer search scheduling."
+          supporting="These times track automation workers. Each golfer’s alert has its own schedule."
         />
         <div className="operator-health-strip">
-          {overview.operations.workers.map((worker) => {
-            const latestScheduledRunFailed =
-              worker.desiredState === "ACTIVE" &&
-              isFailedAutomationWorkerOutcome(worker.lastOutcome);
-            return (
-              <HealthItem
-                key={worker.workerKey}
-                label={formatEnum(worker.workerKey)}
-                value={
-                  latestScheduledRunFailed
-                    ? "Failed"
-                    : worker.overdueSince
-                      ? "Overdue"
-                      : worker.desiredState
-                }
-                detail={
-                  latestScheduledRunFailed
-                    ? `Latest scheduled run failed${
-                        worker.lastCompletedAt
-                          ? ` ${formatDateTime(worker.lastCompletedAt)}`
-                          : ""
-                      }`
-                    : worker.lastCompletedAt
-                      ? `Last completed ${formatDateTime(worker.lastCompletedAt)}`
-                      : "Waiting for first worker heartbeat"
-                }
-                warning={latestScheduledRunFailed || Boolean(worker.overdueSince)}
-              />
-            );
-          })}
+          {!responder && <HealthItem label="Course responder" value="Unknown"
+            detail="No responder health record" warning />}
+          {workers.map(({ workerKey, ...health }) => (
+            <HealthItem key={workerKey} label={formatEnum(workerKey.replaceAll("-", "_"))} {...health} />
+          ))}
           <HealthItem
             label="Recent automation runs"
             value={overview.operations.recentRuns.length}
@@ -1426,7 +1406,7 @@ function SectionHeading({
   eyebrow: string;
   id: string;
   title: string;
-  supporting?: string;
+  supporting?: React.ReactNode;
 }) {
   return (
     <div className="operator-section-heading">
@@ -1529,6 +1509,31 @@ function IncidentQueueState({
       {formatDateTime(incident.nextAttemptAt)}
     </span>
   );
+}
+
+function workerHealth(worker: OperatorOverview["operations"]["workers"][number], now: Date) {
+  const { workerKey, lastCompletedAt, lastHeartbeatAt, nextExpectedAt } = worker;
+  const paused = worker.desiredState === "PAUSED";
+  const failed = !paused && isFailedAutomationWorkerOutcome(worker.lastOutcome);
+  // The stored overdue flag can lag both a missed check and a recovery.
+  const overdue = isAutomationWorkerOverdue(worker, now);
+  const due = nextExpectedAt && nextExpectedAt <= now;
+  const details = [];
+  // A Chrome heartbeat or a skipped cycle does not prove a completed check.
+  const signalOnly = worker.lastOutcome === "reader_heartbeat" || worker.lastOutcome === "paused_by_control_plane";
+  if (lastCompletedAt && !signalOnly) {
+    details.push(`${failed ? "Last failed" : "Last completed"} ${formatDateTime(lastCompletedAt)}`);
+  }
+  if (lastHeartbeatAt && (signalOnly || !lastCompletedAt || lastHeartbeatAt > lastCompletedAt)) {
+    details.push(`Last signal ${formatDateTime(lastHeartbeatAt)}`);
+  }
+  if (!details.length) details.push("No activity reported");
+  if (!paused && nextExpectedAt) {
+    details.push(`${due ? "Due" : "Next expected"} ${formatDateTime(nextExpectedAt)}`);
+  }
+  const value = paused ? "Paused" : overdue ? "Overdue" : failed ? "Failed"
+    : !nextExpectedAt ? "No schedule" : due ? "Due now" : "Scheduled";
+  return { workerKey, value, detail: details.join(" · "), warning: overdue || failed || (!paused && !nextExpectedAt) };
 }
 
 function HealthItem({

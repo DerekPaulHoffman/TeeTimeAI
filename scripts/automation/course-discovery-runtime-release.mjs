@@ -76,7 +76,8 @@ function vercel(args) {
     : jsonCommand('npx', ['vercel', ...args]);
 }
 async function main() {
-  if (process.argv.length !== 4 || process.argv[2] !== '--runtime-sha' || !/^[a-f0-9]{40}$/u.test(process.argv[3])) reject('INVALID_RUNTIME_VERSION');
+  const scheduled = process.argv.length === 5 && process.argv[4] === '--no-wait';
+  if ((!scheduled && process.argv.length !== 4) || process.argv[2] !== '--runtime-sha' || !/^[a-f0-9]{40}$/u.test(process.argv[3])) reject('INVALID_RUNTIME_VERSION');
   const runtimeVersion = process.argv[3];
   const proof = await waitForDiscoveryRuntimeRelease({ runtimeVersion,
     readRuns: () => jsonCommand(process.platform === 'win32' ? 'gh.exe' : 'gh', ['run', 'list', '--workflow', 'verify.yml', '--commit', runtimeVersion,
@@ -88,7 +89,7 @@ async function main() {
           inspection: await vercel(['inspect', alias, '--format', 'json']) }))),
       ]);
       return { deployments: list.deployments, inspections };
-    } });
+    } }, scheduled ? { waitMs: 0 } : {});
   process.stdout.write(JSON.stringify(proof) + '\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

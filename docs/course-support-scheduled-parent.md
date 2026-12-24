@@ -11,6 +11,18 @@ Use only the assigned public read-only repair and verification paths. Do not
 run customer searches, change alert settings, force rechecks or send emails.
 Keep both the initial learning deadline and the worker retry schedule intact.
 
+After dispatch and required verification, the same scheduled parent may
+advance the existing Sol reader on an idle tick. Use the selected clean
+responder checkout and its update-course-discovery-runtime.ps1 with
+-ScheduledMaintenance -Apply, the current release and the native thread ID.
+Skip if there is a pending handoff, active work or a current reader. The
+updater verifies the exact CI run, both production domains, activation,
+Chrome heartbeat, dispatch owner and enough time to refresh every calendar.
+It checks again after two idle signals before stopping the task. Defer
+pending CI or a busy reader until the next scheduled tick. Never substitute
+a manual restart, change the schedule or approve dependencies in this path.
+Restart evidence alone earns no monitoring credit.
+
 When higher-priority checks are clear, the outdoor recovery task reads up to
 two official course sites for seasonal updates. An explicit closure earns a
 24-hour recheck. A tentative winter closing date that has passed earns only

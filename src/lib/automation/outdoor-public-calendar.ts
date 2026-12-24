@@ -3,6 +3,8 @@ import {inspectPage} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
+import {activeScheduledCalendar,scheduledCalendarUrl} from "./outdoor-directory-authority";
+import {outdoorReadTarget} from "./outdoor-followup";
 import type {Prisma} from "@prisma/client";
 
 type Venue={name:string;address:string|null;website:string|null;detectedBookingUrl:string|null;family:string};
@@ -53,7 +55,12 @@ export async function currentCityEntry(db:Prisma.TransactionClient,c:Venue & {up
 }
 
 export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch=fetch) {
-  if(!c.address || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl || directoryFor(c)!=="omaha") return null;
+  if(directoryFor(c)!=="omaha")return null;
+  return confirmedFacility(c,url,fetchImpl);
+}
+
+async function confirmedFacility(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch) {
+  if(!c.address || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl)return null;
   const sheet=teeItUp(url);
   if(!sheet) return null;
   const match=await publicFacilityIdentity({...c,address:c.address},new URL(url).origin,fetchImpl);
@@ -65,23 +72,46 @@ export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,
 // calendar in this incident cycle and no other actor has superseded it.
 export async function matchesScheduledCalendar(db:Prisma.TransactionClient,
   c:{id:string;incidentId:string;cycle:number},url:string,stateChangedAt:Date) {
-  const event=await db.courseMonitoringEvent.findUnique({
-    where:{idempotencyKey:"outdoor-review-"+c.incidentId+"-"+c.cycle},
-    select:{courseId:true,incidentId:true,source:true,eventType:true,toState:true,occurredAt:true,evidenceUrl:true,audit:true},
-  });
-  const audit=event?.audit;
-  return !!event && event.courseId===c.id && event.incidentId===c.incidentId &&
-    event.eventType==="REVALIDATION_REQUESTED" && event.source==="COURSE_SUPPORT_RESPONDER" &&
-    event.toState==="AUTO_INVESTIGATING" && +event.occurredAt===+stateChangedAt && event.evidenceUrl===url &&
-    !!audit && typeof audit==="object" && !Array.isArray(audit) && audit.action==="outdoor_scheduled_review_v1" &&
-    audit.cycle===c.cycle && ["AUTOMATION_STALLED","SOURCE_UNVERIFIED"].includes(String(audit.priorReason));
+  return await scheduledCalendarUrl(db,c,stateChangedAt)===url;
+}
+
+type Read=(url:string,home:string)=>Promise<{html:string;finalUrl:string}>;
+type Candidate=Venue & {id:string;incidentId:string;cycle:number;revision:number;updatedAt:Date;timeZone:string;
+  incidentStatus:"NEEDS_HUMAN"|"AUTO_INVESTIGATING"};
+
+// Dispatch may have already advanced a fresh lead into investigation. The
+// event merely scopes the work. Rediscover its exact URL independently before
+// consulting the public provider and keep the signed receipt for write time.
+export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candidate,now:Date,
+  read:Read=readOfficialOutdoorPage,fetchImpl:typeof fetch=fetch) {
+  const scheduled=c.incidentStatus==="AUTO_INVESTIGATING";
+  const authority=scheduled ? await activeScheduledCalendar(db,c) : null;
+  if(scheduled && (!authority || authority.website!==c.website || authority.address!==c.address))return null;
+  if(directoryFor(c)==="omaha"){
+    const city=await currentCityEntry(db,c,now);
+    if(!city || (authority && city.url!==authority.url))return null;
+    const sheet=await cityPublicCalendar(c,city.url,fetchImpl);
+    return sheet ? {sheet,city} : null;
+  }
+  const target=outdoorReadTarget(c);
+  const reviewed=authority ? null : reviewedPublicCalendar(target);
+  if(reviewed)return {sheet:reviewed,city:null};
+  const sheet=await livePublicCalendar(target,read);
+  if(!sheet)return null;
+  if((authority && sheet.metadata.bookingBaseUrl!==authority.url) ||
+      !await confirmedFacility(c,sheet.metadata.bookingBaseUrl,fetchImpl))return null;
+  return {sheet,city:null};
 }
 
 // Follow one unambiguous rates page on the same official site. No
 // account, checkout or arbitrary third-party links are fetched.
-export async function findPublicCalendar(c:Venue,read:(url:string,home:string)=>Promise<{html:string;finalUrl:string}>=readOfficialOutdoorPage) {
+export async function findPublicCalendar(c:Venue,read:Read=readOfficialOutdoorPage) {
   const known=reviewedPublicCalendar(c);
   if(known) return known;
+  return livePublicCalendar(c,read);
+}
+
+async function livePublicCalendar(c:Venue,read:Read) {
   if(!c.website || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl) return null;
   const home=new URL(c.website);
   home.protocol="https:";

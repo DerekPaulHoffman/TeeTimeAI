@@ -9,12 +9,13 @@ const release = /^[0-9a-f]{40}$/;
 // The latest worker row is overwritten by the next dispatch. Keep the exact
 // completion time also on quiet cycles when no assignment was created.
 export async function saveDispatchCompletion(db: Store, worker: Pick<AutomationWorkerState,
-  "workerKey" | "desiredState" | "lastOutcome" | "lastCompletedAt">, sha: string) {
+  "workerKey" | "desiredState" | "lastOutcome" | "lastCompletedAt">, sha: string, ownerThreadId?: string) {
   const at = worker.lastCompletedAt;
   if (!at || worker.workerKey !== "course-support-responder" || worker.desiredState !== "ACTIVE" ||
       worker.lastOutcome !== completedDispatch || !release.test(sha)) return;
   await db.automationRun.createMany({ skipDuplicates: true, data: [{
     id: receiptId(at), promptVersion: version, runtimeVersion: sha,
+    ...(ownerThreadId ? { ownerThreadId } : {}),
     startedAt: at, completedAt: at, status: "COMPLETED", outcome: completedDispatch,
   }] });
 }

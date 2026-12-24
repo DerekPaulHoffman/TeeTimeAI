@@ -1,5 +1,6 @@
 import {z} from "zod";
 import type {LocalReaderJob,Prisma} from "@prisma/client";
+import {activeScheduledCalendar} from "../automation/outdoor-directory-authority";
 
 export const directories={
   albuquerque:"https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf",
@@ -48,16 +49,34 @@ export function directoryLink(c:{name:string;address:string|null;website:string|
   return new URL("/webtrac/web/search.html?module=GR&secondarycode="+hits[0].code+"&numberofholes="+hits[0].holes,directories.albuquerque).href;
 }
 
-export async function assertDirectory(tx:Prisma.TransactionClient,row:LocalReaderJob) {
-  const c=await tx.course.findFirst({where:{id:row.courseId,isPublic:true,activeAccessRecipeId:null,
+const scheduledContext=z.object({
+  cycle:z.number().int().positive(),updatedAt:z.string().datetime(),
+  review:z.object({incidentId:z.string().min(1),revision:z.number().int().nonnegative(),url:z.string()}).strict(),
+}).strict();
+
+async function directoryOwner(tx:Prisma.TransactionClient,row:LocalReaderJob) {
+  const snapshot=row.sourceContext as Prisma.JsonObject|null;
+  if(snapshot?.review!==undefined){
+    const parsed=scheduledContext.safeParse(snapshot);
+    if(!parsed.success || row.courseKey!=="directory:omaha")return null;
+    const {review,cycle,updatedAt}=parsed.data;
+    const current=await activeScheduledCalendar(tx,{id:row.courseId,incidentId:review.incidentId,
+      revision:review.revision,cycle,updatedAt:new Date(updatedAt)});
+    return current && current.url===review.url && directoryFor(current)==="omaha" ? "omaha" : null;
+  }
+  const c=await tx.course.findFirst({where:{id:row.courseId,isPublic:true,activeAccessRecipeId:null,detectedBookingUrl:null,
     offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
     preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
     supportIncident:{status:"NEEDS_HUMAN",activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null}},
     select:{website:true,address:true,updatedAt:true,supportIncident:{select:{cycle:true}}}});
-  const directory=c && directoryFor(c);
+  return c && snapshot?.cycle===c.supportIncident?.cycle && snapshot?.updatedAt===c.updatedAt.toISOString()
+    ? directoryFor(c) : null;
+}
+
+export async function assertDirectory(tx:Prisma.TransactionClient,row:LocalReaderJob) {
+  const directory=await directoryOwner(tx,row);
   const [{now}]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS now`;
-  const snapshot=row.sourceContext as Prisma.JsonObject|null;
-  if(!directory || !c || snapshot?.cycle!==c.supportIncident?.cycle || snapshot?.updatedAt!==c.updatedAt.toISOString() ||
+  if(!directory ||
      row.courseKey!=="directory:"+directory || row.purpose!=="OFFICIAL_SOURCE_DISCOVERY" ||
      row.bookingUrl!==directories[directory] || row.teeSearchId || row.jobExpiresAt<=now ||
      +row.jobExpiresAt-+row.createdAt>300000 || row.requiredParserVersion!==3)

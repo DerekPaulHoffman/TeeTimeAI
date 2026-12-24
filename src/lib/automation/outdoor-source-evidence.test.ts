@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { matchesObservation, observedSourceLimits, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
-import { outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult } from "./outdoor-recovery";
+import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
 import { inspectDirectories } from "./outdoor-directory-recovery";
@@ -129,6 +129,26 @@ it("uses the current published county course page and distinguishes a missing po
   for (const status of [503,404]) await checkOutdoorSource(c,async()=>false,{observe,read,publicFetch:async()=>new Response("",{status})});
   expect(read).toHaveBeenCalledWith(official,official);
   expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({httpStatus:404,reason:"COUNTY_BOOKING_404"}));
+  for(const status of [204,302,503]) {
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe,publicFetch:async()=>new Response(null,{status})}))
+      .toBe("COUNTY_PORTAL_UNAVAILABLE");
+  }
+  expect(observe).toHaveBeenCalledTimes(1);
+  const reason="VERIFY_REOPENED_COUNTY_PORTAL";
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe,publicFetch:async()=>new Response("Shared portal")})).toBe(reason);
+  const changed=observe.mock.calls[1][0];
+  expect(changed).toEqual({kind:"reachablePortal",url:"https://spokanecounty.szenconnect.com/",httpStatus:200,reason});
+  const saved=sourceObservation(venue,changed,checked,next,sha)!;
+  expect(matchesObservation(saved,{...watch,reason},venue.updatedAt)).toBe(true);
+  expect(matchesObservation(saved,{...watch,reason:"COUNTY_BOOKING_404"},venue.updatedAt)).toBe(false);
+  expect(sourceObservation(venue,{...changed,httpStatus:404},checked,next,sha)).toBeNull();
+  const old={fingerprint:"page",outcome:"COUNTY_BOOKING_404",checked:checked-60000};
+  const first=recordSourceReview(old,"page",reason,checked,true);
+  expect(unchangedOutdoorSource(old,reason)).toBe(false);
+  expect(unchangedOutdoorSource(first,reason)).toBe(true);
+  expect(first.fingerprint).toBe("source-changed:page");
+  expect(recordSourceReview(first,"page",reason,checked+60000,true).fingerprint).toBe("page");
+  expect(outdoorFinding(reason)?.latestMessage).toContain("still needs verification");
 });
 it("requires a signed, dated city notice with no competing booking link",async()=>{
   const url="https://parks.omaha.gov/golf-course/";

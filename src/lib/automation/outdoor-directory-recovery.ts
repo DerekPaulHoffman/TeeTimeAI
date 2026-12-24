@@ -5,8 +5,10 @@ import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
 import type {SourceEvidence} from "./outdoor-source-evidence";
+import {activeScheduledCalendar} from "./outdoor-directory-authority";
 
-type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null};
+type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null;
+  incidentStatus?:string;incidentId?:string;revision?:number;updatedAt?:Date};
 
 // A signed city result supplies an investigation lead only. The ordinary
 // admission transaction still checks current incident ownership and demand.
@@ -39,7 +41,24 @@ export async function cityReviewLeads(db:Prisma.TransactionClient, roster: unkno
   }),+now);
 }
 
-async function readCity(db:Prisma.TransactionClient,city:Directory,c:Venue) {
+async function directoryContext(db:Prisma.TransactionClient,city:Directory,c:Venue) {
+  if(c.incidentStatus==="AUTO_INVESTIGATING"){
+    if(city!=="omaha" || !c.incidentId || c.revision===undefined || !c.updatedAt)return null;
+    const review={incidentId:c.incidentId,revision:c.revision};
+    const current=await activeScheduledCalendar(db,{id:c.id,cycle:c.cycle,updatedAt:c.updatedAt,...review});
+    if(!current || current.website!==c.website || current.address!==c.address)return null;
+    return {updatedAt:c.updatedAt.toISOString(),cycle:c.cycle,review:{...review,url:current.url}};
+  }
+  const current=await db.course.findFirst({where:{id:c.id,name:c.name,address:c.address,website:c.website,
+    isPublic:true,activeAccessRecipeId:null,detectedBookingUrl:null,
+    supportIncident:{cycle:c.cycle,status:"NEEDS_HUMAN",activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
+    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+    offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}}},
+    select:{updatedAt:true}});
+  return current ? {updatedAt:current.updatedAt.toISOString(),cycle:c.cycle} : null;
+}
+
+async function readCity(db:Prisma.TransactionClient,city:Directory,group:Venue[]) {
   const key="directory:"+city;
   const recent=await db.localReaderJob.findFirst({where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:key,
     bookingUrl:directories[city],createdAt:{gt:new Date(Date.now()-3600000)},status:"COMPLETED",
@@ -48,23 +67,24 @@ async function readCity(db:Prisma.TransactionClient,city:Directory,c:Venue) {
   if(city==="albuquerque") {
     const home="https://www.cabq.gov/parksandrecreation/recreation/golf";
     const page=await readOfficialOutdoorPage(home,home);
-    if(!inspectPage(page.html,page.finalUrl,c.name).links.some(l=>l.url===directories[city] &&
+    if(!inspectPage(page.html,page.finalUrl,group[0].name).links.some(l=>l.url===directories[city] &&
         /^online tee times$/i.test(l.label))) return null;
   }
-  const current=await db.course.findFirst({where:{id:c.id,name:c.name,address:c.address,website:c.website,
-    isPublic:true,activeAccessRecipeId:null,detectedBookingUrl:null,
-    supportIncident:{cycle:c.cycle,status:"NEEDS_HUMAN",activeBatchId:null,activeRealSearchCount:0,decisionAt:null,resolution:null},
-    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
-    offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}}},
-    select:{updatedAt:true}});
-  if(!current) return null;
+  // One signed directory read can cover several courses. A stale review
+  // on the first course must not prevent a sibling's authorized refresh.
+  let owner:{id:string;sourceContext:Prisma.InputJsonObject}|undefined;
+  for(const c of group) {
+    const sourceContext=await directoryContext(db,city,c);
+    if(sourceContext){owner={id:c.id,sourceContext};break;}
+  }
+  if(!owner) return null;
   const now=new Date();
   const verificationKey=key+":v2:"+Math.floor(+now/3600000);
   const job=await db.localReaderJob.upsert({where:{verificationKey},update:{},create:{
-    courseId:c.id,courseKey:key,purpose:"OFFICIAL_SOURCE_DISCOVERY",verificationKey,
+    courseId:owner.id,courseKey:key,purpose:"OFFICIAL_SOURCE_DISCOVERY",verificationKey,
     bookingUrl:directories[city],targetDate:now.toISOString().slice(0,10),players:1,
     requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",requiredParserVersion:3,
-    sourceContext:{updatedAt:current.updatedAt.toISOString(),cycle:c.cycle},
+    sourceContext:owner.sourceContext,
     createdAt:now,jobExpiresAt:new Date(+now+240000)}});
   for(let n=0;n<24;n++) {
     const row=await db.localReaderJob.findUnique({where:{id:job.id}});
@@ -136,7 +156,7 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
   for(const city of Object.keys(directories) as Directory[]) {
     const group=venues.filter(c=>!c.detectedBookingUrl && directoryFor(c)===city);
     if(!group.length) continue;
-    const job=await readCity(db,city,group[0]).catch(()=>null);
+    const job=await readCity(db,city,group).catch(()=>null);
     const parsed=directoryResult.safeParse(job?.result);
     for(const c of group) {
       if(!job || !parsed.success || parsed.data.directory!==city || parsed.data.jobId!==job.id) {

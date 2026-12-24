@@ -128,7 +128,7 @@ const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK"
 
 export function outdoorRetryDelay(previous:Attempt|undefined) {
   if(previous?.outcome==="WORKER_FAILED") return 3600000;
-  const base=["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"]
+  const base=["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"]
     .includes(previous?.outcome??"")?21600000:86400000;
   const delay=deferredSources.has(previous?.outcome??"")
     ? Math.min(7*86400000,base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
@@ -140,6 +140,7 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
 // A city removing its pause, however, warrants a new investigation.
 export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined) {
   if (!previous || !deferredSources.has(previous.outcome)) return false;
+  if (observation==="VERIFY_REOPENED_COUNTY_PORTAL" && previous.outcome!==observation) return false;
   if (observation==="CHECK_CITY_REOPENING" && previous.outcome!=="CHECK_CITY_REOPENING") return false;
   return deferredSources.has(observation??"");
 }
@@ -186,7 +187,8 @@ export function recordSourceReview(previous:Attempt|undefined, fingerprint:strin
     result.unchangedAttempts=previous.unchangedAttempts??1;
     result.recheckAt=previous.checked+outdoorRetryDelay(previous);
   }
-  if(confirming && ["CHECK_NEW_BOOKING_LINK","VERIFY_REOPENED_COUNTY_PORTAL","CHECK_CITY_REOPENING",
+  if(confirming && (outcome!=="VERIFY_REOPENED_COUNTY_PORTAL" || previous?.outcome!==outcome) &&
+    ["CHECK_NEW_BOOKING_LINK","VERIFY_REOPENED_COUNTY_PORTAL","CHECK_CITY_REOPENING",
     "DIRECTORY_LINK_PENDING_VERIFICATION","MATCHING_OFFICIAL_WEBSITE"].includes(outcome)) {
     result.fingerprint="source-changed:"+fingerprint;
   }

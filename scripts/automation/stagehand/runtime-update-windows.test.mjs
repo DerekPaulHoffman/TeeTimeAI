@@ -192,13 +192,25 @@ test('Windows updater requires two fresh idle acknowledgements and preserves a f
     $tokens=$null;$errors=$null
     $ast=[System.Management.Automation.Language.Parser]::ParseFile('${script.replaceAll("'", "''")}',[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Syntax errors'}
-    foreach($name in @('AtomicJson','RefreshDrain','WaitIdle')){
+    foreach($name in @('AtomicJson','RefreshDrain','WaitIdle','AssertScheduledIdle')){
       $function=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
       Invoke-Expression $function.Extent.Text
     }
     $temp=Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString()+'.json')
     try {
       $drainPath=$temp;$nonce=[Guid]::NewGuid().ToString();$drainOwned=$false;$oldHead='${'a'.repeat(40)}';$RuntimeVersion='${'b'.repeat(40)}'
+      $idle=@{action='Inspect';apply=$false;exists=$true;taskName='Tee Time Spot Course Discovery';taskPath='\\TeeTimeSpot\\'
+        state='Running';restartPrerequisites='PRESENT';ready=$true;runtimeVersion=$oldHead;workerMode='STAGEHAND_SOL'
+        heartbeatStatus='fresh';pollStatus='completed';activeOperations=0;lastHeartbeatAt=[DateTimeOffset]::UtcNow.ToString('o')}
+      AssertScheduledIdle ([pscustomobject]$idle)
+      foreach($bad in @(@{activeOperations=1},@{activeOperations=$null},@{drainNonce='another'},@{drained=$true},
+          @{ready=$false},@{lastHeartbeatAt=[DateTimeOffset]::UtcNow.AddSeconds(-65).ToString('o')},
+          @{workerMode='NATIVE_SOL'},@{runtimeVersion=$RuntimeVersion},@{pollStatus='failed'})){
+        $copy=$idle.Clone();foreach($k in $bad.Keys){$copy[$k]=$bad[$k]}
+        $refused=$false
+        try{AssertScheduledIdle ([pscustomobject]$copy)}catch{$refused=$_.Exception.Message -ceq 'MAINTENANCE_READER_BUSY'}
+        if(-not $refused){throw 'Unsafe maintenance start'}
+      }
       RefreshDrain
       if(-not $drainOwned -or (Get-Content -LiteralPath $temp -Raw|ConvertFrom-Json).nonce -cne $nonce){throw 'Own request absent'}
       $foreign=Get-Content -LiteralPath $temp -Raw|ConvertFrom-Json;$foreign.nonce=[Guid]::NewGuid().ToString();AtomicJson $temp $foreign
