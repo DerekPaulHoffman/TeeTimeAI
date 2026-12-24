@@ -30,7 +30,8 @@ import { buildOwnedOfficialSourceClaim, assertOwnedOfficialSourceJobInTransactio
 import {assertDirectory,type DirectoryResult} from "./outdoor-directory";
 import { validateOfficialSourceResult, type OfficialSourceResult, OFFICIAL_SOURCE_CAPABILITY } from "./official-source-contracts";
 import { revalidateForOfficialSourceReader } from "./official-source-revalidation";
-import type { TeeTimeSlot } from "@/lib/tee-times/matching";
+import { buildLocalReaderSlots } from "./reader-slots";
+import { activeReaderPair, enqueueNextReaderCheck, type PairOwner } from "./reader-pair";
 import {
   addIsoDateDays,
   differenceInIsoCalendarDays,
@@ -432,6 +433,7 @@ export async function queueLocalReaderCourseVerification(input: {
   force?: boolean;
   notBefore?: Date;
   evidenceRenewal?: { historicalVerificationKey: string };
+  confirmation?: PairOwner;
 }) {
   const courseKey = getLocalReaderCourseKey(input.bookingUrl);
   if (!courseKey) return null;
@@ -445,6 +447,10 @@ export async function queueLocalReaderCourseVerification(input: {
   if (input.evidenceRenewal && (!/^[a-f0-9]{64}$/u.test(input.evidenceRenewal.historicalVerificationKey) ||
     verificationKey === input.evidenceRenewal.historicalVerificationKey)) {
     throw new Error("Reader evidence renewal cannot reuse the historical verification identity.");
+  }
+  if (input.confirmation) {
+    if (!input.notBefore) return null;
+    return activeReaderPair({ ...input, notBefore: input.notBefore }, input.confirmation, true);
   }
   let existing = await prisma.localReaderJob.findUnique({
     where: { verificationKey },
@@ -1458,6 +1464,9 @@ export async function completeLocalReaderJob(input: {
       if (updated.count !== 1) {
         throw new Error("The local reader lease changed");
       }
+      if (lockedCurrent.purpose === "COURSE_VERIFICATION" && lockedCurrent.sourceContext) {
+        await enqueueNextReaderCheck(transaction, lockedCurrent, normalizedResult, databaseNow);
+      }
       if (current.purpose === "COURSE_HISTORY") {
         await finishHistoryReader(transaction, lockedCurrent, normalizedResult, claimedAt);
         await releaseHistorySlots(transaction, input.leaseToken);
@@ -2296,7 +2305,9 @@ export async function getLocalReaderCourseVerification(input: {
   players: number;
   bookingUrl: string;
   notBefore: Date;
+  confirmation?: PairOwner;
 }) {
+  if (input.confirmation) return activeReaderPair(input, input.confirmation, false);
   const courseKey = getLocalReaderCourseKey(input.bookingUrl);
   if (!courseKey) return null;
   const requiredCapability = await resolveRequiredCapability(
@@ -2309,6 +2320,7 @@ export async function getLocalReaderCourseVerification(input: {
     where: {
       teeSearchId: null,
       purpose: "COURSE_VERIFICATION",
+      sourceContext: { equals: Prisma.DbNull },
       courseId: input.courseId,
       courseKey,
       ...(courseKey.startsWith("webtrac:") ? {
@@ -2784,22 +2796,4 @@ function hasCausallyValidAuthenticatedLocalReaderObservation(input: {
     serverClaimAgeMs >= 0 &&
     deviceObservationAgeMs <= serverClaimAgeMs
   );
-}
-
-function buildLocalReaderSlots(
-  courseId: string,
-  result: LocalReaderResult,
-): TeeTimeSlot[] {
-  return result.slots.map((slot) => {
-    const holes = slot.holes.includes(18) ? 18 : slot.holes[0];
-    return {
-      sourceId: `local-${result.courseKey}-${slot.startsAtLocal}`,
-      courseId,
-      startsAt: slot.startsAtLocal,
-      availableSpots: slot.availableSpots,
-      bookingUrl: result.pageUrl,
-      ...(slot.priceCents === null ? {} : { priceCents: slot.priceCents }),
-      ...(slot.holes.length ? {holes,bookableHoleCounts:slot.holes} : {}),
-    };
-  });
 }

@@ -4,6 +4,8 @@ const prismaMocks = vi.hoisted(() => ({
   courseFindMany: vi.fn(),
   latestProbeQuery: vi.fn(),
   watchReport: vi.fn(),
+  reconfirmationReport: vi.fn(),
+  verificationRequestFindMany: vi.fn(),
   courseProbeFindMany: vi.fn(),
   coursePreferenceGroupBy: vi.fn(),
   localReaderJobFindMany: vi.fn(),
@@ -19,11 +21,12 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     course: { findMany: prismaMocks.courseFindMany },
     $queryRaw: prismaMocks.latestProbeQuery,
-    automationRun: { findFirst: prismaMocks.watchReport },
+    automationRun: { findFirst: prismaMocks.watchReport, findMany: prismaMocks.reconfirmationReport },
     courseProbe: { findMany: prismaMocks.courseProbeFindMany },
     coursePreference: { groupBy: prismaMocks.coursePreferenceGroupBy },
     localReaderJob: { findMany: prismaMocks.localReaderJobFindMany },
     courseMonitoringEvent: { findMany: prismaMocks.courseMonitoringEventFindMany },
+    courseSupportVerificationRequest: { findMany: prismaMocks.verificationRequestFindMany },
     $transaction: prismaMocks.transaction,
   },
 }));
@@ -47,6 +50,8 @@ beforeEach(() => {
   prismaMocks.courseProbeFindMany.mockResolvedValue([]);
   prismaMocks.latestProbeQuery.mockResolvedValue([]);
   prismaMocks.watchReport.mockResolvedValue(null);
+  prismaMocks.reconfirmationReport.mockResolvedValue([]);
+  prismaMocks.verificationRequestFindMany.mockResolvedValue([]);
   prismaMocks.coursePreferenceGroupBy.mockResolvedValue([]);
   prismaMocks.localReaderJobFindMany.mockResolvedValue([]);
   prismaMocks.courseMonitoringEventFindMany.mockResolvedValue([]);
@@ -60,6 +65,26 @@ beforeEach(() => {
 });
 
 describe("operator course fleet loader", () => {
+  it("keeps a recent detached reader restoration awaiting proof in both detail and totals", async () => {
+    const row = courseRow();
+    Object.assign(row.supportIncident, { status: "RESOLVED", resolution: "MONITORING_RESTORED",
+      resolvedAt: new Date(+NOW - 60000), engineeringOnly: false });
+    Object.assign(row.monitoringStatus, { state: "HEALTHY", lastSuccessfulAt: new Date(+NOW - 60000) });
+    prismaMocks.courseFindMany.mockResolvedValue([row]);
+    // Exact request metadata was selected, but no complete pair payload can be
+    // hydrated. Reporting must stay conservative even with HEALTHY persisted.
+    prismaMocks.verificationRequestFindMany.mockImplementation(async ({ select }) => select.evidence ? [] : [{
+      id: "reader-request", courseId: row.id, updatedAt: NOW, course: { supportIncident: row.supportIncident },
+    }]);
+    const detail = await loadOperatorCourseFleet({ now: NOW });
+    expect(detail.courses[0]).toMatchObject({ priorityGroup: "WATCH", readerReconfirmationPending: true,
+      statusLabel: "Awaiting reader reconfirmation", automationQueueState: "RECOVERY_REQUIRED" });
+    expect(detail.counts).toMatchObject({ working: 0, watch: 1 });
+    expect(await loadOperatorCourseFleetCounts({ now: NOW })).toEqual(detail.counts);
+    prismaMocks.verificationRequestFindMany.mockResolvedValue([]);
+    expect((await loadOperatorCourseFleet({ now: NOW })).counts).toMatchObject({ working: 1, watch: 0 });
+  });
+
   it("keeps aggregate evidence and the detailed fleet aligned for a source recheck after parking", async () => {
     const rows = fleetParityRows(null);
     const row = rows.find(c => c.id === "parked")!;
@@ -781,12 +806,13 @@ type FleetTestSelect = { [field: string]: boolean | FleetTestRelation };
 
 function countsDatabase(): OperatorCourseFleetCountsReadDatabase {
   return {
-    automationRun: { findFirst: prismaMocks.watchReport },
+    automationRun: { findFirst: prismaMocks.watchReport, findMany: prismaMocks.reconfirmationReport },
     course: { findMany: prismaMocks.courseFindMany },
     courseProbe: { findMany: prismaMocks.courseProbeFindMany },
     coursePreference: { groupBy: prismaMocks.coursePreferenceGroupBy },
     localReaderJob: { findMany: prismaMocks.localReaderJobFindMany },
     courseMonitoringEvent: { findMany: prismaMocks.courseMonitoringEventFindMany },
+    courseSupportVerificationRequest: { findMany: prismaMocks.verificationRequestFindMany },
   } as unknown as OperatorCourseFleetCountsReadDatabase;
 }
 

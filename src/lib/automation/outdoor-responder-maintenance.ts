@@ -59,9 +59,10 @@ export async function retireStaleOutdoorVerification(apply = false) {
   return withCourseSupportWriteConflictRetry(() => prisma.$transaction(async tx => {
     const [r] = await tx.$queryRaw<{
       batch: string; entry: string; incident: string; course: string; name: string;
-      cycle: number; stamp: Date;
+      cycle: number; stamp: Date; revision:number; leaseExpiresAt:Date; heartbeatAt:Date;
     }[]>`
       select b.id batch, e.id entry, i.id incident, c.id course, c.name, i.cycle,
+        b.revision,b."leaseExpiresAt",b."heartbeatAt",
         now() at time zone 'utc' stamp
       from "CourseSupportBatch" b
       join "CourseSupportBatchIncident" e on e."batchId"=b.id
@@ -97,6 +98,9 @@ export async function retireStaleOutdoorVerification(apply = false) {
       return;
     }
     await acquireCourseMonitoringWriteLockInTransaction(tx, r.course);
+    const {recordBatchOwnerGapInTransaction}=await import("./responder-progress-owner-gaps");
+    await recordBatchOwnerGapInTransaction(tx,{id:r.batch,revision:r.revision,leaseExpiresAt:r.leaseExpiresAt,
+      heartbeatAt:r.heartbeatAt,verificationRuntimeHold:null},r.stamp);
     const message = "Verification expired without a search or provider result. Verify again on the current release.";
     await tx.courseSupportBatch.update({where:{id:r.batch,status:"VERIFYING",completedAt:null,
       leaseExpiresAt:{lte:r.stamp}},data:{status:"RETRYABLE_FAILED",completedAt:r.stamp,revision:{increment:1}}});

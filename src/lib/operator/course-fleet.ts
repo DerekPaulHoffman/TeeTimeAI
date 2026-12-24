@@ -10,6 +10,7 @@ import {
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
 import { loadOperatorSourceWatches } from "./source-watches";
+import { loadOperatorReaderReconfirmation } from "./reader-reconfirmation";
 
 import {
   buildCourseInventory,
@@ -138,6 +139,8 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   });
 
   const allCourseIds = allCourses.map((course) => course.id);
+  const reconfirmation = await loadOperatorReaderReconfirmation(prisma,
+    recentRestorationIds(allCourses, now), now);
   const [
     allLatestProbes,
     selectionCounts,
@@ -281,6 +284,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: selectionCountByCourse.get(course.id) ?? 0,
         monitoringStatus: course.monitoringStatus,
+        readerReconfirmationPending: reconfirmation.has(course.id),
         sourceWatch: currentSourceWatch(watches.get(course.id), course,
           (activeAlertCountByCourse.get(course.id) ?? 0) + (activeSyntheticAlertCountByCourse.get(course.id) ?? 0)),
         incident: course.supportIncident ? { ...course.supportIncident, activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0 } : null,
@@ -315,7 +319,7 @@ export type OperatorCourseFleet = Awaited<
 export type OperatorCourseFleetCounts = OperatorCourseFleet["counts"];
 export type OperatorCourseFleetCountsReadDatabase = Pick<
   Prisma.TransactionClient,
-  "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun"
+  "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun" | "courseSupportVerificationRequest"
 >;
 
 /** A supplied client must belong to the caller's read-only RepeatableRead snapshot. */
@@ -467,6 +471,8 @@ export async function loadOperatorCourseFleetCounts(
   }
 
   const courseIds = courses.map((course) => course.id);
+  const reconfirmation = await loadOperatorReaderReconfirmation(database,
+    recentRestorationIds(courses, now), now);
   const [latestProbes, activeAlertCounts, activeSyntheticAlertCounts, watches] =
     await Promise.all([
       courseIds.length > 0
@@ -555,6 +561,7 @@ export async function loadOperatorCourseFleetCounts(
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: 0,
         monitoringStatus: course.monitoringStatus,
+        readerReconfirmationPending: reconfirmation.has(course.id),
         sourceWatch: currentSourceWatch(watches.get(course.id), course,
           activeAlertCountByCourse.get(course.id) ?? 0),
         incident: course.supportIncident ? {
@@ -600,6 +607,14 @@ export async function loadOperatorCourseFleetCounts(
     now,
   );
   return summarizeCourseInventory(inventory);
+}
+
+function recentRestorationIds(courses: readonly { id: string; supportIncident: {
+  status: string; resolution: string | null; resolvedAt: Date | null; engineeringOnly: boolean; activeRealSearchCount: number;
+} | null }[], now: Date) {
+  return courses.filter(({ supportIncident: i }) => i?.status === "RESOLVED" && i.resolution === "MONITORING_RESTORED" &&
+    i.activeRealSearchCount === 0 && i.resolvedAt && +i.resolvedAt >= +now - 7 * 86400000 && i.resolvedAt <= now)
+    .map(course => course.id);
 }
 
 function sanitizeOperatorUrl(value: string | null) {

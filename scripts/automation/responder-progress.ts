@@ -10,6 +10,8 @@ import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progre
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
+import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} from "@/lib/automation/responder-progress-recurring";
+import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
@@ -123,18 +125,22 @@ async function main(){
   // fresh scheduled pair against the same venue, recipe and source.
   const recurring=rentals.filter(o=>!o.publicCalendar && o.providerFamilyKey!==browserFamily &&
     receipts.some(r=>r.offeringId===o.id) && o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED");
+  const rentalCoverageSince=previous?.checked??checked;
   const [workers,confirmations]=await Promise.all([
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
-      const receipts=await prisma.automationRun.findMany({where:{promptVersion:revalidationVersion,status:"COMPLETED",
-        completedAt:{lte:new Date(checked)},audit:{path:["offeringId"],equals:o.id}},
-        orderBy:[{completedAt:"desc"},{id:"desc"}],take:6,
-        select:{id:true,status:true,outcome:true,completedAt:true,runtimeVersion:true,audit:true}}).catch(()=>[]);
-      const result=recentSimulatorChecks(receipts,o,new Date(checked));
-      return {id:o.id,current:result.proof,delayed:result.delayed};
+      const history=await loadRecurringHistory((cursor,take)=>prisma.automationRun.findMany({where:{promptVersion:revalidationVersion,status:"COMPLETED",
+        completedAt:{gte:recurringHistorySince(rentalCoverageSince),lte:new Date(checked)},audit:{path:["offeringId"],equals:o.id}},
+        orderBy:[{completedAt:"desc"},{id:"desc"}],take,...(cursor?{cursor:{id:cursor},skip:1}:{}),
+        select:{id:true,status:true,outcome:true,completedAt:true,runtimeVersion:true,audit:true}})).catch(()=>null);
+      const result=recentSimulatorChecks(history??[],o,new Date(checked));
+      return {id:o.id,current:result.proof,delayed:result.delayed,
+        covered:!!history && recurringIntervalCovered(history,o,rentalCoverageSince,checked)};
     })),
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
+  const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
+    ?new Date(previous.ownerGapCheckedAt):undefined,previous?.ownerGapLastId);
   const totals=countRecoveries([
     ...outdoor.map(o=>({kind:"outdoor" as const,
       ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
@@ -164,6 +170,9 @@ async function main(){
     classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
     revalidatedRentals:recurring.length-pending.size,unconfirmedRentals:pending.size,
+    rentalCoverageSince,rentalIntervalCovered:confirmations.every(c=>c.covered),
+    ownerGap:ownerGaps.gap,ownerGapCheckedAt:ownerGaps.checkedAt,
+    ...(ownerGaps.gapId?{ownerGapLastId:ownerGaps.gapId}:{}),
     deferredRentals:confirmations.filter(c=>c.delayed && c.current).length,
     intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",

@@ -16,7 +16,7 @@ export const maxSampleGap = 16 * 60_000;
 // Jitter past that boundary must not discard the following scheduled result.
 export const sampleWindow = (time:number) => Math.round(time/600000);
 const minute = 60_000;
-const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5)]);
+const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5),z.literal(6)]);
 const count=z.number().int().nonnegative();
 export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),
@@ -29,6 +29,9 @@ export const sampleSchema = z.object({
   evidenceVersion:evidenceVersion.optional(),
   workerEvidenceAvailable:z.boolean().optional(),overdueWorkers:count.optional(),
   unconfirmedRentals:count.optional(),revalidatedRentals:count.optional(),deferredRentals:count.optional(),
+  rentalCoverageSince:z.number().positive().optional(),
+  ownerGapCheckedAt:z.number().positive().optional(),
+  ownerGapLastId:z.string().min(1).max(128).optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
@@ -43,8 +46,10 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   paused:boolean; complete:boolean; intervention:boolean;
   healthy:boolean; unhealthyGap:boolean;
   readerGap?:boolean;
+  ownerGap?:boolean;
+  rentalIntervalCovered?:boolean;
 }, previous: Progress | null): Progress {
-  const {paused,complete,intervention,healthy,unhealthyGap,readerGap,...sample} = input;
+  const {paused,complete,intervention,healthy,unhealthyGap,readerGap,ownerGap,rentalIntervalCovered,...sample} = input;
   const {checked,dispatch,chrome,calendars,worktrees,freeGB} = sample;
   const interruptions:string[] = [];
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
@@ -57,13 +62,21 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
   if (readerGap) interruptions.push("Chrome reader heartbeat interruption since last report");
+  if(ownerGap) interruptions.push("Overdue responder owner since last report");
+  if(!sample.ownerGapCheckedAt) interruptions.push("Responder owner history unavailable");
   if (!sample.workerEvidenceAvailable || sample.overdueWorkers===undefined) interruptions.push("Worker status unavailable");
   else if (sample.overdueWorkers>0) interruptions.push(sample.overdueWorkers===1?"1 overdue assignment":sample.overdueWorkers+" overdue assignments");
   if (sample.unconfirmedRentals===undefined || sample.revalidatedRentals===undefined)
     interruptions.push("Simulator checks unavailable");
   else if (sample.unconfirmedRentals>0) interruptions.push(sample.unconfirmedRentals===1?
     "1 simulator awaiting fresh checks":sample.unconfirmedRentals+" simulators awaiting fresh checks");
-  const comparable = previous && previous.evidenceVersion===5 && previous.readerBuildId===sample.readerBuildId &&
+  if(rentalIntervalCovered!==true || !sample.rentalCoverageSince || sample.rentalCoverageSince>checked)
+    interruptions.push("Simulator coverage gap or unknown interval");
+  // Historical owner deadlines were overwritten at closeout before v6. Keep
+  // that observation, but never upgrade it into between-report owner proof.
+  const comparable = previous && previous.evidenceVersion===6 &&
+    !!sample.rentalCoverageSince && sample.rentalCoverageSince<=previous.checked && previous.readerBuildId===sample.readerBuildId &&
+    previous.ownerGapCheckedAt && sample.ownerGapCheckedAt && sample.ownerGapCheckedAt>=previous.ownerGapCheckedAt &&
     previous.readerGapCheckedAt && sample.readerGapCheckedAt && sample.readerGapCheckedAt>=previous.readerGapCheckedAt &&
     previous.cohort===sample.cohort && previous.since;
   const chain=[previous?.dispatch??0,...(sample.interveningDispatches??[]),dispatch];
@@ -73,10 +86,10 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
     ? reportCovered ? "Missing dispatch evidence" : "Missed progress report" : undefined;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
-  const priorObservation=previous?.evidenceVersion===5?previous.priorObservation:
+  const priorObservation=previous?.evidenceVersion===6?previous.priorObservation:
     previous?{since:previous.since,checked:previous.checked,samples:previous.samples,
       ...(previous.evidenceVersion?{evidenceVersion:previous.evidenceVersion}:{})}:undefined;
-  return { ...sample, evidenceVersion:5, ...(priorObservation?{priorObservation}:{}), ...(restartReason?{restartReason}:{}),
+  return { ...sample, evidenceVersion:6, ...(priorObservation?{priorObservation}:{}), ...(restartReason?{restartReason}:{}),
     interruptions, since, samples: since ? (continuous ? previous.samples+1 : 1) : 0 };
 }
 

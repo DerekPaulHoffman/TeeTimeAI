@@ -1622,6 +1622,7 @@ describe("executeCourseSupportVerificationStep", () => {
     expect(
       localReaderMocks.queueLocalReaderCourseVerification,
     ).toHaveBeenCalledWith({
+      confirmation: { requestId: input.requestId, leaseToken: input.leaseToken, revision: 7, runtime: runtimeVersion },
       courseId: "course-1",
       targetDate: "2026-07-24",
       players: 1,
@@ -1673,6 +1674,7 @@ describe("executeCourseSupportVerificationStep", () => {
     expect(
       localReaderMocks.getLocalReaderCourseVerification,
     ).toHaveBeenCalledWith({
+      confirmation: { requestId: input.requestId, leaseToken: input.leaseToken, revision: 7, runtime: runtimeVersion },
       courseId: "course-1",
       targetDate: "2026-07-24",
       players: 1,
@@ -1839,6 +1841,7 @@ describe("executeCourseSupportVerificationStep", () => {
     expect(
       localReaderMocks.getLocalReaderCourseVerification,
     ).toHaveBeenCalledWith({
+      confirmation: { requestId: input.requestId, leaseToken: input.leaseToken, revision: 7, runtime: runtimeVersion },
       courseId: "course-1",
       targetDate: "2026-07-24",
       players: 1,
@@ -2703,7 +2706,7 @@ describe("executeCourseSupportVerificationStep", () => {
     ).not.toHaveBeenCalled();
   });
 
-  it("fails concluded local-reader recovery closed after its one queued retry", async () => {
+  it.each([false, true])("only waits on an unexpired pair after the one concluded retry (paired %s)", async (paired) => {
     installPlaybookRuntime(completedPlaybookSeedThroughLocalReader());
     verificationMocks.attachCourseSupportVerificationProviderSnapshot.mockResolvedValueOnce(
       {
@@ -2719,15 +2722,16 @@ describe("executeCourseSupportVerificationStep", () => {
     localReaderMocks.getLocalReaderCourseKey.mockReturnValue("cps:course-1");
     localReaderMocks.getLocalReaderCourseVerification.mockResolvedValue({
       status: "PENDING",
+      ...(paired ? { pairExpiresAt: new Date("2026-07-21T12:05:00.000Z") } : {}),
     });
     verificationMocks.failCourseSupportVerificationRequest.mockResolvedValue({
       failed: true,
-      status: "STALE",
+      status: paired ? "RETRYABLE_FAILED" : "STALE",
     });
 
     await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
       outcome: "failed",
-      retryable: false,
+      retryable: paired,
     });
 
     expect(
@@ -2739,7 +2743,7 @@ describe("executeCourseSupportVerificationStep", () => {
     expect(
       verificationMocks.failCourseSupportVerificationRequest,
     ).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedRevision: 4, retryAt: null }),
+      expect.objectContaining({ expectedRevision: 4, retryAt: paired ? new Date("2026-07-21T12:02:00.000Z") : null }),
     );
     expect(
       verificationMocks.markCourseSupportVerificationDiscoveryVerified,

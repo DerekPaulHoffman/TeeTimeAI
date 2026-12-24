@@ -13,12 +13,13 @@ function tick(checked=t) {
   return {cohort:"original",readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:6,
+    rentalCoverageSince:t,rentalIntervalCovered:true,ownerGapCheckedAt:checked,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
 it("starts a new clock after adding worker and rental coverage and retains the earlier window",()=>{
   const old={...measure(tick(),null),evidenceVersion:4 as const};
   const updated=measure(tick(t+600000),old);
-  expect(updated).toMatchObject({samples:1,since:t+600000,evidenceVersion:5,
+  expect(updated).toMatchObject({samples:1,since:t+600000,evidenceVersion:6,
     priorObservation:{evidenceVersion:4,samples:1,since:t,checked:t}});
   for (const change of [{workerEvidenceAvailable:false},{overdueWorkers:1},{overdueWorkers:undefined},
       {unconfirmedRentals:2},{revalidatedRentals:undefined}]) {
@@ -66,21 +67,21 @@ it.each([{chrome:0},{calendars:0},{dispatch:t-17*60000},{dispatch:t+600001},{com
 });
 it("starts new evidence continuity instead of inheriting an old heartbeat-only streak",()=>{
   const old={...measure(tick(),null),evidenceVersion:undefined};
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:6,
     priorObservation:{since:t,checked:t,samples:1}});
 });
 it("keeps v2 samples readable but restarts continuity under acceptance-time gap tracking",()=>{
   const old={...measure(tick(),null),evidenceVersion:2 as const};
   expect(sampleSchema.safeParse(old).success).toBe(true);
   const updated=measure(tick(t+600000),old);
-  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
+  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:6,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:2}});
   expect(measure(tick(t+1200000),updated)).toMatchObject({since:t+600000,samples:2,priorObservation:updated.priorObservation});
 });
 it("retains v3 as prior observations and starts new live-reader evidence",()=>{
   const old={...measure(tick(),null),evidenceVersion:3 as const};
   expect(sampleSchema.safeParse(old).success).toBe(true);
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:5,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:6,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:3}});
   const current=measure(tick(),null);
   expect(measure({...tick(t+600000),readerBuildId:"new-build"},current)).toMatchObject({since:t+600000,samples:1});
@@ -92,6 +93,19 @@ it("allows unattended continuity while never-repaired venues remain unverified o
   expect(measure({...tick(t+600000),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},a)).toMatchObject({since:t,samples:2});
   expect(countRecoveries([{kind:"outdoor",proof:null,healthy:false}],t).regressions).toBe(0);
   expect(countRecoveries([{kind:"outdoor",proof:null,firstRepair:t-1000,healthy:true}],t).regressions).toBe(1);
+});
+it("retains v5 as prior observation because old closed owner deadlines cannot be reconstructed",()=>{
+  const old={...measure(tick(),null),evidenceVersion:5 as const};
+  const complete=measure(tick(t+600000),old);
+  expect(complete).toMatchObject({evidenceVersion:6,since:t+600000,samples:1,
+    priorObservation:{evidenceVersion:5,since:t,checked:t,samples:1}});
+  const unknown=measure({...tick(t+600000),rentalIntervalCovered:false},old);
+  expect(unknown).toMatchObject({evidenceVersion:6,since:null,samples:0,
+    interruptions:["Simulator coverage gap or unknown interval"],priorObservation:{evidenceVersion:5,since:t}});
+  expect(measure({...tick(t+600000),rentalCoverageSince:t+1},old)).toMatchObject({since:t+600000,samples:1});
+  expect(measure({...tick(t+600000),rentalIntervalCovered:undefined},old).since).toBeNull();
+  expect(measure({...tick(t+600000),ownerGap:true},measure(tick(),null)).since).toBeNull();
+  expect(measure({...tick(t+600000),ownerGapCheckedAt:undefined},measure(tick(),null)).since).toBeNull();
 });
 it("counts restoration dates rather than today's re-verification and retains historical regressions",()=>{
   expect(countRecoveries([

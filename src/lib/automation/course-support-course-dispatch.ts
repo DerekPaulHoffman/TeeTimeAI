@@ -404,6 +404,10 @@ async function expireUnlaunched(
     const baseChanged = !pinned && run.parsed.baseSha !== currentBaseSha;
     if (!baseChanged && isCourseSupportLaunchAuthorityCurrent(run.parsed, now)) continue;
     const previousState = run.parsed.state;
+    const {recordDispatchOwnerGap}=await import("./responder-progress-owner-gaps");
+    const deadline=previousState==="RESERVED"?new Date(run.parsed.expiresAt):
+      new Date(Date.parse(previousState==="BOUND"?run.parsed.boundAt!:run.parsed.launchStartedAt!)+COURSE_SUPPORT_STARTUP_TIMEOUT_MS);
+    await recordDispatchOwnerGap(tx,run.id,run.parsed,deadline,now);
     const audit: CourseDispatchAudit = { ...run.parsed, state: "EXPIRED" };
     await tx.automationRun.update({
       where: { id: run.id },
@@ -1060,7 +1064,9 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
       ...(failedLearningProgress ? { failedLearningProgress } : {}),
       continuationMode, ...(interruptedPaths ? { plannedPaths: interruptedPaths }
         : ["CLAIMED_IMPLEMENTATION", "PUBLISHED_IMPLEMENTATION"].includes(continuationMode) ? { plannedPaths: paths as string[] } : {}) });
-    if (items.length === 5) break;
+    // Return the current original-owner inventory. Native activity and one-use
+    // markers are qualified locally; an early cutoff would let the same idle
+    // or already-requested owners hide later eligible repairs on every tick.
   }
   return items;
 }

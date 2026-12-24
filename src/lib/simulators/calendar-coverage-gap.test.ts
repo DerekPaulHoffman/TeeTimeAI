@@ -54,6 +54,7 @@ it("uses a single bounded lookup and interrupts a fresh progress sample after an
     orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true}});
   const tick=(checked:number)=>({cohort:"same",checked,dispatch:checked-1000,chrome:checked-1000,calendars:checked-1000,
     workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:7,
+    ownerGapCheckedAt:checked,rentalIntervalCovered:true,rentalCoverageSince:checked-600000,
     freeGB:160,worktrees:2,removed:0,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0});
   expect(measure({...tick(+after),unhealthyGap:gap},measure(tick(+before),null)))

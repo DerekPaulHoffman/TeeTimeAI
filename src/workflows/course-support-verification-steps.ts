@@ -549,6 +549,7 @@ export async function executeCourseSupportVerificationStep(
       targetDate: intent.targetDateLocal,
       players: intent.players,
       bookingUrl: bookingUrl!,
+      confirmation: { requestId: input.requestId, leaseToken: input.leaseToken, revision, runtime: runtimeVersion },
       notBefore: readerNotBefore,
     });
     if (readerVerification?.status === "PENDING") {
@@ -623,6 +624,7 @@ export async function executeCourseSupportVerificationStep(
         targetDate: intent.targetDateLocal,
         players: intent.players,
         bookingUrl,
+        confirmation: { requestId: input.requestId, leaseToken: input.leaseToken, revision, runtime: runtimeVersion },
         notBefore: readerNotBefore,
       });
       return failVerification({
@@ -1452,6 +1454,7 @@ async function executeOrderedCourseSupportVerification(input: {
         targetDate: input.ownedIntent.targetDateLocal,
         players: input.ownedIntent.players,
         bookingUrl,
+        confirmation: { requestId: input.input.requestId, leaseToken: input.input.leaseToken, revision, runtime: input.runtimeVersion },
         notBefore,
       });
       const currentReaderResult = Boolean(
@@ -1599,6 +1602,7 @@ async function executeOrderedCourseSupportVerification(input: {
           targetDate: input.ownedIntent.targetDateLocal,
           players: input.ownedIntent.players,
           bookingUrl,
+          confirmation: { requestId: input.input.requestId, leaseToken: input.input.leaseToken, revision, runtime: input.runtimeVersion },
           notBefore,
           ...(evidenceRenewal ? { evidenceRenewal } : {}),
         });
@@ -2032,6 +2036,7 @@ async function recoverSucceededPlaybookLocalReader(input: {
     targetDate: input.intent.targetDateLocal,
     players: input.intent.players,
     bookingUrl,
+    confirmation: { requestId: input.input.requestId, leaseToken: input.input.leaseToken, revision, runtime: input.runtimeVersion },
     notBefore,
   });
   const currentReaderResult = Boolean(
@@ -2125,7 +2130,9 @@ async function recoverSucceededPlaybookLocalReader(input: {
     });
   }
 
-  const retryAt = recoveryStartedWithAttempt
+  const pairInFlight = readerVerification?.status === "PENDING" && "pairExpiresAt" in readerVerification &&
+    readerVerification.pairExpiresAt > new Date();
+  const retryAt = recoveryStartedWithAttempt && !pairInFlight
     ? null
     : new Date(Date.now() + PLAYBOOK_RETRY_MS);
   if (!recoveryStartedWithAttempt && readerVerification?.status !== "PENDING") {
@@ -2134,6 +2141,7 @@ async function recoverSucceededPlaybookLocalReader(input: {
       targetDate: input.intent.targetDateLocal,
       players: input.intent.players,
       bookingUrl,
+      confirmation: { requestId: input.input.requestId, leaseToken: input.input.leaseToken, revision, runtime: input.runtimeVersion },
       notBefore,
     });
   }

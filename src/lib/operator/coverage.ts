@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { loadOperatorReaderReconfirmation } from "./reader-reconfirmation";
 
 export type Evidence = {
   id: string;
@@ -20,6 +21,7 @@ export type Evidence = {
   support: string | null;
   repair?: string | null;
   repairedAt?: Date | null;
+  readerReconfirmationPending?: boolean;
 };
 
 export async function loadCoverage(now: Date) {
@@ -100,11 +102,18 @@ export async function loadCoverage(now: Date) {
       SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
+  const pending = await loadOperatorReaderReconfirmation(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
+    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= +now - 7 * 86400000).map(row => row.id), now);
+  for (const row of rows) if (pending.has(row.id) && row.mode === "OUTDOOR") {
+    row.readerReconfirmationPending = true;
+    row.repair = "Awaiting reconfirmation";
+  }
   return { rows, speed, trend, lastOutdoorAssignment: dispatch[0]?.startedAt ?? null };
 }
 
 export function verdict(r: Evidence, now: Date, days = 30) {
   if (r.access === "NOT_PUBLIC") return "Restricted";
+  if (r.readerReconfirmationPending) return "Awaiting reconfirmation";
   if (!r.last) return "Untested";
   if (r.last.getTime() < now.getTime() - days * 86400000) return "Stale";
   if (r.outcome === "BOOKING_NOT_OPEN") return "Waiting for release";

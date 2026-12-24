@@ -173,6 +173,7 @@ export type CourseStatusInput = {
   localReaderCandidate: boolean;
   localReaderVerifiedAt: Date | null;
   localReaderVersion: string | null;
+  readerReconfirmationPending?: boolean;
   activeAlertCount: number;
   activeSyntheticAlertCount: number;
   selectionCount: number;
@@ -466,6 +467,14 @@ function classifyCourseStatus(
   course: CourseStatusInput,
   now: Date
 ): Omit<CourseInventoryItem, "automationQueueState"> {
+  if (course.readerReconfirmationPending) {
+    return withStatus(course, "LOCAL_READER_READY", {
+      priorityGroup: "WATCH", priorityScore: 1, tone: "warning",
+      labelOverride: "Awaiting reader reconfirmation",
+      meaningOverride: "The restoration still needs two independent signed calendar readings before monitoring is counted as working.",
+      actionOverride: "Allow the bounded automatic reader reconfirmation to finish. One reading does not confirm restored monitoring.",
+    });
+  }
   if (isCourseWaitingForMaterialChange(course)) {
     return withStatus(course, "REVIEW_REQUIRED", {
       priorityGroup: "PARKED",
@@ -1342,6 +1351,7 @@ function deriveAutomationQueueState(
   course: Omit<CourseInventoryItem, "automationQueueState">,
   now: Date
 ): CourseAutomationQueueState | null {
+  if (course.readerReconfirmationPending) return "RECOVERY_REQUIRED";
   if (
     course.priorityGroup === "WORKING" ||
     course.priorityGroup === "PARKED" ||

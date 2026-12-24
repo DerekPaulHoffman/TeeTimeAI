@@ -15777,6 +15777,9 @@ export async function recoverCourseSupportBatch(input: {
         archiveReason: "Another responder owns the renewed batch lease.",
       };
     }
+    // Only stale recovery reaches these helpers. Capture the database clock
+    // immediately before each recovery write, before replacing old clocks.
+    const {recordBatchOwnerGap,recordBatchOwnerGapInTransaction}=await import("./responder-progress-owner-gaps");
     if (readCourseSupportSelectionLane(batch.summary) !== "ACTIVE_ALERT") {
       const earlierBackgroundWork = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
         `SELECT "id" FROM "CourseSupportBatch"
@@ -15883,7 +15886,7 @@ export async function recoverCourseSupportBatch(input: {
               "The superseding course decision changed during responder recovery.",
             );
           }
-
+          await recordBatchOwnerGapInTransaction(tx,batch,now);
           const batchUpdated = await tx.courseSupportBatch.updateMany({
             where: {
               id: batch.id,
@@ -16611,6 +16614,7 @@ export async function recoverCourseSupportBatch(input: {
                       "Detached verification execution changed during safe responder requeue.",
                     );
                   }
+                  await recordBatchOwnerGapInTransaction(tx,batch,now);
                   return tx.courseSupportBatch.updateMany({
                     where: {
                       id: batch.id,
@@ -16761,6 +16765,7 @@ export async function recoverCourseSupportBatch(input: {
                       },
                     ),
                   });
+                  await recordBatchOwnerGapInTransaction(tx,batch,now);
                   return tx.courseSupportBatch.updateMany({
                     where: {
                       id: batch.id,
@@ -17201,6 +17206,7 @@ export async function recoverCourseSupportBatch(input: {
               }
             }
           }
+          await recordBatchOwnerGapInTransaction(tx,batch,now);
           const batchUpdated = await tx.courseSupportBatch.updateMany({
             where: {
               id: batch.id,
@@ -17573,6 +17579,7 @@ export async function recoverCourseSupportBatch(input: {
     const recoveredReleaseSha = firstClaimedRepair ? null :
       batch.releaseSha ??
       (input.currentHeadSha !== batch.baseSha ? input.currentHeadSha : null);
+    await recordBatchOwnerGap(batch,now);
     const updated = await prisma.courseSupportBatch.updateMany({
       where: {
         id: batch.id,

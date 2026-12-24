@@ -82,6 +82,13 @@ import {
   parseDeferredFailureHandoffSignal,
 } from "./course-support-deferred-failure-handoff";
 
+const readVerifiedReaderPair = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/local-reader/reader-pair", () => ({ readVerifiedReaderPair }));
+const pairReceipt = {
+  firstId: "signed-job-1", secondId: "signed-job-2",
+  firstObservedAt: "2026-07-21T11:58:00.000Z", observedAt: "2026-07-21T12:00:00.000Z",
+};
+
 const releaseSha = "a".repeat(40);
 const newerReleaseSha = "b".repeat(40);
 const priorReleaseSha = "c".repeat(40);
@@ -4876,7 +4883,8 @@ describe("course-support verification terminal evidence", () => {
     expect(JSON.stringify(evidence)).not.toContain("session=secret");
   });
 
-  it("completes an owned local-reader request after a direct SUCCEEDED ledger result", async () => {
+  it("completes an owned local-reader request after two signed checks", async () => {
+    readVerifiedReaderPair.mockResolvedValueOnce(pairReceipt);
     prismaMocks.requestFindUnique.mockResolvedValue(
       assignedLocalReaderRequest({
         attemptLedger: localReaderSucceededLedger(),
@@ -4913,9 +4921,27 @@ describe("course-support verification terminal evidence", () => {
         data: expect.objectContaining({
           status: "SUCCEEDED",
           completedAt: now,
+          evidence: expect.objectContaining({ readerPair: pairReceipt }),
         }),
       }),
     );
+  });
+
+  it("does not promote a successful reader stage without two authenticated observations", async () => {
+    readVerifiedReaderPair.mockResolvedValueOnce(null);
+    prismaMocks.requestFindUnique.mockResolvedValue(assignedLocalReaderRequest({
+      attemptLedger: localReaderSucceededLedger(),
+      requestOverrides: {
+        discoveryAttemptedAt: new Date("2026-07-21T11:57:30.000Z"),
+        discoveryVerifiedAt: new Date("2026-07-21T11:58:30.000Z"),
+      },
+    }));
+    await expect(completeCourseSupportVerificationRequest({
+      requestId: "request-1", expectedRevision: 1, leaseToken: "lease-1", runtimeVersion: releaseSha,
+      observation: { outcome: "NO_MATCH", observedAt: now, providerExecution: true, adapterKey: "LOCAL_READER:TENFORE" },
+      now,
+    })).resolves.toMatchObject({ completed: false, reason: "invalid_evidence" });
+    expect(readVerifiedReaderPair).toHaveBeenCalledOnce();
   });
 
   it("rejects completion when the batch completed after provider execution began", async () => {
@@ -5507,6 +5533,7 @@ describe("course-support verification terminal evidence", () => {
   });
 
   it("returns exact owned local-reader proof after a direct SUCCEEDED ledger result", async () => {
+    readVerifiedReaderPair.mockResolvedValueOnce(pairReceipt).mockResolvedValueOnce({ ...pairReceipt, secondId: "other" });
     const successfulRequest = assignedLocalReaderRequest({
       attemptLedger: localReaderSucceededLedger(),
       requestOverrides: {
@@ -5523,7 +5550,7 @@ describe("course-support verification terminal evidence", () => {
       },
     });
     successfulRequest.evidence = {
-      ...verificationEvidence(),
+      ...verificationEvidence(), adapterKey: "LOCAL_READER:TENFORE", readerPair: pairReceipt,
       providerSnapshotFingerprint:
         successfulRequest.providerSnapshotFingerprint,
     };
@@ -5542,6 +5569,9 @@ describe("course-support verification terminal evidence", () => {
       outcome: "NO_MATCH",
       completedAt: now,
     });
+    await expect(getEligibleCourseSupportVerificationProof({
+      batchIncidentId: "batch-incident-1", releaseSha, now,
+    })).resolves.toEqual({ eligible: false, reason: "invalid_evidence" });
   });
 
   it("keeps active-demand proof fencing for an owned local-reader success", async () => {

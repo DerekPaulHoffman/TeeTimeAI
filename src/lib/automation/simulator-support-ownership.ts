@@ -814,6 +814,8 @@ export async function reconcileExpiredSimulatorResearchExecutions(tx: Prisma.Tra
     // A valid code dependency is not expired research. Cancellation/source drift
     // still releases this ungranted reservation without erasing its intent.
     if ((claim.phase === "WAITING_IMPLEMENTATION" || repairCurrent) && !sourceWithdrawn && !sourceChanged) continue;
+    const {recordDispatchOwnerGap}=await import("./responder-progress-owner-gaps");
+    await recordDispatchOwnerGap(tx,run.id,audit,new Date(claim.leaseExpiresAt),now);
     const retryAt = !sourceWithdrawn && !sourceChanged ? new Date(now.getTime() + 15 * 60_000) : null;
     if (retryAt) await tx.simulatorSupportIncident.update({ where: { id: source!.incident.id }, data: { retryAt } });
     const updated = { ...audit, simulatorResearch: readSimulatorResearchState(research, claim.sourceFingerprint),
@@ -867,6 +869,8 @@ export async function reconcileExpiredSimulatorMetadataVerification(tx: Prisma.T
         preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
       }});
       if (!idle || getSimulatorOfferingSourceFingerprint(idle)!==claim.sourceFingerprint) continue;
+      const {recordDispatchOwnerGap}=await import("./responder-progress-owner-gaps");
+      await recordDispatchOwnerGap(tx,run.id,audit,new Date(claim.leaseExpiresAt),now);
       const finished = await tx.automationRun.updateMany({where:{id:run.id,status:"RUNNING",completedAt:null,
         audit:{equals:audit as unknown as Prisma.InputJsonValue}},
         data:{status:"COMPLETED",completedAt:now,outcome:"simulator_source_withdrawn"}});
@@ -891,6 +895,8 @@ export async function reconcileExpiredSimulatorMetadataVerification(tx: Prisma.T
         monitoringVerified: false, customerAcceptance: false,
       },
     };
+    const {recordDispatchOwnerGap}=await import("./responder-progress-owner-gaps");
+    await recordDispatchOwnerGap(tx,run.id,audit,new Date(claim.leaseExpiresAt),now);
     const runUpdated = await tx.automationRun.updateMany({ where: {
       id: run.id, status: "RUNNING", completedAt: null,
       AND: [

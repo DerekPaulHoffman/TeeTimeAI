@@ -44,6 +44,52 @@ function fixture() {
 }
 
 describe("scheduled implementation follow-through", () => {
+  function cohort(count: number) {
+    const members = Array.from({ length: count }, (_, index) => {
+      const f = fixture(), suffix = String(index + 1).padStart(12, "0");
+      f.batch.id += suffix;
+      f.batch.reference += suffix;
+      f.batch.ownerThreadId = `aaaaaaaa-bbbb-4ccc-8ddd-${suffix}`;
+      const entry = f.batch.incidents[0];
+      entry.course.id += suffix;
+      entry.courseId = entry.course.id;
+      entry.incidentId += suffix;
+      entry.incident.activeBatchId = f.batch.id;
+      f.batch.summary.dispatchAssignmentRef = `course-assignment-12345678-1234-4234-8234-${suffix}`;
+      f.batch.summary.claim.providerSnapshotFingerprint = buildCourseSupportProviderSnapshotFingerprint(entry.course as never);
+      f.audit.assignmentRef = f.batch.summary.dispatchAssignmentRef;
+      f.audit.childThreadId = f.batch.ownerThreadId;
+      f.audit.target.courseId = entry.courseId;
+      f.audit.target.incidentId = entry.incidentId;
+      return f;
+    });
+    const tx = members[0].tx;
+    tx.courseSupportBatch.findMany.mockResolvedValue(members.map(f => f.batch));
+    tx.automationRun.findMany.mockResolvedValue(members.map(f => ({ audit: f.audit })));
+    return { members, run: () => collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient,
+      members.map(f => f.batch) as never, members[0].now) };
+  }
+
+  it.each([6, 15])("keeps every current owner visible in a %i-owner inventory before local native qualification", async count => {
+    const f = cohort(count), before = f.members.map(member => structuredClone(member.batch));
+    const first = await f.run();
+    expect(first.map(item => item.assignmentRef)).toEqual(f.members.map(member => member.audit.assignmentRef));
+    // The server cannot see that the local helper already requested the first
+    // five wakes. Repeated projection must still expose the sixth and later.
+    expect(await f.run()).toEqual(first);
+    expect(f.members.map(member => member.batch)).toEqual(before);
+  });
+
+  it("retains source and original-owner rejection after the fifth projected repair", async () => {
+    const f = cohort(8);
+    f.members[5].batch.summary.claim.providerSnapshotFingerprint = "c".repeat(64);
+    f.members[6].audit.childThreadId = "foreign-owner";
+    const items = await f.run();
+    expect(items.map(item => item.assignmentRef)).toEqual(f.members
+      .filter((_, index) => index !== 5 && index !== 6).map(member => member.audit.assignmentRef));
+    expect(items.at(-1)?.threadId).toBe(f.members[7].batch.ownerThreadId);
+  });
+
   it("returns the acknowledged original owner for an expired independent implementation with no progress", async () => {
     const f = fixture(), before = structuredClone(f.batch);
     expect(await f.run()).toEqual([expect.objectContaining({ threadId: f.batch.ownerThreadId,

@@ -5,7 +5,6 @@ import type {
   AutomationEligibility,
   AutomationReason,
   BookingMethod,
-  CourseMonitoringMode,
   CourseSupportFailureClass,
   DetectedPlatform,
   ProbeOutcome,
@@ -16,10 +15,9 @@ import { normalizeTimeZone } from "@/lib/timezones";
 
 import { getCourseLocalDateStorageBoundary } from "./date-boundary";
 import { getCourseSupportEffectiveVerificationEndpoint } from "./course-support-verification-deadline";
-import {
-  canonicalizeCourseProviderExecutionEvidence,
-  stableCourseProviderExecutionEvidenceValue,
-} from "./course-provider-execution-evidence";
+import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-provider-fingerprint";
+import { readVerifiedReaderPair } from "@/lib/local-reader/reader-pair";
+export { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-provider-fingerprint";
 import {
   AUTOMATION_PLAYBOOK_VERSION,
   assessAutomationPlaybook,
@@ -1377,13 +1375,23 @@ export async function completeCourseSupportVerificationRequest(input: {
         }
       }
 
-      const evidence = buildAllowlistedEvidence(
+      const baseEvidence = buildAllowlistedEvidence(
         input.observation,
         ownedRequest,
         provider,
         input.runtimeVersion,
         now,
       );
+      const readerObservation = requiresReaderPair(ownedRequest, baseEvidence.adapterKey) &&
+        SUCCESSFUL_PROBE_OUTCOMES.has(input.observation.outcome);
+      const readerPair = readerObservation
+        ? await readVerifiedReaderPair(transaction, ownedRequest, String(baseEvidence.observedAt), now)
+        : null;
+      if (readerObservation && !readerPair) {
+        await markRequestStale(transaction, ownedRequest, now, "invalid_evidence");
+        return rejectedCompletion("invalid_evidence");
+      }
+      const evidence = readerPair ? { ...baseEvidence, readerPair } : baseEvidence;
       const updated =
         await transaction.courseSupportVerificationRequest.updateMany({
           where: ownedCheckingWhere(input, now),
@@ -1848,6 +1856,16 @@ export async function getEligibleCourseSupportVerificationProof(input: {
         await markRequestStale(transaction, request, now, "invalid_evidence");
         return rejectedProof("invalid_evidence");
       }
+      if ((requiresReaderPair(request, request.evidence.adapterKey) || request.evidence.readerPair !== undefined) &&
+          SUCCESSFUL_PROBE_OUTCOMES.has(request.outcome)) {
+        const pair = await readVerifiedReaderPair(transaction, request, String(request.evidence.observedAt), request.completedAt);
+        const saved = asJsonRecord(request.evidence.readerPair);
+        if (!pair || saved.firstId !== pair.firstId || saved.secondId !== pair.secondId ||
+            saved.firstObservedAt !== pair.firstObservedAt || saved.observedAt !== pair.observedAt) {
+          await markRequestStale(transaction, request, now, "invalid_evidence");
+          return rejectedProof("invalid_evidence");
+        }
+      }
       const eligibility = await evaluateDetachedEligibility(
         transaction,
         buildDetachedEligibilityInputFromRequest(request),
@@ -2048,38 +2066,6 @@ export function buildCourseSupportVerificationIntent(
   };
 }
 
-export function buildCourseSupportProviderSnapshotFingerprint(input: {
-  timeZone?: string | null;
-  website?: string | null;
-  detectedBookingUrl?: string | null;
-  detectedPlatform: DetectedPlatform;
-  providerFamilyKey?: string | null;
-  bookingMethod: BookingMethod;
-  bookingWindowDaysAhead?: number | null;
-  bookingWindowEvidenceUrl?: string | null;
-  bookingReleaseTimeLocal?: string | null;
-  bookingWindowSource?: string | null;
-  bookingWindowConfidence?: number | null;
-  automationEligibility: AutomationEligibility;
-  automationReason: AutomationReason;
-  monitoringMode?: CourseMonitoringMode;
-  bookingAccessMode?: string | null;
-  isPublic?: boolean | null;
-  intelligenceVerifiedAt?: Date | null;
-  intelligenceReviewAt?: Date | null;
-  intelligenceConfidence?: number | null;
-  bookingMetadata?: unknown;
-  layoutHoleCounts?: number[];
-  layoutHolesVerifiedAt?: Date | null;
-}) {
-  return createHash("sha256")
-    .update(
-      stableCourseProviderExecutionEvidenceValue(
-        canonicalizeCourseProviderExecutionEvidence(input),
-      ),
-    )
-    .digest("hex");
-}
 
 function buildProviderSnapshot(course: ProviderCourseSnapshot) {
   return {
@@ -3902,6 +3888,11 @@ function asJsonRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+function requiresReaderPair(request: VerificationExecutionRow, adapter: unknown) {
+  return request.course.monitoringMode === "LOCAL_READER_ONLY" ||
+    (typeof adapter === "string" && /^local[-_]reader(?:[:.]|$)/i.test(adapter));
 }
 
 function isCoherentVerificationEvidence(

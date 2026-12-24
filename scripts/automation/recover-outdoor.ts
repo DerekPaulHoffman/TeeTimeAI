@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
+import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
@@ -45,6 +46,10 @@ async function main() {
       console.log({eligible:0,deferred:"Outdoor verification in progress"});
       return;
     }
+  }
+  if(apply && process.env.SCHEDULED_VERIFICATION==="1") {
+    await reconfirmLegacyOutdoorReaders(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+      .catch(()=>console.warn("Detached reader reconfirmation deferred."));
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;

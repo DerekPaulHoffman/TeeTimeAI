@@ -6,6 +6,7 @@ const row = { last: now, access: "PUBLIC", outcome: "NO_MATCH" } as Evidence;
 describe("operator verification", () => {
   it("distinguishes empty calendars from unopened windows and failed reads", () => {
     expect(verdict(row, now)).toBe("Verified");
+    expect(verdict({ ...row, readerReconfirmationPending: true }, now)).toBe("Awaiting reconfirmation");
     expect(verdict({ ...row, outcome: "BOOKING_NOT_OPEN" }, now)).toBe(
       "Waiting for release",
     );

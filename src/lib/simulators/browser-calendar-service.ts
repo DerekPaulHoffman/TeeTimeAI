@@ -21,6 +21,7 @@ import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion } from "./calendar-coverage-gap";
 
+export const calendarFailureVersion = "simulator-calendar-failure-v1";
 const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
 
 export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; retryCalendar?:true }> {
@@ -140,10 +141,29 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
       const alreadyVerified = row.monitoringState === "HEALTHY" && !!row.monitoringVerifiedAt &&
         (!row.lastFailureAt || row.lastFailureAt < row.monitoringVerifiedAt) &&
         state.sourceFingerprint === state.leaseSource;
+      // Preserve the first failure in each outage before the next good read
+      // replaces it. Never store a provider response, URL, or device token.
+      if ("failure" in result && !state.failure) {
+        await tx.automationRun.create({ data: {
+          promptVersion: calendarFailureVersion, runtimeVersion: getAutomationRuntimeVersion(),
+          auditSchemaVersion: 1, status: "COMPLETED", outcome: "public_calendar_read_failed",
+          startedAt: observedAt, completedAt: acceptedAt, audit: {
+            offeringId: row.id, calendar: job.key, failure: result.failure, readerVersion: version,
+            sourceFingerprint: state.leaseSource, previousObservedAt: state.observedAt?.toISOString() ?? null,
+          },
+        } });
+      }
+      // After a previously healthy calendar responds again, schedule one
+      // confirmation a minute after acceptance. Preserve first enrollment,
+      // failure backoff and normal polling. Each read acquires its own slot.
+      const recovering = days && state.failure && row.monitoringState === "DEGRADED_RETRYING" &&
+        row.monitoringVerifiedAt && state.sourceFingerprint === state.leaseSource;
+      const nextCheckAt = recovering ? new Date(+acceptedAt + 60_000)
+        : new Date(+observedAt + (days && (alreadyVerified || pair) ? 180_000 : 210_000));
       await tx.simulatorCalendar.update({
         where: { offeringId: row.id },
         data: {
-          nextCheckAt: new Date(+observedAt + (days && (alreadyVerified || pair)?180000:210000)),
+          nextCheckAt,
           leaseToken: null,
           leaseStartedAt: null,
           leaseExpiresAt: null,

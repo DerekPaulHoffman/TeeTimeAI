@@ -9,6 +9,7 @@ import { claimProviderRequestLease, GLOBAL_PROVIDER_REQUEST_KEY, releaseProvider
   tryBackgroundProviderRead,tryScheduledSimulatorResource } from "@/lib/automation/provider-request-lease";
 import { browserFamily, calendars } from "./browser-calendar";
 import { readBrowserCalendar } from "./browser-calendar-availability";
+import { calendarFailureVersion } from "./browser-calendar-service";
 import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
 
 const url = process.env.SIMULATOR_TEST_DATABASE_URL;
@@ -198,8 +199,25 @@ it.skipIf(!url)(
       expect((await prisma.simulatorCalendar.findUniqueOrThrow({ where: { offeringId: id } })).days).toBeNull();
       const failedCalendar=await prisma.simulatorCalendar.findUniqueOrThrow({where:{offeringId:id}});
       expect(+failedCalendar.nextCheckAt-+failedCalendar.observedAt!).toBe(210000);
+      const recheck = async () => {
+        await prisma.simulatorCalendar.update({ where: { offeringId: id }, data: { nextCheckAt: new Date() } });
+        return (await (await post({ next: true })).json()).job;
+      };
+      expect((await post({ ...report, job: await recheck(), result: { failure: "TIMEOUT" } })).status).toBe(200);
+      const before = Date.now();
+      expect((await post({ ...report, job: await recheck() })).status).toBe(200);
+      const verifying = await prisma.simulatorCalendar.findUniqueOrThrow({ where: { offeringId: id } });
+      expect(+verifying.nextCheckAt).toBeGreaterThanOrEqual(before + 60_000);
+      expect(+verifying.nextCheckAt).toBeLessThanOrEqual(Date.now() + 60_000);
+      expect((await sessions()).status).toBe("UNAVAILABLE");
+      expect((await post({ ...report, job: await recheck() })).status).toBe(200);
+      expect((await sessions()).status).toBe("CHECKED");
+      expect(await prisma.automationRun.findMany({ where: { promptVersion: calendarFailureVersion,
+        audit: { path: ["offeringId"], equals: id } } })).toMatchObject([
+        { outcome: "public_calendar_read_failed", audit: { calendar: "anthony", failure: "PAGE" } },
+      ]);
     } finally {
-      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:calendarCoverageGapVersion,
+      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:{in:[calendarCoverageGapVersion,calendarFailureVersion]},
         audit:{path:["offeringId"],equals:offeringId}}});
       await prisma.course.delete({ where: { id: course.id } });
       vi.unstubAllEnvs();
