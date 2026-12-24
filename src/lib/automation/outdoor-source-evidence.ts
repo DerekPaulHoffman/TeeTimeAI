@@ -1,0 +1,77 @@
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
+import { currentSourceWatch, outdoorWatchVersion, readSourceWatches, type WatchPlan } from "./outdoor-watch";
+
+// A dated observation of the public source. This is never a monitoring proof,
+// a change of access rights or permission to close the underlying incident.
+export const sourceEvidenceVersion = "outdoor-source-observation-v1";
+const release = /^[a-f0-9]{40}$/;
+const timestamp = z.number().int().positive();
+const url = z.string().max(512).refine(value => {
+  if (!URL.canParse(value)) return false;
+  const u = new URL(value);
+  return u.protocol === "https:" && !u.username && !u.password && !u.port && !u.search && !u.hash &&
+    !/\b(?:token|auth|password|checkout|account)\b/i.test(u.pathname);
+});
+const job = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const source = z.discriminatedUnion("kind", [
+  z.object({ kind:z.literal("official"), url,
+    reason:z.enum(["PHONE","WALK_IN","RECHECK_REOPENING","SIGN_IN_LINK","PRIVATE_CLUB_NOTICE",
+      "RESIDENT_ASSOCIATION","PRACTICE_FACILITY","PACKAGE_DIRECTORY"]) }).strict(),
+  z.object({ kind:z.literal("place"), reason:z.enum(["PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"]) }).strict(),
+  z.object({ kind:z.literal("portal"), reason:z.literal("COUNTY_BOOKING_404"),
+    url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(404) }).strict(),
+  z.object({ kind:z.literal("directory"), reason:z.literal("CITY_BOOKING_PAUSED"),
+    url:z.literal("https://parks.omaha.gov/golf-course/"), job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("redirect"), reason:z.literal("EMAIL_VERIFICATION_REQUIRED"),
+    url, job, observed:timestamp }).strict(),
+]);
+export type SourceEvidence = z.infer<typeof source>;
+type Event = { id:string; name:string; incidentId:string; cycle:number; revision:number; updatedAt:Date };
+const audit = z.object({courseId:z.string(),incidentId:z.string(),cycle:z.number().int(),
+  revision:z.number().int(),courseUpdated:timestamp,checked:timestamp,expires:timestamp,source}).strict();
+type Store = Pick<Prisma.TransactionClient,"automationRun">;
+const idFor = (courseId:string, checked:number) => sourceEvidenceVersion+"-"+courseId+"-"+checked;
+
+export function sourceObservation(c:Event, finding:SourceEvidence, checked:number, expires:number, sha:string) {
+  const row = audit.safeParse({courseId:c.id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
+    courseUpdated:+c.updatedAt,checked,expires,source:finding});
+  if (!row.success || !release.test(sha) || +c.updatedAt>checked || expires<=checked ||
+      expires-checked>7*86400000 || ("observed" in finding &&
+        (finding.observed>checked || checked-finding.observed>3600000))) return null;
+  return {id:idFor(c.id,checked),promptVersion:sourceEvidenceVersion,status:"COMPLETED" as const,
+    outcome:"source_observed",startedAt:new Date(checked),completedAt:new Date(checked),runtimeVersion:sha,audit:row.data};
+}
+
+type Observation = {id:string;startedAt:Date;completedAt:Date|null;runtimeVersion:string|null;audit:unknown};
+export function matchesObservation(r:Observation, watch:WatchPlan, updatedAt:Date) {
+  const parsed=audit.safeParse(r.audit);
+  if (!parsed.success || !r.completedAt || !release.test(r.runtimeVersion??"")) return false;
+  const a=parsed.data;
+  return r.id===idFor(watch.courseId,watch.checked) && +r.startedAt===watch.checked && +r.completedAt===watch.checked &&
+    a.courseId===watch.courseId && a.courseUpdated===+updatedAt && a.courseUpdated<=watch.checked &&
+    a.incidentId===watch.incidentId && a.cycle===watch.cycle && a.revision===watch.revision &&
+    a.checked===watch.checked && a.expires===watch.next && a.source.reason===watch.reason &&
+    (!("observed" in a.source) || (a.source.observed<=watch.checked && watch.checked-a.source.observed<=3600000));
+}
+
+type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};
+export async function observedSourceLimits(db:Store, courses:Current[], now:Date) {
+  const report=await db.automationRun.findFirst({where:{promptVersion:outdoorWatchVersion,
+    status:"COMPLETED",outcome:"source_watch_planned",startedAt:{lte:now}},
+    orderBy:{startedAt:"desc"},select:{completedAt:true,audit:true}});
+  const plan=readSourceWatches(report,now);
+  const bound=new Map<string,{watch:WatchPlan;updatedAt:Date}>();
+  for (const c of courses) {
+    const watch=plan.get(c.id);
+    if (watch && currentSourceWatch(watch,c,c.preferences.length))
+      bound.set(idFor(c.id,watch.checked),{watch,updatedAt:c.updatedAt});
+  }
+  if (!bound.size) return [];
+  const rows=await db.automationRun.findMany({where:{id:{in:[...bound.keys()]},promptVersion:sourceEvidenceVersion,
+    status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
+  return rows.flatMap(r=>{
+    const b=bound.get(r.id);
+    return b && matchesObservation(r,b.watch,b.updatedAt) ? [r.id] : [];
+  });
+}

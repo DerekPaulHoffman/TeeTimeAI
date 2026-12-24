@@ -8,6 +8,7 @@ import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
 import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
+import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { hasCalendarCoverageGapSince } from "@/lib/simulators/calendar-coverage-gap";
@@ -73,8 +74,11 @@ async function main(){
     prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
       OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
       include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
-    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,monitoringStatus:{select:{state:true,lastFailureAt:true}},
-      supportIncident:{select:{status:true,resolution:true,cycle:true,decisionActorId:true,decisionAt:true}}}}),
+    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,
+      preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
+      monitoringStatus:{select:{state:true,lastFailureAt:true}},
+      supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
+        failureClass:true,humanReviewReason:true,nextAttemptAt:true,activeBatchId:true,resolvedAt:true,activeRealSearchCount:true}}}}),
     prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
       course:{select:{timeZone:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion},orderBy:{startedAt:"desc"},select:{audit:true}}),
@@ -129,6 +133,7 @@ async function main(){
     const rows=z.array(z.object({id:z.string(),checked:z.iso.datetime()})).max(150).parse(JSON.parse(read(name)));
     return ids.filter(id=>rows.some(r=>r.id===id && Date.parse(r.checked)>=+start && Date.parse(r.checked)<=checked)).length;
   };
+  const watchedLimits=await observedSourceLimits(prisma,outdoor,new Date(checked)).catch(()=>[]);
   const classifiedOutdoor=outdoor.filter(o=>o.supportIncident?.status==="RESOLVED" &&
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
@@ -136,7 +141,7 @@ async function main(){
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerGapCheckedAt:readerGaps.checkedAt,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
-    classifiedOutdoor,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor,
+    classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
     intervention:outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),

@@ -4,6 +4,7 @@ import {directories,directoryFor,directoryLink,directoryResult,omahaDirectoryHin
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
+import type {SourceEvidence} from "./outdoor-source-evidence";
 
 type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null};
 
@@ -107,7 +108,7 @@ export async function linkedRound(c:Venue,read:(url:string,home:string)=>Promise
   return matches.size===1?[...matches][0]:null;
 }
 
-export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venue[]) {
+export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venue[],evidence?:Map<string,SourceEvidence>) {
   const notes=new Map<string,string>();
   async function record(c:Venue,url:string,directoryJob?:string) {
     const incident=await db.courseSupportIncident.findFirst({where:{courseId:c.id,cycle:c.cycle,status:"NEEDS_HUMAN",
@@ -148,6 +149,11 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
           notes.set(c.id,"CHECK_NEW_BOOKING_LINK");
           continue;
         }
+        if (city==="omaha" && parsed.data.paused && !parsed.data.bookingLinks?.length && job.deviceId &&
+            job.teeSearchId===null && job.claimedAt && job.completedAt && job.completedAt>=job.claimedAt &&
+            Date.parse(parsed.data.observedAt)===+job.claimedAt && job.bookingUrl===directories.omaha)
+          evidence?.set(c.id,{kind:"directory",url:"https://parks.omaha.gov/golf-course/",reason:"CITY_BOOKING_PAUSED",
+            job:job.id,observed:+job.claimedAt});
         notes.set(c.id,parsed.data.paused?"CITY_BOOKING_PAUSED":city==="omaha"?"CHECK_CITY_REOPENING":"NO_DIRECTORY_MATCH");
         continue;
       }

@@ -7,18 +7,20 @@ import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import { outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
+import { countyCoursePage } from "@/lib/automation/outdoor-followup";
 
 type Row = {
   id: string;
   name: string;
   state: string;
   website: string | null;
+  address: string | null;
   metadata: unknown;
   timeZone: string;
   cycle: number;
   failure: string;
 };
-type Result = Omit<Row, "website" | "metadata" | "timeZone"> & {
+type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone"> & {
   version: 4;
   navigationVersion?: number;
   checked: string;
@@ -52,7 +54,7 @@ async function main() {
     throw Error("Invalid outdoor roster");
   const rows = await prisma.$queryRaw<Row[]>`
     SELECT c.id,c.name,coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) state,
-      c.website,c."timeZone",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
+      c.website,c.address,c."timeZone",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."automationEligibility"='ALLOWED' AND c."automationReason"='NONE'
         AND c."bookingMethod"='PUBLIC_ONLINE' THEN c."bookingMetadata" END metadata,
       i.cycle,i."failureClass"::text failure
@@ -106,23 +108,24 @@ async function main() {
   }
   async function worker() {
     while (pending.length) {
-      const { website, metadata, timeZone, ...course } = pending.shift()!;
+      const { website, address, metadata, timeZone, ...course } = pending.shift()!;
+      const official=countyCoursePage({website,address,name:course.name})??website;
       let hints: { reason: string; urls: string[] } = {
         reason: "NO_SITE",
         urls: [],
       };
       const facts:OutdoorSourceFacts[]=[];
-      if (website)
+      if (official)
         try {
           const evidence = await collectOfficialSiteEvidence(
-            website,
+            official,
             undefined,
             course.name,
             pages,
             wp,
-            website,
+            official,
           );
-          hints = await followOutdoorSourceHints(website, course.name, evidence,undefined,
+          hints = await followOutdoorSourceHints(official, course.name, evidence,undefined,
             page=>facts.push(outdoorSourceFacts(page,course.name)));
         } catch (e) {
           const msg = e instanceof Error ? e.message : "";

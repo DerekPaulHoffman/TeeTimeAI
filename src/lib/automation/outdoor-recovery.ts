@@ -122,7 +122,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[];
   evidenceKey?:string; changedAt?:string|null};
 type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number;strategyVersion?:string};
-export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number };
+export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
+  sourceReview?:1; recheckAt?:number; reviewRetryAt?:number };
 
 const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
   "RECHECK_REOPENING","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE",
@@ -133,8 +134,10 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
   if(previous?.outcome==="WORKER_FAILED") return 3600000;
   const base=["COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"]
     .includes(previous?.outcome??"")?21600000:86400000;
-  return deferredSources.has(previous?.outcome??"")
+  const delay=deferredSources.has(previous?.outcome??"")
     ? Math.min(7*86400000,base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
+  return previous?.recheckAt!==undefined && Number.isSafeInteger(previous.recheckAt)
+    ? Math.max(0,Math.min(delay,previous.recheckAt-previous.checked)) : delay;
 }
 
 // Changes between two inaccessible pages are still not calendar proof.
@@ -167,6 +170,29 @@ export function changedOutdoorSource(previous:Attempt|undefined, report:Review|u
 export function recordOutdoorAttempt(previous:Attempt|undefined, fingerprint:string, outcome:string, checked:number) {
   return {fingerprint,outcome,checked,unchangedAttempts:previous?.fingerprint===fingerprint && previous.outcome===outcome
     ? Math.min(32,(previous.unchangedAttempts??1)+1) : 1};
+}
+
+// One extra source-only confirmation for legacy watches. Keep their original
+// deadline and backoff. A live new booking lead goes to the ordinary verifier.
+export function recordSourceReview(previous:Attempt|undefined, fingerprint:string, outcome:string, checked:number,
+  confirming:boolean, reopenAt?:number):Attempt {
+  const result:Attempt={...recordOutdoorAttempt(previous,fingerprint,outcome,checked)};
+  if(confirming && previous?.fingerprint===fingerprint && previous.outcome===outcome) {
+    result.unchangedAttempts=previous.unchangedAttempts??1;
+    result.recheckAt=previous.checked+outdoorRetryDelay(previous);
+  }
+  if(confirming && ["CHECK_NEW_BOOKING_LINK","VERIFY_REOPENED_COUNTY_PORTAL","CHECK_CITY_REOPENING",
+    "DIRECTORY_LINK_PENDING_VERIFICATION","MATCHING_OFFICIAL_WEBSITE"].includes(outcome)) {
+    result.fingerprint="source-changed:"+fingerprint;
+  }
+  if(reopenAt && reopenAt>checked)result.recheckAt=Math.min(reopenAt,result.recheckAt??Infinity);
+  return result;
+}
+
+export function sourceReviewResult(attempt:Attempt,saved:boolean):Attempt {
+  // Do not burn the entire source cooldown on a failed observation write.
+  // The ordinary verifier always retains its own (possibly earlier) deadline.
+  return saved ? {...attempt,sourceReview:1} : {...attempt,reviewRetryAt:attempt.checked+3600000};
 }
 
 // A newly supported official link is a reason to investigate sooner. Never

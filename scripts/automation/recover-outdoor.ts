@@ -4,13 +4,14 @@ import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { prisma } from "@/lib/prisma";
-import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
-import {checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaSource,checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {isEmailGateReceipt,saveCorroboratedWebsite} from "@/lib/automation/outdoor-source-repair";
 
@@ -29,10 +30,11 @@ async function main() {
   const leads=report.filter(r=>ids.includes(r.id) && calendarLead(r)).map(r=>r.id+":"+r.cycle);
   const prior:Record<string,Attempt>=existsSync(join(dir,file))?JSON.parse(read(file)):{};
   const git=(...args:string[])=>execFileSync("git",args,{encoding:"utf8",windowsHide:true,timeout:10000}).trim();
+  const runtime=apply ? git("rev-parse","HEAD") : "";
   if (apply) {
     const release=await (await fetch("https://teetimespot.com/api/local-reader/release",
       {redirect:"error",signal:AbortSignal.timeout(12000)})).json();
-    if (release.commit!==git("rev-parse","HEAD") || release.version!==manifest.version ||
+    if (release.commit!==runtime || release.version!==manifest.version ||
         git("status","--porcelain") || !process.env.AUTOMATION_API_KEY) throw Error("Awaiting clean production runtime");
     const session=await prisma.localReaderAgent.findFirst({where:{lastSeenAt:{gt:new Date(Date.now()-120000)},
       buildId:"chrome-extension-"+manifest.version},select:{deviceId:true}});
@@ -44,10 +46,11 @@ async function main() {
     }
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
-    incidentId:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
-    googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean}[]>`
-    SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",c."providerFamilyKey" family,c."detectedBookingUrl",
-      c."googlePlaceId",c."updatedAt",c.latitude,c.longitude,
+    incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
+    googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
+    SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
+      c."providerFamilyKey" family,c."detectedBookingUrl",
+      c."googlePlaceId",c."updatedAt",c.latitude,c.longitude,coalesce(c."stateCode"='CT',c.address like '%, CT %',false) as ct,
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
         AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
         AND i."humanReviewReason" IN ('SOURCE_UNVERIFIED','AUTOMATION_STALLED','OTHER_TECHNICAL_LIMITATION')) AS "identityReview",
@@ -81,6 +84,7 @@ async function main() {
   const openings=await dueOpeningChecks(prisma,ids);
   const plannedAt = new Date();
   const watches: WatchPlan[] = [];
+  const confirmations:{id:string;name:string;fingerprint:string;ct:boolean}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   const calendarVersion=["1.13.49","1.13.50"].includes(manifest.version)?"1.13.48":manifest.version;
   const directoryVersion=manifest.version==="1.13.50"?"1.13.49":manifest.version;
@@ -98,7 +102,12 @@ async function main() {
       if(!c) return;
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
-      if(row) watches.push(row);
+      if(row) {
+        watches.push(row);
+        if(process.env.SCHEDULED_VERIFICATION==="1" && attempt.sourceReview!==1 && (attempt.reviewRetryAt??0)<=+plannedAt &&
+           c.incidentStatus==="NEEDS_HUMAN" && !c.lateRead && row.reason!=="EMAIL_VERIFICATION_REQUIRED")
+          confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct});
+      }
     });
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:JSON.stringify(["openings",c.cycle,c.url,calendarVersion,...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])])}))
@@ -109,8 +118,10 @@ async function main() {
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
   const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
-  const picks=isolateOutdoorFailures<(typeof group)[number]>(group,prior);
-  console.log({apply,eligible:work.length+follow.length,selected:picks.map(c=>c.name)});
+  const confirming=!group.length && confirmations.length>0;
+  const picks=confirming ? confirmations.sort((a,b)=>Number(b.ct)-Number(a.ct)||a.id.localeCompare(b.id)).slice(0,5)
+    : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
+  console.log({apply,eligible:work.length+follow.length+confirmations.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
   if(process.env.SCHEDULED_VERIFICATION==="1") {
     // Save only the actual scheduler's deferred work. A missing/stale snapshot
@@ -118,7 +129,8 @@ async function main() {
     await prisma.automationRun.createMany({skipDuplicates:true,data:[{
       id:sourceWatchRunId(+plannedAt,picks.length>0),
       promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
-      status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",audit:{rows:watches}
+      status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",
+      audit:{rows:watches.filter(row=>!picks.some(c=>c.id===row.courseId))}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
   if(!picks.length) return;
@@ -135,7 +147,8 @@ async function main() {
   });
   // A shared calendar or a non-golf listing cannot prove course identity.
   const actionable=picks.filter(c=>!(/\bFootGolf\b/i.test(c.name)));
-  const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id)));
+  const evidence=new Map<string,SourceEvidence>();
+  const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id)),evidence);
   const sources=new Map<string,string>();
   const lookupVenue=async(venue:(typeof courses)[number])=> {
     if(!venue.address) return false;
@@ -144,11 +157,15 @@ async function main() {
         none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
   };
   const runnable=[];
+  const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
+    {observe:source=>evidence.set(venue.id,source)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
     if(venue?.identityReview && !venue.website) {
       const result=await inspectOutdoorPlaceIdentity(venue).catch(()=>({kind:"SOURCE_UNAVAILABLE" as const}));
       let source:string=result.kind;
+      if(result.kind==="PLACE_TEMPORARILY_CLOSED" || result.kind==="PLACE_WITHOUT_WEBSITE")
+        evidence.set(c.id,{kind:"place",reason:result.kind});
       if(result.kind==="MATCHING_OFFICIAL_WEBSITE") {
         const attached=enabled() && await saveCorroboratedWebsite(prisma,venue,result.website).catch(()=>false);
         source=attached?"MATCHING_OFFICIAL_WEBSITE":"SOURCE_UNAVAILABLE";
@@ -159,19 +176,19 @@ async function main() {
     // Re-evaluate multi-course package sites rather than excluding a domain
     // forever. A changed page can return to normal calendar discovery.
     if(venue?.identityReview && !directory.has(c.id) && !directoryFor(venue) && !countyPortal(venue)) {
-      const source=await checkOutdoorSource(venue,()=>lookupVenue(venue)).catch(()=>"SOURCE_UNAVAILABLE");
+      const source=await inspectSource(venue);
       sources.set(c.id,source);
       if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(source))continue;
     }
-    if(venue && unchangedOutdoorSource(previous,previous?.outcome) &&
-        !changedOutdoorSource(previous,research.find(r=>r.id===c.id))) {
+    if(venue && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
+        !changedOutdoorSource(previous,research.find(r=>r.id===c.id))))) {
       const entry=directory.get(c.id);
       const source=entry && entry!=="NO_DIRECTORY_MATCH" && entry!=="DIRECTORY_UNAVAILABLE" ? entry :
-        preferredSourceFinding(entry,sources.get(c.id) ?? await checkOutdoorSource(venue,()=>lookupVenue(venue)).catch(()=>"SOURCE_UNAVAILABLE"));
+        preferredSourceFinding(entry,sources.get(c.id) ?? await inspectSource(venue));
       sources.set(c.id,source);
       if(unchangedOutdoorSource(previous,source)) continue;
     }
-    runnable.push(c);
+    if(!confirming)runnable.push(c);
   }
   let failed=false;
   if(runnable.length) {
@@ -214,18 +231,23 @@ async function main() {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
           claimedAt:true,completedAt:true,result:true},orderBy:{claimedAt:"desc"}});
-      if(job && isEmailGateReceipt(venue,job,before))outcome="EMAIL_VERIFICATION_REQUIRED";
+      if(job && isEmailGateReceipt(venue,job,before)){
+        outcome="EMAIL_VERIFICATION_REQUIRED";
+        evidence.set(c.id,{kind:"redirect",reason:"EMAIL_VERIFICATION_REQUIRED",
+          url:job.bookingUrl,job:job.id,observed:+job.claimedAt!});
+      }
       else if(!job) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";
-        else outcome=sources.get(c.id) ?? await checkOutdoorSource(venue,()=>lookupVenue(venue)).catch(()=>"SOURCE_UNAVAILABLE");
+        else outcome=sources.get(c.id) ?? await inspectSource(venue);
       }
     }
     const finding=directory.get(c.id);
     if(finding && !candidateFailed && !probes.length)
       outcome=preferredSourceFinding(finding,outcome);
     const note = outdoorFinding(outcome);
+    let noted=0;
     if (note && venue && !candidateFailed && !probes.length && enabled()) {
-      await prisma.courseSupportIncident.updateMany({
+      const updated=await prisma.courseSupportIncident.updateMany({
         where:{courseId:c.id, cycle:venue.cycle, revision:venue.revision, status:"NEEDS_HUMAN",
           decisionAt:null, decisionActorId:null, resolution:null, resolvedAt:null, activeBatchId:null, activeRealSearchCount:0,
           humanReviewReason:{in:["AUTOMATION_STALLED","SOURCE_UNVERIFIED",
@@ -238,9 +260,23 @@ async function main() {
             offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}}}},
         data:{...note,revision:{increment:1}},
       });
+      noted=updated.count;
     }
     console.log(c.name,outcome);
-    prior[c.id]=recordOutdoorAttempt(prior[c.id],c.fingerprint,outcome,Date.now());
+    const reopen=venue && balloonFiestaSource(venue) && outcome==="RECHECK_REOPENING"
+      ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
+    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,Date.now(),confirming,reopen);
+    let saved=false;
+    const observed=evidence.get(c.id);
+    if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&
+        process.env.SCHEDULED_VERIFICATION==="1" && enabled() && runtime===git("rev-parse","HEAD")) {
+      const record=sourceObservation({...venue,revision:venue.revision+noted},observed,
+        attempt.checked,attempt.checked+outdoorRetryDelay(attempt),runtime);
+      if (record) saved=await prisma.automationRun.createMany({skipDuplicates:true,data:[record]})
+        .then(r=>r.count===1).catch(()=>false);
+      if (!saved) console.warn("Source evidence unavailable. Keep this course unconfirmed.");
+    }
+    prior[c.id]=sourceReviewResult(attempt,saved);
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

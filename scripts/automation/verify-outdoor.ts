@@ -22,6 +22,7 @@ import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-disc
 import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
+import {countyCoursePage} from "@/lib/automation/outdoor-followup";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
@@ -357,17 +358,18 @@ async function main() {
         if(!url) continue;
         cityPages.set(c.id,{url,website});
       }
-      if(rotation && c.website && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
+      const officialSite=countyCoursePage(c)??c.website;
+      if(rotation && officialSite && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
         try {
-          const home=new URL(c.website);
+          const home=new URL(officialSite);
           home.protocol="https:";
-          const page=await readOfficialOutdoorPage(home.href,c.website);
+          const page=await readOfficialOutdoorPage(home.href,officialSite);
           const named=await findNamedReader(page.html,page.finalUrl,c.name);
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
-      const discovered=cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && c.website && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
-        ? await officialNoteefyCalendar(c.website,c.name).catch(()=>null) : null);
+      const discovered=cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && officialSite && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
+        ? await officialNoteefyCalendar(officialSite,c.name).catch(()=>null) : null);
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
       if (rotation && (discovered || readerCandidate(c))) {
@@ -378,9 +380,9 @@ async function main() {
         const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
         updates.set(c.id, async () => {
           if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
-            const home=new URL(c.website!);
+            const home=new URL(officialSite!);
             home.protocol="https:";
-            const page = await readOfficialOutdoorPage(home.href, c.website!);
+            const page = await readOfficialOutdoorPage(home.href, officialSite!);
             if (namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
                 !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }

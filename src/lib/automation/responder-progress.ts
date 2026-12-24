@@ -29,6 +29,7 @@ export const sampleSchema = z.object({
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
+  watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
   priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int(),
     evidenceVersion:z.union([z.literal(2),z.literal(3),z.literal(4)]).optional()}).optional(),

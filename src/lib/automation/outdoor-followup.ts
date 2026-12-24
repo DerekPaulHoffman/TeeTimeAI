@@ -1,8 +1,9 @@
 import {inspectPage} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-monitoring-discovery";
-import {followOutdoorSourceHints} from "./outdoor-source-report";
+import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
+import type {SourceEvidence} from "./outdoor-source-evidence";
 
-type Venue={name:string;website:string|null;address:string|null};
+type Venue={name:string;website:string|null;address:string|null;detectedBookingUrl?:string|null};
 // These are source observations. They never revoke public access or
 // close an incident. A booking link or a public-play statement wins.
 export function identityNotice(course:Venue,text:string) {
@@ -42,10 +43,15 @@ export function balloonFiestaSeasonClosed(c:Venue,text:string,now:Date){
 // a reachability check only, never a course-specific booking assignment.
 export function countyPortal(c:Venue) {
   if(c.name==="Latah Creek Golf Course" && c.address==="2210 E Hangman Valley Rd, Spokane, WA 99223, USA" &&
-    c.website==="https://www.spokanecounty.org/1141/Hangman-Valley") return county;
+    ["https://www.spokanecounty.org/1141/Hangman-Valley","https://www.spokanecounty.gov/1141/Latah-Creek"].includes(c.website??"")) return county;
   if(c.name==="Liberty Lake Golf Course" && c.address==="24403 E Sprague Ave, Liberty Lake, WA 99019, USA" &&
-    c.website==="http://www.spokanecounty.org/1210/Liberty-Lake") return county;
+    ["http://www.spokanecounty.org/1210/Liberty-Lake","https://www.spokanecounty.gov/1210/Liberty-Lake"].includes(c.website??"")) return county;
   return null;
+}
+export function countyCoursePage(c:Venue) {
+  if (!countyPortal(c)) return null;
+  return c.name==="Latah Creek Golf Course" ? "https://www.spokanecounty.gov/1141/Latah-Creek" :
+    "https://www.spokanecounty.gov/1210/Liberty-Lake";
 }
 
 export function nextEvidence(text:string,booking:boolean) {
@@ -59,7 +65,8 @@ export function nextEvidence(text:string,booking:boolean) {
   return "NO_VERIFIED_CALENDAR";
 }
 
-type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>;publicFetch?:typeof fetch;now?:()=>Date};
+type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>;publicFetch?:typeof fetch;now?:()=>Date;
+  observe?:(source:SourceEvidence)=>void};
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
@@ -67,7 +74,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     // A historic shared portal is only a fallback. First inspect the current
     // official page; newly advertised links remain research, never bindings.
     try{
-      const home=new URL(c.website!);home.protocol="https:";
+      const home=new URL(countyCoursePage(c)!);
       const page=await read(home.href,home.href),facts=inspectPage(page.html,page.finalUrl,c.name);
       if(new URL(page.finalUrl).protocol!=="https:"||new URL(page.finalUrl).hostname.replace(/^www\./,"")!==home.hostname.replace(/^www\./,""))
         throw Error("Official source changed");
@@ -83,6 +90,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     }catch{/* Retain the old portal's reachability check, without claiming identity. */}
     const response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
     await response.body?.cancel();
+    if(response.status===404)readers.observe?.({kind:"portal",url:portal,httpStatus:404,reason:"COUNTY_BOOKING_404"});
     return response.status===404?"COUNTY_BOOKING_404":response.ok?"VERIFY_REOPENED_COUNTY_PORTAL":"COUNTY_PORTAL_UNAVAILABLE";
   }
   if(!c.website) return await lookup()?"CHECK_MATCHING_VENUE":"NO_CORROBORATED_VENUE";
@@ -94,28 +102,50 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     url=new URL("about-the-pine/",url);
   const page=await read(url.href,url.href);
   const facts=inspectPage(page.html,page.finalUrl,c.name);
+  const landing=new URL(page.finalUrl);
+  const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&
+    landing.hostname.replace(/^www\./,"")===url.hostname.replace(/^www\./,"");
+  const named=c.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
+  const matches=named.length>=4 && facts.text.toLowerCase().includes(named);
+  const official=(reason:Extract<SourceEvidence,{kind:"official"}>["reason"],evidence=page.finalUrl,identity=matches)=>{
+    if (sameSite && identity && new URL(evidence).origin===landing.origin)
+      readers.observe?.({kind:"official",reason,url:evidence});
+    return reason;
+  };
   if(seasonalSource&&[seasonalSource,seasonalSource+"/"].includes(page.finalUrl)&&
-    balloonFiestaSeasonClosed(c,facts.text,(readers.now??(()=>new Date()))()))return "RECHECK_REOPENING";
+    balloonFiestaSeasonClosed(c,facts.text,(readers.now??(()=>new Date()))()))return official("RECHECK_REOPENING",page.finalUrl,true);
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
-  if(packageDirectory(facts.text))return "PACKAGE_DIRECTORY";
-  if(targets.length && targets.every(l=>/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(l.url))) return "SIGN_IN_LINK";
-  if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return "PHONE";
+  // A second public provider can appear next to a phone button or a login.
+  // Surface it to the normal identity verifier before renewing an old reason.
+  const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl});
+  if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))return "CHECK_NEW_BOOKING_LINK";
+  if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
+  if(targets.length && targets.every(l=>/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(l.url))) {
+    // Some sites omit initials in the title. Also require the exact existing
+    // destination in that case; the shorter name alone is not a match.
+    const short=c.name.replace(/^(?:[A-Z]\.\s*){2,}/u,"").trim().toLowerCase();
+    const known=short!==c.name.toLowerCase() && short.length>=8 && facts.text.toLowerCase().includes(short) &&
+      targets.every(l=>l.url===c.detectedBookingUrl);
+    return official("SIGN_IN_LINK",page.finalUrl,matches || known);
+  }
+  if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return official("PHONE");
   if(targets.length===1 && new URL(targets[0].url).origin===new URL(page.finalUrl).origin &&
       /\/tee%20times\.html$/i.test(new URL(targets[0].url).pathname)) {
     const detail=await read(targets[0].url,page.finalUrl);
     const text=inspectPage(detail.html,detail.finalUrl,c.name).text;
-    if(/please call .{0,30}to reserve/i.test(text)) return "PHONE";
+    if(/please call .{0,30}to reserve/i.test(text)) return official("PHONE",detail.finalUrl);
   }
   const booking=facts.links.some(l=>/^(book|reserve|find|view)?\s*(a |your |online )?tee times?$/i.test(l.label) &&
     l.url.startsWith("https://") && l.url!==page.finalUrl);
   if(!booking && new URL(page.finalUrl).origin===url.origin) {
     const notice=identityNotice(c,facts.text);
-    if(notice)return notice;
+    if(notice)return official(notice,page.finalUrl,true);
     if(/\b(?:putting course|putting green)\b/iu.test(facts.text) &&
         /\b(?:learning center|practice facility)\b/iu.test(facts.text) &&
-        /\bdriving range\b/iu.test(facts.text))return "PRACTICE_FACILITY";
+        /\bdriving range\b/iu.test(facts.text))return official("PRACTICE_FACILITY",page.finalUrl,
+          matches || (url.href==="https://firstteegreatercharlotte.org/about-the-pine/" && c.address==="Pineville, NC 28134, USA" && /pineville/iu.test(facts.text)));
     if(/\bproperty owners association\b/iu.test(facts.text) &&
-        /\bowner\/residents\b/iu.test(facts.text))return "RESIDENT_ASSOCIATION";
+        /\bowner\/residents\b/iu.test(facts.text))return official("RESIDENT_ASSOCIATION");
     // Read, at most, the official site's single public membership overview.
     // Ignore member portals, application forms and third-party providers.
     const links=[...new Set(facts.links.filter(l=>/^membership$/iu.test(l.label)).map(l=>l.url))];
@@ -126,9 +156,11 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
         const membership=inspectPage(detail.html,detail.finalUrl,c.name);
         if(!membership.links.some(l=>/tee times?/iu.test(l.label)) &&
             identityNotice(c,membership.text) && identityNotice(c,membership.text+" "+facts.text))
-          return "PRIVATE_CLUB_NOTICE";
+          return official("PRIVATE_CLUB_NOTICE",detail.finalUrl,true);
       }
     }
   }
-  return nextEvidence(facts.text,booking);
+  const result=nextEvidence(facts.text,booking);
+  if (result==="PHONE" || result==="WALK_IN" || result==="RECHECK_REOPENING") return official(result);
+  return result;
 }

@@ -119,7 +119,9 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     minutes>=60?Math.floor(minutes/60)+"h "+minutes%60+"m":minutes+"m";
   return <div className="responder-progress">
     <div><strong>Original 35 venues</strong>
-      <span>{sample.reviewedOutdoor} outdoor and {sample.reviewedSimulators} simulator sources checked</span></div>
+      <span>{sample.reviewedOutdoor} outdoor and {sample.reviewedSimulators} simulator sources checked</span>
+      {!stale && sample.watchedLimits && <span>{sample.watchedLimits.length} outdoor limits confirmed and watched
+        {sample.classifiedOutdoor ? " · "+sample.classifiedOutdoor+" classified":""} · {sample.unverifiedOutdoor} under review</span>}</div>
     <div><strong>{sample.outdoor} of 27 outdoor · {sample.simulators} of 8 indoor</strong>
       <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
     <div><strong>{sample.today} today · {sample.week} in 7 days</strong>
