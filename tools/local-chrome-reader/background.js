@@ -492,10 +492,34 @@ async function mutatePendingJobs(mutator) {
   });
 }
 
+// CPS sometimes redirects a signed-out calendar to an email prompt. Never
+// inject a script there. Only report the route for our own still-leased tab,
+// without reading the form, its contents or returning any query parameters.
+function cpsEmailGate(job, url) {
+  if (!isAllowlistedCpsJob(job) || !isAllowlistedJob(job)) return null;
+  try {
+    const page = new URL(url);
+    if (page.origin !== new URL(job.bookingUrl).origin || page.username || page.password ||
+        page.pathname !== "/onlineresweb/auth/verify-email" ||
+        page.searchParams.get("returnUrl") !== "/search-teetime") return null;
+    return {
+      courseKey: job.courseKey, status: "PAGE_MISMATCH", observedAt: new Date().toISOString(),
+      pageUrl: page.origin + page.pathname, pageTitle: "Email verification required",
+      slots: [], readerVersion: "cps-access-v1"
+    };
+  } catch { return null; }
+}
+
 async function wakePendingTab(tabId) {
   const jobs = await readPendingJobsSnapshot();
-  if (!jobs[String(tabId)]) return;
+  const pending = jobs[String(tabId)];
+  if (!pending || pending.result) return;
   try {
+    if (pending.closeTabOnFinish === true && isAllowlistedCpsJob(pending.job)) {
+      const tab = await chrome.tabs.get(tabId);
+      const gate = cpsEmailGate(pending.job, tab.url);
+      if (gate) return await finishJob(tabId, gate, pending.job);
+    }
     await chrome.tabs.sendMessage(tabId, { type: "LOCAL_READER_WAKE" });
   } catch {
     // The content script also retries while the tab-to-job mapping settles.
@@ -632,10 +656,15 @@ async function submitPendingResult(tabId, pending) {
   }
 }
 
-async function finishJob(tabId, result) {
+async function finishJob(tabId, result, expectedJob) {
   const pending = await mutatePendingJobs((jobs) => {
     const current = jobs[String(tabId)];
     if (!current) return { changed: false, value: null };
+    if (expectedJob && (current.result || current.job.id !== expectedJob.id ||
+        current.job.leaseToken !== expectedJob.leaseToken ||
+        !(Date.parse(current.job.leaseExpiresAt || current.job.expiresAt) > Date.now()))) {
+      return { changed: false, value: null };
+    }
     if (current.result) return { changed: false, value: current };
     jobs[String(tabId)] = { ...current, result };
     return { changed: true, value: jobs[String(tabId)] };
@@ -899,6 +928,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "complete") void wakePendingTab(tabId);
+  else if (/^https:\/\/[a-z0-9-]+\.cps\.golf\/onlineresweb\/auth\/verify-email\?/u.test(changeInfo.url || "")) {
+    void wakePendingTab(tabId);
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, sender) => {

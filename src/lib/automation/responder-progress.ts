@@ -22,18 +22,22 @@ export const sampleSchema = z.object({
   worktrees:z.number().int(), freeGB:z.number(), removed:z.number().int(),
   interruptions:z.array(z.string()), outdoor:z.number(), simulators:z.number(), today:z.number(), week:z.number(),
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
-  evidenceVersion:z.union([z.literal(2),z.literal(3)]).optional(),
+  evidenceVersion:z.union([z.literal(2),z.literal(3),z.literal(4)]).optional(),
+  readerBuildId:z.string().min(1).max(100).optional(),
+  readerGapCheckedAt:z.number().positive().optional(),
+  readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
   priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int(),
-    evidenceVersion:z.union([z.literal(2),z.literal(3)]).optional()}).optional(),
+    evidenceVersion:z.union([z.literal(2),z.literal(3),z.literal(4)]).optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
 export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"> & {
   paused:boolean; complete:boolean; intervention:boolean;
   healthy:boolean; unhealthyGap:boolean;
+  readerGap?:boolean;
 }, previous: Progress | null): Progress {
-  const {paused,complete,intervention,healthy,unhealthyGap,...sample} = input;
+  const {paused,complete,intervention,healthy,unhealthyGap,readerGap,...sample} = input;
   const {checked,dispatch,chrome,calendars,worktrees,freeGB} = sample;
   const interruptions:string[] = [];
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
@@ -45,14 +49,17 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"> 
   if (intervention) interruptions.push("Manual intervention");
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
-  const continuous = previous && previous.evidenceVersion===3 && previous.cohort===sample.cohort && previous.since &&
+  if (readerGap) interruptions.push("Chrome reader heartbeat interruption since last report");
+  const continuous = previous && previous.evidenceVersion===4 && previous.readerBuildId===sample.readerBuildId &&
+    previous.readerGapCheckedAt && sample.readerGapCheckedAt && sample.readerGapCheckedAt>=previous.readerGapCheckedAt &&
+    previous.cohort===sample.cohort && previous.since &&
     checked>previous.checked && checked-previous.checked<=maxSampleGap &&
     dispatch>=previous.dispatch && dispatch-previous.dispatch<=maxSampleGap;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
-  const priorObservation=previous?.evidenceVersion===3?previous.priorObservation:
+  const priorObservation=previous?.evidenceVersion===4?previous.priorObservation:
     previous?{since:previous.since,checked:previous.checked,samples:previous.samples,
       ...(previous.evidenceVersion?{evidenceVersion:previous.evidenceVersion}:{})}:undefined;
-  return { ...sample, evidenceVersion:3, ...(priorObservation?{priorObservation}:{}),
+  return { ...sample, evidenceVersion:4, ...(priorObservation?{priorObservation}:{}),
     interruptions, since, samples: since ? (continuous ? previous.samples+1 : 1) : 0 };
 }
 

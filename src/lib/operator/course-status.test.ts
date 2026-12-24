@@ -296,6 +296,37 @@ describe("operator course inventory", () => {
     expect(variants.every((item) => item.automationQueueState === "NEEDS_HUMAN")).toBe(true);
   });
 
+  it("shows a current guarded source recheck ahead of an older parked endpoint", () => {
+    const sourceWatch = {
+      message: "The city has paused online reservations.",
+      checkedAt: new Date(+NOW - 60_000), nextAt: new Date(+NOW + 3_600_000),
+    };
+    const [result] = buildCourseInventory([course({
+      sourceWatch,
+      monitoringStatus: monitoringStatus("ENGINEERING_VERIFICATION_NEEDED"),
+      incident: automationStalledIncident({ escalatedAt: new Date(+NOW - 900_000) }),
+    })], NOW);
+
+    expect(result).toMatchObject({ priorityGroup: "WATCH", statusLabel: "Automatic source recheck",
+      automationQueueState: "SCHEDULED_RETRY", sourceWatch });
+    expect(result.statusMeaning).not.toContain("no recheck is queued");
+    expect(filterCourseInventory([result], { view: "parked" })).toEqual([]);
+    expect(filterCourseInventory([result], { view: "attention" })).toEqual([result]);
+    expect(summarizeCourseInventory([result])).toMatchObject({
+      parked: 0, action: 0, watch: 1, scheduledRetry: 1, needsHuman: 0, working: 0,
+    });
+  });
+
+  it.each([
+    { decisionAt: NOW }, { resolution: "SOURCE_UNVERIFIED" }, { resolvedAt: NOW },
+  ])("keeps an explicit decision visible despite old parked proof: %j", (decision) => {
+    const [result] = buildCourseInventory([course({
+      monitoringStatus: monitoringStatus("ENGINEERING_VERIFICATION_NEEDED"),
+      incident: automationStalledIncident({ escalatedAt: new Date(+NOW - 900_000), ...decision }),
+    })], NOW);
+    expect(result).toMatchObject({ priorityGroup: "ACTION", automationQueueState: "NEEDS_HUMAN" });
+  });
+
   it("does not park account-required or unproven human decisions", () => {
     const escalatedAt = new Date("2026-07-24T17:45:00.000Z");
     const [accountRequired, wrongCycle] = buildCourseInventory(

@@ -507,6 +507,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     pendingJobs: clone(initialPendingJobs)
   };
   const submittedJobIds: string[] = [];
+  const submittedResults: Record<string, unknown>[] = [];
   const claims: string[] = [];
   const addListener = () => undefined;
   const context: Record<string, unknown> = {
@@ -525,6 +526,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     fetch: async (_url: string, init?: { body?: string }) => {
       if (!init?.body) claims.push(_url);
       if (init?.body) {
+        submittedResults.push(JSON.parse(init.body));
         submittedJobIds.push(
           (JSON.parse(init.body) as { jobId: string }).jobId
         );
@@ -576,6 +578,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     context,
     getPendingJobs: () => clone(storage.pendingJobs),
     claims,
+    submittedResults,
     submittedJobIds
   };
 }
@@ -678,7 +681,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.49");
+    expect(manifest.version).toBe("1.13.50");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
@@ -825,6 +828,36 @@ describe("local Chrome reader contract", () => {
         requiredCapability: { key: "CPS_RENDERED", parserVersion: 0 }
       })
     ).toBe(false);
+  });
+
+  it("frees a redirected CPS worker with a signed failure, without transmitting email-page data", async () => {
+    const now = Date.now();
+    const job = { ...dynamicCpsJob(), requestedAt: new Date(now - 1000).toISOString(),
+      expiresAt: new Date(now + 120000).toISOString(),
+      requiredCapability: { key: "CPS_RENDERED", parserVersion: 2 } };
+    const harness = loadBackgroundHarness({ "1": {job:{...job,leaseToken:"worker-lease"}, closeTabOnFinish:true} });
+    const gate = "https://future-public.cps.golf/onlineresweb/auth/verify-email";
+    const prompt = gate + "?returnUrl=%2Fsearch-teetime&tracking=never-transmit";
+    const evaluate = harness.context.cpsEmailGate as (job:unknown, url:string)=>unknown;
+    for (const url of [prompt.replace("future-public","other"),prompt.replace("https:", "http:"),
+      prompt.replace("search-teetime", "checkout"),prompt.replace("verify-email","sign-in"),job.bookingUrl]) {
+      expect(evaluate(job,url)).toBeNull();
+    }
+    const tabs = (harness.context.chrome as {tabs: {get:()=>Promise<unknown>}}).tabs;
+    tabs.get = async()=>({id:1,url:prompt});
+    const wake = harness.context.wakePendingTab as (tab:number)=>Promise<void>;
+    await Promise.all([wake(1),wake(1)]);
+    expect(harness.submittedJobIds).toEqual([job.id]);
+    expect(harness.getPendingJobs()).toEqual({});
+    const result = localReaderResultSchema.parse(harness.submittedResults[0]);
+    expect(result).toMatchObject({readerVersion:"cps-access-v1",status:"PAGE_MISMATCH",pageUrl:gate,slots:[]});
+    expect(JSON.stringify(result)).not.toContain("never-transmit");
+    expect(()=>validateLocalReaderResultForJob(job,result)).not.toThrow();
+    for (const change of [{pageUrl:prompt},{status:"NO_AVAILABILITY"},{pageUrl:job.bookingUrl},
+      {courseKey:"cps:other.cps.golf"},{readerVersion:"cps-rendered-v2"}]) {
+      expect(localReaderResultSchema.safeParse({...result,...change}).success).toBe(false);
+    }
+    expect(localReaderJobSchema.safeParse({...job,bookingUrl:gate}).success).toBe(false);
   });
 
   it("persists two simultaneous tab results without losing or resurrecting either job", async () => {

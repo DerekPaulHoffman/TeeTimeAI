@@ -7,6 +7,8 @@ import type {
 
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { prisma } from "@/lib/prisma";
+import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
+import { loadOperatorSourceWatches } from "./source-watches";
 import { isCourseWaitingForMaterialChange, summarizeCourseInventory } from "./course-status";
 
 import { loadOperatorCourseSupportCampaign } from "./course-support-campaign";
@@ -93,7 +95,7 @@ export function isFailedAutomationWorkerOutcome(value: string | null | undefined
 
 // Keep the same parked-work proof as the full inventory without fetching
 // discovery documents, reader results and every course's probe history.
-async function countOutdoorQueue() {
+async function countOutdoorQueue(now: Date) {
   const rows = await prisma.courseSupportIncident.findMany({
     where: { status: { not: "RESOLVED" }, course: { OR: [
       { offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }
@@ -101,7 +103,10 @@ async function countOutdoorQueue() {
     select: {
       id: true, cycle: true, status: true, humanReviewReason: true, escalatedAt: true,
       escalationDeadlineAt: true, nextAttemptAt: true, activeBatchId: true,
+      revision: true, decisionAt: true, resolution: true, resolvedAt: true,
+      activeRealSearchCount: true, failureClass: true,
       course: { select: {
+        id: true, isPublic: true,
         monitoringStatus: { select: { state: true, nextAutomaticAttemptAt: true, revalidationRequestedAt: true } },
         _count: { select: { preferences: { where: { teeSearch: {
           mode: "OUTDOOR", status: "ACTIVE", trafficClass: NON_SYNTHETIC_TRAFFIC
@@ -112,10 +117,12 @@ async function countOutdoorQueue() {
         select: { incidentId: true, eventType: true, occurredAt: true, audit: true } }
     }
   });
+  const watches = await loadOperatorSourceWatches(prisma, now).catch(() => new Map());
   return rows.filter(i => {
     const activeAlertCount = i.course._count.preferences;
     return !isCourseWaitingForMaterialChange({
       activeAlertCount, monitoringStatus: i.course.monitoringStatus,
+      sourceWatch: currentSourceWatch(watches.get(i.course.id), { ...i.course, supportIncident: i }, activeAlertCount),
       incident: { ...i, activeRealSearchCount: activeAlertCount }
     });
   }).length;
@@ -459,7 +466,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     }),
     responder ? loadOperatorCourseFleet({ now }) : { courses: [], counts: summarizeCourseInventory([]) },
     responder ? loadOperatorCourseSupportCampaign({ now }) : null,
-    responder ? null : countOutdoorQueue()
+    responder ? null : countOutdoorQueue(now)
   ]);
 
   const topCourses = buildTopCourses(rangePreferences);

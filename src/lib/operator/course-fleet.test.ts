@@ -60,6 +60,42 @@ beforeEach(() => {
 });
 
 describe("operator course fleet loader", () => {
+  it("keeps aggregate evidence and the detailed fleet aligned for a source recheck after parking", async () => {
+    const rows = fleetParityRows(null);
+    const row = rows.find(c => c.id === "parked")!;
+    Object.assign(row.supportIncident as object, { revision: 7, decisionAt: null });
+    installSelectedFleetReads(rows);
+    prismaMocks.watchReport.mockResolvedValue({completedAt: NOW, audit: {rows: [{
+      courseId: row.id, incidentId: "incident-parked", cycle: 1, revision: 7,
+      reason: "CITY_BOOKING_PAUSED", checked: +NOW - 60_000, next: +NOW + 3_600_000,
+    }]}});
+    const full = await loadOperatorCourseFleet({now: NOW});
+    const counts = await loadOperatorCourseFleetCounts({now: NOW});
+    expect(full.courses.find(c => c.id === row.id)).toMatchObject({
+      priorityGroup: "WATCH", automationQueueState: "SCHEDULED_RETRY", statusLabel: "Automatic source recheck",
+    });
+    expect(counts).toEqual(full.counts);
+    expect(counts).toMatchObject({parked: 0, scheduledRetry: 2, working: 1});
+
+    Object.assign(row.supportIncident as object, {decisionAt: NOW});
+    const manual = await loadOperatorCourseFleet({now: NOW});
+    expect(manual.courses.find(c => c.id === row.id)).toMatchObject({
+      priorityGroup: "ACTION", automationQueueState: "NEEDS_HUMAN", sourceWatch: undefined,
+    });
+    expect(await loadOperatorCourseFleetCounts({now: NOW})).toEqual(manual.counts);
+
+    Object.assign(row.supportIncident as object, {decisionAt: null});
+    const staleNow = new Date(+NOW + 17 * 60_000);
+    const stale = await loadOperatorCourseFleet({now: staleNow});
+    expect(stale.courses.find(c => c.id === row.id)).toMatchObject({priorityGroup: "PARKED", sourceWatch: undefined});
+    expect(await loadOperatorCourseFleetCounts({now: staleNow})).toEqual(stale.counts);
+  });
+
+  it("fails the aggregate report closed when source schedule evidence cannot be read", async () => {
+    prismaMocks.watchReport.mockRejectedValue(new Error("Read unavailable"));
+    await expect(loadOperatorCourseFleetCounts({now: NOW})).rejects.toThrow("Read unavailable");
+  });
+
   it("shows actual automatic source work without awarding monitoring or changing a manual decision", async () => {
     const row=courseRow();
     const incident={...row.supportIncident,revision:7,decisionAt:null,kind:"NEEDS_ADAPTER",
@@ -205,6 +241,7 @@ describe("operator course fleet loader", () => {
     const courseProbeFindMany = vi.fn().mockResolvedValue([]);
     const coursePreferenceGroupBy = vi.fn().mockResolvedValue([]);
     const database = {
+      automationRun: { findFirst: vi.fn().mockResolvedValue(null) },
       course: { findMany: courseFindMany, update: mutation },
       courseProbe: { findMany: courseProbeFindMany, create: mutation },
       coursePreference: { groupBy: coursePreferenceGroupBy, deleteMany: mutation },
@@ -235,6 +272,7 @@ describe("operator course fleet loader", () => {
     const courseProbeFindMany = vi.fn();
     const coursePreferenceGroupBy = vi.fn().mockResolvedValue([]);
     const database = {
+      automationRun: { findFirst: vi.fn().mockResolvedValue(null) },
       course: { findMany: courseFindMany },
       courseProbe: { findMany: courseProbeFindMany },
       coursePreference: { groupBy: coursePreferenceGroupBy },
@@ -255,6 +293,7 @@ describe("operator course fleet loader", () => {
     providerCoverageMocks.classifyProviderCoverage.mockImplementation(realProviderCoverage.classifyProviderCoverage);
     installSelectedFleetReads(fleetParityRows(null));
     const supplied = {
+      automationRun: { findFirst: vi.fn().mockResolvedValue(null) },
       course: { findMany: vi.fn(prismaMocks.courseFindMany.getMockImplementation()!) },
       courseProbe: { findMany: vi.fn(prismaMocks.courseProbeFindMany.getMockImplementation()!) },
       coursePreference: { groupBy: vi.fn(prismaMocks.coursePreferenceGroupBy.getMockImplementation()!) },
@@ -742,6 +781,7 @@ type FleetTestSelect = { [field: string]: boolean | FleetTestRelation };
 
 function countsDatabase(): OperatorCourseFleetCountsReadDatabase {
   return {
+    automationRun: { findFirst: prismaMocks.watchReport },
     course: { findMany: prismaMocks.courseFindMany },
     courseProbe: { findMany: prismaMocks.courseProbeFindMany },
     coursePreference: { groupBy: prismaMocks.coursePreferenceGroupBy },

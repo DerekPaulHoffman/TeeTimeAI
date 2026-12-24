@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type LocalReaderJob } from "@prisma/client";
 
 import { readerRefreshAfterMs } from "./cadence";
+import { acknowledgeReaderActivity } from "./heartbeat-gap";
 import { finishHistoryReader, reserveHistoryReader } from "@/lib/automation/course-history-reader";
 import { releaseHistorySlots } from "@/lib/automation/provider-request-lease";
 import {
@@ -1638,7 +1639,6 @@ export async function completeLocalReaderJob(input: {
   );
   await recordReaderSuccess({
     deviceId: current.deviceId,
-    readerVersion: normalizedResult.readerVersion,
     capability: current.requiredCapabilityKey ?? capability.key,
     now: completion.completedAt,
   });
@@ -1711,7 +1711,7 @@ async function completeOfficialSourceJob(input: {
     await releaseCourseProviderObservationInTransaction(transaction, observationLease);
     return now;
   });
-  await recordReaderSuccess({ deviceId: current.deviceId, readerVersion: input.result.readerVersion,
+  await recordReaderSuccess({ deviceId: current.deviceId,
     capability: OFFICIAL_SOURCE_CAPABILITY, now: completedAt });
   // Source discovery never queues a customer search or reconciles availability.
   // The exact owner-bound verifier consumes the result and owns the next stage.
@@ -1753,6 +1753,7 @@ async function recordReaderHeartbeat(
           readerVersion: string;
           buildId: string;
           capabilities: Prisma.JsonValue;
+          lastSeenAt?: Date;
         } | null>;
         upsert: (input: unknown) => Promise<unknown>;
       };
@@ -1772,6 +1773,7 @@ async function recordReaderHeartbeat(
       readerVersion: true,
       buildId: true,
       capabilities: true,
+      lastSeenAt: true,
     },
   });
   const previousCapabilities = previous
@@ -1800,7 +1802,7 @@ async function recordReaderHeartbeat(
   // Acknowledge a changed reader only after its handoff succeeds. On failure,
   // the next ordinary poll retries; already requeued incidents remain fenced.
   try {
-    await model.upsert({
+    await acknowledgeReaderActivity({...handshake,now,previous},database=>database.localReaderAgent.upsert({
       where: {
         deviceId: handshake.deviceId,
         OR: [
@@ -1826,7 +1828,7 @@ async function recordReaderHeartbeat(
         capabilities: handshake.capabilities as Prisma.InputJsonValue,
         lastSeenAt: now,
       },
-    } satisfies Prisma.LocalReaderAgentUpsertArgs);
+    } satisfies Prisma.LocalReaderAgentUpsertArgs));
   } catch (error) {
     // A later heartbeat/result may win while requeueing runs. Its registration
     // must not be overwritten, and this superseded poll must not claim a job.
@@ -1860,7 +1862,6 @@ function haveSameCapabilities(
 
 async function recordReaderSuccess(input: {
   deviceId: string | null;
-  readerVersion: string;
   capability: string;
   now: Date;
 }) {
@@ -1873,11 +1874,12 @@ async function recordReaderSuccess(input: {
     }
   ).localReaderAgent;
   if (!model) return;
+  // Result versions identify parsers, not the installed manifest/build. Only
+  // signed polling may advance heartbeat identity or lastSeenAt. A delayed
+  // completion must also preserve the newest successful capability record.
   await model.updateMany({
-    where: { deviceId: input.deviceId },
+    where: { deviceId: input.deviceId,OR:[{lastSuccessfulAt:null},{lastSuccessfulAt:{lt:input.now}}] },
     data: {
-      readerVersion: input.readerVersion,
-      lastSeenAt: input.now,
       lastSuccessfulAt: input.now,
       lastSuccessfulCapability: input.capability,
     },

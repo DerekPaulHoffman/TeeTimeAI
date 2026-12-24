@@ -175,7 +175,9 @@ async function reviewCandidates(
             AND c."automationEligibility"='ALLOWED'))))
       AND ((i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC'))
         OR (c.id=ANY(${selected}::text[]) AND i.status='NEEDS_HUMAN'
-          AND i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
+          AND (i."humanReviewReason" IN ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
+            OR (i."humanReviewReason"='OTHER_TECHNICAL_LIMITATION' AND c."providerFamilyKey"='CPS'
+              AND i."failureClass"='MISSING_METADATA' AND c."detectedBookingUrl" IS NOT NULL AND c.website IS NOT NULL))
           AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
             OR ((c.id||':'||i.cycle::text)=ANY(${[...leads.keys()]}::text[])
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
@@ -221,7 +223,10 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !(source.family==="QUICK18" && incident.humanReviewReason==="SOURCE_UNVERIFIED")) ||
+          !(source.family==="QUICK18" && incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
+          !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
+            incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
+            (!incident.nextAttemptAt || incident.nextAttemptAt<=source.observedAt))) ||
         !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass)) ||
       !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
     return false;

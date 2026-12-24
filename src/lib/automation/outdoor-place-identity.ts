@@ -1,0 +1,129 @@
+import {isIP} from "node:net";
+import {parse,type DefaultTreeAdapterMap} from "parse5";
+import {z} from "zod";
+import {getGooglePlacesApiKey,filterPublicGolfCoursePlaces} from "@/lib/places/google";
+import {completeUSAddress} from "@/lib/course-discovery/teeitup-official-identity";
+import {createAddressPinnedPublicFetchTransport} from "./address-pinned-public-fetch";
+
+export type OutdoorPlaceIdentity={name:string;address:string|null;googlePlaceId:string|null;latitude:number;longitude:number};
+export type OutdoorPlaceIdentityResult={kind:"NO_CORROBORATED_VENUE"|"PLACE_WITHOUT_WEBSITE"|"SOURCE_UNAVAILABLE"|"PLACE_IDENTITY_CHANGED"|"PLACE_TEMPORARILY_CLOSED"}|
+  {kind:"MATCHING_OFFICIAL_WEBSITE";website:string};
+export type OutdoorPlaceIdentityDependencies={googleFetch?:typeof fetch;publicFetch?:typeof fetch;signal?:AbortSignal;deadlineAt?:Date};
+const key=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+const locationKey=(value:string)=>key(value.replace(/\b(?:drive|road|street|avenue|boulevard|lane|court|parkway|highway|circle|trail|terrace)\b/giu,
+  word=>({drive:"dr",road:"rd",street:"st",avenue:"ave",boulevard:"blvd",lane:"ln",court:"ct",parkway:"pkwy",highway:"hwy",circle:"cir",trail:"trl",terrace:"ter"})[word.toLowerCase()]!));
+const literalAddress=(value:string)=>{
+  const normalized=value.normalize("NFKC").replace(/\s+/gu," ").trim();
+  return /^[^,\u0000-\u001f]{3,135}, [A-Za-z .'-]{2,80}, [A-Z]{2} \d{5}(?:-\d{4})?(?:, (?:US|USA|United States(?: of America)?))?$/u.test(normalized)?normalized:null;
+};
+const placeSchema=z.object({id:z.string().min(10).max(200),displayName:z.object({text:z.string().min(2).max(200)}),
+  formattedAddress:z.string().min(10).max(1024),location:z.object({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}),
+  primaryType:z.string().max(100),types:z.array(z.string().max(100)).max(50),
+  businessStatus:z.enum(["OPERATIONAL","CLOSED_TEMPORARILY","CLOSED_PERMANENTLY"]),
+  websiteUri:z.string().max(2048).optional(),googleMapsTypeLabel:z.object({text:z.string().max(100)}).optional()});
+const identitySchema=z.object({name:z.string().min(2).max(200),address:z.string().min(10).max(1024),googlePlaceId:z.string().max(207),
+  latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)});
+
+function safeWebsite(value:string){
+  const url=new URL(value);
+  if(!["https:","http:"].includes(url.protocol)||url.username||url.password||url.port||url.search||url.hash||isIP(url.hostname)||
+    !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(url.hostname)||/(?:^|\.)(?:localhost|local|internal|invalid|test)$/iu.test(url.hostname)||
+    /(?:^|\.)(?:googleapis|google|facebook|instagram|mindbodyonline|foreupsoftware)\.com$/iu.test(url.hostname)||
+    /%|(?:^|\/)(?:sign[-_]?in|login|account|checkout|cart|pay|payment|purchase|book|booking|reserve|reservation|confirm|verify|logout)(?:\/|$)/iu.test(url.pathname))
+    throw Error("Unsafe website");
+  url.protocol="https:";return url;
+}
+async function bounded<T>(work:Promise<T>,signal:AbortSignal):Promise<T>{
+  signal.throwIfAborted();let abort:(()=>void)|undefined;
+  try{return await Promise.race([work,new Promise<never>((_,reject)=>{abort=()=>reject(Error("Source deadline"));signal.addEventListener("abort",abort,{once:true});})]);}
+  finally{if(abort)signal.removeEventListener("abort",abort);}
+}
+async function readBody(response:Response,limit:number,signal:AbortSignal){
+  const declared=response.headers.get("content-length");
+  if(declared!==null&&(!/^\d+$/u.test(declared)||Number(declared)>limit))throw Error("Source size");
+  if(!response.body)throw Error("Missing body");
+  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
+  try{for(;;){const row=await bounded(reader.read(),signal);if(row.done)break;size+=row.value.byteLength;
+    if(size>limit)throw Error("Source size");chunks.push(row.value);}
+    return Buffer.concat(chunks).toString("utf8");
+  }finally{void reader.cancel().catch(()=>{});try{reader.releaseLock();}catch{/* Cancellation owns pending reads. */}}
+}
+function distance(a:OutdoorPlaceIdentity,b:{latitude:number;longitude:number}){
+  const rad=(n:number)=>n*Math.PI/180,delta=Math.sin(rad(b.latitude-a.latitude)/2)**2+
+    Math.cos(rad(a.latitude))*Math.cos(rad(b.latitude))*Math.sin(rad(b.longitude-a.longitude)/2)**2;
+  return 6371000*2*Math.atan2(Math.sqrt(delta),Math.sqrt(Math.max(0,1-delta)));
+}
+function officialMatches(html:string,identity:OutdoorPlaceIdentity){
+  const headings:string[]=[];let count=0;
+  const text=(node:DefaultTreeAdapterMap["node"]):string=>{
+    if(++count>30000)throw Error("Source nodes");
+    if("tagName" in node){const attr=(name:string)=>node.attrs.find(row=>row.name===name)?.value;
+      if(["script","style","template","noscript","svg"].includes(node.tagName)||attr("hidden")!==undefined||attr("inert")!==undefined||
+        attr("aria-hidden")==="true"||/display\s*:\s*none|visibility\s*:\s*hidden/iu.test(attr("style")??""))return "";}
+    if("value" in node)return node.value;
+    const value="childNodes" in node?node.childNodes.map(text).join(" ").replace(/\s+/gu," ").trim():"";
+    if("tagName" in node&&["title","h1","h2"].includes(node.tagName))headings.push(value);
+    return value;
+  };
+  if(!/<\/body\s*>/iu.test(html)||!/<\/html\s*>/iu.test(html))return false;
+  const visible=text(parse(html)),address=completeUSAddress(identity.address!);
+  if(!address||!headings.some(heading=>heading.split(/\s+(?:\||[•–—])\s+/u).some(part=>key(part)===key(identity.name))))return false;
+  const expected=locationKey(`${address.street} ${address.locality} ${address.region} ${address.postalCode}`);
+  return (` ${locationKey(visible)} `).includes(` ${expected} `)&&
+    /\b(?:public|municipal) golf (?:course|club)\b|\bopen to (?:the )?public\b/iu.test(visible)&&
+    /\bgolf (?:course|club)\b/iu.test(visible)&&
+    !/\b(?:members? only|private golf (?:course|club))\b/iu.test(visible);
+}
+
+/** Research only: exact provider identity and an independently corroborated
+ * public website. Never renames, enrolls, activates or changes access facts. */
+export async function inspectOutdoorPlaceIdentity(input:OutdoorPlaceIdentity,deps:OutdoorPlaceIdentityDependencies={}):Promise<OutdoorPlaceIdentityResult>{
+  const supplied=identitySchema.safeParse(input);if(!supplied.success)return {kind:"NO_CORROBORATED_VENUE"};
+  const identity=supplied.data;
+  const id=identity.googlePlaceId?.trim().replace(/^places\//u,""),address=identity.address&&completeUSAddress(identity.address);
+  if(!id||!/^[A-Za-z0-9_-]{10,200}$/u.test(id)||!address&&!literalAddress(identity.address)||identity.name.length<2||identity.name.length>200||
+    !Number.isFinite(identity.latitude)||Math.abs(identity.latitude)>90||!Number.isFinite(identity.longitude)||Math.abs(identity.longitude)>180)
+    return {kind:"NO_CORROBORATED_VENUE"};
+  const apiKey=getGooglePlacesApiKey();if(!apiKey)return {kind:"SOURCE_UNAVAILABLE"};
+  const remaining=Math.min(20000,(deps.deadlineAt?.getTime()??Infinity)-Date.now());
+  if(!Number.isFinite(remaining)||remaining<=0)return {kind:"SOURCE_UNAVAILABLE"};
+  const signal=AbortSignal.any([AbortSignal.timeout(Math.max(1,Math.ceil(remaining))),...(deps.signal?[deps.signal]:[])]);
+  try{
+    signal.throwIfAborted();
+    const response=await bounded((deps.googleFetch??fetch)(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}`,{
+      method:"GET",cache:"no-store",credentials:"omit",redirect:"error",signal,headers:{"X-Goog-Api-Key":apiKey,
+        "X-Goog-FieldMask":"id,displayName,formattedAddress,location,types,primaryType,businessStatus,websiteUri,googleMapsTypeLabel"}}),signal);
+    if(response.status===404){void response.body?.cancel().catch(()=>{});return {kind:"NO_CORROBORATED_VENUE"};}
+    if(!response.ok||!/^application\/json(?:;|$)/iu.test(response.headers.get("content-type")??"")){
+      void response.body?.cancel().catch(()=>{});throw Error("Place unavailable");}
+    const place=placeSchema.parse(JSON.parse(await readBody(response,64000,signal)));
+    const providerAddress=completeUSAddress(place.formattedAddress);
+    const addressMatches=address?JSON.stringify(providerAddress)===JSON.stringify(address):
+      !providerAddress&&literalAddress(identity.address)!==null&&literalAddress(identity.address)===literalAddress(place.formattedAddress);
+    if(place.id!==id||key(place.displayName.text)!==key(identity.name)||!addressMatches||distance(identity,place.location)>175)
+      return {kind:"PLACE_IDENTITY_CHANGED"};
+    if(place.businessStatus==="CLOSED_PERMANENTLY"||filterPublicGolfCoursePlaces([{...place,businessStatus:"OPERATIONAL"}]).length!==1)
+      return {kind:"NO_CORROBORATED_VENUE"};
+    if(place.businessStatus==="CLOSED_TEMPORARILY")return {kind:"PLACE_TEMPORARILY_CLOSED"};
+    if(!place.websiteUri)return {kind:"PLACE_WITHOUT_WEBSITE"};
+    // A literal map-area address can establish an exact no-site observation.
+    // It never supplies the independent physical-street proof for a website.
+    if(!address)return {kind:"NO_CORROBORATED_VENUE"};
+    let website:URL;try{website=safeWebsite(place.websiteUri);}catch{return {kind:"NO_CORROBORATED_VENUE"};}
+    const root=website.origin;
+    const publicFetch=deps.publicFetch??createAddressPinnedPublicFetchTransport({parseUrl:value=>{
+      const url=safeWebsite(value);if(url.origin!==root)throw Error("Source left origin");return url;
+    },maxResponseBytes:1000000,timeoutMs:8000,redirectLimit:0});
+    for(let redirects=0;redirects<=2;redirects++){
+      const page=await bounded(publicFetch(website.href,{method:"GET",cache:"no-store",credentials:"omit",redirect:"manual",signal,
+        headers:{Accept:"text/html"}}),signal);
+      if(page.status>=300&&page.status<400){const location=page.headers.get("location");void page.body?.cancel().catch(()=>{});
+        if(!location||redirects===2)throw Error("Source redirect");const next=safeWebsite(new URL(location,website).href);
+        if(next.origin!==root)throw Error("Source left origin");website=next;continue;}
+      if(page.status!==200||!/^text\/html(?:;|$)/iu.test(page.headers.get("content-type")??"")||page.url&&page.url!==website.href){
+        void page.body?.cancel().catch(()=>{});throw Error("Source unavailable");}
+      return officialMatches(await readBody(page,1000000,signal),identity)?{kind:"MATCHING_OFFICIAL_WEBSITE",website:website.href}:{kind:"NO_CORROBORATED_VENUE"};
+    }
+    return {kind:"SOURCE_UNAVAILABLE"};
+  }catch{return {kind:"SOURCE_UNAVAILABLE"};}
+}

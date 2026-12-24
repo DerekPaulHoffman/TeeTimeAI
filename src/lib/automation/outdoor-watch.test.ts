@@ -43,4 +43,18 @@ describe("scheduled source rechecks", () => {
       expect(currentSourceWatch(watch, { ...course, supportIncident: { ...incident, ...patch } }, 0)).toBeUndefined();
     }
   });
+  it("shows observed barriers on their actual schedule without excusing generic technical errors",()=>{
+    const technical={...course,supportIncident:{...incident,humanReviewReason:"OTHER_TECHNICAL_LIMITATION"}};
+    for(const reason of ["EMAIL_VERIFICATION_REQUIRED","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"] as const){
+      const row=sourceWatchPlan({...watch,reason},+now)!;
+      expect(currentSourceWatch(row,technical,0)?.nextAt).toEqual(new Date(watch.next));
+      expect(currentSourceWatch(row,technical,1)).toBeUndefined();
+      expect(currentSourceWatch(row,{...technical,supportIncident:{...technical.supportIncident,decisionAt:now}},0)).toBeUndefined();
+    }
+    for(const reason of ["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"] as const){
+      const row=sourceWatchPlan({...watch,reason},+now)!;
+      expect(currentSourceWatch(row,course,0)?.message).toBeTruthy();
+      expect(currentSourceWatch(row,technical,0)).toBeUndefined();
+    }
+  });
 });

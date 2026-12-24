@@ -101,5 +101,34 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect((await scheduleOutdoorReviews(false,[changed])).map(row=>row.courseId)).toEqual([fresh.id]);
     await client.courseSupportIncident.update({where:{id:fresh.supportIncident!.id},data:{decisionAt:new Date()}});
     expect(await scheduleOutdoorReviews(false,[changed])).toEqual([]);
+    const {saveCorroboratedWebsite}=await import("./outdoor-source-repair");
+    const newCourse=await client.course.create({data:{
+      googlePlaceId:randomUUID(),name:"Public Links",address:"10 Golf Road, Test, CT 06000, USA",
+      latitude:41,longitude:-73,timeZone:"America/New_York",
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+      offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Public Links",
+        platformSnapshot:"UNKNOWN",status:"NEEDS_HUMAN",failureClass:"MISSING_METADATA",humanReviewReason:"AUTOMATION_STALLED"}},
+    },include:{supportIncident:true}});
+    const i=newCourse.supportIncident!;
+    const candidate={...newCourse,incidentId:i.id,cycle:i.cycle,revision:i.revision};
+    const site="https://official.example.org/";
+    const save=()=>saveCorroboratedWebsite(client,candidate,site);
+    expect(await saveCorroboratedWebsite(client,{...candidate,revision:i.revision+1},site)).toBe(false);
+    for(const patch of [{decisionAt:new Date()},{activeRealSearchCount:1},{nextAttemptAt:new Date(Date.now()+60000)}]){
+      await client.courseSupportIncident.update({where:{id:i.id},data:patch});
+      expect(await save()).toBe(false);
+      await client.courseSupportIncident.update({where:{id:i.id},data:{decisionAt:null,activeRealSearchCount:0,nextAttemptAt:null}});
+    }
+    const dispatch=await client.automationRun.create({data:{promptVersion:"course-support-course-dispatch-v1",
+      status:"RUNNING",audit:{target:{courseId:candidate.id}}}});
+    expect(await save()).toBe(false);
+    await client.automationRun.update({where:{id:dispatch.id},data:{status:"COMPLETED"}});
+    expect(await save()).toBe(true);
+    expect(await save()).toBe(false);
+    expect(await client.course.findUnique({where:{id:candidate.id},include:{supportIncident:true}}))
+      .toMatchObject({website:site,detectedBookingUrl:null,supportIncident:{status:"NEEDS_HUMAN",resolution:null}});
+    expect(await client.courseAutomationDiscovery.count({where:{courseId:candidate.id,sourceUrl:site}})).toBe(1);
+    expect(await client.courseMonitoringEvent.count({where:{courseId:candidate.id,eventType:"AUTOMATION_ATTEMPTED"}})).toBe(1);
   } finally {await client.$disconnect();}
 },30000);

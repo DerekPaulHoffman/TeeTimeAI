@@ -10,6 +10,7 @@ import { countRecoveries, healthyProgressCalendar, measure, progressCalendarStat
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { hasCalendarCoverageGapSince } from "@/lib/simulators/calendar-coverage-gap";
+import { readReaderHeartbeatGapsSince, liveReaderBuildId, liveReaderVersion } from "@/lib/local-reader/heartbeat-gap";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const home=join(process.env.USERPROFILE!, ".codex");
@@ -67,7 +68,7 @@ async function main(){
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
   const [worker,reader,calendars,outdoor,rentals,last,proofs]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
-    prisma.localReaderAgent.findFirst({where:{buildId:"chrome-extension-"+manifest.version},orderBy:{lastSeenAt:"desc"},select:{lastSeenAt:true}}),
+    prisma.localReaderAgent.findFirst({where:{buildId:liveReaderBuildId,readerVersion:liveReaderVersion},orderBy:{lastSeenAt:"desc"},select:{lastSeenAt:true}}),
     prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
       OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
       include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
@@ -100,6 +101,8 @@ async function main(){
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
   const acceptedCalendarGap=previous && await hasCalendarCoverageGapSince(new Date(previous.checked),new Date(checked));
+  const readerGaps=await readReaderHeartbeatGapsSince(previous?.evidenceVersion===4 && previous.readerGapCheckedAt
+    ?new Date(previous.readerGapCheckedAt):undefined,prisma,previous?.readerGapLastId);
   const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
     rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
     calendarStatus.unhealthyGap || acceptedCalendarGap ||
@@ -126,7 +129,9 @@ async function main(){
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,complete:outdoor.length===27 && rentals.length===8,
-    healthy:totals.regressions===0,unhealthyGap,
+    healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
+    readerGapCheckedAt:readerGaps.checkedAt,
+    ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
     classifiedOutdoor,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor,
     intervention:outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",

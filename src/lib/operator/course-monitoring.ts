@@ -24,6 +24,8 @@ import { getCourseLocalDateStorageBoundary } from "@/lib/automation/date-boundar
 import { startSearchSchedule } from "@/lib/automation/search-scheduler";
 import { queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { prisma } from "@/lib/prisma";
+import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
+import { loadOperatorSourceWatches } from "./source-watches";
 
 const referenceSchema = z
   .string()
@@ -82,7 +84,7 @@ export type OperatorMutationContext = {
   dispatchSearches?: boolean;
 };
 
-export async function loadOperatorCourseMonitoringDetail(reference: string) {
+export async function loadOperatorCourseMonitoringDetail(reference: string, input: { now?: Date } = {}) {
   const parsedReference = referenceSchema.safeParse(reference);
   if (!parsedReference.success) {
     return null;
@@ -132,7 +134,8 @@ export async function loadOperatorCourseMonitoringDetail(reference: string) {
     return null;
   }
 
-  const [activeRealAlerts, pendingDeliveries] = await Promise.all([
+  const now = input.now ?? new Date();
+  const [activeRealAlerts, pendingDeliveries, watches] = await Promise.all([
     prisma.teeSearch.count({
       where: {
         status: "ACTIVE",
@@ -148,10 +151,12 @@ export async function loadOperatorCourseMonitoringDetail(reference: string) {
         },
       },
     }),
+    loadOperatorSourceWatches(prisma, now).catch(() => new Map()),
   ]);
 
   return {
     reference: status.reference,
+    sourceWatch: currentSourceWatch(watches.get(status.courseId), { ...status.course, monitoringStatus: status }, activeRealAlerts),
     state: status.state,
     revision: status.revision,
     lastSuccessfulAt: status.lastSuccessfulAt,

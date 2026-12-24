@@ -1,6 +1,6 @@
 import { Prisma, type CourseProbe, type WebsiteTrafficClass } from "@prisma/client";
 
-import { currentSourceWatch, outdoorWatchVersion, readSourceWatches } from "@/lib/automation/outdoor-watch";
+import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
 import { classifyProviderCoverage } from "@/lib/automation/provider-coverage";
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
@@ -9,6 +9,7 @@ import {
   isLocalReaderCandidateUrl,
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
+import { loadOperatorSourceWatches } from "./source-watches";
 
 import {
   buildCourseInventory,
@@ -142,7 +143,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     selectionCounts,
     activeAlertCounts,
     activeSyntheticAlertCounts,
-    report,
+    watches,
   ] = await Promise.all([
     allCourseIds.length > 0
       ? prisma.$queryRaw<Pick<CourseProbe, "courseId" | "outcome" | "observedAt" | "message" | "evidenceUrl">[]>`
@@ -197,13 +198,8 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
         _all: true,
       },
     }),
-    prisma.automationRun.findFirst({
-      where: { promptVersion: outdoorWatchVersion, status: "COMPLETED", outcome: "source_watch_planned" },
-      orderBy: { startedAt: "desc" },
-      select: { completedAt: true, audit: true },
-    }).catch(() => null),
+    loadOperatorSourceWatches(prisma, now).catch(() => new Map()),
   ]);
-  const watches = readSourceWatches(report, now);
   const allLatestProbeByCourse = new Map(
     allLatestProbes.map((probe) => [probe.courseId, probe]),
   );
@@ -319,7 +315,7 @@ export type OperatorCourseFleet = Awaited<
 export type OperatorCourseFleetCounts = OperatorCourseFleet["counts"];
 export type OperatorCourseFleetCountsReadDatabase = Pick<
   Prisma.TransactionClient,
-  "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent"
+  "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun"
 >;
 
 /** A supplied client must belong to the caller's read-only RepeatableRead snapshot. */
@@ -362,6 +358,8 @@ export async function loadOperatorCourseFleetCounts(
           kind: true,
           activeRealSearchCount: true,
           cycle: true,
+          revision: true,
+          decisionAt: true,
           firstSeenAt: true,
           resolvedAt: true,
           resolution: true,
@@ -469,7 +467,7 @@ export async function loadOperatorCourseFleetCounts(
   }
 
   const courseIds = courses.map((course) => course.id);
-  const [latestProbes, activeAlertCounts, activeSyntheticAlertCounts] =
+  const [latestProbes, activeAlertCounts, activeSyntheticAlertCounts, watches] =
     await Promise.all([
       courseIds.length > 0
         ? database.courseProbe.findMany({
@@ -504,6 +502,7 @@ export async function loadOperatorCourseFleetCounts(
         },
         _count: { _all: true },
       }),
+      loadOperatorSourceWatches(database, now),
     ]);
   const latestProbeByCourse = new Map(
     latestProbes.map((probe) => [probe.courseId, probe]),
@@ -556,6 +555,8 @@ export async function loadOperatorCourseFleetCounts(
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: 0,
         monitoringStatus: course.monitoringStatus,
+        sourceWatch: currentSourceWatch(watches.get(course.id), course,
+          activeAlertCountByCourse.get(course.id) ?? 0),
         incident: course.supportIncident ? {
           ...course.supportIncident,
           activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0,

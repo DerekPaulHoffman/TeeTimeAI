@@ -1,5 +1,38 @@
 import {expect,it,vi} from "vitest";
-import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource} from "./outdoor-followup";
+import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice} from "./outdoor-followup";
+
+it("requires a named private-course statement and the right street, without contrary public play",()=>{
+  const c={name:"Reflection Ridge Golf Course",address:"7700 W Reflection Rd, Wichita, KS 67205, USA",website:"https://example.org/"};
+  const text="Reflection Ridge Golf Club We are a private 6,659 Yard, 18-Hole, Par 72 championship golf course. 7700 W. Reflection Rd.";
+  expect(identityNotice(c,text)).toBe("PRIVATE_CLUB_NOTICE");
+  for(const other of [text.replace("Ridge","Lake"),text.replace("7700","7701"),text+" Public play on Fridays",
+    text.replace("a private","a semi-private"),"Reflection Ridge Golf Club Private lessons available at 7700 W Reflection Rd"])
+    expect(identityNotice(c,other)).toBeUndefined();
+});
+
+it("only follows a single public membership overview and stops when tee times reappear",async()=>{
+  const c={name:"Loblolly Golf Course",address:"7407 Hill Terrace, Hobe Sound, FL 33455, USA",website:"https://example.org/"};
+  const detail="Loblolly is a private, member-owned Club. 7407 SE Hill Terrace.";
+  const test=async(links:string)=>{
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?links:detail}));
+    const result=await checkOutdoorSource(c,async()=>false,{read});
+    return {result,calls:read.mock.calls.length};
+  };
+  const membership='<a href="/membership">Membership</a>';
+  expect(await test(membership)).toEqual({result:"PRIVATE_CLUB_NOTICE",calls:2});
+  expect(await test(membership+'<a href="/times">Book Tee Times</a>')).toEqual({result:"CHECK_NEW_BOOKING_LINK",calls:1});
+  for(const href of ["https://other.example/membership","/membership?join=1","/member-login","/account"])
+    expect((await test(membership.replace("/membership",href))).calls).toBe(1);
+});
+
+it("rechecks multi-course listings and practice sites when the same address changes purpose",async()=>{
+  const c={name:"Golf site",address:null,website:"https://example.org/"};
+  const source=(html:string)=>checkOutdoorSource(c,async()=>false,{read:async finalUrl=>({html,finalUrl})});
+  expect(await source("Golf packages • Lodging • 67 courses • Course guide")).toBe("PACKAGE_DIRECTORY");
+  expect(await source("Learning center • 18-hole putting course and driving range")).toBe("PRACTICE_FACILITY");
+  expect(await source("Property owners association for owner/residents")).toBe("RESIDENT_ASSOCIATION");
+  expect(await source('Golf packages <a href="/times">Book Tee Times</a>')).toBe("CHECK_NEW_BOOKING_LINK");
+});
 
 const venue={name:"Latah Creek Golf Course",website:"https://www.spokanecounty.org/1141/Hangman-Valley",
   address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA"};

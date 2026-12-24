@@ -279,6 +279,22 @@ it("retains source findings without treating them as a restoration or a decision
   expect(outdoorFinding("WORKER_FAILED")).toBeUndefined();
   expect(outdoorFinding("verified")).toBeUndefined();
 });
+it("attributes email verification only to the signed current CPS job for this course",async()=>{
+  const {isEmailGateReceipt}=await import("./outdoor-source-repair");
+  const venue={family:"CPS",name:"Town",detectedBookingUrl:"https://town.cps.golf/"};
+  const claimedAt=new Date(now);
+  const job={id:"test",courseKey:"cps:town.cps.golf",bookingUrl:venue.detectedBookingUrl+"onlineresweb/search-teetime",
+    status:"COMPLETED",deviceId:"reader",claimedAt,completedAt:new Date(now+100),
+    result:{jobId:"test",courseKey:"cps:town.cps.golf",pageUrl:venue.detectedBookingUrl+"onlineresweb/auth/verify-email",
+      pageTitle:"Email verification required",slots:[],readerVersion:"cps-access-v1",
+      status:"PAGE_MISMATCH",observedAt:claimedAt.toISOString(),evidenceAnchor:"SERVER_CLAIM"}};
+  expect(isEmailGateReceipt(venue,job,claimedAt)).toBe(true);
+  expect(verifiedSheetIdentity(venue,job.bookingUrl,job.result)).toBe(false);
+  expect(isEmailGateReceipt(venue,job,new Date(now+1))).toBe(false);
+  for(const patch of [{id:"wrong"},{deviceId:null},{status:"EXPIRED"},{claimedAt:new Date(now+5)},
+    {result:{...job.result,evidenceAnchor:undefined}},{result:{...job.result,status:"NO_AVAILABILITY"}}])
+    expect(isEmailGateReceipt(venue,{...job,...patch},claimedAt)).toBe(false);
+});
 it("retries a failed verification alone without blocking other courses",async()=>{
   const {isolateOutdoorFailures}=await import("./outdoor-recovery");
   const a={id:"a"},b={id:"b"},c={id:"c"};

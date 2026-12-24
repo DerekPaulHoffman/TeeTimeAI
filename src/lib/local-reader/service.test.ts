@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLocalReaderCourseVerificationKey } from "./course-verification-key";
+import { liveReaderVersion, liveReaderBuildId, readerHeartbeatGapVersion } from "./heartbeat-gap";
 
 const prismaMocks = vi.hoisted(() => ({
   course: {
@@ -18,10 +19,12 @@ const prismaMocks = vi.hoisted(() => ({
     updateMany: vi.fn(),
   },
   localReaderAgent: {
+    findFirst: vi.fn(),
     findUnique: vi.fn(),
     upsert: vi.fn(),
     updateMany: vi.fn(),
   },
+  automationRun: {createMany:vi.fn()},
   courseMonitoringStatus: {
     updateMany: vi.fn(),
   },
@@ -123,6 +126,8 @@ describe("local reader job service", () => {
       name: "Grassy Hill Country Club",
     });
     prismaMocks.localReaderAgent.findUnique.mockResolvedValue(null);
+    prismaMocks.localReaderAgent.findFirst.mockReset().mockResolvedValue(null);
+    prismaMocks.automationRun.createMany.mockReset().mockResolvedValue({count:1});
     prismaMocks.courseSupportIncident.findMany.mockResolvedValue([]);
     prismaMocks.courseSupportIncident.findUnique.mockResolvedValue(null);
     prismaMocks.localReaderJob.findFirst.mockReset().mockResolvedValue(null);
@@ -179,6 +184,7 @@ describe("local reader job service", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
   it("continues a daily inventory-frontier scan one earlier date at a time", async () => {
@@ -2326,6 +2332,33 @@ describe("local reader job service", () => {
     expect(prismaMocks.courseSupportIncident.updateMany).not.toHaveBeenCalled();
     expect(prismaMocks.courseMonitoringEvent.create).not.toHaveBeenCalled();
   });
+  it("persists a returning live-reader gap before acknowledging a job poll",async()=>{
+    vi.stubEnv("VERCEL_GIT_COMMIT_SHA","a".repeat(40));
+    const now=new Date("2026-07-24T16:00:00.000Z"),previousAt=new Date(+now-301000);
+    const handshake={deviceId:"current-reader",readerVersion:liveReaderVersion,buildId:liveReaderBuildId,
+      capabilities:[{key:"EZLINKS_RENDERED" as const,parserVersion:1}]};
+    prismaMocks.localReaderAgent.findUnique.mockResolvedValue({...handshake,lastSeenAt:previousAt});
+    prismaMocks.localReaderAgent.findFirst.mockResolvedValue({lastSeenAt:previousAt});
+    await expect(claimNextLocalReaderJob(handshake)).resolves.toBeNull();
+    expect(prismaMocks.automationRun.createMany).toHaveBeenCalledWith(expect.objectContaining({data:[expect.objectContaining({
+      promptVersion:readerHeartbeatGapVersion,audit:expect.objectContaining({gapMilliseconds:1000,buildId:liveReaderBuildId}),
+    })]}));
+    expect(workerMocks.completeAutomationWorker).toHaveBeenCalledOnce();
+    const gapOrder=prismaMocks.automationRun.createMany.mock.invocationCallOrder[0];
+    expect(gapOrder).toBeLessThan(workerMocks.completeAutomationWorker.mock.invocationCallOrder[0]);
+  });
+  it("does not acknowledge or claim work when live-reader gap persistence fails",async()=>{
+    vi.stubEnv("VERCEL_GIT_COMMIT_SHA","a".repeat(40));
+    const handshake={deviceId:"current-reader",readerVersion:liveReaderVersion,buildId:liveReaderBuildId,
+      capabilities:[{key:"EZLINKS_RENDERED" as const,parserVersion:1}]};
+    const previousAt=new Date("2026-07-24T15:50:00.000Z");
+    prismaMocks.localReaderAgent.findUnique.mockResolvedValue({...handshake,lastSeenAt:previousAt});
+    prismaMocks.localReaderAgent.findFirst.mockResolvedValue({lastSeenAt:previousAt});
+    prismaMocks.automationRun.createMany.mockRejectedValueOnce(new Error("heartbeat gap unavailable"));
+    await expect(claimNextLocalReaderJob(handshake)).rejects.toThrow("heartbeat gap unavailable");
+    expect(workerMocks.completeAutomationWorker).not.toHaveBeenCalled();
+    expect(prismaMocks.localReaderJob.findMany).not.toHaveBeenCalled();
+  });
 
   it.each(["incident lookup", "second incident transaction"] as const)(
     "retries an identical reader heartbeat after interrupted %s without duplicate reopens",
@@ -2750,7 +2783,7 @@ describe("local reader job service", () => {
     });
   });
 
-  it("preserves a t1 reader claim source through a t2 build requeue and t3 delayed result", async () => {
+  it.each([true,false])("preserves a t1 claim through a t2 build requeue and t3 parser result (newer success: %s)", async (newerSuccess) => {
     const priorEvidenceAt = new Date("2026-07-24T15:55:00.000Z");
     const claimedAt = new Date("2026-07-24T16:00:00.000Z");
     const requeuedAt = new Date("2026-07-24T16:01:00.000Z");
@@ -2864,6 +2897,18 @@ describe("local reader job service", () => {
       count: 1,
     });
     prismaMocks.$queryRaw.mockResolvedValue([{ currentTime: completedAt }]);
+    // Another result/heartbeat can finish while this completion's post-commit
+    // acknowledgement is delayed. Its parser version is not a manifest build.
+    const newestRegistration={readerVersion:liveReaderVersion,buildId:liveReaderBuildId,lastSeenAt:completedAt,
+      lastSuccessfulAt:new Date(+completedAt+(newerSuccess?60000:-60000)),lastSuccessfulCapability:"TENFORE_RENDERED"};
+    const expectedRegistration={...structuredClone(newestRegistration),...(!newerSuccess?
+      {lastSuccessfulAt:completedAt,lastSuccessfulCapability:"CPS_RENDERED"}:{})};
+    prismaMocks.localReaderAgent.updateMany.mockImplementationOnce(async({where,data}:{
+      where:{OR:[{lastSuccessfulAt:null},{lastSuccessfulAt:{lt:Date}}]};data:Partial<typeof newestRegistration>;
+    })=>{
+      if (newestRegistration.lastSuccessfulAt>=where.OR[1].lastSuccessfulAt.lt) return {count:0};
+      Object.assign(newestRegistration,data);return {count:1};
+    });
     await expect(
       completeLocalReaderJob({
         jobId: candidate.id,
@@ -2878,7 +2923,7 @@ describe("local reader job service", () => {
           pageUrl: bookingUrl,
           pageTitle: "Grassy Hill Country Club",
           slots: [],
-          readerVersion: "1.7.0",
+          readerVersion: "cps-rendered-v2",
         },
       }),
     ).resolves.toEqual({
@@ -2890,6 +2935,11 @@ describe("local reader job service", () => {
       prismaMocks.localReaderJob.updateMany.mock.calls.find(
         ([call]) => call.data?.status === "COMPLETED",
       )?.[0];
+    expect(prismaMocks.localReaderAgent.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where:{deviceId:"reader-home",OR:[{lastSuccessfulAt:null},{lastSuccessfulAt:{lt:completedAt}}]},
+      data:{lastSuccessfulAt:completedAt,lastSuccessfulCapability:"CPS_RENDERED"},
+    }));
+    expect(newestRegistration).toEqual(expectedRegistration);
     const persistedResult = completedWrite?.data?.result;
     expect(persistedResult).toMatchObject({
       evidenceAnchor: "SERVER_CLAIM",

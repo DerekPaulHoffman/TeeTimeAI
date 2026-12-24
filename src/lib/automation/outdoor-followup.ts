@@ -3,6 +3,24 @@ import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-m
 import {followOutdoorSourceHints} from "./outdoor-source-report";
 
 type Venue={name:string;website:string|null;address:string|null};
+// These are source observations. They never revoke public access or
+// close an incident. A booking link or a public-play statement wins.
+export function identityNotice(course:Venue,text:string) {
+  const body=text.replace(/\s+/gu," ").trim().toLowerCase();
+  if (/\b(?:open to (?:the )?public|public (?:play|tee times?|golf course)|non[- ]?members?|semi[- ]?private|daily[- ]fee|public welcome)\b/u.test(body)) return;
+  const name=course.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
+  const street=course.address?.split(",")[0].toLowerCase().replace(/\./g,"");
+  const parts=street?.match(/^(\d+) (?:[nswe]{1,2} )?([a-z ]+?) (?:rd|road|terrace|dr|drive|ave|avenue|st|street)$/u);
+  if(!parts || name.length<4 || !/^[a-z0-9 '’-]+$/u.test(name) ||
+      !new RegExp("\\b"+parts[1]+" (?:[nswe]{1,2} )?"+parts[2]+"\\b","u").test(body.replace(/\./g,""))) return;
+  const named = new RegExp("\\b"+name+"(?: golf (?:course|club))? (?:we are|is) a private(?:, member-owned club\\b| (?:[0-9,]+ yard, )?(?:[0-9]+-hole, )?(?:par [0-9]+ )?(?:championship )?golf (?:course|club)\\b)","u");
+  if(named.test(body))return "PRIVATE_CLUB_NOTICE";
+}
+
+export function packageDirectory(text:string){
+  return /\bgolf packages\b/iu.test(text) && /\blodging\b/iu.test(text) &&
+    /\b(?:[2-9]|[1-9]\d{1,2}) courses\b/iu.test(text) && /\b(?:stay and play|course guide)\b/iu.test(text);
+}
 const county="https://spokanecounty.szenconnect.com/";
 const balloonFiestaOfficial="https://www.cabq.gov/parksandrecreation/recreation/golf/golf-center-at-balloon-fiesta-park";
 export function balloonFiestaSource(c:Venue){
@@ -73,12 +91,13 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   url.protocol="https:";
   if(c.website==="https://www.tucsonestates.com/") url=new URL("https://engage.goenumerate.com/s/TucsonEstates/");
   if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA")
-    url=new URL("first-tee-greater-charlotte-learning-center-at-pineville/",url);
+    url=new URL("about-the-pine/",url);
   const page=await read(url.href,url.href);
   const facts=inspectPage(page.html,page.finalUrl,c.name);
   if(seasonalSource&&[seasonalSource,seasonalSource+"/"].includes(page.finalUrl)&&
     balloonFiestaSeasonClosed(c,facts.text,(readers.now??(()=>new Date()))()))return "RECHECK_REOPENING";
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
+  if(packageDirectory(facts.text))return "PACKAGE_DIRECTORY";
   if(targets.length && targets.every(l=>/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(l.url))) return "SIGN_IN_LINK";
   if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return "PHONE";
   if(targets.length===1 && new URL(targets[0].url).origin===new URL(page.finalUrl).origin &&
@@ -89,5 +108,27 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   const booking=facts.links.some(l=>/^(book|reserve|find|view)?\s*(a |your |online )?tee times?$/i.test(l.label) &&
     l.url.startsWith("https://") && l.url!==page.finalUrl);
+  if(!booking && new URL(page.finalUrl).origin===url.origin) {
+    const notice=identityNotice(c,facts.text);
+    if(notice)return notice;
+    if(/\b(?:putting course|putting green)\b/iu.test(facts.text) &&
+        /\b(?:learning center|practice facility)\b/iu.test(facts.text) &&
+        /\bdriving range\b/iu.test(facts.text))return "PRACTICE_FACILITY";
+    if(/\bproperty owners association\b/iu.test(facts.text) &&
+        /\bowner\/residents\b/iu.test(facts.text))return "RESIDENT_ASSOCIATION";
+    // Read, at most, the official site's single public membership overview.
+    // Ignore member portals, application forms and third-party providers.
+    const links=[...new Set(facts.links.filter(l=>/^membership$/iu.test(l.label)).map(l=>l.url))];
+    if(links.length===1 && links[0]!==page.finalUrl &&
+        [url.origin+"/membership",url.origin+"/membership/"].includes(links[0])) {
+      const detail=await read(links[0],page.finalUrl).catch(()=>null);
+      if(detail && detail.finalUrl===links[0]) {
+        const membership=inspectPage(detail.html,detail.finalUrl,c.name);
+        if(!membership.links.some(l=>/tee times?/iu.test(l.label)) &&
+            identityNotice(c,membership.text) && identityNotice(c,membership.text+" "+facts.text))
+          return "PRIVATE_CLUB_NOTICE";
+      }
+    }
+  }
   return nextEvidence(facts.text,booking);
 }

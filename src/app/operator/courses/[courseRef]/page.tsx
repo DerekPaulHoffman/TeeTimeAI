@@ -124,11 +124,15 @@ export default async function OperatorCoursePage({
           <Fact
             label="Next safe attempt"
             value={
-              detail.nextAutomaticAttemptAt
+              detail.sourceWatch
+                ? formatDateTime(detail.sourceWatch.nextAt)
+                : detail.nextAutomaticAttemptAt
                 ? formatDateTime(detail.nextAutomaticAttemptAt)
                 : "Not scheduled"
             }
-            detail={`${detail.activeRealAlerts} active real alerts`}
+            detail={detail.sourceWatch
+              ? `Automatic source recheck · ${detail.sourceWatch.message}`
+              : `${detail.activeRealAlerts} active real alerts`}
           />
           <Fact
             label="Pending delivery state"
@@ -337,6 +341,7 @@ function formatEnum(value: string | null | undefined) {
 function getCourseStateLabel(
   detail: NonNullable<Awaited<ReturnType<typeof loadOperatorCourseMonitoringDetail>>>
 ) {
+  if (detail.sourceWatch) return "Automatic source recheck";
   if (detail.course.automationReason === "TEMPORARILY_UNAVAILABLE") {
     return "Course website temporarily unavailable";
   }

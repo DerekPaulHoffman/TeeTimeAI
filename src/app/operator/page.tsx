@@ -124,7 +124,7 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       <span>Restored by the responder with two checks · {sample.regressions} regressed</span></div>
     <div><strong>{sample.today} today · {sample.week} in 7 days</strong>
       <span>Verified repairs still working</span></div>
-    <div><strong>{stale?"Report overdue":sample.evidenceVersion!==3?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
+    <div><strong>{stale?"Report overdue":sample.evidenceVersion!==4?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{sample.interruptions.join(" · ") || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;
 }

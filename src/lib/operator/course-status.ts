@@ -188,6 +188,8 @@ export type CourseStatusInput = {
     id: string;
     status: string;
     resolution?: string | null;
+    resolvedAt?: Date | null;
+    decisionAt?: Date | null;
     kind: string;
     activeRealSearchCount: number;
     engineeringOnly?: boolean;
@@ -1044,10 +1046,11 @@ function withStatus(
 }
 
 export function isCourseWaitingForMaterialChange(course: {
+  sourceWatch?: import("@/lib/automation/outdoor-watch").SourceWatch;
   activeAlertCount: number;
   incident: Pick<NonNullable<CourseStatusInput["incident"]>, "id" | "cycle" | "status" |
     "humanReviewReason" | "activeRealSearchCount" | "activeBatchId" | "nextAttemptAt" |
-    "escalatedAt" | "escalationDeadlineAt" | "monitoringEvents"> | null;
+    "escalatedAt" | "escalationDeadlineAt" | "monitoringEvents" | "decisionAt" | "resolution" | "resolvedAt"> | null;
   monitoringStatus?: Pick<NonNullable<CourseStatusInput["monitoringStatus"]>,
     "state" | "nextAutomaticAttemptAt" | "revalidationRequestedAt"> | null;
 }) {
@@ -1055,7 +1058,11 @@ export function isCourseWaitingForMaterialChange(course: {
   const monitoringStatus = course.monitoringStatus;
   if (
     !incident ||
+    course.sourceWatch !== undefined ||
     incident.status !== "NEEDS_HUMAN" ||
+    incident.decisionAt != null ||
+    incident.resolution != null ||
+    incident.resolvedAt != null ||
     incident.humanReviewReason !== "AUTOMATION_STALLED" ||
     incident.activeRealSearchCount !== 0 ||
     course.activeAlertCount !== 0 ||

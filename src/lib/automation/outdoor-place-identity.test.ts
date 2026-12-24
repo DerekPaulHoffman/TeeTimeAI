@@ -1,0 +1,109 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import {inspectOutdoorPlaceIdentity} from "./outdoor-place-identity";
+
+const identity={name:"Five-Hole Golf Course",address:"100 Main St, Example, CT 06066, USA",googlePlaceId:"ChIJ"+"a".repeat(24),latitude:41.2,longitude:-73.1};
+const place=()=>({id:identity.googlePlaceId,displayName:{text:identity.name},formattedAddress:identity.address,
+  location:{latitude:identity.latitude,longitude:identity.longitude},primaryType:"golf_course",types:["golf_course","establishment"],
+  businessStatus:"OPERATIONAL",websiteUri:"https://course.example/"});
+const html=()=>`<html><head><title>${identity.name} | Official Site</title></head><body><h1>${identity.name}</h1>
+  <p>A public golf course, open to the public.</p><address>100 Main Street, Example, CT 06066</address></body></html>`;
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json"}});
+const page=(value=html(),status=200)=>new Response(value,{status,headers:{"content-type":"text/html"}});
+beforeEach(()=>vi.stubEnv("GOOGLE_PLACES_API_KEY"," \uFEFFfixture-key "));
+afterEach(()=>vi.unstubAllEnvs());
+function readers(value:unknown=place(),official=html()){
+  return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
+}
+describe("bounded exact outdoor place identity inspection",()=>{
+  it("returns only an independently corroborated website through two fixed signed-out GETs",async()=>{
+    const deps=readers();expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:"https://course.example/"});
+    expect(deps.googleFetch).toHaveBeenCalledExactlyOnceWith(`https://places.googleapis.com/v1/places/${identity.googlePlaceId}`,expect.objectContaining({
+      method:"GET",redirect:"error",credentials:"omit",cache:"no-store",headers:expect.objectContaining({"X-Goog-FieldMask":expect.stringContaining("formattedAddress")})}));
+    expect(deps.publicFetch).toHaveBeenCalledExactlyOnceWith("https://course.example/",expect.objectContaining({method:"GET",redirect:"manual",credentials:"omit"}));
+  });
+  it.each(["OPERATIONAL","CLOSED_TEMPORARILY","CLOSED_PERMANENTLY"])("keeps exact %s without a website distinct",async businessStatus=>{
+    const value=place();delete (value as Partial<typeof value>).websiteUri;value.businessStatus=businessStatus;
+    const deps=readers(value);expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:businessStatus==="OPERATIONAL"?
+      "PLACE_WITHOUT_WEBSITE":businessStatus==="CLOSED_TEMPORARILY"?"PLACE_TEMPORARILY_CLOSED":"NO_CORROBORATED_VENUE"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+  });
+  it("recognizes an exact operational non-street map address without using it to attach a website",async()=>{
+    const address="John E. Kirkpatrick, Oklahoma City, OK 73107, USA",source={...identity,address};
+    const value={...place(),formattedAddress:address};delete (value as Partial<typeof value>).websiteUri;
+    const deps=readers(value);
+    expect(await inspectOutdoorPlaceIdentity(source,deps)).toEqual({kind:"PLACE_WITHOUT_WEBSITE"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+    const changed=readers({...value,formattedAddress:address.replace("73107","73108")});
+    expect(await inspectOutdoorPlaceIdentity(source,changed)).toEqual({kind:"PLACE_IDENTITY_CHANGED"});
+    const website=readers({...value,websiteUri:"https://course.example/"});
+    expect(await inspectOutdoorPlaceIdentity(source,website)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    expect(website.publicFetch).not.toHaveBeenCalled();
+  });
+  it.each(["id","name","address","location"])("refuses changed provider %s, including temporarily closed records",async mode=>{
+    const value=place();value.businessStatus="CLOSED_TEMPORARILY";
+    if(mode==="id")value.id="ChIJ"+"b".repeat(24);
+    if(mode==="name")value.displayName.text="Another Golf Course";
+    if(mode==="address")value.formattedAddress="101 Main St, Example, CT 06066, USA";
+    if(mode==="location")value.location.latitude+=0.01;
+    const deps=readers(value);expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"PLACE_IDENTITY_CHANGED"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+  });
+  it.each(["store","missing-golf-type","private","simulator","closed"])("does not promote invalid public-golf shape %s",async mode=>{
+    const value=place();
+    if(mode==="store")value.primaryType="store";
+    if(mode==="missing-golf-type")value.types=["establishment"];
+    if(mode==="private")Object.assign(value,{googleMapsTypeLabel:{text:"Private Golf Course"}});
+    if(mode==="simulator")value.primaryType="indoor_golf_course";
+    if(mode==="closed")value.businessStatus="CLOSED_PERMANENTLY";
+    const deps=readers(value);expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+  });
+  it.each(["https://127.0.0.1/","https://localhost/","https://course.internal/","https://user:private@course.example/",
+    "https://course.example/?token=private","https://course.example/login","https://course.example/checkout",
+    "https://course.example/%63heckout","javascript:alert(1)"])("never requests unsafe provider website %s",async websiteUri=>{
+    const deps=readers({...place(),websiteUri});expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+  });
+  it.each(["name","address","public","hidden","truncated","contradiction"])("requires independent official %s evidence",async mode=>{
+    let official=html();
+    if(mode==="name")official=official.replaceAll(identity.name,"Other Course");
+    if(mode==="address")official=official.replace("100 Main Street","101 Main Street");
+    if(mode==="public")official=official.replace("A public golf course, open to the public.","Golf lessons available.");
+    if(mode==="hidden")official=official.replace("<address>","<address hidden>");
+    if(mode==="truncated")official=official.replace("</html>","");
+    if(mode==="contradiction")official=official.replace("</body>","<p>Members only private golf club.</p></body>");
+    expect(await inspectOutdoorPlaceIdentity(identity,readers(place(),official))).toEqual({kind:"NO_CORROBORATED_VENUE"});
+  });
+  it("permits bounded same-origin public redirects but not login or origin changes",async()=>{
+    for(const target of ["/course/","/login","https://other.example/"]){
+      const deps=readers();deps.publicFetch.mockResolvedValueOnce(new Response(null,{status:302,headers:{location:target}}));
+      expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual(target==="/course/"?
+        {kind:"MATCHING_OFFICIAL_WEBSITE",website:"https://course.example/course/"}:{kind:"SOURCE_UNAVAILABLE"});
+      expect(deps.publicFetch).toHaveBeenCalledTimes(target==="/course/"?2:1);
+    }
+  });
+  it("bounds failures, malformed bodies and redirects without returning provider errors",async()=>{
+    const missing=readers();missing.googleFetch.mockResolvedValueOnce(json({},404));
+    expect(await inspectOutdoorPlaceIdentity(identity,missing)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    const malformed=readers({private:"PRIVATE_PROVIDER_DATA"});expect(await inspectOutdoorPlaceIdentity(identity,malformed)).toEqual({kind:"SOURCE_UNAVAILABLE"});
+    const huge=readers();huge.googleFetch.mockResolvedValueOnce(new Response("x".repeat(64001),{headers:{"content-type":"application/json"}}));
+    expect(await inspectOutdoorPlaceIdentity(identity,huge)).toEqual({kind:"SOURCE_UNAVAILABLE"});
+    const loop=readers();loop.publicFetch.mockImplementation(async()=>new Response(null,{status:302,headers:{location:"/course/"}}));
+    expect(await inspectOutdoorPlaceIdentity(identity,loop)).toEqual({kind:"SOURCE_UNAVAILABLE"});expect(loop.publicFetch).toHaveBeenCalledTimes(3);
+  });
+  it("does no work without configuration or valid identity, and respects an aborted deadline",async()=>{
+    const deps=readers();vi.stubEnv("GOOGLE_PLACES_API_KEY","");
+    expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"SOURCE_UNAVAILABLE"});expect(deps.googleFetch).not.toHaveBeenCalled();
+    vi.stubEnv("GOOGLE_PLACES_API_KEY","fixture-key");
+    expect(await inspectOutdoorPlaceIdentity({...identity,googlePlaceId:"../private"},deps)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    expect(await inspectOutdoorPlaceIdentity(identity,{...deps,signal:AbortSignal.abort()})).toEqual({kind:"SOURCE_UNAVAILABLE"});
+    expect(deps.publicFetch).not.toHaveBeenCalled();
+  });
+  it("bounds an unresponsive provider operation and suppresses every independent follow-up",async()=>{
+    const controller=new AbortController(),publicFetch=vi.fn(async()=>page());
+    const googleFetch=vi.fn(async()=>new Promise<Response>(()=>{}));
+    const pending=inspectOutdoorPlaceIdentity(identity,{googleFetch,publicFetch,signal:controller.signal});
+    controller.abort();expect(await pending).toEqual({kind:"SOURCE_UNAVAILABLE"});
+    expect(publicFetch).not.toHaveBeenCalled();
+  });
+});

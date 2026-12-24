@@ -221,7 +221,13 @@ export const localReaderResultSchema = z
         result.slots.some(slot=>!slot.holes.length)) {
       context.addIssue({code:"custom",path:["slots"],message:"Missing round length"});
     }
-    if (!isAllowedLocalReaderUrl(result.courseKey, result.pageUrl)) {
+    // An authenticated failure receipt can identify a provider redirect.
+    // It must never turn an auth page into an allowed job or a calendar.
+    const emailGate = result.readerVersion === "cps-access-v1";
+    if (emailGate ? !(result.courseKey.startsWith("cps:") && result.status === "PAGE_MISMATCH" &&
+        result.pageTitle === "Email verification required" &&
+        result.pageUrl === "https://" + result.courseKey.slice(4) + "/onlineresweb/auth/verify-email")
+      : !isAllowedLocalReaderUrl(result.courseKey, result.pageUrl)) {
       context.addIssue({
         code: "custom",
         message: "The result URL is not allowlisted for this course",

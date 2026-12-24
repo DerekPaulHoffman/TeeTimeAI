@@ -14,6 +14,8 @@ const maxDelay = 7 * 86_400_000;
 const reason = z.enum([
   "CITY_BOOKING_PAUSED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
   "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
+  "EMAIL_VERIFICATION_REQUIRED", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
+  "PRIVATE_CLUB_NOTICE", "RESIDENT_ASSOCIATION", "PRACTICE_FACILITY", "PACKAGE_DIRECTORY",
 ]);
 const plan = z.object({
   courseId: z.string().min(1).max(64),
@@ -26,8 +28,18 @@ const plan = z.object({
 }).strict();
 
 export type WatchPlan = z.infer<typeof plan>;
+export const identityMessages = {
+  EMAIL_VERIFICATION_REQUIRED: "The public tee sheet redirects to email verification.",
+  PRIVATE_CLUB_NOTICE: "The club identifies itself as private. Recheck for public play.",
+  RESIDENT_ASSOCIATION: "The owners association has no verified public tee sheet.",
+  PRACTICE_FACILITY: "The site lists practice and putting facilities. A public golf course is unconfirmed.",
+  PACKAGE_DIRECTORY: "The site offers packages across multiple courses. An individual course is unconfirmed.",
+  PLACE_TEMPORARILY_CLOSED: "The matching place is temporarily closed. Recheck for reopening.",
+  PLACE_WITHOUT_WEBSITE: "The matching place lists no website. Recheck for an official source.",
+} as const;
 export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date };
 const messages: Record<WatchPlan["reason"], string> = {
+  ...identityMessages,
   CITY_BOOKING_PAUSED: "The city has paused online reservations.",
   COUNTY_BOOKING_404: "The county booking page returned a 404.",
   SIGN_IN_LINK: "The booking link opens a sign-in page. No public calendar was verified.",
@@ -78,6 +90,8 @@ export function currentSourceWatch(
       i.resolution !== null || i.resolvedAt !== null || i.activeBatchId !== null ||
       (i.nextAttemptAt && +i.nextAttemptAt > row.next) ||
       !["MISSING_SOURCE","MISSING_METADATA"].includes(i.failureClass ?? "") ||
-      !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "")) return;
+      !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "") &&
+      !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
+        ["EMAIL_VERIFICATION_REQUIRED","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
   return { message: messages[row.reason], checkedAt: new Date(row.checked), nextAt: new Date(row.next) };
 }

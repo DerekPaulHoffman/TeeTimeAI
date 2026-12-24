@@ -1,4 +1,5 @@
 import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
+import {identityMessages} from "./outdoor-watch";
 
 export function movedCityPage(c:{website:string|null;name:string}) {
   if(!/^[A-Za-z ]+ Golf Course$/.test(c.name)) return null;
@@ -123,7 +124,7 @@ export type Review = {id:string; reason:string; cycle:number; checked:string; ve
 type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number };
 
-const deferredSources = new Set(["SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
+const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
   "RECHECK_REOPENING","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE",
   "PHONE","WALK_IN","NO_VERIFIED_CALENDAR","NO_CORROBORATED_VENUE","LISTING_MISMATCH","DIRECTORY_UNAVAILABLE",
   "NO_DIRECTORY_MATCH","CHECK_CITY_REOPENING","COURSE_WITHOUT_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS","VERIFY_PLAYABLE_COURSE"]);
@@ -238,6 +239,7 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
 // A changed source can still trigger an independent automatic review.
 export function outdoorFinding(outcome:string) {
   const notes: Record<string,string> = {
+    ...identityMessages,
     CITY_BOOKING_PAUSED: "The city has paused online reservations.",
     COUNTY_BOOKING_404: "The county booking portal returned a missing page.",
     SIGN_IN_LINK: "The booking link leads to sign-in. No public calendar was verified.",

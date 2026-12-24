@@ -10,7 +10,7 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
   expect(sampleWindow(t+100000)).not.toBe(sampleWindow(t+575000));
 });
 function tick(checked=t) {
-  return {cohort:"original",checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
+  return {cohort:"original",readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
@@ -32,16 +32,26 @@ it.each([{chrome:0},{calendars:0},{dispatch:t-17*60000},{dispatch:t+600001},{com
 });
 it("starts new evidence continuity instead of inheriting an old heartbeat-only streak",()=>{
   const old={...measure(tick(),null),evidenceVersion:undefined};
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:3,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
     priorObservation:{since:t,checked:t,samples:1}});
 });
 it("keeps v2 samples readable but restarts continuity under acceptance-time gap tracking",()=>{
   const old={...measure(tick(),null),evidenceVersion:2 as const};
   expect(sampleSchema.safeParse(old).success).toBe(true);
   const updated=measure(tick(t+600000),old);
-  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:3,
+  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:2}});
   expect(measure(tick(t+1200000),updated)).toMatchObject({since:t+600000,samples:2,priorObservation:updated.priorObservation});
+});
+it("retains v3 as prior observations and starts new live-reader evidence",()=>{
+  const old={...measure(tick(),null),evidenceVersion:3 as const};
+  expect(sampleSchema.safeParse(old).success).toBe(true);
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:4,
+    priorObservation:{since:t,checked:t,samples:1,evidenceVersion:3}});
+  const current=measure(tick(),null);
+  expect(measure({...tick(t+600000),readerBuildId:"new-build"},current)).toMatchObject({since:t+600000,samples:1});
+  expect(measure({...tick(t+600000),readerGap:true},current)).toMatchObject({since:null,
+    interruptions:["Chrome reader heartbeat interruption since last report"]});
 });
 it("allows unattended continuity while never-repaired venues remain unverified or classified",()=>{
   const a=measure({...tick(),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},null);
