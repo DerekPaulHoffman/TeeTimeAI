@@ -7,7 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { prisma } from "@/lib/prisma";
-import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
@@ -91,7 +91,7 @@ async function main() {
   const openings=await dueOpeningChecks(prisma,ids);
   const plannedAt = new Date();
   const watches: WatchPlan[] = [];
-  const confirmations:{id:string;name:string;fingerprint:string;ct:boolean}[]=[];
+  const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // Browser window handling has no bearing on provider strategy or cooldowns.
   const strategyRelease=manifest.version==="1.13.51"?"1.13.50":manifest.version;
@@ -113,9 +113,9 @@ async function main() {
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
       if(row) {
         watches.push(row);
-        if(process.env.SCHEDULED_VERIFICATION==="1" && attempt.sourceReview!==1 && (attempt.reviewRetryAt??0)<=+plannedAt &&
-           c.incidentStatus==="NEEDS_HUMAN" && !c.lateRead && row.reason!=="EMAIL_VERIFICATION_REQUIRED")
-          confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct});
+        if(process.env.SCHEDULED_VERIFICATION==="1" && sourceReviewDue(attempt,next,+plannedAt) &&
+           c.incidentStatus==="NEEDS_HUMAN" && !c.lateRead)
+          confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next});
       }
     });
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
@@ -128,7 +128,7 @@ async function main() {
   const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   const confirming=!group.length && confirmations.length>0;
-  const picks=confirming ? confirmations.sort((a,b)=>Number(b.ct)-Number(a.ct)||a.id.localeCompare(b.id)).slice(0,5)
+  const picks=confirming ? confirmations.sort((a,b)=>Number(b.ct)-Number(a.ct)||a.next-b.next||a.id.localeCompare(b.id)).slice(0,5)
     : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
   console.log({apply,eligible:work.length+follow.length+confirmations.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
@@ -139,7 +139,8 @@ async function main() {
       id:sourceWatchRunId(+plannedAt,picks.length>0),
       promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
       status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",
-      audit:{rows:watches.filter(row=>!picks.some(c=>c.id===row.courseId))}
+      audit:{rows:watches.filter(row=>!picks.some(c=>c.id===row.courseId) ||
+        (confirming && prior[row.courseId]?.sourceReview===1))}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
   if(!picks.length) {
@@ -292,7 +293,7 @@ async function main() {
         .then(r=>r.count===1).catch(()=>false);
       if (!saved) console.warn("Source evidence unavailable. Keep this course unconfirmed.");
     }
-    prior[c.id]=sourceReviewResult(attempt,saved);
+    prior[c.id]=sourceReviewResult(attempt,saved,confirming?prior[c.id]:undefined);
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

@@ -45,14 +45,8 @@ export async function enrichTeeItUpFromPublicDirectory(
   }
   if (providerOrigins.size !== 1) return discovery;
   const [bookingOrigin, alias] = [...providerOrigins][0];
-  const endpoint = `https://phx-api-be-east-1b.kenna.io/alias/${alias}/facilities`;
-  const response = await fetchWithProviderTimeout(endpoint, {
-    headers: { accept: "application/json", "x-be-alias": alias, origin: bookingOrigin, referer: `${bookingOrigin}/` },
-    redirect: "error",
-  }, fetchImpl);
-  if (!response.ok) throw providerHttpError("TeeItUp public directory", response);
-  const identity = resolveTeeItUpFacilityIdentity(course, await response.json());
-  if (identity.status !== "MATCHED") return discovery;
+  const identity = await publicFacilityIdentity(course,bookingOrigin,fetchImpl);
+  if (identity?.status !== "MATCHED") return discovery;
   const bookingUrl = `${bookingOrigin}/?course=${identity.facility.id}`;
   return {
     ...discovery,
@@ -74,6 +68,23 @@ export async function enrichTeeItUpFromPublicDirectory(
       },
     },
   };
+}
+
+// The public directory is the only request here. A caller-supplied booking
+// origin never becomes a fetch destination.
+export async function publicFacilityIdentity(
+  course:Pick<TeeItUpPublicSourceContext["course"],"name"|"address"|"timeZone">,
+  bookingOrigin:string, fetchImpl:typeof fetch=fetch,
+) {
+  const alias=/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.book\.teeitup\.(?:com|golf)$/.exec(bookingOrigin)?.[1];
+  if (!alias) return null;
+  const endpoint = `https://phx-api-be-east-1b.kenna.io/alias/${alias}/facilities`;
+  const response = await fetchWithProviderTimeout(endpoint, {
+    headers: { accept: "application/json", "x-be-alias": alias, origin: bookingOrigin, referer: `${bookingOrigin}/` },
+    redirect: "error",
+  }, fetchImpl);
+  if (!response.ok) throw providerHttpError("TeeItUp public directory", response);
+  return resolveTeeItUpFacilityIdentity(course, await response.json());
 }
 
 function safeUrl(value: string) {

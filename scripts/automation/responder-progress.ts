@@ -6,7 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
-import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderProgress, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
@@ -25,6 +25,13 @@ const file=(name:string)=>join(dir,name);
 const read=(name:string)=>readFileSync(file(name),"utf8");
 const enabled=()=>/^status = "ACTIVE"\r?$/m.test(read("automation.toml")) && read("automation.toml").includes("--all-courses");
 const git=(...args:string[])=>execFileSync("git",args,{encoding:"utf8",windowsHide:true,timeout:10000}).trim();
+function isReleaseAncestor(from:string,to:string) {
+  if(![from,to].every(sha=>/^[a-f0-9]{40}$/.test(sha))) return false;
+  try {
+    execFileSync("git",["merge-base","--is-ancestor",from,to],{windowsHide:true,timeout:2000,stdio:"ignore"});
+    return true;
+  } catch { return false; }
+}
 const apply=process.argv[2]==="--scheduled";
 async function checkRelease() {
   if(!enabled() || !process.env.AUTOMATION_API_KEY || process.env.SCHEDULED_VERIFICATION!=="1") throw Error();
@@ -111,6 +118,8 @@ async function main(){
       automationRun:{select:{status:true,runtimeVersion:true}}}}):[];
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
+  const nativeReader=apply ? nativeReaderProgress({expected:runtimeVersion,checked,previous:previous?.nativeReader,
+    versions:calendarStatus.healthy?calendars.map(o=>o.publicCalendar?.readerVersion):[]},isReleaseAncestor) : undefined;
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
   const calendarGaps=await readCalendarInterruptions({since:new Date(previous?.calendarGapCheckedAt??previous?.checked??checked),
     seenIds:previous?.calendarGapSeenIds,continuitySince:new Date(previous?.since??previous?.checked??checked)});
@@ -179,7 +188,7 @@ async function main(){
     intervention:!!workers?.intervention || outdoor.some(o=>o.supportIncident?.decisionActorId && +(o.supportIncident.decisionAt??0)>(previous?.checked??+start)),
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),
-    chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,
+    chrome:+(reader?.lastSeenAt??0),calendars:calendarStatus.calendars,nativeReader,
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),
     removed:read("storage.log").split(/\r?\n/).filter(line=>line.endsWith(" removed") &&

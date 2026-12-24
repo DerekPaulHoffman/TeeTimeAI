@@ -54,6 +54,12 @@ export function countyCoursePage(c:Venue) {
     "https://www.spokanecounty.gov/1210/Liberty-Lake";
 }
 
+// Use the reviewed host for reads only. Keep the stored website and revision
+// intact for ownership checks and never follow a generic cross-site redirect.
+export function outdoorReadTarget<T extends Venue>(course:T) {
+  return {...course,website:countyCoursePage(course)??course.website};
+}
+
 export function nextEvidence(text:string,booking:boolean) {
   if(booking) return "CHECK_NEW_BOOKING_LINK";
   if(/closed for (?:the |this )?(?:\d{4} )?(season|winter)|online (?:booking|reservations) (?:is |are )?(?:paused|temporarily unavailable)/i.test(text)) return "RECHECK_REOPENING";

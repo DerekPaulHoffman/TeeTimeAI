@@ -4,7 +4,7 @@ import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
-import {findPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
+import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledCalendar} from "@/lib/automation/outdoor-public-calendar";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 import { isGolfWithAccessMetadata } from "@/lib/adapters/golf-with-access";
 import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
@@ -22,7 +22,7 @@ import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-disc
 import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
-import {countyCoursePage} from "@/lib/automation/outdoor-followup";
+import {countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 
@@ -214,12 +214,17 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
-  createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean}) {
+  createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean}) {
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
-  if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair) return true;
+  const scheduled=source.municipal && source.family==="TEEITUP" && candidate.incidentStatus==="AUTO_INVESTIGATING";
+  if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
-  if (!state || !incident || (repair ?
+  if (!state || !incident || (scheduled ?
+      state.state!=="AUTO_INVESTIGATING" || incident.status!=="AUTO_INVESTIGATING" ||
+        incident.humanReviewReason!==null || incident.failureClass!=="MISSING_SOURCE" ||
+        !await matchesScheduledCalendar(tx,candidate,source.url,state.stateChangedAt) :
+      repair ?
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
         incident.status!==candidate.incidentStatus || (incident.status==="NEEDS_HUMAN" ?
           state.state!=="ENGINEERING_VERIFICATION_NEEDED" || incident.humanReviewReason!=="AUTOMATION_STALLED" ||
@@ -227,7 +232,8 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !(source.family==="QUICK18" && incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
+          !((source.family==="QUICK18" || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
+            incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
             (!incident.nextAttemptAt || incident.nextAttemptAt<=source.observedAt))) ||
@@ -281,7 +287,8 @@ async function main() {
     return;
   }
   const approved = new Set<string>();
-  const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;day:string}>();
+  const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;
+    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const openingChecks=await dueOpeningChecks(prisma,selected);
@@ -337,15 +344,19 @@ async function main() {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
-      if(rotation && c.incidentStatus==="NEEDS_HUMAN" && c.bookingMethod==="UNKNOWN" && !m &&
+      const readTarget=outdoorReadTarget(c);
+      const officialSite=readTarget.website;
+      if(rotation && c.bookingMethod==="UNKNOWN" && !m &&
           (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")) {
-        const sheet=await findPublicCalendar(c).catch(()=>null);
+        const city=await currentCityEntry(prisma,c,new Date()).catch(()=>null);
+        const sheet=city ? await cityPublicCalendar(c,city.url).catch(()=>null) :
+          c.incidentStatus==="NEEDS_HUMAN" || countyCoursePage(c) ? await findPublicCalendar(readTarget).catch(()=>null) : null;
         if(sheet) {
           const result=await fetchCourseTeeSheet({...c,detectedBookingUrl:sheet.metadata.bookingBaseUrl,
             detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,
             bookingMetadata:sheet.metadata},date,2,false).catch(()=>null);
           if(result?.targetDateStatus==="OPEN") {
-            publicReads.set(c.id,{candidate:c,sheet,day:date.toISOString()});
+            publicReads.set(c.id,{candidate:c,sheet,city,day:date.toISOString()});
             approved.add(c.id);
           }
           continue;
@@ -361,7 +372,6 @@ async function main() {
         if(!url) continue;
         cityPages.set(c.id,{url,website});
       }
-      const officialSite=countyCoursePage(c)??c.website;
       if(rotation && officialSite && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
         try {
           const home=new URL(officialSite);
@@ -422,11 +432,11 @@ async function main() {
         approved.add(c.id);
         continue;
       }
-      if (!lead && clubs.includes(c.id) && c.website && !m) {
+      if (!lead && clubs.includes(c.id) && officialSite && !m) {
         try {
-          const club = await findLinkedClub({ ...c, website: c.website });
+          const club = await findLinkedClub({ ...c, website: officialSite });
           if (!club || (c.detectedBookingUrl && c.detectedBookingUrl !== club.bookingUrl)) continue;
-          const website = c.website;
+          const website = officialSite;
           updates.set(c.id, async () => {
             const request = { courseId: c.id, bookingUrl: club.bookingUrl, players: 2,
               targetDate: date.toISOString().slice(0,10), notBefore: new Date() };
@@ -477,16 +487,16 @@ async function main() {
         continue;
       }
       let catalog:string|undefined;
-      if (!lead && rotation && c.website && !c.detectedBookingUrl && c.family==="SOURCE_MISSING") {
+      if (!lead && rotation && officialSite && !c.detectedBookingUrl && c.family==="SOURCE_MISSING") {
         try {
-          const home=new URL(c.website);
+          const home=new URL(officialSite);
           home.protocol="https:";
-          const page=await readOfficialOutdoorPage(home.href,c.website);
+          const page=await readOfficialOutdoorPage(home.href,officialSite);
           catalog=publicCatalogLink(page.html,page.finalUrl);
         } catch { /* The independent calendar check below can still succeed. */ }
       }
       const source=c.detectedBookingUrl??catalog;
-      if (c.website && c.bookingMethod === "UNKNOWN" &&
+      if (officialSite && c.bookingMethod === "UNKNOWN" &&
           source?.startsWith("https://foreupsoftware.com/index.php/booking/")) {
         try {
           const config = await readForeupPublicConfiguration({
@@ -507,7 +517,7 @@ async function main() {
           const api = result.slots.find(s => s.sourceId?.startsWith("foreup-" + config.scheduleId + "-"))?.evidenceUrl;
           if (!api) continue;
           const proof = buildBrowserDiscovery({
-            courseId: c.id, courseName: c.name, sourceUrl: c.website, officialCourseWebsite: c.website,
+            courseId: c.id, courseName: c.name, sourceUrl: officialSite, officialCourseWebsite: officialSite,
             finalUrl: calendar, observedUrls: [config.sourceBookingUrl,calendar, api],
           });
           if (proof.status !== "LEARNED" || proof.bookingUrl !== calendar ||
@@ -530,10 +540,10 @@ async function main() {
         }
         continue;
       }
-      if (linked.includes(c.id) && c.website && !isForeupMetadata(m)) {
+      if (linked.includes(c.id) && officialSite && !isForeupMetadata(m)) {
         try {
           const proof = await proveOutdoorCalendar(
-            { ...c, website: c.website },
+            { ...c, website: officialSite },
             date,
           );
           if (!proof) continue;
@@ -779,12 +789,16 @@ async function main() {
           const candidate = ready.get(courses[i].courseId);
           const read=publicReads.get(courses[i].courseId);
           if(read) {
-            const {candidate:original,sheet}=read;
+            const {candidate:original,sheet,city}=read;
             const url=sheet.metadata.bookingBaseUrl;
+            const freshCity=candidate && city ? await currentCityEntry(tx,candidate,createdAt) : null;
+            const municipal=!!candidate && sheet.family==="TEEITUP" && (!!countyCoursePage(candidate) || !!city);
             if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
                 candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
-                candidate.incidentStatus!=="NEEDS_HUMAN" || date.toISOString()!==read.day ||
-                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:now,jobId:null})) {
+                candidate.incidentStatus!==original.incidentStatus || date.toISOString()!==read.day ||
+                (candidate.incidentStatus!=="NEEDS_HUMAN" && !municipal) ||
+                (city && (!freshCity || freshCity.jobId!==city.jobId || freshCity.url!==url || +freshCity.observedAt!==+city.observedAt)) ||
+                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:now,jobId:city?.jobId??null,municipal})) {
               courses.splice(i,1);
               continue;
             }
@@ -799,7 +813,7 @@ async function main() {
           if (calendar) {
             if (!candidate || !sameCalendarWrite(calendar,candidate) ||
                 !await requestCalendarCheck(tx,candidate,createdAt,{family:"GOLF_WITH_ACCESS",
-                  url:calendar.url,observedAt:now,jobId:null})) courses.splice(i,1);
+                  url:calendar.url,observedAt:now,jobId:null,municipal:!!countyCoursePage(candidate)})) courses.splice(i,1);
             continue;
           }
           const receipt = dated.get(courses[i].courseId);
@@ -832,7 +846,7 @@ async function main() {
             }
             if ((sheet.family==="CHRONOGOLF" || sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
                 !await requestCalendarCheck(tx,candidate,createdAt,{
-              family:sheet.family,url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id})) {
+              family:sheet.family,url:sheet.detectedBookingUrl!,observedAt:job.createdAt,jobId:job.id,municipal:!!countyCoursePage(candidate)})) {
               courses.splice(i,1);
               continue;
             }

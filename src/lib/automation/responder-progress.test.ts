@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow } from "./responder-progress";
+import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -84,9 +84,59 @@ it("retains v3 as prior observations and starts new live-reader evidence",()=>{
   expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:6,
     priorObservation:{since:t,checked:t,samples:1,evidenceVersion:3}});
   const current=measure(tick(),null);
-  expect(measure({...tick(t+600000),readerBuildId:"new-build"},current)).toMatchObject({since:t+600000,samples:1});
+  expect(measure({...tick(t+600000),readerBuildId:"new-build"},current)).toMatchObject({since:t+600000,samples:1,
+    restartReason:"Chrome reader build changed"});
   expect(measure({...tick(t+600000),readerGap:true},current)).toMatchObject({since:null,
     interruptions:["Chrome reader heartbeat interruption since last report"]});
+});
+const [oldRelease,firstRelease,nextRelease,latestRelease]=["a","b","c","d"].map(s=>s.repeat(40));
+const previousV6=()=>measure({...tick(t-600000),rentalCoverageSince:t-600000},null);
+function nativeTick(previous:Progress,checked:number,expected:string,versions:(string|null)[],calendars=checked-120000) {
+  const nativeReader=nativeReaderProgress({expected,versions,checked,previous:previous.nativeReader},(from,to)=>from<to);
+  return sampleSchema.parse(measure({...tick(checked),nativeReader,calendars,simulators:8,week:8,rentalCoverageSince:previous.checked},previous));
+}
+it("adopts native reader evidence on v6 and bounds lag across releases without losing monitoring credit",()=>{
+  const prior=previousV6();
+  let report=nativeTick(prior,t,firstRelease,[oldRelease,oldRelease]);
+  const pending={target:firstRelease,since:t};
+  expect(report).toMatchObject({since:t-600000,samples:2,evidenceVersion:6,nativeReader:{
+    expected:firstRelease,observed:[oldRelease],status:"updating",pending}});
+  expect(nativeReaderGrace).toBe(48*60000);
+  for(const elapsed of [10*60000,20*60000,30*60000,40*60000,nativeReaderGrace-1]) {
+    report=nativeTick(report,t+elapsed,nextRelease,[nextRelease,oldRelease]);
+    expect(report).toMatchObject({since:t-600000,interruptions:[],nativeReader:{status:"updating",pending}});
+  }
+  report=nativeTick(report,t+nativeReaderGrace,latestRelease,[oldRelease]);
+  expect(report).toMatchObject({since:null,samples:0,simulators:8,week:8,interruptions:["Native reader update overdue"],
+    nativeReader:{expected:latestRelease,status:"overdue",pending}});
+  const resumed=nativeTick(report,t+nativeReaderGrace+600000,latestRelease,[latestRelease,latestRelease]);
+  expect(resumed).toMatchObject({since:resumed.checked,samples:1,interruptions:[],nativeReader:{status:"current"}});
+  expect(resumed.nativeReader?.pending).toBeUndefined();
+});
+it("only renews native update grace after every fresh reader reaches the pending target on the release path",()=>{
+  const initial=nativeTick(previousV6(),t,firstRelease,[oldRelease]);
+  const checked=t+600000;
+  for(const versions of [[firstRelease,latestRelease],[nextRelease,latestRelease]]) {
+    const advanced=nativeTick(initial,checked,latestRelease,versions);
+    expect(advanced).toMatchObject({since:t-600000,nativeReader:{pending:{target:latestRelease,since:checked}}});
+  }
+  for (const versions of [[oldRelease,nextRelease],["e".repeat(40)]]) {
+    expect(nativeTick(initial,checked,latestRelease,versions).nativeReader?.pending).toEqual(initial.nativeReader?.pending);
+  }
+  const current=nativeTick(initial,checked,latestRelease,[latestRelease]);
+  expect(current).toMatchObject({since:t-600000,samples:3,nativeReader:{status:"current"}});
+  expect(current.nativeReader?.pending).toBeUndefined();
+});
+it("never clears a pending native update on invalid or unavailable evidence, and keeps calendar expiry immediate",()=>{
+  const initial=nativeTick(previousV6(),t,firstRelease,[oldRelease]);
+  for(const versions of [[null],["--help",latestRelease],[]]) {
+    const report=nativeTick(initial,t+600000,latestRelease,versions);
+    expect(report).toMatchObject({since:null,interruptions:["Native reader version unavailable"],
+      nativeReader:{status:"unavailable",pending:{target:firstRelease,since:t}}});
+  }
+  const expired=nativeTick(initial,t+600000,firstRelease,[],0);
+  expect(expired).toMatchObject({since:null,interruptions:["Calendar reader overdue"]});
+  expect(nativeTick(expired,t+1200000,firstRelease,[oldRelease]).nativeReader?.pending).toEqual(initial.nativeReader?.pending);
 });
 it("allows unattended continuity while never-repaired venues remain unverified or classified",()=>{
   const a=measure({...tick(),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},null);

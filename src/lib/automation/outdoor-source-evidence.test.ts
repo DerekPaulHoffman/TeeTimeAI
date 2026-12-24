@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { matchesObservation, observedSourceLimits, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
-import { outdoorRetryDelay, recordSourceReview, sourceReviewResult } from "./outdoor-recovery";
+import { outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
 import { inspectDirectories } from "./outdoor-directory-recovery";
@@ -53,6 +53,30 @@ it("requires both a durable observation and a fresh watch without customer or wo
     {status:"RESOLVED"},{resolution:"MONITORING_RESTORED"}]){
     expect(await observedSourceLimits(db,[{...course,supportIncident:{...course.supportIncident,...change}}],current)).toEqual([]);
   }
+});
+it("renews only after a fresh observation, without postponing changes, failures or seasonal reopening",()=>{
+  const old={fingerprint:"page",outcome:"COUNTY_BOOKING_404",checked,sourceReview:1 as const};
+  const due=checked+outdoorRetryDelay(old),early=due-45*60000;
+  expect(sourceReviewDue(old,due,early-1)).toBe(false);
+  expect(sourceReviewDue(old,due,early)).toBe(true);
+  expect(sourceReviewDue(old,due,due)).toBe(false);
+  expect(sourceReviewDue({...old,outcome:"EMAIL_VERIFICATION_REQUIRED"},due,early)).toBe(false);
+  const check=(reason:string)=>recordSourceReview(old,old.fingerprint,reason,early,true);
+  for(const failure of [old.outcome,"COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE"]){
+    const deferred=sourceReviewResult(check(failure),false,old);
+    expect(deferred.checked+outdoorRetryDelay(deferred)).toBe(due);
+    expect(sourceReviewDue(deferred,due,early+1)).toBe(false);
+    expect(sourceReviewDue(deferred,due,early+600000)).toBe(true);
+  }
+  const renewed=sourceReviewResult(check(old.outcome),true,old);
+  expect(renewed.checked+outdoorRetryDelay(renewed)).toBe(early+12*3600000);
+  const lead=sourceReviewResult(check("CHECK_NEW_BOOKING_LINK"),false,old);
+  expect(lead.fingerprint).not.toBe(old.fingerprint);
+  expect(lead.sourceReview).toBeUndefined();
+  const winter={...old,outcome:"RECHECK_REOPENING"};
+  const capped=recordSourceReview(winter,winter.fingerprint,winter.outcome,early,true,due);
+  expect(capped.checked+outdoorRetryDelay(capped)).toBe(due);
+  expect(sourceReviewDue({...capped,sourceReview:1},due,early+600000)).toBe(false);
 });
 it("preserves the existing cooldown on confirmation and visits seasonal reopenings on time",()=>{
   const old={fingerprint:"page",outcome:"WALK_IN",checked,unchangedAttempts:3};

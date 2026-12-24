@@ -1,6 +1,9 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {inspectPage} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {publicFacilityIdentity} from "./teeitup-public-directory";
+import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
+import type {Prisma} from "@prisma/client";
 
 type Venue={name:string;address:string|null;website:string|null;detectedBookingUrl:string|null;family:string};
 
@@ -22,10 +25,56 @@ export function reviewedPublicCalendar(c:Venue) {
 }
 
 function teeItUp(bookingBaseUrl:string) {
-  const m=/^https:\/\/([a-z0-9-]+)\.book\.teeitup\.com\/\?course=([1-9]\d{0,8})$/.exec(bookingBaseUrl);
+  const m=/^https:\/\/([a-z0-9-]+)\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,8})$/.exec(bookingBaseUrl);
   if(!m) return null;
   const metadata={bookingBaseUrl,aliases:[m[1]],facilityIds:[Number(m[2])]};
   return isTeeItUpMetadata(metadata)?{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}:null;
+}
+
+// A city directory can point several courses at the same provider. Only
+// accept the latest signed entry for this exact venue, never a saved hint
+// from the review queue. Read the same receipt again at the write boundary.
+export async function currentCityEntry(db:Prisma.TransactionClient,c:Venue & {updatedAt:Date},now:Date) {
+  if(c.family!=="SOURCE_MISSING" || c.detectedBookingUrl || directoryFor(c)!=="omaha") return null;
+  const since=new Date(+now-3600000);
+  const job=await db.localReaderJob.findFirst({
+    where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:omaha",bookingUrl:directories.omaha,
+      teeSearchId:null,createdAt:{gt:since,lte:now}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],
+    select:{id:true,status:true,deviceId:true,claimedAt:true,completedAt:true,result:true},
+  });
+  if(job?.status!=="COMPLETED" || !job.deviceId || !job.claimedAt || !job.completedAt ||
+      job.claimedAt<=since || job.claimedAt<=c.updatedAt || job.completedAt<job.claimedAt || job.completedAt>now) return null;
+  const parsed=directoryResult.safeParse(job.result);
+  if(!parsed.success || parsed.data.jobId!==job.id || parsed.data.paused ||
+     Date.parse(parsed.data.observedAt)!==+job.claimedAt) return null;
+  const url=omahaDirectoryHint(c,parsed.data);
+  return url ? {url,jobId:job.id,observedAt:job.claimedAt} : null;
+}
+
+export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch=fetch) {
+  if(!c.address || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl || directoryFor(c)!=="omaha") return null;
+  const sheet=teeItUp(url);
+  if(!sheet) return null;
+  const match=await publicFacilityIdentity({...c,address:c.address},new URL(url).origin,fetchImpl);
+  return match?.status==="MATCHED" && match.facility.id===sheet.metadata.facilityIds[0]?sheet:null;
+}
+
+// A scheduled review can reach the queue before the verification worker.
+// It is still the same repair only when the live review names this exact
+// calendar in this incident cycle and no other actor has superseded it.
+export async function matchesScheduledCalendar(db:Prisma.TransactionClient,
+  c:{id:string;incidentId:string;cycle:number},url:string,stateChangedAt:Date) {
+  const event=await db.courseMonitoringEvent.findUnique({
+    where:{idempotencyKey:"outdoor-review-"+c.incidentId+"-"+c.cycle},
+    select:{courseId:true,incidentId:true,source:true,eventType:true,toState:true,occurredAt:true,evidenceUrl:true,audit:true},
+  });
+  const audit=event?.audit;
+  return !!event && event.courseId===c.id && event.incidentId===c.incidentId &&
+    event.eventType==="REVALIDATION_REQUESTED" && event.source==="COURSE_SUPPORT_RESPONDER" &&
+    event.toState==="AUTO_INVESTIGATING" && +event.occurredAt===+stateChangedAt && event.evidenceUrl===url &&
+    !!audit && typeof audit==="object" && !Array.isArray(audit) && audit.action==="outdoor_scheduled_review_v1" &&
+    audit.cycle===c.cycle && ["AUTOMATION_STALLED","SOURCE_UNVERIFIED"].includes(String(audit.priorReason));
 }
 
 // Follow one unambiguous rates page on the same official site. No

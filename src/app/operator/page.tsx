@@ -128,7 +128,9 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader at last report</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":
       sample.today+" today · "+sample.week+" in 7 days"}</strong>
-      <span>Responder repairs working at last report</span></div>
+      <span>Responder repairs working at last report</span>
+      {!stale && sample.nativeReader?.status==="updating" && sample.nativeReader.pending &&
+        <span>Calendar reader update pending for {Math.max(0,Math.floor((sample.checked-sample.nativeReader.pending.since)/60000))} min</span>}</div>
     <div><strong>{stale?"Report overdue":sample.evidenceVersion!==6?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{sample.interruptions.join(" · ") || sample.restartReason || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;

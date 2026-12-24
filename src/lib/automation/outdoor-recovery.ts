@@ -168,12 +168,21 @@ export function recordOutdoorAttempt(previous:Attempt|undefined, fingerprint:str
     ? Math.min(32,(previous.unchangedAttempts??1)+1) : 1};
 }
 
-// One extra source-only confirmation for legacy watches. Keep their original
-// deadline and backoff. A live new booking lead goes to the ordinary verifier.
+// Progress is sampled before source checks. During idle sweeps renew signed
+// observations before the deadline, leaving time for several five-course groups.
+// The email gate needs a real dated Chrome check in the ordinary verifier.
+export function sourceReviewDue(previous:Attempt,next:number,now:number) {
+  if(previous.outcome==="EMAIL_VERIFICATION_REQUIRED" || (previous.reviewRetryAt??0)>now ||
+      next<=now || previous.checked>now) return false;
+  return previous.sourceReview!==1 || (next-now<=45*60000 && now-previous.checked>=3600000);
+}
+
+// Keep the original deadline and backoff on first confirmation of legacy
+// watches. A subsequent successful observation can renew an expiring watch.
 export function recordSourceReview(previous:Attempt|undefined, fingerprint:string, outcome:string, checked:number,
   confirming:boolean, reopenAt?:number):Attempt {
   const result:Attempt={...recordOutdoorAttempt(previous,fingerprint,outcome,checked)};
-  if(confirming && previous?.fingerprint===fingerprint && previous.outcome===outcome) {
+  if(confirming && previous?.fingerprint===fingerprint && previous.outcome===outcome && previous.sourceReview!==1) {
     result.unchangedAttempts=previous.unchangedAttempts??1;
     result.recheckAt=previous.checked+outdoorRetryDelay(previous);
   }
@@ -185,7 +194,13 @@ export function recordSourceReview(previous:Attempt|undefined, fingerprint:strin
   return result;
 }
 
-export function sourceReviewResult(attempt:Attempt,saved:boolean):Attempt {
+export function sourceReviewResult(attempt:Attempt,saved:boolean,refresh?:Attempt):Attempt {
+  // Preserve a still-valid receipt only through its original deadline on a
+  // transient failure. Never mask a changed source or postpone a new lead.
+  if(!saved && refresh?.sourceReview===1 && refresh.fingerprint===attempt.fingerprint &&
+      (attempt.outcome===refresh.outcome || ["SOURCE_UNAVAILABLE","COUNTY_PORTAL_UNAVAILABLE","DIRECTORY_UNAVAILABLE"].includes(attempt.outcome)) &&
+      attempt.checked<refresh.checked+outdoorRetryDelay(refresh))
+    return {...refresh,reviewRetryAt:attempt.checked+600000};
   // Do not burn the entire source cooldown on a failed observation write.
   // The ordinary verifier always retains its own (possibly earlier) deadline.
   return saved ? {...attempt,sourceReview:1} : {...attempt,reviewRetryAt:attempt.checked+3600000};

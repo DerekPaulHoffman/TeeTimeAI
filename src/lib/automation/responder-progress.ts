@@ -16,13 +16,22 @@ export const maxSampleGap = 16 * 60_000;
 // Jitter past that boundary must not discard the following scheduled result.
 export const sampleWindow = (time:number) => Math.round(time/600000);
 const minute = 60_000;
+// Allow CI, an idle drain, startup, and the next scheduled observation.
+export const nativeReaderGrace = 48 * minute;
+const releaseSha = z.string().regex(/^[a-f0-9]{40}$/);
+const readerVersions = z.array(releaseSha).max(8);
+const nativeReaderSchema = z.object({
+  expected:releaseSha, observed:readerVersions,
+  status:z.enum(["current","updating","overdue","unavailable"]),
+  pending:z.object({target:releaseSha,since:z.number().int().positive()}).optional(),
+});
 const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5),z.literal(6)]);
 const count=z.number().int().nonnegative();
 export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),
   dispatch:z.number(), chrome:z.number(), calendars:z.number(),
   interveningDispatches:z.array(z.number().int().positive()).max(4).optional(),
-  restartReason:z.enum(["Missing dispatch evidence","Missed progress report"]).optional(),
+  restartReason:z.enum(["Missing dispatch evidence","Missed progress report","Chrome reader build changed"]).optional(),
   worktrees:z.number().int(), freeGB:z.number(), removed:z.number().int(),
   interruptions:z.array(z.string()), outdoor:z.number(), simulators:z.number(), today:z.number(), week:z.number(),
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
@@ -35,6 +44,7 @@ export const sampleSchema = z.object({
   calendarGapCheckedAt:z.number().positive().optional(),
   calendarGapSeenIds:z.array(z.string().min(1).max(128)).max(64).optional(),
   readerBuildId:z.string().min(1).max(100).optional(),
+  nativeReader:nativeReaderSchema.optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
@@ -44,6 +54,27 @@ export const sampleSchema = z.object({
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
+
+/** Only fresh, fully validated calendar observations can prove an update.
+ * A new deployment alone never renews the grace period. The worker must
+ * reach the outstanding release or a successor on the current release path. */
+export function nativeReaderProgress(input:{
+  expected:string; versions:readonly (string|null|undefined)[]; checked:number;
+  previous?:Progress["nativeReader"];
+},isAncestor:(from:string,to:string)=>boolean):z.infer<typeof nativeReaderSchema> {
+  const expected=releaseSha.parse(input.expected);
+  const previous=input.previous?.pending;
+  const versions=readerVersions.min(1).safeParse([...new Set(input.versions)]);
+  if(!versions.success) return {expected,observed:[],status:"unavailable",pending:previous};
+  const observed=versions.data.sort();
+  if(observed.length===1 && observed[0]===expected) return {expected,observed,status:"current"};
+  const advanced=previous && previous.target!==expected && observed.every(version=>
+    (version===previous.target || isAncestor(previous.target,version)) &&
+    (version===expected || isAncestor(version,expected)));
+  const pending=previous && !advanced ? previous : {target:expected,since:input.checked};
+  return {expected,observed,pending,status:input.checked-pending.since>=nativeReaderGrace?"overdue":"updating"};
+}
+
 export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"restartReason"> & {
   paused:boolean; complete:boolean; intervention:boolean;
   healthy:boolean; unhealthyGap:boolean;
@@ -58,6 +89,8 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   if (paused || !fresh(dispatch,maxSampleGap)) interruptions.push("Responder dispatch overdue");
   if (!fresh(chrome,5*minute)) interruptions.push("Chrome reader overdue");
   if (!fresh(calendars,5*minute)) interruptions.push("Calendar reader overdue");
+  else if(sample.nativeReader?.status==="unavailable") interruptions.push("Native reader version unavailable");
+  else if(sample.nativeReader?.status==="overdue") interruptions.push("Native reader update overdue");
   if (worktrees+5>60 || freeGB<120) interruptions.push("Storage guard");
   if (!complete) interruptions.push("Incomplete venue list");
   if (intervention) interruptions.push("Manual intervention");
@@ -77,16 +110,17 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   // Historical owner deadlines were overwritten at closeout before v6. Keep
   // that observation, but never upgrade it into between-report owner proof.
   const comparable = previous && previous.evidenceVersion===6 &&
-    !!sample.rentalCoverageSince && sample.rentalCoverageSince<=previous.checked && previous.readerBuildId===sample.readerBuildId &&
+    !!sample.rentalCoverageSince && sample.rentalCoverageSince<=previous.checked &&
     previous.ownerGapCheckedAt && sample.ownerGapCheckedAt && sample.ownerGapCheckedAt>=previous.ownerGapCheckedAt &&
     previous.readerGapCheckedAt && sample.readerGapCheckedAt && sample.readerGapCheckedAt>=previous.readerGapCheckedAt &&
     previous.cohort===sample.cohort && previous.since;
   const chain=[previous?.dispatch??0,...(sample.interveningDispatches??[]),dispatch];
   const dispatchCovered=chain.every((at,i)=>i===0 || (at>=chain[i-1] && at-chain[i-1]<=maxSampleGap));
   const reportCovered=previous && checked>previous.checked && checked-previous.checked<=maxSampleGap;
-  const continuous=comparable && reportCovered && dispatchCovered;
+  const continuous=comparable && reportCovered && dispatchCovered && previous.readerBuildId===sample.readerBuildId;
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
-    ? reportCovered ? "Missing dispatch evidence" : "Missed progress report" : undefined;
+    ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" : "Chrome reader build changed"
+    : undefined;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
   const priorObservation=previous?.evidenceVersion===6?previous.priorObservation:
     previous?{since:previous.since,checked:previous.checked,samples:previous.samples,
