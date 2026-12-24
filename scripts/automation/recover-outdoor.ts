@@ -93,11 +93,13 @@ async function main() {
   const watches: WatchPlan[] = [];
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
-  const calendarVersion=["1.13.49","1.13.50"].includes(manifest.version)?"1.13.48":manifest.version;
-  const directoryVersion=manifest.version==="1.13.50"?"1.13.49":manifest.version;
+  // Browser window handling has no bearing on provider strategy or cooldowns.
+  const strategyRelease=manifest.version==="1.13.51"?"1.13.50":manifest.version;
+  const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
+  const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
-      c.family==="CPS" ? manifest.version+"-calendar-v3" :
+      c.family==="CPS" ? strategyRelease+"-calendar-v3" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
         "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",
         "RESIDENT_ASSOCIATION","PRACTICE_FACILITY","PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome)) ?

@@ -558,6 +558,39 @@ async function findReusableEzLinksTab(job) {
   );
 }
 
+// Chrome can keep alarms alive with no browser window. In that state
+// tabs.create has no current window to receive a claimed job. Use one
+// minimized normal window only for a live, approved job. The poll loop
+// serializes tab creation and owns the tab, never the entire window.
+async function createReaderTab(job, emptyQueue) {
+  const url = job.bookingUrl;
+  if (!chrome.windows?.getAll) return chrome.tabs.create({ url, active: false });
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  if (!Array.isArray(windows)) throw new Error("Reader window inventory unavailable.");
+  const regular = windows.filter(w => w?.type === "normal" && w.incognito === false &&
+    Number.isInteger(w.id) && w.id > 0);
+  const target = regular.find(w => w.focused) || regular[0];
+  if (target) return chrome.tabs.create({ url, active: false, windowId: target.id });
+  if (windows.length || !emptyQueue || !isAllowlistedJob(job) ||
+      typeof job.leaseToken !== "string" || !job.leaseToken ||
+      !(Date.parse(job.leaseExpiresAt) > Date.now()) || !(Date.parse(job.expiresAt) > Date.now())) {
+    throw new Error("No normal window for this reader job.");
+  }
+  const created = await chrome.windows.create({
+    url, type: "normal", state: "minimized", focused: false, incognito: false
+  });
+  if (!created?.id || created.type !== "normal" || created.incognito !== false) {
+    throw new Error("Reader window was not available.");
+  }
+  const tabs = created.tabs ?? await chrome.tabs.query({ windowId: created.id });
+  const tab = tabs.length === 1 ? tabs[0] : null;
+  if (!tab?.id || tab.windowId !== created.id || tab.incognito !== false ||
+      (!created.tabs && (tab.pendingUrl || tab.url) !== url)) {
+    throw new Error("Reader tab ownership could not be verified.");
+  }
+  return tab;
+}
+
 async function cleanStalePendingJobs() {
   return mutatePendingJobs(async (jobs) => {
     const now = Date.now();
@@ -847,12 +880,8 @@ async function poll() {
         throw new Error("The backend returned a non-allowlisted reader job.");
       }
       const reusableTab = await findReusableEzLinksTab(payload.job);
-      const tab =
-        reusableTab ||
-        (await chrome.tabs.create({
-          url: payload.job.bookingUrl,
-          active: false
-        }));
+      const tab = reusableTab ||
+        (await createReaderTab(payload.job, Object.keys(jobs).length === 0));
       if (!tab?.id) throw new Error("Chrome did not create a worker tab.");
       try {
         await mutatePendingJobs((currentJobs) => {

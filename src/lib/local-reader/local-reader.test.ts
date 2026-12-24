@@ -583,6 +583,94 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
   };
 }
 
+describe("claimed reads without a current Chrome window", () => {
+  function windowHarness() {
+    const h = loadBackgroundHarness();
+    const now = Date.now();
+    const base = dynamicChronogolfJob("crestbrook-park-golf-course","Crestbrook Golf Course");
+    const job = { ...base, bookingUrl: base.bookingUrl+"?date="+base.targetDate+"&step=teetimes",
+      leaseToken:"test-lease", expiresAt:new Date(now+300000).toISOString(),
+      leaseExpiresAt:new Date(now+65000).toISOString(), requestedAt:new Date(now).toISOString(),
+      requiredCapability:{key:"CHRONOGOLF_RENDERED",parserVersion:1} };
+    const queue = [job, {...job,id:"second",leaseToken:"second-lease"}];
+    const normal = {id:90,type:"normal",incognito:false,focused:false};
+    const tab = {id:42,windowId:90,incognito:false};
+    const getAll = vi.fn().mockResolvedValue([normal]).mockResolvedValueOnce([]);
+    const createWindow = vi.fn().mockResolvedValue({...normal,tabs:[tab]});
+    const createTab = vi.fn().mockResolvedValue({...tab,id:43});
+    const removeTab = vi.fn(), removeWindow = vi.fn();
+    const api = h.context.chrome as {windows:object; tabs:object; storage:{local:{set:(a:object)=>Promise<void>}}};
+    api.windows = { getAll, create:createWindow, remove:removeWindow };
+    Object.assign(api.tabs,{ create:createTab, remove:removeTab });
+    const submit = h.context.fetch as (url:string,init?:{body?:string})=>Promise<unknown>;
+    h.context.fetch = async (url:string,init?:{body?:string}) => init?.body ? submit(url,init)
+      : {ok:true,status:200,json:async()=>({job:queue.shift()??null})};
+    return {...h,api,job,queue,normal,tab,getAll,createWindow,createTab,removeTab,removeWindow,
+      poll:h.context.poll as ()=>Promise<void>,
+      finish:h.context.finishJob as (id:number,result:object)=>Promise<void>};
+  }
+
+  it("drains two slots in one minimized window and closes only the owned tabs",async()=>{
+    const h=windowHarness();
+    await h.poll();
+    expect(h.createWindow).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,type:"normal",
+      state:"minimized",focused:false,incognito:false});
+    expect(h.createTab).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,active:false,windowId:90});
+    expect(Object.keys(h.getPendingJobs() as object)).toEqual(["42","43"]);
+    for (const [tabId,jobId] of [[42,h.job.id],[43,"second"]] as const) {
+      await h.finish(tabId,{jobId, status:"NO_AVAILABILITY",slots:[]});
+      expect(h.removeTab).toHaveBeenCalledWith(tabId);
+    }
+    expect(h.submittedJobIds).toEqual([h.job.id,"second"]);
+    expect(h.getPendingJobs()).toEqual({});
+    expect(h.removeWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps normal jobs inactive and never opens another window on a tab error",async()=>{
+    const h=windowHarness();
+    h.getAll.mockReset().mockResolvedValue([{...h.normal,incognito:true,id:2,focused:true},h.normal]);
+    h.createTab.mockRejectedValueOnce(new Error("unrelated failure"));
+    await h.poll();
+    expect(h.createTab).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,active:false,windowId:90});
+    expect(h.createWindow).not.toHaveBeenCalled();
+  });
+
+  it.each(["incognito","missing","expired","unsafe","no lease"])("does not open a window for %s",async reason=>{
+    const h=windowHarness();
+    if(reason==="incognito") h.getAll.mockReset().mockResolvedValue([{...h.normal,incognito:true}]);
+    if(reason==="missing") h.getAll.mockReset().mockResolvedValue(undefined);
+    if(reason==="expired") h.job.leaseExpiresAt=new Date(0).toISOString();
+    if(reason==="unsafe") h.job.bookingUrl="https://invalid.example.org/";
+    if(reason==="no lease") h.job.leaseToken="";
+    await h.poll();
+    expect(h.createWindow).not.toHaveBeenCalled();
+    expect(h.createTab).not.toHaveBeenCalled();
+    expect(h.getPendingJobs()).toEqual({});
+  });
+
+  it("fails closed if the new window has ambiguous tabs",async()=>{
+    const h=windowHarness();
+    h.createWindow.mockResolvedValueOnce({...h.normal,tabs:[h.tab,{...h.tab,id:99}]});
+    await h.poll();
+    expect(h.getPendingJobs()).toEqual({});
+    expect(h.removeTab).not.toHaveBeenCalled();
+    expect(h.removeWindow).not.toHaveBeenCalled();
+  });
+
+  it("closes its one new tab on a storage error without ever closing the window",async()=>{
+    const h=windowHarness();
+    const set=h.api.storage.local.set;
+    h.api.storage.local.set=async data=>{
+      if ("pendingJobs" in data) throw new Error("test storage failure");
+      await set(data);
+    };
+    await h.poll();
+    expect(h.removeTab).toHaveBeenCalledExactlyOnceWith(42);
+    expect(h.removeWindow).not.toHaveBeenCalled();
+    expect(h.getPendingJobs()).toEqual({});
+  });
+});
+
 describe("complete rendered card evidence", () => {
   function card(options: { time?: string; holes?: string; capacity?: string; fallback?: boolean } = {}) {
     const { time = "1:20 PM", holes = "18", capacity = "1-4", fallback = false } = options;
@@ -681,7 +769,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.50");
+    expect(manifest.version).toBe("1.13.51");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
