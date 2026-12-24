@@ -59,10 +59,13 @@ export function verificationWindow(bookingUrl:string,zone:string,now=new Date())
 export function canChangeWindow(prior:{outcome:string|null;startedAt:Date;completedAt:Date|null;audit:unknown},
   next:{offeringId:string;incidentId:string;revision:number;strategy:string},now=Date.now()) {
   if(prior.outcome!=="public_rental_unconfirmed" || !prior.completedAt || +prior.completedAt<+prior.startedAt ||
-     now-+prior.completedAt<600000 || next.strategy!=="appointment-daytime-v1") return false;
+     !Number.isFinite(+prior.completedAt) || !Number.isFinite(+prior.startedAt)) return false;
   const row=prior.audit as {offeringId?:string;incidentId?:string;revision?:number;strategy?:string;
     diagnostic?:{reason?:string;stage?:string}}|null;
-  return row?.offeringId===next.offeringId && row.incidentId===next.incidentId && row.revision===next.revision &&
+  if(row?.offeringId!==next.offeringId || row.incidentId!==next.incidentId || row.revision!==next.revision) return false;
+  if(next.strategy==="named-calendars-db-time-v1") return now-+prior.completedAt>=300000 &&
+    row.strategy==="public-day-v1" && row.diagnostic?.reason==="PUBLIC_CHECK_UNAVAILABLE";
+  return now-+prior.completedAt>=600000 && next.strategy==="appointment-daytime-v1" &&
     row.strategy===undefined && row.diagnostic?.reason==="MINDBODY_NATIVE_CAPTURE_FAILURE" && row.diagnostic.stage==="WAIT_GRID";
 }
 

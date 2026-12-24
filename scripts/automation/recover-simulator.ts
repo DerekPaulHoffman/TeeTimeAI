@@ -8,6 +8,8 @@ import {transitionPlan,transitionScope,transitionTarget} from "@/lib/automation/
 import {acuityCalendarRecoveryObservationSchema} from "@/lib/automation/acuity-calendar-recovery";
 import {verifyAcuityCalendarRecoveryContact} from "@/lib/automation/acuity-calendar-recovery-local";
 import {fiveIronEvidence,isFiveIronSource} from "@/lib/automation/five-iron-recovery";
+import {hostedSource,hostedEvidence} from "@/lib/automation/hosted-simulator-rental";
+import {rentalWrites,verificationTime} from "@/lib/automation/rental-verification-writes";
 import {executeAccessRecipe} from "@/lib/course-discovery/executor";
 import {parseAccessRecipe,hashAccessRecipe,accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {deriveCourseTrustedContext} from "@/lib/course-discovery/trusted-context";
@@ -52,6 +54,7 @@ async function publicCheck(o:BackgroundTarget|Rental|Transition,runtime:string) 
 }
 async function read(o:BackgroundTarget|Rental|Transition,runtime:string,window:ReturnType<typeof verificationWindow>):Promise<{
   proof:RentalProof;metadata?:z.infer<typeof profile>;rental?:z.infer<typeof rentalEvidence>;
+  hosted?:z.infer<typeof hostedEvidence>;
   five?:z.infer<typeof fiveIronEvidence>;transition?:z.infer<typeof acuityCalendarRecoveryObservationSchema>
 }>{
   const {date,startTime,endTime,budget}=window;
@@ -65,6 +68,7 @@ async function read(o:BackgroundTarget|Rental|Transition,runtime:string,window:R
     if(proof.runtime!==runtime || proof.date!==date || proof.offeringId!==o.id || proof.revision!==o.monitoringRevision ||
        proof.source!==JSON.stringify(result.metadata)) throw Error("Identity changed");
     if(o.publicAccessStatus==="UNVERIFIED"){
+      if(hostedSource(o)) return {hosted:hostedEvidence.parse(result.metadata),proof};
       if(isFiveIronSource(o.bookingUrl)) return {five:fiveIronEvidence.parse(result.metadata),proof};
       const pool=poolSource(o);
       const rental=(pool?poolEvidence:rentalEvidence).parse(result.metadata);
@@ -126,17 +130,20 @@ async function main(){
   const roster=rosterSchema.parse(JSON.parse(readFileSync(join(process.env.USERPROFILE!, ".codex","automations",
     "tee-time-spot-course-support-responder","responder-cohort.json"),"utf8")));
   const leads=await prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",publicAccessStatus:"UNVERIFIED"},
-    select:{id:true,bookingUrl:true,course:{select:{name:true,website:true}}}});
-  const freshIds=[...newRentalIds(),...leads.filter(o=>poolSource(o)||isFiveIronSource(o.bookingUrl??"")).map(o=>o.id)];
+    select:{id:true,bookingUrl:true,course:{select:{name:true,website:true,address:true,timeZone:true}}}});
+  const hosted=new Set(leads.filter(hostedSource).map(o=>o.id));
+  const freshIds=[...newRentalIds(),...hosted,...leads.filter(o=>poolSource(o)||isFiveIronSource(o.bookingUrl??"")).map(o=>o.id)];
   const legacy=new Set(targets.filter(o=>o.providerFamilyKey==="ACUITY").map(o=>o.id));
   // Reserve independently, allowing at most one candidate per provider group.
   // One slow browser session must not starve other venues or spawn extra checkouts.
   const brand=new Set(leads.filter(o=>isFiveIronSource(o.bookingUrl??"")).map(o=>o.id));
   const groups=[
-    [...new Set([...legacy,...freshIds.filter(id=>!brand.has(id))])],
+    [...new Set([...legacy,...freshIds.filter(id=>!brand.has(id) && !hosted.has(id))])],
     [...brand],
+    [...hosted],
     targets.map(o=>o.id).filter(id=>!legacy.has(id) && !freshIds.includes(id)),
   ];
+  const write=rentalWrites();
   const runGroup=async (ids:string[])=>{
     for(const id of ids){
       const target=legacy.has(id)?transitionTarget:freshIds.includes(id)?unverifiedRental:backgroundTarget;
@@ -153,7 +160,7 @@ async function main(){
       // Keep a single date across both proofs even when the venue crosses midnight.
       const window=verificationWindow(o.bookingUrl,o.course.timeZone);
       const audit={scheduled:process.env.SCHEDULED_VERIFICATION==="1",offeringId:id,incidentId:o.incident.id,revision:o.monitoringRevision,
-        strategy:window.strategy,startTime:window.startTime,endTime:window.endTime};
+        strategy:isTransition(o)?"named-calendars-db-time-v1":window.strategy,startTime:window.startTime,endTime:window.endTime};
       const recent={promptVersion:backgroundVersion,startedAt:{gte:since},audit:{path:["offeringId"],equals:id}};
       const existing=await prisma.automationRun.findFirst({where:recent,orderBy:{startedAt:"desc"},
         select:{id:true,startedAt:true,completedAt:true,audit:true,outcome:true}});
@@ -167,13 +174,13 @@ async function main(){
       if(!process.argv.includes("--apply")) return true;
       // An incomplete attempt receives a bounded
       // cooldown even if the local process is interrupted.
-      const run=await prisma.$transaction(async tx=>{
+      const run=await write(()=>prisma.$transaction(async tx=>{
         const current=await tx.automationRun.findFirst({where:recent,orderBy:{startedAt:"desc"},
           select:{id:true,startedAt:true,completedAt:true,audit:true,outcome:true}});
         if(current && (current.id!==existing?.id || !canChangeWindow(current,audit))) return null;
         return tx.automationRun.create({data:{promptVersion:backgroundVersion,runtimeVersion:runtime,audit,
           status:"COMPLETED",outcome:"verification_reserved",completedAt:new Date()}});
-      },{isolationLevel:"Serializable"});
+      },{isolationLevel:"Serializable",timeout:10000}));
       if(!run) continue;
       try{
         const stillOwned=await target(prisma,id);
@@ -188,9 +195,10 @@ async function main(){
         },{nativeDependencies:{requestLease}}) : undefined;
         const a=await read(o,runtime,window);
         const b=await read(o,runtime,window);
-        if(!verifiedRentalPair(a.proof,b.proof) || await release()!==runtime) throw Error("Proof changed");
-        const now=new Date();
-        await prisma.$transaction(async tx=>{
+        if(await release()!==runtime) throw Error("Proof changed");
+        await write(()=>prisma.$transaction(async tx=>{
+          const now=await verificationTime(tx);
+          if(!verifiedRentalPair(a.proof,b.proof,+now)) throw Error("Proof changed");
           if(pool && (!attestation || !b.rental || b.rental.calendarId!=="any" ||
             !(Date.parse(attestation.observedAt)>=+now-300000 && Date.parse(attestation.observedAt)<=Date.parse(a.proof.observedAt))))
             throw Error("Stale identity");
@@ -203,7 +211,10 @@ async function main(){
           await tx.courseOffering.update({where:{id,updatedAt:o.updatedAt,monitoringRevision:o.monitoringRevision,observationToken:null,
             activeAccessRecipeId:o.activeAccessRecipeId},
             data:{monitoringRevision:{increment:1},monitoringState:"HEALTHY",monitoringVerifiedAt:now,
-              ...(switchPlan?.data ?? (b.five?{providerFamilyKey:"FIVE_IRON",providerMetadata:b.five,maxPartySize:6,
+              ...(switchPlan?.data ?? (b.hosted?{providerFamilyKey:"USCHEDULE",bookingUrl:b.hosted.bookingUrl,
+                evidenceUrl:b.hosted.officialUrl,verifiedAt:now,publicAccessStatus:"PUBLIC",automationEligibility:"ALLOWED",
+                maxPartySize:null,supportedDurationsMinutes:[60],providerMetadata:{tenant:b.hosted.tenant,
+                  serviceId:b.hosted.serviceId,serviceName:b.hosted.serviceName}}:b.five?{providerFamilyKey:"FIVE_IRON",providerMetadata:b.five,maxPartySize:6,
                 bookingUrl:"https://app.5iron.golf/book/simulators",evidenceUrl:o.course.website,verifiedAt:now,
                 publicAccessStatus:"PUBLIC",automationEligibility:"ALLOWED",supportedDurationsMinutes:[60]}:b.rental?{providerFamilyKey:"ACUITY",bookingUrl:b.rental.bookingUrl,evidenceUrl:pool?.officialUrl??o.course.website,
                 verifiedAt:now,publicAccessStatus:"PUBLIC",automationEligibility:"ALLOWED",supportedDurationsMinutes:[60],
@@ -211,14 +222,16 @@ async function main(){
                 b.metadata?{providerFamilyKey:"USCHEDULE_SIM_BOOKING",providerMetadata:b.metadata,maxPartySize:1}:{}))}});
           await tx.simulatorSupportIncident.update({where:{id:o.incident.id,updatedAt:o.incident.updatedAt,status:"AUTO_INVESTIGATING"},
             data:{status:"RESOLVED",resolvedAt:now,retryAt:null}});
-          await tx.automationRun.update({where:{id:run.id},data:{outcome:"public_rental_verified",completedAt:now,
-            audit:{...audit,date:a.proof.date,reader:switchPlan||b.five||b.metadata||b.rental?"deployed":"native",
+          await tx.automationRun.update({where:{id:run.id,outcome:"verification_reserved"},data:{outcome:"public_rental_verified",completedAt:now,
+            audit:{...audit,date:a.proof.date,reader:switchPlan||b.hosted||b.five||b.metadata||b.rental?"deployed":"native",
               ...(attestation?{contactWitness:attestation.witness,contactObservedAt:attestation.observedAt}:{}),
               ...(switchPlan?.audit??{observations:[a.proof,b.proof]})}}});
-        },{isolationLevel:"Serializable",timeout:10000});
+        },{isolationLevel:"Serializable",timeout:10000}));
         console.log({verified:o.course.name,date:a.proof.date,starts:[a.proof.starts,b.proof.starts]});
       } catch (error) {
-        const diagnostic=error instanceof IncompleteRead?{reason:error.reason,stage:error.stage}:{reason:"PUBLIC_CHECK_UNAVAILABLE"};
+        const diagnostic=error instanceof IncompleteRead?{reason:error.reason,stage:error.stage}:{reason:
+          error instanceof Error && /^(?:ACUITY_CALENDAR_RECOVERY_|XGOLF_)[A-Z_]{1,70}$/.test(error.message)
+            ? error.message:"PUBLIC_CHECK_UNAVAILABLE"};
         await prisma.automationRun.updateMany({where:{id:run.id,outcome:"verification_reserved"},
           data:{status:"FAILED",completedAt:new Date(),outcome:"public_rental_unconfirmed",audit:{...audit,diagnostic}}});
         console.warn("Rental left unresolved. New proof is required.");

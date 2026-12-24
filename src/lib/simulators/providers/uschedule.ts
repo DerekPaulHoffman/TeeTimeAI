@@ -58,6 +58,7 @@ function accessChanged(html: string) {
       node.tagName === "iframe" && /recaptcha|hcaptcha|challenges\.cloudflare/iu.test(attr(node, "src") ?? ""));
 }
 type LearnedRental = { serviceId: string; serviceName: string; durationMinutes: number; date?: string; tenant?: string; requestedPlayers?: number;
+  hourlyDefaultProfile?: true;
   venueName?: string;
   bookingUrl?: string;
   quantityRole?: "PEOPLE" | "RENTAL_UNITS" | "LEGACY";
@@ -65,6 +66,8 @@ type LearnedRental = { serviceId: string; serviceName: string; durationMinutes: 
   publicLocationProof?: USchedulePublicLocationProof };
 function selectedRental(html: string, learned?: LearnedRental) {
   if (accessChanged(html)) throw sourceError("The public simulator scheduler now requires interactive access");
+  if (learned?.hourlyDefaultProfile && (!learned.bookingUrl || inspectUScheduleHourlyRental(html, learned.bookingUrl)?.serviceId !== learned.serviceId))
+    throw sourceError("The public default hourly rental changed");
   if (learned?.venueName) {
     if (!learned.bookingUrl || inspectUScheduleDefaultSimulatorBooking(html, learned.bookingUrl, learned.venueName).serviceId !== learned.serviceId)
       throw sourceError("The public simulator service changed identity");
@@ -736,6 +739,45 @@ export async function prepareUScheduleLocationCatalog(official: UScheduleOfficia
  * duration, chronological cursor progress and a later-day completeness witness. */
 type RentalService = { serviceId: string; serviceName: string; venueName?: string; publicLocationProof?: USchedulePublicLocationProof; resourceSelection?: USchedulePublicResourceSelection };
 
+/** A selected public hourly rental can coexist with one specifically observed
+ * unselected promotion. Neither the promotion nor lessons are ever selected. */
+export function inspectUScheduleHourlyRental(html: string, bookingUrl: string) {
+  const config = inspectUScheduleRecipeConfiguration(html, bookingUrl);
+  if (!config || config.selected.serviceName !== "Hourly Simulator Rental" || config.fixedDuration || config.resourcePoolProof ||
+      config.rentals.length > 2 || config.rentals.some(row => row.serviceId !== config.selected.serviceId &&
+        (row.selected || row.serviceName !== "Afternoon Happy Hour Simulator Rental (Monday - Saturday)"))) return;
+  const all = elements(parse(html));
+  const selects = (id: string) => all.filter(node => node.tagName === "select" && attr(node, "id") === id);
+  const services = selects("select_service"), lengths = selects("select_length");
+  const options = services.flatMap(node => elements(node).filter(child => child.tagName === "option"));
+  const durations = lengths.flatMap(node => elements(node).filter(child => child.tagName === "option"));
+  const unsafe = (node: Element) => {
+    for (let current: Node | undefined = node; current; current = "parentNode" in current ? current.parentNode ?? undefined : undefined) {
+      if ("tagName" in current && (current.attrs.some(a => ["hidden", "inert", "disabled"].includes(a.name) ||
+          ["aria-hidden", "aria-disabled"].includes(a.name) && a.value === "true") ||
+          /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|(?:^|;)\s*opacity\s*:\s*0(?:\.0*)?\s*(?:!important\s*)?(?:;|$)/iu.test(attr(current, "style") ?? "") ||
+          /(?:^|\s)(?:hidden|d-none|invisible|sr-only)(?:\s|$)/u.test(attr(current, "class") ?? ""))) return true;
+    }
+    return false;
+  };
+  if (services.length !== 1 || lengths.length !== 1 || options.length < 1 || options.length > 20 ||
+      options.some(node => unsafe(node) || !PUBLIC_ID.test(attr(node, "value") ?? "")) ||
+      new Set(options.map(node => attr(node, "value"))).size !== options.length ||
+      options.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
+      JSON.stringify(durations.map(node => attr(node, "value"))) !== JSON.stringify(["60", "120", "180"]) ||
+      durations.some(unsafe) || durations.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
+      !durations.some(node => attr(node, "value") === "60" && attr(node, "selected") !== undefined) ||
+      all.some(node => node.tagName === "select" && (["select_group_size", "select_location", "select_units_to_book"].includes(attr(node, "id") ?? "") ||
+        (attr(node, "class") ?? "").split(/\s+/u).includes("resSelect")))) return;
+  const rows = all.filter(node => (attr(node, "class") ?? "").split(/\s+/u).includes("next_avail_item"));
+  if (rows.length) {
+    if (rows.some(node => unsafe(node) || elements(node).some(unsafe) ||
+        !/\bHourly Simulator Rental - \$\d+(?:\.\d{2})?$/u.test(visibleText(node).replace(/\s+/gu, " ").trim()))) return;
+    try { pooledRows(html); } catch { return; }
+  } else if (!hasUSchedulePublicEmptyResult(html)) return;
+  return { tenant: config.tenant, serviceId: config.selected.serviceId, serviceName: "Hourly Simulator Rental" as const };
+}
+
 /** Discover only the selected standard rental; never choose a service from a catalog. */
 export function inspectUScheduleDefaultSimulatorBooking(html: string, bookingUrl: string, venueName: string) {
   if (Buffer.byteLength(html) > MAX_HTML_BYTES || !venueName.trim() || venueName.length > 150 || accessChanged(html))
@@ -846,12 +888,18 @@ async function readRental(input: SimulatorAvailabilityInput & { requestedPlayers
   if (location) url = location.url;
   let page = location?.page ?? await publicResponse(url, { method: "GET", headers: { Accept: "text/html" } }, "text/html", MAX_HTML_BYTES, fetchImpl, signal);
   const config = location ? undefined : inspectUScheduleRecipeConfiguration(page.body, url.href);
+  const hourlyDefaultProfile = requireSelectedRental && service.serviceName === "Hourly Simulator Rental";
+  const validateHourly = () => {
+    if (hourlyDefaultProfile && inspectUScheduleHourlyRental(page.body, url.href)?.serviceId !== service.serviceId)
+      throw sourceError("The public default hourly rental changed");
+  };
+  validateHourly();
   if (requireSelectedRental) {
     const options = elements(parse(page.body)).filter(node => node.tagName === "select" && attr(node, "id") === "select_service")
       .flatMap(node => elements(node).filter(child => child.tagName === "option"));
     const ids = options.map(node => attr(node, "value") ?? "");
     if (!config || config.selected.serviceId !== service.serviceId || config.selected.serviceName !== service.serviceName ||
-        config.rentals.length !== 1 || config.resourcePoolProof || options.length > 20 ||
+        (!hourlyDefaultProfile && config.rentals.length !== 1) || config.resourcePoolProof || options.length > 20 ||
         options.filter(node => attr(node, "selected") !== undefined).length !== 1 ||
         ids.some(id => !PUBLIC_ID.test(id)) || new Set(ids).size !== ids.length ||
         config.fixedDuration !== (fixedUScheduleRentalDuration(service.serviceName) === 60))
@@ -873,6 +921,7 @@ async function readRental(input: SimulatorAvailabilityInput & { requestedPlayers
   const filter = async (name: "service_id" | "length" | "group_size" | "units_to_book" | "start_date" | "resource", value: string) => {
     await refresh(url, cookie, name, value, fetchImpl, signal);
     page = await publicResponse(url, { method: "GET", headers: { Accept: "text/html", Cookie: cookie } }, "text/html", MAX_HTML_BYTES, fetchImpl, signal);
+    validateHourly();
     if (service.publicLocationProof?.kind === "PUBLIC_LOCATION_SERVICE_POOL_V1") {
       const fresh = readUScheduleLocationCatalog(page.body, url.href, service.publicLocationProof.official);
       if (!fresh.locationSelected || fresh.proof.catalogHash !== service.publicLocationProof.catalogHash || fresh.selectedServiceId !== service.serviceId ||
@@ -925,7 +974,7 @@ async function readRental(input: SimulatorAvailabilityInput & { requestedPlayers
     if (fresh.selectedResourceId !== selected.resourceId) await filter("resource", `${selected.pool.groupId}~${selected.resourceId}`);
     if (!matchesUSchedulePublicResourceSelection(page.body, selected)) throw sourceError("The selected public rental changed");
   }
-  const learned = { ...service, durationMinutes: input.durationMinutes, date: input.date, tenant, bookingUrl: url.href, requestedPlayers: input.requestedPlayers, quantityRole }, slots: SimulatorAvailabilitySlot[] = [], seen = new Set<string>();
+  const learned = { ...service, ...(hourlyDefaultProfile ? { hourlyDefaultProfile: true as const } : {}), durationMinutes: input.durationMinutes, date: input.date, tenant, bookingUrl: url.href, requestedPlayers: input.requestedPlayers, quantityRole }, slots: SimulatorAvailabilitySlot[] = [], seen = new Set<string>();
   let previousOrder = -Infinity;
   let observedPartyLimit: number | null | undefined;
   for (let index = 0; index < 16; index++) {

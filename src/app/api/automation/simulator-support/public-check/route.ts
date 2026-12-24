@@ -10,6 +10,7 @@ import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/provide
 import {fetchSimulatorAvailability} from "@/lib/simulators/providers";
 import {runWithProviderRequestLease} from "@/lib/automation/provider-request-lease";
 import {isFiveIronSource,inspectFiveIronRental} from "@/lib/automation/five-iron-recovery";
+import {hostedSource,inspectHostedRental} from "@/lib/automation/hosted-simulator-rental";
 import {transitionTarget} from "@/lib/automation/simulator-calendar-transition";
 import {verifyAcuityCalendarRecoveryProvider} from "@/lib/automation/acuity-calendar-recovery";
 import {unverifiedRental,inspectPublicRental} from "@/lib/automation/simulator-public-rental";
@@ -42,6 +43,11 @@ export async function POST(request:NextRequest) {
       }
       const rental=await unverifiedRental(prisma,input.data.id);
       if(!rental || rental.monitoringRevision!==input.data.revision) return unavailable();
+      if(hostedSource(rental)) {
+        const result=await runWithProviderRequestLease("clients.uschedule.com",()=>inspectHostedRental(rental,sha));
+        if(!result.acquired || !result.value) return unavailable();
+        return NextResponse.json(result.value,{headers:{"Cache-Control":"no-store"}});
+      }
       if(isFiveIronSource(rental.bookingUrl)) {
         const result=await runWithProviderRequestLease("api.5iron.golf",()=>inspectFiveIronRental(rental,sha));
         if(!result.acquired || !result.value) return unavailable();

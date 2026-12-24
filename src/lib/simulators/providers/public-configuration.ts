@@ -45,7 +45,7 @@ export function isUSchedulePublicHost(hostname: string) {
 }
 // Only these observed public one-hour labels can be bound by an operator
 // on a scheduler that also sells lessons, clinics or multi-hour specials.
-export const reviewedUScheduleService = z.enum(["Simulator Rental", "Trackman Simulator Time - 1 Hour"]);
+export const reviewedUScheduleService = z.enum(["Simulator Rental", "Trackman Simulator Time - 1 Hour", "Hourly Simulator Rental"]);
 
 export function uschedulePublicTenant(sourceUrl: string) {
   try {
