@@ -12,7 +12,7 @@ vi.mock("@/lib/prisma",()=>{
 vi.mock("@/lib/course-discovery/service",()=>({getActiveAccessRecipeInTransaction:m.recipe,isRetryableDiscoveryTransactionError:()=>false}));
 vi.mock("./simulator-support-incidents",()=>({hasSimulatorSupportOwnership:m.owned,reconcileSimulatorSupportIncidentFailure:m.reconcile}));
 vi.mock("./search-monitoring-discovery",()=>({readOfficialOutdoorPage:m.landing}));
-vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:m.lease,tryScheduledSimulatorResource:m.lease}));
+vi.mock("./provider-request-lease",()=>({tryScheduledSimulatorResource:m.lease}));
 vi.mock("@/lib/simulators/providers",()=>({fetchSimulatorAvailability:m.availability,
   SimulatorAvailabilityError:class extends Error {constructor(readonly code:string){super(code);}}}));
 vi.mock("@/lib/simulators/providers/acuity",()=>({readAcuityPublicConfiguration:m.configuration}));
@@ -333,6 +333,15 @@ it("does not restore over a newly acquired support owner",async()=>{
   const f=sealedRegressionFixture();m.owned.mockResolvedValue(true);
   expect((await settleSimulatorRevalidation(f.reservation,f.fresh)).outcome).toBe("SUPERSEDED");
   expect(m.offerUpdate).not.toHaveBeenCalled();expect(m.incidentUpdate).not.toHaveBeenCalled();expect(m.reconcile).not.toHaveBeenCalled();
+});
+it("claims capacity independently on both direct reads and defers if demand takes the second slot",async()=>{
+  const f=fixture();
+  expect(await verifySimulatorRevalidationProvider(f.current,{now:()=>now})).toMatchObject({status:"VERIFIED"});
+  m.lease.mockResolvedValueOnce({acquired:false});
+  expect(await verifySimulatorRevalidationProvider(f.current,{now:()=>now})).toMatchObject({status:"UNCONFIRMED",reason:"CAPACITY_BUSY"});
+  expect(m.lease).toHaveBeenCalledTimes(2);
+  expect(m.configuration).toHaveBeenCalledOnce();
+  expect(m.availability).toHaveBeenCalledOnce();
 });
 it("waits without a lease for a bounded background capacity retry and reads only once",async()=>{
   vi.useFakeTimers();vi.spyOn(Math,"random").mockReturnValue(0);

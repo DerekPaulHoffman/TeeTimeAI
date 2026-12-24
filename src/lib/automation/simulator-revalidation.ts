@@ -11,7 +11,7 @@ import {discoverUScheduleDefaultSimulatorBooking} from "@/lib/simulators/provide
 import {read as readJson} from "@/lib/simulators/providers/public-bay-calendars";
 import {getActiveAccessRecipeInTransaction} from "@/lib/course-discovery/service";
 import {getCourseLocalDate,addIsoDateDays} from "@/lib/courses/inventory-horizon";
-import {tryBackgroundProviderRead,tryScheduledSimulatorResource} from "./provider-request-lease";
+import {tryScheduledSimulatorResource} from "./provider-request-lease";
 import {hasSimulatorSupportOwnership,reconcileSimulatorSupportIncidentFailure} from "./simulator-support-incidents";
 import {verificationTime} from "./rental-verification-writes";
 import {verificationWindow} from "./simulator-background-check";
@@ -259,12 +259,13 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
       return unconfirmedRevalidation(r,r.date,error instanceof Error && error.message==="UNSUPPORTED_SOURCE"?"UNSUPPORTED_SOURCE":"PROVIDER_UNCONFIRMED",now());
     }
   };
-  // History capacity is best-effort: each miss releases immediately. Sleeping
-  // owns no slot, so live calendars and customer checks can take priority.
+  // The same priority rules apply to direct calendars and saved browser
+  // methods. Re-evaluate pending work on each claim, including the second
+  // independent check. A wait holds neither the provider nor a global slot.
   for(let attempt=0;attempt<=5;attempt++) {
     if (deadline.aborted || +now()-+started>=90000 || Date.parse(r.deadlineAt)<=+now())
       return unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",now());
-    const leased=await tryBackgroundProviderRead(new URL(current.offering.bookingUrl!).hostname,read);
+    const leased=await tryScheduledSimulatorResource(new URL(current.offering.bookingUrl!).hostname,read);
     // An acquired lease is the only provider action; never retry its result.
     if (leased.acquired) return leased.value;
     if (!deps.signal || attempt===5) break;
