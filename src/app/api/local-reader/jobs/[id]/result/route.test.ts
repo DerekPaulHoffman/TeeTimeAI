@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   assertLocalReaderRequest: vi.fn(),
   completeLocalReaderJob: vi.fn(),
+  settleInvalidHistoryResult: vi.fn(),
   consumeSearchScheduleQueueMessage: vi.fn(),
   hasDatabaseConfig: vi.fn()
 }));
@@ -16,6 +17,9 @@ vi.mock("@/lib/local-reader/auth", () => ({
 }));
 vi.mock("@/lib/local-reader/service", () => ({
   completeLocalReaderJob: mocks.completeLocalReaderJob
+}));
+vi.mock("@/lib/local-reader/invalid-history-result", () => ({
+  settleInvalidHistoryResult: mocks.settleInvalidHistoryResult
 }));
 vi.mock("@/lib/automation/search-schedule-consumer", () => ({
   consumeSearchScheduleQueueMessage: mocks.consumeSearchScheduleQueueMessage
@@ -53,6 +57,7 @@ describe("local reader result route", () => {
     vi.clearAllMocks();
     mocks.assertLocalReaderRequest.mockReturnValue(null);
     mocks.hasDatabaseConfig.mockReturnValue(true);
+    mocks.settleInvalidHistoryResult.mockReset().mockResolvedValue(false);
     mocks.consumeSearchScheduleQueueMessage.mockReset();
     mocks.consumeSearchScheduleQueueMessage.mockResolvedValue({ outcome: "started" });
     mocks.completeLocalReaderJob.mockResolvedValue({
@@ -72,6 +77,42 @@ describe("local reader result route", () => {
     expect(await response.json()).toEqual({ code: "INVALID_READER_RESULT" });
     expect(mocks.completeLocalReaderJob).not.toHaveBeenCalled();
     expect(mocks.consumeSearchScheduleQueueMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps invalid history evidence rejected after a failure receipt releases its lease", async () => {
+    mocks.settleInvalidHistoryResult.mockResolvedValueOnce(true);
+    const input = request();
+    const payload = { ...result, pageUrl: "https://www.chronogolf.com/auth" };
+    const response = await POST(new NextRequest(input.url, {
+      method: "POST", headers: input.headers, body: JSON.stringify(payload),
+    }), { params: Promise.resolve({ id: "job-1" }) });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ code: "INVALID_READER_RESULT" });
+    expect(mocks.settleInvalidHistoryResult).toHaveBeenCalledExactlyOnceWith({
+      jobId: "job-1", leaseToken: "lease-1", payload,
+      receivedAt: expect.any(Date), deviceRequestAt: new Date("2026-07-27T16:00:00.000Z"),
+    });
+    expect(mocks.completeLocalReaderJob).not.toHaveBeenCalled();
+    expect(mocks.consumeSearchScheduleQueueMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed settlement retryable instead of discarding the reader receipt", async () => {
+    mocks.settleInvalidHistoryResult.mockRejectedValueOnce(new Error("private database detail"));
+    const input = request();
+    const response = await POST(new NextRequest(input.url, {
+      method: "POST", headers: input.headers, body: JSON.stringify({ ...result, slots: "invalid" }),
+    }), { params: Promise.resolve({ id: "job-1" }) });
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private database detail");
+    expect(mocks.completeLocalReaderJob).not.toHaveBeenCalled();
+    expect(mocks.consumeSearchScheduleQueueMessage).not.toHaveBeenCalled();
+  });
+
+  it("never settles an unauthenticated invalid body", async () => {
+    mocks.assertLocalReaderRequest.mockReturnValueOnce(new Response(null, { status: 401 }));
+    const response = await POST(request(), { params: Promise.resolve({ id: "job-1" }) });
+    expect(response.status).toBe(401);
+    expect(mocks.settleInvalidHistoryResult).not.toHaveBeenCalled();
   });
 
   it("acknowledges only after result completion durably queues the owning search", async () => {

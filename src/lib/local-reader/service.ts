@@ -63,6 +63,9 @@ export { getLocalReaderCourseKey } from "./course-key";
 
 const JOB_LIFETIME_MS = 5 * 60_000;
 const LEASE_LIFETIME_MS = 3 * 60_000;
+// Leave time for a passive page check and signed report, while bounding how
+// long an abandoned history tab can delay a live calendar's next refresh.
+const HISTORY_LEASE_MS = 65_000;
 // The browser may spend 45 seconds waiting for a passive provider challenge.
 // Do not assign an availability job so late that it cannot report a signed
 // result before the original job deadline.
@@ -1036,6 +1039,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                   { status: "PENDING" },
                   {
                     status: "LEASED",
+                    purpose: { not: "COURSE_HISTORY" },
                     leaseExpiresAt: { lte: databaseNow },
                   },
                 ],
@@ -1088,7 +1092,8 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               leaseToken,
               ttlMs: Math.max(
                 1,
-                Math.min(candidate.requiredCapabilityKey === "WEBTRAC_RENDERED"
+                Math.min(candidate.purpose === "COURSE_HISTORY" ? HISTORY_LEASE_MS :
+                  candidate.requiredCapabilityKey === "WEBTRAC_RENDERED"
                   ? 90_000 : LEASE_LIFETIME_MS, remainingJobLifetimeMs),
               ),
             });
@@ -1128,6 +1133,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                 { status: "PENDING" },
                 {
                   status: "LEASED",
+                  purpose: { not: "COURSE_HISTORY" },
                   leaseExpiresAt: {
                     lte: observationLease.observationStartedAt,
                   },

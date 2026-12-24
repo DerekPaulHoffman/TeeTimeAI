@@ -62,7 +62,7 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
         const dates = Array.from({ length: 7 }, (_, day) => addDays(today, day));
         const token = randomUUID(),
           expires = new Date(+now + 80000);
-        const slot = await claimProviderSlot(tx, new URL(calendars[key].root).hostname, true, token, now, expires);
+        const slot = await claimProviderSlot(tx, new URL(calendars[key].root).hostname, true, token, now, expires, "calendar");
         if (!slot) return {retryCalendar:true as const};
         const claim = {
           leaseToken: token,

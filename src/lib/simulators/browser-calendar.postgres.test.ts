@@ -5,7 +5,8 @@ import { expect, it, vi } from "vitest";
 import { POST } from "@/app/api/course-discovery/public-calendars/route";
 import { GET } from "@/app/api/courses/check-sessions/route";
 import { prisma } from "@/lib/prisma";
-import { GLOBAL_PROVIDER_REQUEST_KEY } from "@/lib/automation/provider-request-lease";
+import { claimProviderRequestLease, GLOBAL_PROVIDER_REQUEST_KEY, releaseProviderRequestLease,
+  tryBackgroundProviderRead } from "@/lib/automation/provider-request-lease";
 import { browserFamily, calendars } from "./browser-calendar";
 import { readBrowserCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
@@ -129,6 +130,23 @@ it.skipIf(!url)(
       expect(response.sessions).toHaveLength(1);
       expect(response.sessions[0].bookingUrl).toBe(bookingUrl);
       expect((await sessions(job.dates[2])).status).toBe("UNAVAILABLE");
+      const checkHistory = () => tryBackgroundProviderRead("CHRONOGOLF", async () => true);
+      expect(await checkHistory()).toEqual({ acquired: true, value: true });
+      await prisma.simulatorCalendar.update({ where: { offeringId: id },
+        data: { nextCheckAt: new Date(Date.now() + 10_000) } });
+      expect(await checkHistory()).toEqual({ acquired: false });
+      await prisma.simulatorCalendar.update({ where: { offeringId: id }, data: { nextCheckAt: new Date() } });
+      expect(await checkHistory()).toEqual({ acquired: false });
+      const alert = await claimProviderRequestLease("CHRONOGOLF");
+      try {
+        expect(alert?.globalSlot).toBe(0);
+        const due = await (await post({ next: true })).json();
+        expect(due.job.offeringId).toBe(id);
+        expect((await post({ ...report, job: due.job })).status).toBe(200);
+      } finally {
+        if (alert) await releaseProviderRequestLease(alert);
+      }
+      expect(await checkHistory()).toEqual({ acquired: true, value: true });
       const sampleBefore=new Date();
       const stale = new Date(Date.now() - 301000);
       await prisma.courseOffering.update({ where: { id }, data: { monitoringVerifiedAt: stale } });
@@ -136,6 +154,7 @@ it.skipIf(!url)(
         where: { offeringId: id },
         data: { observedAt: stale, nextCheckAt: stale },
       });
+      expect(await checkHistory()).toEqual({ acquired: true, value: true });
       expect((await sessions()).status).toBe("UNAVAILABLE");
       const refresh = await (await post({ next: true })).json();
       expect((await post({ ...report, job: refresh.job })).status).toBe(200);

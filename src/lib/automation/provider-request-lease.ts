@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
+import { browserFamily, calendarMaxAge, calendars } from "@/lib/simulators/browser-calendar";
+import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 
 import { normalizeProviderFamilyKey } from "./provider-capabilities";
 
@@ -13,6 +15,7 @@ const PROVIDER_REQUEST_LEASE_MS = 2 * 60 * 1000;
 const PROVIDER_REQUEST_HEARTBEAT_MS = 30 * 1000;
 const PROVIDER_REQUEST_CLAIM_ATTEMPTS = 8;
 const PROVIDER_REQUEST_RETRY_MS = 500;
+const CALENDAR_HEAD_START_MS = 15_000;
 
 export type ProviderRequestLease = {
   providerFamilyKey: string;
@@ -126,7 +129,8 @@ export async function claimProviderRequestLease(providerFamilyKey: string, backg
 // The signed reader can reserve the same background slot atomically with its
 // bounded browser lease. An abandoned claim expires with that lease.
 export async function claimProviderSlot(transaction: Prisma.TransactionClient, providerFamilyKey: string,
-  background: boolean, leaseToken: string, now: Date, leaseExpiresAt: Date) {
+  background: boolean, leaseToken: string, now: Date, leaseExpiresAt: Date,
+  backgroundKind: "history" | "calendar" = "history") {
     // A browser releases capacity between individual page resources. Don't
     // fill that gap with another history request while alerts are waiting.
     // Existing reads finish normally and the next history tick can resume.
@@ -134,6 +138,23 @@ export async function claimProviderSlot(transaction: Prisma.TransactionClient, p
       where: { purpose: "RECIPE_CHECK", status: { in: ["PENDING", "LEASED"] }, jobExpiresAt: { gt: now } },
       select: { id: true },
     })) return null;
+    // Give the calendar worker one polling interval to refresh a live feed.
+    // An offline reader or an abandoned calendar must not starve history.
+    if (background && backgroundKind === "history" && isSimulatorModeEnabled() &&
+        await transaction.simulatorCalendar.findFirst({
+          where: {
+            failure: null,
+            observedAt: { gt: new Date(+now - calendarMaxAge), lte: now },
+            nextCheckAt: { lte: new Date(+now + CALENDAR_HEAD_START_MS) },
+            offering: {
+              active: true, kind: "SIMULATOR", providerFamilyKey: browserFamily,
+              bookingUrl: { in: Object.values(calendars).map(calendar => calendar.booking) },
+              monitoringMode: "AUTOMATIC", monitoringState: "HEALTHY",
+              automationEligibility: "ALLOWED", publicAccessStatus: "PUBLIC",
+            },
+          },
+          select: { offeringId: true },
+        })) return null;
     const familyRows = await transaction.$queryRaw<Array<{ leaseToken: string }>>(
       Prisma.sql`
         INSERT INTO "ProviderRequestLease" (

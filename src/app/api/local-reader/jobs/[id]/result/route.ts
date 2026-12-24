@@ -7,6 +7,7 @@ import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import {directoryResult} from "@/lib/local-reader/outdoor-directory";
 import { officialSourceResultSchema } from "@/lib/local-reader/official-source-contracts";
 import { completeLocalReaderJob } from "@/lib/local-reader/service";
+import { settleInvalidHistoryResult } from "@/lib/local-reader/invalid-history-result";
 
 export async function POST(
   request: NextRequest,
@@ -28,6 +29,16 @@ export async function POST(
   }
   const parsed = localReaderResultSchema.or(officialSourceResultSchema).or(directoryResult).safeParse(payload);
   if (!parsed.success) {
+    try {
+      await settleInvalidHistoryResult({
+        jobId: id, leaseToken: request.headers.get("x-local-reader-lease") || "", payload,
+        receivedAt, deviceRequestAt: new Date(Number(request.headers.get("x-local-reader-timestamp"))),
+      });
+    } catch {
+      // Keep the receipt retryable if settlement could not commit. No rejected
+      // evidence may be accepted merely to free browser capacity.
+      return NextResponse.json({ error: "Reader failure settlement unavailable." }, { status: 503 });
+    }
     // A retry of the same signed payload cannot repair invalid evidence.
     // Do not expose the submitted URL or treat it as a completed observation.
     return NextResponse.json({ code: "INVALID_READER_RESULT" }, { status: 422 });

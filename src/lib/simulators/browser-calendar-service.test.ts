@@ -47,7 +47,7 @@ it("signals only due calendars denied a background slot, without taking the real
   mocks.findMany.mockResolvedValue([{id:offering.id,publicCalendar:{nextCheckAt:new Date(+now-1)}}]);
   tx.courseOffering.findUnique.mockResolvedValue(offering);mocks.claim.mockResolvedValue(null);
   expect(await nextPublicCalendar()).toEqual({job:null,retryCalendar:true});
-  expect(mocks.claim).toHaveBeenCalledWith(tx,"mtanthonycc.teesnap.net",true,expect.any(String),now,expect.any(Date));
+  expect(mocks.claim).toHaveBeenCalledWith(tx,"mtanthonycc.teesnap.net",true,expect.any(String),now,expect.any(Date),"calendar");
   expect(tx.simulatorCalendar.upsert).not.toHaveBeenCalled();
 });
 it("keeps ordinary idle and ineligible responses unchanged",async()=>{

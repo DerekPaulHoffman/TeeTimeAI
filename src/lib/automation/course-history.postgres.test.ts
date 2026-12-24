@@ -7,6 +7,7 @@ import { getCourseHistory } from "@/lib/course-profiles/history";
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { claimProviderRequestLease, releaseProviderRequestLease } from "./provider-request-lease";
 import { claimNextLocalReaderJob, completeLocalReaderJob } from "@/lib/local-reader/service";
+import { settleInvalidHistoryResult } from "@/lib/local-reader/invalid-history-result";
 
 const url = process.env.COURSE_HISTORY_TEST_DATABASE_URL;
 let db: PrismaClient;
@@ -186,6 +187,20 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     expect(checked.observations).toHaveLength(1);
     expect(JSON.stringify(checked.observations)).not.toMatch(/four|eighteen|4100|https/u);
     expect(await tick()).toMatchObject({ queued: 1 });
+    const invalid = await claimNextLocalReaderJob(reader);
+    if (!invalid || "purpose" in invalid) throw new Error("Missing history claim");
+    const badReport = { jobId: invalid.id, leaseToken: invalid.leaseToken, receivedAt: new Date(),
+      deviceRequestAt: new Date(), payload: { jobId: invalid.id, courseKey: invalid.courseKey, slots: "invalid" } };
+    expect(await settleInvalidHistoryResult(badReport)).toBe(true);
+    expect(await settleInvalidHistoryResult(badReport)).toBe(false);
+    expect(await db.localReaderJob.findUnique({ where: { id: invalid.id } })).toMatchObject({
+      status: "FAILED", leaseToken: null, result: null, teeSearchId: null,
+    });
+    expect(await db.courseAvailabilityDay.findUnique({ where: {
+      courseId_playDate: { courseId, playDate: new Date(invalid.targetDate) }
+    } })).toMatchObject({ outcome: "READER_ERROR", successfulReads: 0, observations: [] });
+    expect(await db.providerRequestLease.count({ where: { leaseToken: invalid.leaseToken } })).toBe(0);
+    expect(await tick()).toMatchObject({ queued: 1 });
     expect(await complete(true)).toMatchObject({ successfulReads: 0, observations: [] });
     expect(await db.teeTimeMatch.count({ where: { courseId } })).toBe(0);
     const alias = "sample-golf-course";
@@ -206,6 +221,17 @@ describe.skipIf(!url)("scheduled history on isolated Postgres", () => {
     const pending = await db.localReaderJob.findFirstOrThrow({ where: { courseId: teeId } });
     expect(pending.courseKey).toBe("teeitup:sample-golf-course.book.teeitup.com:root");
     expect(pending.bookingUrl).toContain(root + "?date=" + pending.targetDate);
+    const abandoned = await claimNextLocalReaderJob(teeReader);
+    expect(abandoned?.id).toBe(pending.id);
+    const leased = await db.localReaderJob.findUniqueOrThrow({ where: { id: pending.id } });
+    expect(+leased.leaseExpiresAt! - +leased.claimedAt!).toBe(65_000);
+    const expired = new Date(Date.now() - 1);
+    await db.localReaderJob.update({ where: { id: pending.id }, data: { leaseExpiresAt: expired } });
+    await db.providerRequestLease.updateMany({ where: { leaseToken: leased.leaseToken! }, data: { leaseExpiresAt: expired } });
+    expect(await claimNextLocalReaderJob(teeReader)).toBeNull();
+    const resumed = await claimProviderRequestLease("TEEITUP", true);
+    expect(resumed?.globalSlot).toBe(1);
+    await releaseProviderRequestLease(resumed!);
     await db.courseAvailabilityDay.updateMany({ where: { courseId: teeId, outcome: "READER_PENDING" },
       data: { nextCheckAt: new Date(0) } });
     await db.localReaderAgent.delete({ where: { deviceId: id } });
