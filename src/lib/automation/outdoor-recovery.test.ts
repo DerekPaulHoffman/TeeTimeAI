@@ -2,7 +2,7 @@ import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
 import { calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
-import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader } from "./outdoor-calendar-verification";
+import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
 const now=Date.parse("2026-12-22T12:00Z");
@@ -55,9 +55,9 @@ it("revisits a missing course link once when signed evidence arrives after timeo
 it("requires the corrected Meadows reader before restarting monitoring",()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
   const c={name:"The Meadows",family:"PUBLIC_SHEET",detectedBookingUrl:url};
-  const result={pageUrl:url,pageTitle:c.name,readerVersion:"public-sheet-v3",status:"NO_AVAILABILITY",slots:[]};
+  const result={pageUrl:url,pageTitle:c.name,readerVersion:"public-sheet-v6",status:"NO_AVAILABILITY",slots:[]};
   expect(verifiedSheetIdentity(c,url,result)).toBe(true);
-  for(const change of [{readerVersion:"public-sheet-v2"},{pageTitle:"Village Green"},{status:"READER_ERROR"}])
+  for(const change of [{readerVersion:"public-sheet-v3"},{readerVersion:"public-sheet-v2"},{pageTitle:"Village Green"},{status:"READER_ERROR"}])
     expect(verifiedSheetIdentity(c,url,{...result,...change})).toBe(false);
 });
 const course={id:"a",cycle:4,name:"Course",family:"MEMBERSPORTS",website:"https://site.test/",
@@ -224,4 +224,16 @@ describe("outdoor recovery",()=>{
     expect(publicCatalogLink(html.replace("Book Online","Member Login"),course.website)).toBeUndefined();
     expect(publicCatalogLink(html+html.replace("19899","18299"),course.website)).toBeUndefined();
   });
+});
+
+it("follows a single official tee times page only with matching course identity",async()=>{
+  const page="https://example.org/", name="Pines Golf Course", url="https://pines.cps.golf/";
+  const home='<h1>Pines Golf Course</h1><a href="/golf/tee-times">Tee Times</a>';
+  let reads=0;
+  const read=async(finalUrl:string)=>{reads++;return {finalUrl,html:'<h1>Pines Golf Course</h1><a href="'+url+'">Book Tee Times</a>'}};
+  expect(await findNamedReader(home,page,name,read)).toEqual({url,family:"CPS"});
+  for(const bad of [home.replace("Pines","Bay"),home.replace("/golf","https://other.org"),
+    home.replace("/golf","/checkout?x="),home+'<a href="/other">Tee Times</a>'])
+    expect(await findNamedReader(bad,page,name,read)).toBeNull();
+  expect(reads).toBe(1);
 });

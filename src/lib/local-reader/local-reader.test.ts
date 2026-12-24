@@ -16,7 +16,7 @@ it("reads only available online times within The Meadows after a dated search",a
       [heading,{...el,innerText:"The Meadows",parentElement:heading} ]};
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
   expect(reader.failureSnapshot(job,url,"READER_ERROR")).toMatchObject({status:"READER_ERROR",slots:[],
-    pageTitle:job.courseName,readerVersion:"public-sheet-v3"});
+    pageTitle:job.courseName,readerVersion:"public-sheet-v6"});
   expect(reader.failureSnapshot(job,url,"NO_AVAILABILITY")).toBeNull();
   expect(reader.failureSnapshot(job,url+"?other","READER_ERROR")).toBeNull();
   await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("wait")});
@@ -29,6 +29,26 @@ it("reads only available online times within The Meadows after a dated search",a
   expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
   area.innerText="The Meadows\nThere are no available tee times based on the selected filters.";
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+});
+
+it("requires a refreshed Meadows result when desktop filters remain mounted",async()=>{
+  const url="https://moorheadgolf.activityreg.com/teeTimes";
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const job={courseKey:"meadows",targetDate:"2026-12-24",players:2,bookingUrl:url,courseName:"The Meadows"};
+  const el={getBoundingClientRect:()=>({width:20}),getAttribute:()=>null};
+  const input={...el,value:"12/24/2026"};
+  const area={innerText:"The Meadows\nThere are no available tee times based on the selected filters."};
+  const title={...el,innerText:"The Meadows",parentElement:area};
+  const search={...el,innerText:"Search",click:()=>{}};
+  const doc={body:{innerText:"Moorhead Golf Courses\nThe Meadows\nVillage Green\nDate\nDesired Time\nAll\nSearch\nAvailable Tee Times\n"+area.innerText},
+    querySelector:()=>({checked:true}),querySelectorAll:(q:string)=>q==="button"?[search]:q===".ui.header"?[title]:[input]};
+  const select=()=>reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("no refresh")});
+  await expect(select()).rejects.toThrow("no refresh");
+  search.click=()=>{title.parentElement={...area}};
+  await select();
+  expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+  input.value="12/23/2026";
+  expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
 });
 
 it("matches the exact Lakeside facility and dated nine-hole cards without counting promotions twice",()=>{
@@ -100,6 +120,8 @@ it("waits for the new GolfRev heading and explicit empty notice",async()=>{
     {selectedOptions:[{textContent:s==="#player"?"All":job.courseName}]}};
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
   await reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("unexpected wait")});
+  expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+  body.innerText="Wednesday, December 23, 2026\nNo times available.";
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
   body.innerText="Wednesday, December 23, 2026";
   expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
@@ -646,7 +668,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.45");
+    expect(manifest.version).toBe("1.13.46");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

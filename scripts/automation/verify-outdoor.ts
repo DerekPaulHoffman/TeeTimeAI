@@ -14,7 +14,7 @@ import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
 import type { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar, discoverNamedReader } from "@/lib/automation/outdoor-calendar-verification";
+import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar, findNamedReader } from "@/lib/automation/outdoor-calendar-verification";
 import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
@@ -265,6 +265,8 @@ async function main() {
   const now = new Date();
   const approved = new Set<string>();
   const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;day:string}>();
+  const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||
+    ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const openingChecks=await dueOpeningChecks(prisma,selected);
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
   const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string }>();
@@ -281,7 +283,7 @@ async function main() {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
     for(const c of openingChecks) {
-      if(c.incidentStatus!=="AUTO_INVESTIGATING") continue;
+      if(!needsReceipt(c)) continue;
       updates.set(c.id,async()=>{
         const since=new Date();
         const req={courseId:c.id,targetDate:date.toISOString().slice(0,10),players:2,bookingUrl:c.url,notBefore:since};
@@ -347,7 +349,7 @@ async function main() {
           const home=new URL(c.website);
           home.protocol="https:";
           const page=await readOfficialOutdoorPage(home.href,c.website);
-          const named=discoverNamedReader(page.html,page.finalUrl,c.name);
+          const named=await findNamedReader(page.html,page.finalUrl,c.name);
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
@@ -362,11 +364,12 @@ async function main() {
         const targetDate = date.toISOString().slice(0,10);
         const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
         updates.set(c.id, async () => {
-          if (c.family === "CPS" || c.family==="TENFORE") {
+          if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
             const home=new URL(c.website!);
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, c.website!);
-            if (!namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
+            if (namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
+                !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
           // A signed result can arrive between rotations. Preserve that evidence instead
@@ -735,7 +738,7 @@ async function main() {
               courses.splice(i,1);
               continue;
             }
-            if(check.incidentStatus==="AUTO_INVESTIGATING") {
+            if(needsReceipt(check)) {
               const receipt=dated.get(check.id);
               const job=receipt && await tx.localReaderJob.findFirst({where:{
                 id:receipt.id,courseId:check.id,bookingUrl:receipt.url,purpose:"COURSE_VERIFICATION",
@@ -743,8 +746,8 @@ async function main() {
                 claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
               if(!receipt || !job || !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
                 detectedBookingUrl:check.url},receipt.url,job.result) ||
-                !await requestCalendarCheck(tx,{...check,incidentStatus:"AUTO_INVESTIGATING"},createdAt,
-                  {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true})) courses.splice(i,1);
+                (check.incidentStatus==="AUTO_INVESTIGATING" && !await requestCalendarCheck(tx,{...check,incidentStatus:"AUTO_INVESTIGATING"},createdAt,
+                  {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true}))) courses.splice(i,1);
             }
             continue;
           }

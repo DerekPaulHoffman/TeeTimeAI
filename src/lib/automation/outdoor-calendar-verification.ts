@@ -10,6 +10,26 @@ import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/cl
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
 
+// Follow one unambiguous official calendar landing page. Never guess which
+// facility a directory means or expand to arbitrary off-site links.
+export async function findNamedReader(html:string,page:string,name:string,
+  read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>=readOfficialOutdoorPage) {
+  const direct=discoverNamedReader(html,page,name);
+  if(direct) return direct;
+  const facts=inspectPage(html,page,name);
+  if(!facts.headings.length) return null;
+  const links=facts.links.filter(l=>/^(?:(?:book|reserve) (?:a )?)?tee times?$|^golf reservations$/i.test(l.label));
+  const targets=[...new Set(links.map(l=>l.url))];
+  if(targets.length!==1) return null;
+  const next=new URL(targets[0]);
+  const safe=(u:URL)=>u.protocol==="https:" && u.origin===new URL(page).origin &&
+    !/(?:checkout|login|payment|account|cart|cancel|purchase|delete)/i.test(u.pathname) && !u.hash && !u.search && !u.username && !u.password && u.href!==page &&
+    /^\/(?:[a-z0-9_-]+\/)*(?:tee-?times?|golf-reservations|book-tee-times?)\/?$/i.test(u.pathname);
+  if(!safe(next)) return null;
+  const linked=await read(next.href,page);
+  return safe(new URL(linked.finalUrl)) ? discoverNamedReader(linked.html,linked.finalUrl,name) : null;
+}
+
 const normalize = (s: string) =>
   s
     .toLowerCase()

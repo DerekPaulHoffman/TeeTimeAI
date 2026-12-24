@@ -214,7 +214,7 @@ export const localReaderResultSchema = z
   })
   .strict()
   .superRefine((result, context) => {
-    if (result.renderFlags!==undefined && (result.courseKey!=="lakeside" ||
+    if (result.renderFlags!==undefined && (!["lakeside","trailhead","meadows"].includes(result.courseKey) ||
         !["ACCESS_CHALLENGE","READER_ERROR","PAGE_MISMATCH"].includes(result.status)))
       context.addIssue({code:"custom",path:["renderFlags"],message:"Unexpected calendar diagnostics"});
     if (result.courseKey!=="trailhead" && result.courseKey!=="papillion" && result.courseKey!=="meadows" &&
@@ -266,6 +266,7 @@ export function validateLocalReaderResultForJob(
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
       !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && ["public-sheet-v4","public-sheet-v5"].includes(result.readerVersion)) ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
+        (["trailhead","meadows"].includes(job.courseKey) && result.readerVersion==="public-sheet-v6") ||
         (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||
       result.pageTitle!==publicSheets[job.courseKey].name ||
       job.courseName!==result.pageTitle)) throw Error("Wrong public sheet");

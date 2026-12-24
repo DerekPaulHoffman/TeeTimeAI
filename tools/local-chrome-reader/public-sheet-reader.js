@@ -17,6 +17,10 @@
   const emptyPapillion="No times available.";
   const emptyMeadows="The Meadows\nThere are no available tee times based on the selected filters.";
   const searched=new WeakMap();
+  const meadowsField=doc=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value));
+  const meadowsForm=doc=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && meadowsField(doc);
+  const matchesFilters=(doc,date)=>meadowsForm(doc)?.value===numeric(date) &&
+    doc.querySelector("#checked0")?.checked && doc.body.innerText.includes("Desired Time\nAll\nSearch");
   function dated(doc,url,date,job) {
     if (!allowed(job,url) || date!==job.targetDate) return false;
     const body=doc.body.innerText;
@@ -28,7 +32,9 @@
       doc.querySelector("#course")?.selectedOptions[0]?.textContent.trim()===job.courseName &&
       doc.querySelector("#player")?.selectedOptions[0]?.textContent.trim()==="All" &&
       body.split("\n").includes(full(date));
-    return searched.get(job)===date && !!button(doc,"Back to find") && body.includes("\nThe Meadows\n");
+    return searched.get(job)===date && body.includes("\nThe Meadows\n") &&
+      (meadowsForm(doc) ? matchesFilters(doc,date) && !!button(doc,"Search") &&
+        body.includes("Available Tee Times") : !!button(doc,"Back to find"));
   }
   function cards(doc) {
     return [...(button(doc,"Falcon")?.parentElement?.parentElement?.querySelectorAll('div[role="button"]')??[])].filter(visible);
@@ -64,14 +70,13 @@
         const next=await wait(()=>visible(doc.querySelector("#nextday"))&&doc.querySelector("#nextday"));
         next.click();
         const expected=new Date(start+86400000*i).toISOString().slice(0,10);
-        await wait(()=>input.value===numeric(expected) && doc.body.innerText.includes(full(expected)) &&
+        await wait(()=>doc.querySelector("#date")?.value===numeric(expected) && doc.body.innerText.includes(full(expected)) &&
           !doc.body.innerText.includes("Loading...") && visible(doc.querySelector("#nextday")));
       }
     } else {
       // ActivityReg can remount both the form and its input after its initial search.
       searched.delete(job);
-      const field=()=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value));
-      const form=()=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && field();
+      const form=()=>meadowsForm(doc);
       let lastBack=0,attempts=0;
       const input=await wait(()=>{
         const current=form();
@@ -91,9 +96,23 @@
           e.getAttribute("aria-label").slice(7).replace(/(\d)(st|nd|rd|th),/,"$1,")===full(date)));
         day.click();
       }
-      await wait(()=>form()?.value===numeric(date) && doc.querySelector("#checked0")?.checked &&
-        doc.body.innerText.includes("Desired Time\nAll\nSearch"));
-      (await wait(()=>button(doc,"Search"))).click();
+      await wait(()=>matchesFilters(doc,date));
+      const search=await wait(()=>button(doc,"Search"));
+      const previous=section(doc,"meadows");
+      // On desktop the filter form stays mounted. Require evidence that
+      // Search actually refreshed the results before accepting identical text.
+      let changed=!previous;
+      const observer=typeof MutationObserver==="function" && new MutationObserver(records=>{
+        if(records.some(r=>r.target===search || previous?.contains(r.target) ||
+            [...r.removedNodes].some(n=>n===previous || n.contains?.(previous)))) changed=true;
+      });
+      try {
+        if(observer) observer.observe(doc.body,{childList:true,subtree:true,attributes:true,
+          attributeFilter:["disabled","aria-busy","class"]});
+        search.click();
+        await wait(()=>button(doc,"Back to find") || ((changed || section(doc,"meadows")!==previous) &&
+          matchesFilters(doc,date) && button(doc,"Search") && section(doc,"meadows")));
+      } finally {if(observer) observer.disconnect();}
       searched.set(job,date);
     }
     await wait(()=>dated(doc,url(),date,job));
@@ -118,7 +137,7 @@
     if(!area) return null;
     const trail=golfRev(job.courseKey);
     const text=area.innerText.trim();
-    if(text===(job.courseKey==="papillion"?emptyPapillion:trail?emptyTrail:emptyMeadows)) return [];
+    if(trail ? (text===emptyPapillion || text===emptyTrail) : text===emptyMeadows) return [];
     const rows=openingRows(area,job.courseKey);
     if(!rows.length || rows.length>200 || /loading|try again|error|no (?:available )?times|no available tee times/i.test(text)) return null;
     const slots=new Map();
@@ -184,10 +203,20 @@
     }
     return result(slots.length && slots.length<=200?"AVAILABLE":"READER_ERROR");
   }
-  const version=job=>job.courseKey==="falcon"?"public-sheet-v1":job.courseKey==="meadows"?"public-sheet-v3":"public-sheet-v2";
+  const version=job=>job.courseKey==="falcon"?"public-sheet-v1":["meadows","trailhead"].includes(job.courseKey)?"public-sheet-v6":"public-sheet-v2";
   function failureSnapshot(job,pageUrl,status) {
     if(!allowed(job,pageUrl) || !["READER_ERROR","ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(status)) return null;
-    return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
+    let renderFlags;
+    if(typeof document!=="undefined" && ["trailhead","meadows"].includes(job.courseKey)) {
+      const d=document, date=job.targetDate;
+      const flags=job.courseKey==="meadows" ?
+        [meadowsForm(d),d.querySelector("#checked0")?.checked,matchesFilters(d,date),searched.get(job)===date,
+          section(d,"meadows"),button(d,"Back to find"),d.body.innerText.includes("Available Tee Times")] :
+        [d.querySelector("#date"),d.querySelector("#date")?.value===numeric(date),visible(d.querySelector("#nextday")),
+          d.body.innerText.includes(full(date)),section(d,"trailhead"),d.body.innerText.includes(emptyPapillion),dated(d,pageUrl,date,job)];
+      renderFlags=flags.map(flag=>flag?"1":"0").join("");
+    }
+    return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,...(renderFlags?{renderFlags}:{}),
       readerVersion:version(job),observedAt:new Date().toISOString(),slots:[]};
   }
   const venue="Lakeside Village Golf & Athletic Club";
