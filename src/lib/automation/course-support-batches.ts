@@ -18512,6 +18512,8 @@ export async function listCourseSupportDispatchCandidates(
       failureFingerprint: candidate.failureFingerprint,
       updatedAt: candidate.updatedAt.toISOString(),
       incidentFingerprint: candidate.dispatchIncidentFingerprint,
+      checkOutdoorSeason: candidate.remediationRoute?.workMode === "IMPLEMENT_REUSABLE_SUPPORT" &&
+        candidate.remediationRoute.attemptSignature?.playbookStage === "OFFICIAL_IDENTITY",
       pendingOutdoorImplementation:
         candidate.remediationRoute?.workMode === "IMPLEMENT_REUSABLE_SUPPORT" &&
         candidate.remediationRoute.reason === "EXHAUSTED_DISCOVERY_IMPLEMENTATION_HANDOFF",

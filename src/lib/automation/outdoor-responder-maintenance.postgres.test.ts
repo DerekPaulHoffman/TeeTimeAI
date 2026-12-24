@@ -204,5 +204,54 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{activeRealSearchCount:1}});
     expect(await parkedSourceLeads(client)).toEqual([]);
     expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(false);
+    const {checkOutdoorSeasons,deferredOutdoorImplementations}=await import("./outdoor-season-review");
+    const winter=await client.course.create({data:{
+      googlePlaceId:randomUUID(),name:"Spring Golf Club",latitude:41,longitude:-73,timeZone:"America/New_York",
+      address:"17 Main Road, Boston, MA 02108, USA",website:"https://spring.example/",
+      providerFamilyKey:"CPS",detectedBookingUrl:"https://spring.cps.golf/",
+      monitoringStatus:{create:{reference:randomUUID(),state:"AUTO_INVESTIGATING"}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Spring Golf Club",
+        platformSnapshot:"UNKNOWN",providerFamilyKey:"CPS",status:"AUTO_INVESTIGATING",activeRealSearchCount:0}},
+    },include:{supportIncident:true}});
+    const inspect=vi.fn(async()=>({signal:"COURSE_CLOSED" as const,year:2026,url:"https://spring.example/"}));
+    const check=()=>checkOutdoorSeasons(client,"a".repeat(40),()=>true,inspect);
+    const withheld=(now=new Date())=>deferredOutdoorImplementations(client,[winter.id],now);
+    await check();
+    expect(inspect).not.toHaveBeenCalled();
+    await client.courseSupportBatch.create({data:{
+      ownerThreadId:randomUUID(),reference:randomUUID(),providerFamilyKey:"CPS",failureFingerprint:"test-season",
+      status:"RETRYABLE_FAILED",leaseToken:randomUUID(),leaseExpiresAt:started,heartbeatAt:started,
+      baseSha:"a".repeat(40),completedAt:new Date(),
+      incidents:{create:{incidentId:winter.supportIncident!.id,courseId:winter.id,
+        cycle:winter.supportIncident!.cycle,result:"RETRY_SCHEDULED"}},
+      summary:{selectionLane:{lane:"BACKGROUND"},dispatchSourceSearchRefs:[],
+        remediation:{workMode:"IMPLEMENT_REUSABLE_SUPPORT",attempts:[{approach:{playbookStage:"OFFICIAL_IDENTITY"}}]}}
+    }});
+    await check();
+    await check();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(await withheld()).toEqual(new Set([winter.id]));
+    expect(await withheld(new Date(Date.now()+86400001))).toEqual(new Set());
+    expect(await client.courseSupportIncident.findUnique({where:{courseId:winter.id}})).toEqual(winter.supportIncident);
+    const user=await client.user.create({data:{email:randomUUID()+"@example.test",clerkUserId:randomUUID()}});
+    const preference=await client.teeSearch.create({data:{userId:user.id,mode:"OUTDOOR",status:"PAUSED",trafficClass:"TEST",
+      date:new Date(Date.now()+86400000),startTime:"09:00",endTime:"12:00",players:2,userTimeZone:"America/New_York",
+      preferences:{create:{courseId:winter.id,rank:1}}}});
+    expect(await withheld()).toEqual(new Set());
+    await client.teeSearch.update({where:{id:preference.id},data:{status:"ACTIVE"}});
+    expect(await withheld()).toEqual(new Set());
+    await client.teeSearch.update({where:{id:preference.id},data:{status:"COMPLETED"}});
+    expect(await withheld()).toEqual(new Set([winter.id]));
+    await client.courseSupportIncident.update({where:{courseId:winter.id},data:{revision:{increment:1}}});
+    expect(await withheld()).toEqual(new Set());
+    await client.courseSupportIncident.update({where:{courseId:winter.id},data:{revision:{decrement:1}}});
+    await client.course.update({where:{id:winter.id},data:{website:"https://another.example/"}});
+    expect(await withheld()).toEqual(new Set());
+    await client.automationRun.deleteMany({where:{promptVersion:"outdoor-season-review-v1",audit:{path:["courseId"],equals:winter.id}}});
+    const busy=vi.fn(async()=>{throw Error("busy");});
+    await checkOutdoorSeasons(client,"a".repeat(40),()=>true,busy);
+    await checkOutdoorSeasons(client,"a".repeat(40),()=>true,busy);
+    expect(busy).toHaveBeenCalledTimes(1);
+    expect(await withheld()).toEqual(new Set());
   } finally {await client.$disconnect();}
 },30000);

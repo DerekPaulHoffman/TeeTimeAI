@@ -90,6 +90,11 @@ it("admits fingerprinted outdoor engineering work after the test expires without
   expect(result.admittedSearchCount).toBe(1);
   const former = { ...incident, courseId: "old", engineeringOnly: false, formerDemand: true, interrupted: true };
   const ct = { ...incident, courseId: "ct", connecticut: true };
+  const winter = selectCourseDispatchTargets({ ...input, candidates: [
+    ...input.candidates.map(row=>({...row,seasonReviewPending:true})),
+    {...former,finishOutdoorProof:true,seasonReviewPending:true},ct] });
+  expect(winter.selected.map(row=>row.candidate.courseId)).toEqual(["active","ct"]);
+  expect(winter.eligibleCount).toBe(2);
   const crowded = selectCourseDispatchTargets({ ...input, maxStarts: 5, candidates: [...input.candidates, former, ct] });
   expect(crowded.selected.map(x => x.candidate.courseId)).toEqual(["active", "ct", "old"]);
   expect(crowded.eligibleCount).toBe(4);

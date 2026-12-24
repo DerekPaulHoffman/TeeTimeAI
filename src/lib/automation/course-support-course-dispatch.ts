@@ -8,6 +8,7 @@ import { earliestPotentiallyActiveSearchDate, isSearchWindowActive } from "./dat
 import { getSyntheticMultiCycleExpiresAt } from "./synthetic-test-window";
 import { listSimulatorSupportDispatchCandidates, reconcileSimulatorCapabilityWakeups, validateSimulatorEngineeringAuthority } from "./simulator-support-incidents";
 import { createSimulatorSupportIntentDigest, isCurrentSimulatorSupportSource, isValidSimulatorEngineeringAuthority, isValidSimulatorSupportClaim, simulatorSupportReservesImplementation, SIMULATOR_SUPPORT_SOURCE_SELECT, type SimulatorEngineeringAuthority, type SimulatorSupportClaim, type SimulatorSupportSource } from "./simulator-support-policy";
+import { deferredOutdoorImplementations } from "./outdoor-season-review";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { readSimulatorResearchFailureMemory, type SimulatorResearchFailureMemory, type SimulatorResearchState } from "./simulator-support-research-policy";
 import {
@@ -260,6 +261,7 @@ export function selectCourseDispatchTargets<T extends {
   recentlyAssigned?: boolean;
   lastOutdoorAttemptMs?: number;
   finishOutdoorProof?: boolean;
+  seasonReviewPending?: boolean;
   outdoorPriority?: number;
   connecticut?: boolean;
   updatedAt?: string;
@@ -318,7 +320,7 @@ export function selectCourseDispatchTargets<T extends {
     (b.outdoorPriority ?? 0) - (a.outdoorPriority ?? 0) ||
     Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) ||
     (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""))) {
-    if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority ||
+    if (seen.has(candidate.courseId) || candidate.selectionKey || candidate.engineeringAuthority || candidate.seasonReviewPending ||
         !(candidate.engineeringOnly || (candidate.engineeringOnly === false && candidate.formerDemand)) ||
         candidate.activeRealSearchCount !== 0 ||
         !/^[a-f0-9]{64}$/u.test(candidate.incidentFingerprint ?? "") ||
@@ -621,6 +623,10 @@ export async function planCourseSupportCourseDispatch(input: {
       ]) : [[], [], []];
       const ct = new Set(priority.filter(row=>row.stateCode==="CT").map(row=>row.id));
       const busy = new Set(pending.map(p => p.courseId));
+      const deferred = await deferredOutdoorImplementations(tx,
+        input.allCourses || input.outdoorBackground
+          ? outdoorCandidates.filter(c => c.checkOutdoorSeason && c.activeRealSearchCount === 0 &&
+              !busy.has(c.courseId)).map(c => c.courseId) : [], now);
       const latest = new Map<string, string | undefined>();
       const recentAttempts = new Set<string>();
       const lastOutdoorAttempts = new Map<string, number>();
@@ -653,6 +659,7 @@ export async function planCourseSupportCourseDispatch(input: {
         .split(",").slice(0,100).filter(id=>/^c[a-z0-9]{20,32}$/.test(id)) : []);
       const candidates = [...outdoorCandidates.map(c => ({ ...c,
         outdoorPriority: worklist.has(c.courseId) ? 1 : 0,
+        seasonReviewPending: c.checkOutdoorSeason && deferred.has(c.courseId),
         connecticut: ct.has(c.courseId),
         lastOutdoorAttemptMs: lastOutdoorAttempts.get(c.courseId),
         finishOutdoorProof: shouldContinueOutdoorWork(c,

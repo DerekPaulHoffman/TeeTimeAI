@@ -10,6 +10,15 @@ Keep the Connecticut-first outdoor rotation, shared limits and original owners.
 Use only the assigned public read-only repair and verification paths. Do not
 run customer searches, change alert settings, force rechecks or send emails.
 Keep both the initial learning deadline and the worker retry schedule intact.
+
+When higher-priority checks are clear, the outdoor recovery task reads up to
+two official course sites for seasonal updates. An explicit closure earns a
+24-hour recheck. A tentative winter closing date that has passed earns only
+four hours. These notices defer only new background implementation work on
+course identity. They keep the incident open and carry no monitoring credit.
+Any active or paused search, owner, source update or incident revision
+invalidates the deferral. The planner checks this again before assigning work.
+
 The narrower `--outdoor-background` option still excludes active searches and
 learner handoffs. No scoped schedule falls through to legacy inspection.
 

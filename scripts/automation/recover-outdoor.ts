@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
+import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
@@ -147,6 +148,8 @@ async function main() {
     if(process.env.SCHEDULED_VERIFICATION==="1") {
       await checkParkedSources(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
         .catch(()=>console.warn("Parked course source check deferred."));
+      await checkOutdoorSeasons(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+        .catch(()=>console.warn("Course season review deferred."));
     }
     return;
   }
