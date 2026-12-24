@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, rosterSchema, sampleWindow } from "./responder-progress";
+import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -32,8 +32,16 @@ it.each([{chrome:0},{calendars:0},{dispatch:t-17*60000},{dispatch:t+600001},{com
 });
 it("starts new evidence continuity instead of inheriting an old heartbeat-only streak",()=>{
   const old={...measure(tick(),null),evidenceVersion:undefined};
-  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:2,
+  expect(measure(tick(t+600000),old)).toMatchObject({since:t+600000,samples:1,evidenceVersion:3,
     priorObservation:{since:t,checked:t,samples:1}});
+});
+it("keeps v2 samples readable but restarts continuity under acceptance-time gap tracking",()=>{
+  const old={...measure(tick(),null),evidenceVersion:2 as const};
+  expect(sampleSchema.safeParse(old).success).toBe(true);
+  const updated=measure(tick(t+600000),old);
+  expect(updated).toMatchObject({since:t+600000,samples:1,evidenceVersion:3,
+    priorObservation:{since:t,checked:t,samples:1,evidenceVersion:2}});
+  expect(measure(tick(t+1200000),updated)).toMatchObject({since:t+600000,samples:2,priorObservation:updated.priorObservation});
 });
 it("allows unattended continuity while never-repaired venues remain unverified or classified",()=>{
   const a=measure({...tick(),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},null);
@@ -72,6 +80,12 @@ it("requires each calendar's current source, clock, read result and consumer ver
   expect(progressCalendarStatus([good,{offering,calendar:null}],t)).toMatchObject({healthy:false,calendars:0});
   const recovered={offering:{...offering,lastFailureAt:new Date(t-200000)},calendar:state};
   expect(progressCalendarStatus([good,recovered],t,t-600000)).toMatchObject({healthy:true,unhealthyGap:true});
+  // This calendar need not be in the original simulator repair roster. A
+  // successful optional calendar cannot erase a failure since the last tick.
+  const optional={...recovered,offering:{...recovered.offering,id:"optional-not-in-roster"}};
+  const current=progressCalendarStatus([good,optional],t,t-600000);
+  expect(measure({...tick(t),calendars:current.calendars,unhealthyGap:current.unhealthyGap},measure(tick(t-600000),null)))
+    .toMatchObject({since:null,interruptions:["Monitoring interruption since last report"]});
 });
 it("rejects missing or duplicate IDs in the frozen list",()=>{
   const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));

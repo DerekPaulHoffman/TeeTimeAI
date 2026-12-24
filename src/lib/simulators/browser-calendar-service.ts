@@ -19,10 +19,11 @@ import {
 import { calendarRecoveryVersion, confirmCalendarPair } from "./calendar-recovery";
 import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
+import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion } from "./calendar-coverage-gap";
 
 const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
 
-export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null }> {
+export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; retryCalendar?:true }> {
   if (!isSimulatorModeEnabled()) return { job: null };
   const candidates = await prisma.courseOffering.findMany({
     where: {
@@ -38,6 +39,7 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null }>
   candidates.sort(
     (a, b) => (a.publicCalendar?.nextCheckAt.getTime() ?? 0) - (b.publicCalendar?.nextCheckAt.getTime() ?? 0),
   );
+  let retryCalendar=false;
   for (const candidate of candidates) {
     if (candidate.publicCalendar && +candidate.publicCalendar.nextCheckAt > Date.now()) break;
     const job = await prisma.$transaction(
@@ -61,7 +63,7 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null }>
         const token = randomUUID(),
           expires = new Date(+now + 80000);
         const slot = await claimProviderSlot(tx, new URL(calendars[key].root).hostname, true, token, now, expires);
-        if (!slot) return null;
+        if (!slot) return {retryCalendar:true as const};
         const claim = {
           leaseToken: token,
           leaseStartedAt: now,
@@ -79,9 +81,10 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null }>
       },
       { timeout: 10000 },
     );
-    if (job) return { job };
+    if (job && "retryCalendar" in job) retryCalendar=true;
+    else if (job) return { job };
   }
-  return { job: null };
+  return retryCalendar?{job:null,retryCalendar:true}:{job:null};
 }
 
 export async function settlePublicCalendar(input: z.infer<typeof calendarReport>) {
@@ -126,13 +129,21 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
         },
       });
       if (freed.count !== 2) throw new DiscoveryConflictError();
+      // The old result can expire while the browser read is in flight. Measure
+      // at server acceptance, even when the new lease began before that expiry.
+      const acceptedAt=new Date();
+      const coverageGap=days && calendarCoverageGap(row,state,job.key,version,acceptedAt);
       // Timestamp from the server immediately before the browser read. A
       // failure replaces all previous starts rather than renewing them.
       const observedAt = state.leaseStartedAt;
+      const pair = days && confirmCalendarPair(row, state, job.key, version, observedAt, days);
+      const alreadyVerified = row.monitoringState === "HEALTHY" && !!row.monitoringVerifiedAt &&
+        (!row.lastFailureAt || row.lastFailureAt < row.monitoringVerifiedAt) &&
+        state.sourceFingerprint === state.leaseSource;
       await tx.simulatorCalendar.update({
         where: { offeringId: row.id },
         data: {
-          nextCheckAt: new Date(+observedAt + 210000),
+          nextCheckAt: new Date(+observedAt + (days && (alreadyVerified || pair)?180000:210000)),
           leaseToken: null,
           leaseStartedAt: null,
           leaseExpiresAt: null,
@@ -145,10 +156,6 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           failure: "failure" in result ? result.failure : null,
         },
       });
-      const pair = days && confirmCalendarPair(row, state, job.key, version, observedAt, days);
-      const alreadyVerified = row.monitoringState === "HEALTHY" && !!row.monitoringVerifiedAt &&
-        (!row.lastFailureAt || row.lastFailureAt < row.monitoringVerifiedAt) &&
-        state.sourceFingerprint === state.leaseSource;
       await tx.courseOffering.update({
         where: { id: row.id },
         data: days && (alreadyVerified || pair)
@@ -181,6 +188,10 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           data:{ status:"AUTO_INVESTIGATING", reason:"PUBLIC_CALENDAR_FAILED", firstSeenAt:now, resolvedAt:null, retryAt:now },
         });
       }
+      if (coverageGap) await tx.automationRun.create({data:{
+        promptVersion:calendarCoverageGapVersion,runtimeVersion:getAutomationRuntimeVersion(),auditSchemaVersion:1,
+        startedAt:acceptedAt,completedAt:acceptedAt,status:"COMPLETED",outcome:calendarCoverageGapOutcome,audit:coverageGap,
+      }});
       return { accepted: true };
     },
     { timeout: 10000 },

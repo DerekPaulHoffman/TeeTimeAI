@@ -9,6 +9,7 @@ import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-r
 import { countRecoveries, healthyProgressCalendar, measure, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { hasCalendarCoverageGapSince } from "@/lib/simulators/calendar-coverage-gap";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 
 const home=join(process.env.USERPROFILE!, ".codex");
@@ -98,9 +99,10 @@ async function main(){
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
+  const acceptedCalendarGap=previous && await hasCalendarCoverageGapSince(new Date(previous.checked),new Date(checked));
   const unhealthyGap=!!previous && (verifiedOutdoor.some(o=>+(o.monitoringStatus?.lastFailureAt??0)>previous.checked) ||
     rentals.some(o=>receipts.some(p=>p.offeringId===o.id) && +(o.lastFailureAt??0)>previous.checked) ||
-    calendarStatus.unhealthyGap ||
+    calendarStatus.unhealthyGap || acceptedCalendarGap ||
     !!await prisma.courseMonitoringEvent.findFirst({where:{courseId:{in:verifiedOutdoor.map(o=>o.id)},occurredAt:{gt:new Date(previous.checked),lte:new Date(checked)},
       toState:{not:"HEALTHY"}},select:{id:true}}));
   const totals=countRecoveries([

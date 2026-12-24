@@ -1,6 +1,14 @@
 import { z } from "zod";
+import { sampleWindow } from "./responder-progress";
 
 export const outdoorWatchVersion = "outdoor-source-watch-v1";
+// One in-progress and one final plan per scheduled window. A sweep may
+// straddle the hour while processing several independent groups. Its final
+// snapshot must not consume the following cycle's slot.
+export function sourceWatchRunId(time: number, pending: boolean) {
+  return outdoorWatchVersion + "-" + sampleWindow(time) + (pending ? "-running" : "-settled");
+}
+
 const maxAge = 16 * 60_000;
 const maxDelay = 7 * 86_400_000;
 const reason = z.enum([

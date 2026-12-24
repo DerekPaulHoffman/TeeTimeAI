@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentSourceWatch, readSourceWatches, sourceWatchPlan, type WatchPlan } from "./outdoor-watch";
+import { currentSourceWatch, readSourceWatches, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
 
 const now = new Date("2026-12-24T06:00:00Z");
 const watch: WatchPlan = { courseId: "course", incidentId: "incident", cycle: 2, revision: 9,
@@ -11,6 +11,13 @@ const course = { id: "course", isPublic: true, supportIncident: incident,
   monitoringStatus: { state: "ENGINEERING_VERIFICATION_NEEDED" } };
 
 describe("scheduled source rechecks", () => {
+  it("publishes the final batch and leaves the next tick available after a clock boundary", () => {
+    const running = sourceWatchRunId(Date.parse("2026-12-24T06:09:38Z"), true);
+    const settling = Date.parse("2026-12-24T06:10:30Z");
+    expect(sourceWatchRunId(settling, true)).toBe(running);
+    expect(sourceWatchRunId(settling, false)).not.toBe(running);
+    expect(sourceWatchRunId(Date.parse("2026-12-24T06:19:39Z"), false)).not.toBe(sourceWatchRunId(settling, false));
+  });
   it("exposes only actual cooldowns from a fresh report", () => {
     const report = { completedAt: now, audit: { rows: [watch] } };
     const current = readSourceWatches(report, now).get(course.id);

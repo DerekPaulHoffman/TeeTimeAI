@@ -2,6 +2,69 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCourseDiscoverySupervisor } from "../course-discovery-supervisor.mjs";
 
+function calendarHarness(nextCalendar) {
+  let clock = Date.now(), drain = null;
+  const seen = [], wakes = new Map();
+  const supervisor = createCourseDiscoverySupervisor({
+    runtimeVersion: "a".repeat(40), now: () => clock, readDrain: () => drain,
+    timers: {
+      setInterval: () => 1, clearInterval: () => {},
+      setTimeout: (fn, delay) => { wakes.set(fn, delay); return fn; },
+      clearTimeout: (fn) => wakes.delete(fn),
+    },
+    client: {
+      nextExecution: async () => { seen.push("alerts"); return { job: null }; },
+      next: async () => { seen.push("discovery"); return { job: null }; },
+      nextCalendar: async () => { seen.push("calendar"); return nextCalendar(); },
+      calendarResult: async job => seen.push("saved " + job)
+    },
+    executeRecipe: async () => assert.fail("no work"),
+    readCalendar: async job => { seen.push("read " + job); return {}; },
+  });
+  async function wake() {
+    const [[fn,delay]] = [...wakes];
+    clock += delay;
+    wakes.delete(fn);
+    fn();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return {sup:supervisor,seen,wakes,wake,drain:()=>{ drain = {nonce:"update"}; }};
+}
+
+test("a history collision gets two short retries behind alerts without launching discovery",async()=>{
+  const h = calendarHarness(()=>({job:null,retryCalendar:true}));
+  await h.sup.start();
+  await h.wake();
+  await h.wake();
+  assert.deepEqual(h.seen,["alerts","discovery","calendar","alerts","calendar","alerts","calendar"]);
+  assert.equal(h.wakes.size,0);
+  await h.sup.stop();
+});
+
+test("a signed result frees the background slot promptly, and a drain cancels catch-up",async()=>{
+  let jobs=0;
+  const h=calendarHarness(()=>++jobs===1?{job:"A"}:{job:null});
+  await h.sup.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.seen.slice(-2),["read A","saved A"]);
+  assert.equal(h.sup.activeCount,0);
+  assert.deepEqual([...h.wakes.values()],[5250]);
+  h.drain();
+  await h.wake();
+  assert.equal(jobs,1);
+  await h.sup.stop();
+});
+
+test("an in-flight claim finishes when an update arrives while waiting for the server",async()=>{
+  const h = calendarHarness(()=>{ h.drain(); return {job:"reserved"}; });
+  await h.sup.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.seen.slice(-2),["read reserved","saved reserved"]);
+  assert.equal(h.sup.activeCount,0);
+  assert.equal(h.wakes.size,0);
+  await h.sup.stop();
+});
+
 test("idle calendar reads share supervisor capacity and honor a drain", async () => {
   let drain = null,
     jobs = 0,

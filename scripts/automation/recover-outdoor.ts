@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { outdoorWatchVersion, sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
+import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
@@ -104,7 +104,7 @@ async function main() {
     // Save only the actual scheduler's deferred work. A missing/stale snapshot
     // puts responsibility back in the incident queue, without hiding failures.
     await prisma.automationRun.createMany({skipDuplicates:true,data:[{
-      id:outdoorWatchVersion+"-"+Math.floor(+plannedAt/600000),
+      id:sourceWatchRunId(+plannedAt,picks.length>0),
       promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
       status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",audit:{rows:watches}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));

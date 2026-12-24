@@ -5,8 +5,10 @@ import { expect, it, vi } from "vitest";
 import { POST } from "@/app/api/course-discovery/public-calendars/route";
 import { GET } from "@/app/api/courses/check-sessions/route";
 import { prisma } from "@/lib/prisma";
+import { GLOBAL_PROVIDER_REQUEST_KEY } from "@/lib/automation/provider-request-lease";
 import { browserFamily, calendars } from "./browser-calendar";
 import { readBrowserCalendar } from "./browser-calendar-availability";
+import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
 
 const url = process.env.SIMULATOR_TEST_DATABASE_URL;
 it.skipIf(!url)(
@@ -40,6 +42,7 @@ it.skipIf(!url)(
     };
     const bookingUrl = calendars.anthony.booking;
     const course = await prisma.course.create({ data: { name: "Isolated calendar", latitude: 42, longitude: -72 } });
+    let offeringId:string|undefined;
     try {
       const { id } = await prisma.courseOffering.create({
         data: {
@@ -54,7 +57,20 @@ it.skipIf(!url)(
           supportedDurationsMinutes: [60],
         },
       });
+      offeringId=id;
       expect((await post({ next: true }, randomUUID())).status).toBe(401);
+      const history = randomUUID();
+      await prisma.providerRequestLease.create({data:{
+        providerFamilyKey:GLOBAL_PROVIDER_REQUEST_KEY, slot:1, leaseToken:history,
+        leaseExpiresAt:new Date(Date.now()+60000),
+      }});
+      try {
+        expect(await (await post({ next: true })).json()).toEqual({job:null,retryCalendar:true});
+        expect(await prisma.providerRequestLease.count({where:{providerFamilyKey:GLOBAL_PROVIDER_REQUEST_KEY,slot:0}})).toBe(0);
+        expect(await prisma.simulatorCalendar.findUnique({where:{offeringId:id}})).toBeNull();
+      } finally {
+        await prisma.providerRequestLease.deleteMany({where:{leaseToken:history}});
+      }
       const { job } = await (await post({ next: true })).json();
       expect(job.offeringId).toBe(id);
       expect(await (await post({ next: true })).json()).toEqual({ job: null });
@@ -93,6 +109,8 @@ it.skipIf(!url)(
       const first = await prisma.courseOffering.findUniqueOrThrow({ where: { id } });
       expect(first.monitoringState).toBe("VERIFYING");
       expect(first.monitoringVerifiedAt).toBeNull();
+      const firstCalendar=await prisma.simulatorCalendar.findUniqueOrThrow({where:{offeringId:id}});
+      expect(+firstCalendar.nextCheckAt-+firstCalendar.observedAt!).toBe(210000);
       expect(await readBrowserCalendar(first, date, "America/New_York")).toBeNull();
       expect((await sessions()).status).toBe("UNAVAILABLE");
       await prisma.simulatorCalendar.update({ where: { offeringId: id }, data: { nextCheckAt: new Date() } });
@@ -101,6 +119,8 @@ it.skipIf(!url)(
       expect((await post({ ...report, job: second.job })).status).toBe(200);
       const entry = await prisma.courseOffering.findUniqueOrThrow({ where: { id } });
       expect(entry.monitoringState).toBe("HEALTHY");
+      const healthyCalendar=await prisma.simulatorCalendar.findUniqueOrThrow({where:{offeringId:id}});
+      expect(+healthyCalendar.nextCheckAt-+healthyCalendar.observedAt!).toBe(180000);
       const read = await readBrowserCalendar(entry, date, "America/New_York");
       expect(read?.slots.length).toBe(3);
       expect(await readBrowserCalendar({ ...entry, verifiedAt: new Date(0) }, date, "America/New_York")).toBeNull();
@@ -109,6 +129,7 @@ it.skipIf(!url)(
       expect(response.sessions).toHaveLength(1);
       expect(response.sessions[0].bookingUrl).toBe(bookingUrl);
       expect((await sessions(job.dates[2])).status).toBe("UNAVAILABLE");
+      const sampleBefore=new Date();
       const stale = new Date(Date.now() - 301000);
       await prisma.courseOffering.update({ where: { id }, data: { monitoringVerifiedAt: stale } });
       await prisma.simulatorCalendar.update({
@@ -116,11 +137,35 @@ it.skipIf(!url)(
         data: { observedAt: stale, nextCheckAt: stale },
       });
       expect((await sessions()).status).toBe("UNAVAILABLE");
+      const refresh = await (await post({ next: true })).json();
+      expect((await post({ ...report, job: refresh.job })).status).toBe(200);
+      const fresh=await prisma.courseOffering.findUniqueOrThrow({where:{id}});
+      expect(fresh.monitoringState).toBe("HEALTHY");
+      expect(fresh.lastFailureAt).toBeNull();
+      expect((await sessions()).status).toBe("CHECKED");
+      const gapRuns=await prisma.automationRun.findMany({where:{promptVersion:calendarCoverageGapVersion,
+        audit:{path:["offeringId"],equals:id}},orderBy:{startedAt:"desc"}});
+      expect(gapRuns).toHaveLength(1);
+      const gap=calendarCoverageGapSchema.parse(gapRuns[0].audit);
+      expect(gap.previousObservedAt).toBe(stale.toISOString());
+      expect(gap.gapMilliseconds).toBeGreaterThanOrEqual(1000);
+      const sampleAfter=new Date();
+      expect(await hasCalendarCoverageGapSince(sampleBefore,sampleAfter)).toBe(true);
+      expect(await hasCalendarCoverageGapSince(sampleAfter,new Date(+sampleAfter+1))).toBe(false);
+      expect((await post({ ...report, job: refresh.job })).status).toBe(409);
+      expect(await prisma.automationRun.count({where:{promptVersion:calendarCoverageGapVersion,
+        audit:{path:["offeringId"],equals:id}}})).toBe(1);
+      await prisma.courseOffering.update({ where: { id }, data: { monitoringVerifiedAt: stale } });
+      await prisma.simulatorCalendar.update({where:{offeringId:id},data:{observedAt:stale,nextCheckAt:stale}});
       const next = await (await post({ next: true })).json();
       expect((await post({ ...report, job: next.job, result: { failure: "PAGE" } })).status).toBe(200);
       expect((await sessions()).status).toBe("UNAVAILABLE");
       expect((await prisma.simulatorCalendar.findUniqueOrThrow({ where: { offeringId: id } })).days).toBeNull();
+      const failedCalendar=await prisma.simulatorCalendar.findUniqueOrThrow({where:{offeringId:id}});
+      expect(+failedCalendar.nextCheckAt-+failedCalendar.observedAt!).toBe(210000);
     } finally {
+      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:calendarCoverageGapVersion,
+        audit:{path:["offeringId"],equals:offeringId}}});
       await prisma.course.delete({ where: { id: course.id } });
       vi.unstubAllEnvs();
     }

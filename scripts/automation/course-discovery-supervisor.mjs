@@ -65,6 +65,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   let polling = false;
   let pollTimer;
   let executionTimer;
+  let calendarTimer;
   let pollPromise;
   let pollController;
   let workerPrepared = false;
@@ -90,6 +91,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     stopped = true;
     timers.clearInterval(pollTimer);
     if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
+    if (calendarTimer !== undefined) timers.clearTimeout(calendarTimer);
     const error = discoveryError(code);
     pollController?.abort(error);
     for (const entry of active.values()) entry.controller.abort(error);
@@ -315,23 +317,52 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   }
 
   let nextCalendarPoll = 0;
+  let calendarRetries = 0;
+  // A calendar and an outdoor history read share one background slot. A
+  // collision is different from an empty queue. Retry briefly off the usual
+  // 15s boundary without starting cold discovery or skipping active alerts.
+  function wakeCalendars(delay) {
+    if (stopped || pollTimer === undefined || drainRequest()) return;
+    if (calendarTimer !== undefined) timers.clearTimeout(calendarTimer);
+    nextCalendarPoll = now() + delay;
+    calendarTimer = timers.setTimeout(() => {
+      calendarTimer = undefined;
+      if (!stopped && !polling && !drainRequest()) pollPromise = tick(false, true);
+    }, delay);
+  }
   async function pollCalendars(signal) {
     const key = "public-calendar";
     if (!readCalendar || !runtimeVersion || active.has(key) || now() < nextCalendarPoll || drainRequest()) return;
     nextCalendarPoll = now() + DISCOVERY_POLL_MS;
-    const { job } = await client.nextCalendar(signal);
-    if (!job) nextCalendarPoll = now() + 30_000;
-    if (!job || stopped || drainRequest()) return;
+    const started = now();
+    const { job, retryCalendar } = await client.nextCalendar(signal);
+    if (stopped) return;
+    if (!job) {
+      if (retryCalendar === true && calendarRetries < 2) {
+        calendarRetries++;
+        wakeCalendars(6_250);
+      } else {
+        calendarRetries = 0;
+        nextCalendarPoll = now() + (retryCalendar === true ? DISCOVERY_POLL_MS : 30_000);
+      }
+      return;
+    }
+    // Drain may have arrived while the server was granting this lease.
+    // Finish the already reserved read. The next poll will honor the drain.
+    calendarRetries = 0;
     const controller = new AbortController();
     const promise = watched(async () => {
       const result = await readCalendar(job, controller.signal);
       if (!controller.signal.aborted) await client.calendarResult(job, result, controller.signal);
     }, controller, "DISCOVERY_CALENDAR_WATCHDOG_EXPIRED")
-      .catch(() => emit("calendar_refresh_failed")).finally(() => active.delete(key));
+      .catch(() => emit("calendar_refresh_failed")).finally(() => {
+        active.delete(key);
+        wakeCalendars(Math.max(1_000, started + 5_250 - now()));
+      });
     active.set(key, { controller, promise });
   }
 
-  async function tick(executionsOnly = false) {
+  async function tick(executionsOnly = false, calendarsOnly = false) {
     if (stopped || polling) return;
     polling = true;
     const controller = new AbortController();
@@ -352,6 +383,10 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
             }
           }
           if (executionsOnly) break;
+          if (calendarsOnly) {
+            await pollCalendars(signal);
+            break;
+          }
           // Warm recipes need no model catalog. Prepare cold-worker capability
           // before claiming a job so a local prerequisite cannot consume an attempt.
           await ensureWorkerPrepared();
@@ -394,6 +429,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       pollController?.abort(discoveryError("DISCOVERY_CANCELLED"));
       timers.clearInterval(pollTimer);
       if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
+      if (calendarTimer !== undefined) timers.clearTimeout(calendarTimer);
       for (const entry of active.values()) entry.controller.abort(discoveryError("DISCOVERY_CANCELLED"));
       await pollPromise;
       await Promise.allSettled([...active.values()].map(entry => entry.promise));
