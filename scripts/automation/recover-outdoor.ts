@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
+import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -216,8 +217,9 @@ async function main() {
     const candidateFailed=failed && runnable.some(v=>v.id===c.id);
     const probes=await prisma.courseProbe.findMany({where:{courseId:c.id,observedAt:{gte:before},
       teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
+        status:"CANCELLED",checkStatus:"STOPPED",emailDeliveries:{none:{}},
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
-      select:{courseId:true,teeSearchId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}});
+      select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}});
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);

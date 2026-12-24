@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 
@@ -23,6 +24,11 @@ export type Evidence = {
   repairedAt?: Date | null;
   readerReconfirmationPending?: boolean;
 };
+
+// Keep a paused check in the history and denominator. Filtering it out before
+// choosing the latest observation would revive a previous successful read.
+const pausedObservation = Prisma.sql`CASE WHEN s.mode='OUTDOOR' AND p.outcome='NO_MATCH'
+  THEN p."rawSummary"->>'reservationsPaused'='true' ELSE false END`;
 
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
@@ -65,14 +71,14 @@ export async function loadCoverage(now: Date) {
         WHERE s."trafficClass"='PUBLIC' GROUP BY 1,2
       ), evidence AS (
         SELECT p."courseId",s.mode,p."observedAt" AS at, p.id, s."trafficClass"::text AS source,
-          CASE WHEN s.mode='OUTDOOR' AND p.outcome='NO_MATCH' THEN p."rawSummary"->>'reservationsPaused'='true' ELSE false END AS paused,
+          ${pausedObservation} AS paused,
           CASE WHEN p.outcome='NO_MATCH' AND (p.message LIKE 'Booking for % opens at %' OR p.message LIKE 'Booking for % is expected to open%' OR p.message LIKE 'Based on recent releases, online tee times%' OR (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
             THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END AS outcome
         FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
         WHERE p."observedAt" <= ${now}
       ), observations AS (
         SELECT "courseId", mode, max(at) AS last,
-          max(at) FILTER (WHERE outcome IN ('NO_MATCH','MATCH_FOUND')) AS success,
+          max(at) FILTER (WHERE outcome IN ('NO_MATCH','MATCH_FOUND') AND paused IS NOT TRUE) AS success,
           max(at) FILTER (WHERE source='PUBLIC') AS customer,
           max(at) FILTER (WHERE source='TEST') AS testing,
           (array_agg(outcome ORDER BY at DESC,id DESC))[1] AS outcome,
@@ -95,11 +101,12 @@ export async function loadCoverage(now: Date) {
     prisma.$queryRaw<{ week: Date; checked: number; passed: number }[]>`
       WITH latest AS (
         SELECT DISTINCT ON (1,p."courseId",s.mode) date_trunc('week',p."observedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York') AS week,
-          p."courseId",s.mode,p.outcome,p.message
+          p."courseId",s.mode,p.outcome,p.message,${pausedObservation} AS paused
         FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
         WHERE p."observedAt" BETWEEN ${new Date(now.getTime() - 90 * 86400000)} AND ${now} AND s.mode='OUTDOOR'
         ORDER BY 1,p."courseId",s.mode,p."observedAt" DESC,p.id DESC)
-      SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
+      SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND paused IS NOT TRUE
+        AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
   const pending = await loadOperatorReaderReconfirmation(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
@@ -117,6 +124,7 @@ export function verdict(r: Evidence, now: Date, days = 30) {
   if (!r.last) return "Untested";
   if (r.last.getTime() < now.getTime() - days * 86400000) return "Stale";
   if (r.outcome === "BOOKING_NOT_OPEN") return "Waiting for release";
+  if (r.reservationsPaused && r.outcome === "NO_MATCH") return "Online reservations paused";
   if (r.outcome === "NO_MATCH" || r.outcome === "MATCH_FOUND")
     return "Verified";
   return "Review";

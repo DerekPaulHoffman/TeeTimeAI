@@ -4,6 +4,7 @@ import { BOOKING_SITE_MAINTENANCE, GROUP_SIZE_UNAVAILABLE, ONLINE_BOOKING_PAUSED
 import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check";
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
+import { isOutdoorVerification } from "./outdoor-verification-owner";
 import { hasVerifiedPublicAccess } from "@/lib/course-discovery/public-access";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
@@ -2068,6 +2069,32 @@ async function checkSearch(
               teeSheet.bookingWindowEvidence,
             )
           : storedBookingWindow;
+        // A responder test can record a pause or scheduled release without
+        // healing the incident, reconciling inventory, or advancing the playbook.
+        if (isOutdoorVerification(search) && (teeSheet.reservationsPaused ||
+            (bookingWindow && bookingWindow.opensAt > checkStartedAt))) {
+          providerObservationHeartbeat?.assertOwned();
+          const evidence = {
+            searchId: search.id, courseId: course.id, automationRunId, runtimeVersion,
+            observedAtOrAfter: customerEndpointStartedAt,
+          };
+          if (teeSheet.reservationsPaused) {
+            await recordCourseProbe({
+              ...evidence, outcome: "NO_MATCH",
+              message: "Public calendar checked. Online reservations are paused.",
+              rawSummary: { providerExecution: providerExecutionLabel,
+                providerObservedAt: providerExecutionObservedAt.toISOString(), reservationsPaused: true },
+            });
+            courseResults.push(buildPlaybookPendingCourseReport(course, ONLINE_BOOKING_PAUSED));
+          } else if (bookingWindow) {
+            await recordBookingWindowWaitingProbe({
+              ...evidence, bookingWindow, targetDate: searchWindow.date,
+              providerExecution: providerExecutionLabel, providerObservedAt: providerExecutionObservedAt,
+            });
+            courseResults.push(buildBookingWindowCourseReport(course, bookingWindow));
+          }
+          return;
+        }
         if (bookingWindow && bookingWindow.opensAt > checkStartedAt) {
           providerObservationHeartbeat?.assertOwned();
           const monitoringSuccess = localReaderResumeOnly
@@ -3030,6 +3057,26 @@ async function checkSearch(
   await maintainSearchCheckLease(lease);
   const checkedAt = new Date();
   applyCustomerMonitoringProjection(search, courseResults, checkedAt, discoveryPendingCourseIds);
+  const checked = (statusEmailOutcome: SearchCheckResult["statusEmailOutcome"]): SearchCheckResult => ({
+    searchId,
+    outcome: "success",
+    courseResults,
+    availableMatches: courseResults.reduce(
+      (total, course) => total + course.availableMatches,
+      0,
+    ),
+    newlyAlertedMatches,
+    supportRetryNeeded,
+    supportRetryAt,
+    ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
+    ...(verifiedDirectFeeds.length ? { verifiedDirectFeeds } : {}),
+    ...(freshDirectRecipes.length ? { freshDirectRecipes } : {}),
+    statusEmailOutcome,
+  });
+  // Persist the same course evidence and scheduling signals without preparing
+  // or retrying setup, recovery, status, or match deliveries.
+  if (isOutdoorVerification(search)) return checked("skipped");
+
   const statusEmailsEnabled = areSearchStatusEmailsEnabled();
   const statusKindBeforeRetry = statusEmailsEnabled
     ? getEnabledSearchStatusEmailKind(
@@ -3308,22 +3355,7 @@ async function checkSearch(
     }
   }
 
-  return {
-    searchId,
-    outcome: "success",
-    courseResults,
-    availableMatches: courseResults.reduce(
-      (total, course) => total + course.availableMatches,
-      0,
-    ),
-    newlyAlertedMatches,
-    supportRetryNeeded,
-    supportRetryAt,
-    ...(readerObservations.length ? { oldestReaderObservation: new Date(Math.min(...readerObservations)) } : {}),
-    ...(verifiedDirectFeeds.length ? { verifiedDirectFeeds } : {}),
-    ...(freshDirectRecipes.length ? { freshDirectRecipes } : {}),
-    statusEmailOutcome,
-  };
+  return checked(statusEmailOutcome);
 }
 
 function getEnabledSearchStatusEmailKind(

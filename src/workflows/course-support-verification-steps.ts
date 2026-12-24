@@ -43,6 +43,10 @@ import {
 } from "@/lib/automation/provider-execution-marker";
 import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { readCourseSupportReaderRenewalQueueGuard } from "@/lib/automation/course-support-reader-evidence-renewal";
+import {
+  getBookingWindowForTargetDate,
+  getBookingWindowFromEvidence,
+} from "@/lib/courses/booking-window";
 import { getSafeOfficialBookingUrl } from "@/lib/email/search-delivery-outbox";
 import {
   getLocalReaderCourseKey,
@@ -767,6 +771,25 @@ export async function executeCourseSupportVerificationStep(
         };
       }
 
+      const deferral = getCalendarDeferral(
+        execution.value,
+        course,
+        intent,
+        providerObservedAt,
+      );
+      if (deferral) {
+        assertObservationOwned();
+        return {
+          kind: "result" as const,
+          result: await failVerification({
+            input,
+            revision,
+            runtimeVersion,
+            ...deferral,
+          }),
+        };
+      }
+
       const matchingSlots = filterSlotsForSearch(
         {
           date: intent.targetDateLocal,
@@ -952,6 +975,21 @@ async function executeOwnedProviderConfirmation(input: {
             "The exact deferred confirmation returned an unsafe booking destination.",
         });
       }
+      const deferral = getCalendarDeferral(
+        execution.value,
+        input.course,
+        input.intent,
+        providerObservedAt,
+      );
+      if (deferral) {
+        assertObservationOwned();
+        return failVerification({
+          input: input.input,
+          revision,
+          runtimeVersion: input.runtimeVersion,
+          ...deferral,
+        });
+      }
       const matchingSlots = filterSlotsForSearch(
         {
           date: input.intent.targetDateLocal,
@@ -1039,6 +1077,49 @@ type VerificationIntent = {
   timeZone: string;
   players: number;
 };
+
+// A reachable calendar can still be closed. Defer without advancing the
+// adapter playbook or treating an unopened date as a verified empty sheet.
+function getCalendarDeferral(
+  sheet: Awaited<ReturnType<typeof fetchCourseTeeSheet>>,
+  course: VerificationCourse,
+  intent: VerificationIntent,
+  providerObservedAt: Date,
+) {
+  const window = sheet.bookingWindowEvidence
+    ? getBookingWindowFromEvidence(
+        intent.targetDateLocal,
+        course.timeZone,
+        sheet.bookingWindowEvidence,
+      )
+    : getBookingWindowForTargetDate(intent.targetDateLocal, course);
+  const futureRelease =
+    window && window.opensAt > providerObservedAt ? window.opensAt : null;
+  if (
+    sheet.targetDateStatus === "OPEN" &&
+    !sheet.reservationsPaused &&
+    !futureRelease
+  ) {
+    return null;
+  }
+  const now = new Date();
+  return {
+    failureClass: "UNKNOWN" as const,
+    providerExecution: true,
+    providerObservedAt,
+    message: sheet.reservationsPaused
+      ? "Online reservations are paused."
+      : futureRelease || sheet.targetDateStatus === "NOT_OPEN"
+        ? "Booking has not opened for the requested date."
+        : "The provider did not confirm availability for the requested date.",
+    retryAt: getTransientProviderRetryAt(
+      now,
+      futureRelease
+        ? Math.max(0, futureRelease.getTime() - now.getTime()) / 1000
+        : null,
+    ),
+  };
+}
 
 async function executeOrderedCourseSupportVerification(input: {
   input: CourseSupportVerificationWorkflowInput;
@@ -1798,6 +1879,24 @@ async function executePlaybookAdapterStage(input: {
       }
 
       if (!failure && execution?.acquired) {
+        const deferral = getCalendarDeferral(
+          execution.value,
+          input.course,
+          input.intent,
+          providerObservedAt,
+        );
+        if (deferral) {
+          assertObservationOwned();
+          return {
+            outcome: "returned" as const,
+            value: await failVerification({
+              input: input.input,
+              revision,
+              runtimeVersion: input.runtimeVersion,
+              ...deferral,
+            }),
+          };
+        }
         const matchingSlots = filterSlotsForSearch(
           {
             date: input.intent.targetDateLocal,

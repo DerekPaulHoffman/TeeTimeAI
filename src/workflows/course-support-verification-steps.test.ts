@@ -148,6 +148,11 @@ const course = {
 
 const discoveryAttemptedAt = new Date("2026-07-21T12:00:00.000Z");
 const discoveryVerifiedAt = new Date("2026-07-21T12:00:01.000Z");
+const emptyOpenSheet = {
+  slots: [],
+  targetDateStatus: "OPEN",
+  bookingWindowEvidence: null,
+};
 
 function slot(overrides: Record<string, unknown> = {}) {
   return {
@@ -452,7 +457,7 @@ describe("executeCourseSupportVerificationStep", () => {
       if (scenario === "changed snapshot") verificationMocks.buildCourseSupportProviderSnapshotFingerprint.mockReturnValue("changed");
       if (scenario === "reader only") prismaMocks.courseFindUnique.mockResolvedValue({ ...course, monitoringMode: "LOCAL_READER_ONLY" });
       if (scenario === "ownership lost") verificationMocks.markCourseSupportVerificationDiscoveryAttempted.mockResolvedValueOnce({ marked: false, reason: "lease_lost" });
-      providerReadMocks.fetchCourseTeeSheet.mockResolvedValue({ slots: [] });
+      providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(emptyOpenSheet);
       const result = await executeCourseSupportVerificationStep(input);
       if (scenario === "ready") {
         expect(result).toEqual({ outcome: "completed", providerOutcome: "NO_MATCH" });
@@ -586,7 +591,7 @@ describe("executeCourseSupportVerificationStep", () => {
 
   it("executes one provider read for an authenticated deferred confirmation on an exhausted ledger", async () => {
     allowDeferredFailureConfirmation();
-    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue({ slots: [] });
+    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(emptyOpenSheet);
 
     await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
       outcome: "completed",
@@ -607,6 +612,118 @@ describe("executeCourseSupportVerificationStep", () => {
         }),
       }),
     );
+  });
+
+  describe.each(["standard", "owned", "ordered"])("%s provider verification", (path) => {
+    it.each([
+      {
+        label: "paused",
+        sheet: { ...emptyOpenSheet, reservationsPaused: true },
+        retryAt: "2026-07-21T12:15:00.000Z",
+      },
+      {
+        label: "unconfirmed",
+        sheet: { ...emptyOpenSheet, targetDateStatus: "UNKNOWN" },
+        retryAt: "2026-07-21T12:15:00.000Z",
+      },
+      {
+        label: "not open",
+        sheet: { ...emptyOpenSheet, targetDateStatus: "NOT_OPEN" },
+        retryAt: "2026-07-21T12:15:00.000Z",
+      },
+      {
+        label: "open with a later published release",
+        sheet: {
+          ...emptyOpenSheet,
+          bookingWindowEvidence: {
+            daysAhead: 3,
+            releaseTimeLocal: "09:00",
+            source: "PROVIDER_CONFIG",
+            confidence: 1,
+            evidenceUrl: course.detectedBookingUrl,
+          },
+        },
+        retryAt: "2026-07-21T13:00:00.000Z",
+      },
+    ])("defers a calendar marked $label without credit", async ({ sheet, retryAt }) => {
+      if (path === "ordered") {
+        installPlaybookRuntime();
+        allowOwnedDiscovery();
+      } else if (path === "owned") {
+        allowDeferredFailureConfirmation();
+      } else {
+        allowOwnedExecution();
+      }
+      providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(sheet);
+      verificationMocks.failCourseSupportVerificationRequest.mockResolvedValueOnce({
+        failed: true,
+        status: path === "owned" ? "STALE" : "RETRYABLE_FAILED",
+      });
+
+      await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
+        outcome: "failed",
+        retryable: path !== "owned",
+      });
+      expect(providerReadMocks.fetchCourseTeeSheet).toHaveBeenCalledOnce();
+      expect(verificationMocks.failCourseSupportVerificationRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          failureClass: "UNKNOWN",
+          retryAt: new Date(retryAt),
+          observation: expect.objectContaining({
+            outcome: "FETCH_FAILED",
+            observedAt: discoveryAttemptedAt,
+            providerExecution: true,
+          }),
+        }),
+      );
+      expect(verificationMocks.completeCourseSupportVerificationRequest).not.toHaveBeenCalled();
+      expect(
+        playbookMocks.recordRuntimePlaybookTransition.mock.calls.map(
+          ([, event]) => event.stage,
+        ),
+      ).toEqual(path === "ordered" ? ["OFFICIAL_IDENTITY"] : []);
+      expect(localReaderMocks.queueLocalReaderCourseVerification).not.toHaveBeenCalled();
+      if (path !== "standard") {
+        expect(verificationMocks.markCourseSupportVerificationDiscoveryVerified).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  it("uses the stored release when a result has no newer evidence", async () => {
+    allowOwnedExecution();
+    prismaMocks.courseFindUnique.mockResolvedValue({
+      ...course,
+      bookingWindowDaysAhead: 1,
+    });
+    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(emptyOpenSheet);
+    await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
+      outcome: "failed",
+      retryable: false,
+    });
+    // This release falls beyond the workflow's bounded 24-hour retry horizon.
+    expect(verificationMocks.failCourseSupportVerificationRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ failureClass: "UNKNOWN", retryAt: null }),
+    );
+    expect(verificationMocks.completeCourseSupportVerificationRequest).not.toHaveBeenCalled();
+  });
+
+  it("accepts a confirmed empty sheet at the exact fresh release time", async () => {
+    allowOwnedExecution();
+    prismaMocks.courseFindUnique.mockResolvedValue({ ...course, bookingWindowDaysAhead: 1 });
+    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue({
+      ...emptyOpenSheet,
+      bookingWindowEvidence: {
+        daysAhead: 3,
+        releaseTimeLocal: "08:00",
+        source: "PROVIDER_CONFIG",
+        confidence: 1,
+        evidenceUrl: course.detectedBookingUrl,
+      },
+    });
+    await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
+      outcome: "completed",
+      providerOutcome: "NO_MATCH",
+    });
   });
 
   it("fails closed for a local-reader-only deferred course without acquiring a provider lease", async () => {
@@ -736,7 +853,7 @@ describe("executeCourseSupportVerificationStep", () => {
       verificationMocks.attachCourseSupportVerificationProviderSnapshot.mockResolvedValueOnce(
         { attached: false, reason: "stale_revision" },
       );
-      providerReadMocks.fetchCourseTeeSheet.mockResolvedValue({ slots: [] });
+      providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(emptyOpenSheet);
       if (label === "discovery mark") {
         verificationMocks.markCourseSupportVerificationDiscoveryVerified.mockRejectedValueOnce(
           new Error("discovery CAS unavailable"),
@@ -825,7 +942,7 @@ describe("executeCourseSupportVerificationStep", () => {
     verificationMocks.attachCourseSupportVerificationProviderSnapshot.mockResolvedValueOnce(
       { attached: false, reason: "stale_revision" },
     );
-    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue({ slots: [] });
+    providerReadMocks.fetchCourseTeeSheet.mockResolvedValue(emptyOpenSheet);
 
     await expect(executeCourseSupportVerificationStep(input)).resolves.toEqual({
       outcome: "completed",

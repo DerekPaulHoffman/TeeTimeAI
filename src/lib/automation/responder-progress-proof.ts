@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 import { acuityCalendarRecoveryObservationSchema } from "./acuity-calendar-recovery";
 import { verifiedRentalPair } from "./simulator-background-check";
 import { addIsoDateDays } from "@/lib/courses/inventory-horizon";
@@ -13,11 +14,7 @@ export type StoredRecoveryProof = {
   id: string; promptVersion: string; runtimeVersion: string | null; outcome: string | null;
   startedAt: Date; completedAt: Date | null; audit: unknown;
 };
-export type OutdoorProofProbe = {
-  courseId: string; teeSearchId: string; observedAt: Date; outcome: string; message: string | null;
-  runtimeVersion: string | null; automationRunId: string | null;
-  automationRun: { status: string; runtimeVersion: string | null } | null;
-};
+export type { OutdoorProofProbe } from "./outdoor-monitoring-proof";
 export type RecoveryReceipt = { courseId?: string; offeringId?: string; cycle?: number; revision?: number; source?:string; at: number };
 const outdoorAudit = z.object({courseId:identity,cycle:z.number().int().positive(),searchId:identity,
   observations:z.tuple([z.iso.datetime(),z.iso.datetime()])});
@@ -55,11 +52,8 @@ export function verifyRecoveryReceipt(run: StoredRecoveryProof, checked: number,
     const a=parsed.data;
     if (!ordered(...a.observations)) return null;
     const pair=a.observations.map(at=>probes.filter(p=>p.courseId===a.courseId && p.teeSearchId===a.searchId &&
-      +p.observedAt===Date.parse(at) && p.runtimeVersion===run.runtimeVersion &&
-      ["NO_MATCH","MATCH_FOUND"].includes(p.outcome) &&
-      !/^(Booking for |Based on recent releases, online tee times)/.test(p.message??"") &&
-      p.automationRunId && p.automationRun?.status==="COMPLETED" && p.automationRun.runtimeVersion===run.runtimeVersion));
-    if (pair.some(p=>p.length!==1) || pair[0][0].automationRunId===pair[1][0].automationRunId) return null;
+      +p.observedAt===Date.parse(at) && p.runtimeVersion===run.runtimeVersion));
+    if (pair.some(p=>p.length!==1) || !independentOutdoorChecks(pair[0][0],pair[1][0])) return null;
     return {courseId:a.courseId,cycle:a.cycle,at:completed};
   }
   if (run.promptVersion===recoveryProofVersions[1] && run.outcome==="public_calendar_verified") {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { outdoorVerificationWhere } from "./outdoor-verification-owner";
 
 import {
   Prisma,
@@ -182,6 +183,7 @@ const activeSearchInclude = {
 const activeSearchCheckInclude = {
   user: {
     select: {
+      clerkUserId: true,
       email: true,
     },
   },
@@ -4763,6 +4765,7 @@ export async function listSearchesNeedingScheduleRecovery(now = new Date()) {
         { checkStatus: "FAILED", nextCheckAt: { lte: now } },
         { checkStatus: "WAITING", nextCheckAt: { lte: overdueBefore } },
         {
+          NOT: outdoorVerificationWhere,
           AND: [
             {
               statusEmailSentAt: null,
@@ -4778,6 +4781,7 @@ export async function listSearchesNeedingScheduleRecovery(now = new Date()) {
           ],
         },
         {
+          NOT: outdoorVerificationWhere,
           AND: [
             {
               checkStatus: { in: ["WAITING", "FAILED"] },

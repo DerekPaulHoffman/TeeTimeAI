@@ -24,11 +24,14 @@ import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
 import {countyCoursePage} from "@/lib/automation/outdoor-followup";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
-const owner = "synthetic-outdoor-verification-v1";
-const email = "outdoor-verification@example.org";
+import {
+  outdoorVerificationOwner as owner,
+  outdoorVerificationEmail as email,
+} from "@/lib/automation/outdoor-verification-owner";
 const args = process.argv.slice(2);
 const apply = args.includes("--apply");
 const responder = args.includes("--responder");
@@ -272,7 +275,7 @@ async function main() {
   )
     throw Error("Check database and arguments");
   const now = new Date();
-  if (responder && await prisma.teeSearch.count({where:{user:{clerkUserId:"synthetic-outdoor-verification-v1"},
+  if (responder && await prisma.teeSearch.count({where:{user:{clerkUserId:owner},
       mode:"OUTDOOR",trafficClass:"TEST",status:"ACTIVE"}})) {
     console.log({apply,courses:[],deferred:"Outdoor verification in progress"});
     return;
@@ -973,6 +976,7 @@ async function main() {
         where: { teeSearchId: run.id },
         orderBy: { observedAt: "asc" },
         select: {
+          ...outdoorProofFields,
           courseId: true,
           observedAt: true,
           outcome: true,
@@ -1027,7 +1031,7 @@ async function main() {
             observedAt: true,
             message: true,
             runtimeVersion: true,
-            rawSummary: true,
+            ...outdoorProofFields,
           },
         },
       },
@@ -1059,7 +1063,7 @@ async function main() {
     if (
       result.status === "ACTIVE" ||
       result.checkStatus !== "STOPPED" ||
-      result.emailDeliveries.some((d) => d.status !== "SUPPRESSED")
+      result.emailDeliveries.length !== 0
     )
       throw Error("Check cleanup and delivery evidence");
     if (

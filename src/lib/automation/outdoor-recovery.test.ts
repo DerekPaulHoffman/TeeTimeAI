@@ -139,13 +139,24 @@ describe("outdoor recovery",()=>{
     expect(outdoorTestStarted(null,now)).toBe(false);
   });
   it("requires two current checks on one release even across a deploy",()=>{
-    const a={courseId:"a",observedAt:new Date(now),runtimeVersion:"old",message:null,outcome:"MATCH_FOUND"};
-    const b={...a,observedAt:new Date(now+1000),runtimeVersion:"new"};
-    const c={...b,observedAt:new Date(now+2000),outcome:"NO_MATCH"};
+    const read = (time:number,runtimeVersion:string,outcome:string) => {
+      const at = new Date(time).toISOString();
+      return {courseId:"a",teeSearchId:"s",observedAt:new Date(time),runtimeVersion,message:null,outcome,
+        automationRunId:at,automationRun:{status:"COMPLETED",runtimeVersion},
+        rawSummary:{providerExecution:"LOCAL_BROWSER_READER",providerObservedAt:at,
+          publicAvailability:{date:"2026-12-27",confirmedAt:at,times:outcome==="MATCH_FOUND"?[{startsAt:at}]:[]}}};
+    };
+    const a=read(now,"old","MATCH_FOUND");
+    const b=read(now+1000,"new","MATCH_FOUND");
+    const c=read(now+2000,"new","NO_MATCH");
     expect(repeatOutdoorProof([a,b],"a")).toBe(false);
     expect(repeatOutdoorProof([b,b],"a")).toBe(false);
     expect(repeatOutdoorProof([c,a,b],"a")).toBe(true);
-    for(const change of [{message:"Booking for tomorrow"},{courseId:"b"},{outcome:"FETCH_FAILED"}])
+    for(const change of [{message:"Booking for tomorrow"},{courseId:"b"},{outcome:"FETCH_FAILED"},
+      {teeSearchId:"other"},{automationRunId:b.automationRunId},{automationRun:{...c.automationRun,status:"RUNNING"}},
+      {rawSummary:b.rawSummary},{rawSummary:null},{rawSummary:{...c.rawSummary,reservationsPaused:true}},
+      {rawSummary:{...c.rawSummary,providerObservedAt:new Date(now+3000).toISOString()}},
+      {rawSummary:{...c.rawSummary,bookingWindow:{opensAt:"2026-12-27T15:00:00Z"}}},{outcome:"MATCH_FOUND"}])
       expect(repeatOutdoorProof([b,{...c,...change}],"a")).toBe(false);
   });
   it("accepts only the original snapshot or its single provider transition",()=>{

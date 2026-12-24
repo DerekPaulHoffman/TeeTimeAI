@@ -25,6 +25,16 @@ function project(value,shell='pwsh',mode='generic'){
   assert.equal(run.status,0,run.stderr);return JSON.parse(run.stdout.trim());
 }
 
+test('calendar logs keep bounded timings and fixed diagnostic codes only',()=>{
+  const data={event:'calendar_reported',runtimeVersion:'b'.repeat(40),calendar:'berlin',outcome:'READ',
+    phase:'CALENDAR',elapsedMs:15000,times:{LAUNCH:0,NAVIGATION:123,IDENTITY:456,CALENDAR:789}};
+  for(const shell of process.platform==='win32'?['pwsh','powershell.exe']:['pwsh']) {
+    assert.deepEqual(project({...data,html:'PRIVATE',times:{...data.times,extra:'PRIVATE'}},shell,'line'),data);
+    assert.deepEqual(project({event:data.event,calendar:'PRIVATE',outcome:['READ','PRIVATE'],phase:'Private',
+      elapsedMs:180001,times:{LAUNCH:-1,NAVIGATION:'1000',CALENDAR:0.5}},shell,'line'),{event:data.event});
+  }
+});
+
 test('generic worker usage records separate turns and exactly five bounded token fields',()=>{
   const canary='PRIVATE_PROMPT_URL_HEADER_TOKEN',value={source:{modelCalls:5,tokenUsage:{totalTokens:123}},
     genericFallback:{worker:{attemptedModelTurns:7,completedModelTurns:0,tokenUsage:{

@@ -89,12 +89,17 @@ it("corroborates legacy outdoor timestamp receipts with distinct completed produ
   const record=run({courseId:"course",cycle:2,searchId:"search",observations},
     {promptVersion:"responder-outdoor-proof-v1",outcome:"outdoor_verified"});
   const probes:OutdoorProofProbe[]=observations.map((at,i)=>({courseId:"course",teeSearchId:"search",observedAt:new Date(at),
+    rawSummary:{providerExecution:"RUNNABLE_PROVIDER_CHECK",providerObservedAt:at,
+      publicAvailability:{date:"2026-12-27",confirmedAt:at,times:[]}},
     outcome:"NO_MATCH",message:null,runtimeVersion:runtime,automationRunId:"check"+i,automationRun:{status:"COMPLETED",runtimeVersion:runtime}}));
   expect(verifyRecoveryReceipt(record,t,probes)).toEqual({courseId:"course",cycle:2,at:t});
   expect(verifyRecoveryReceipt({...record,startedAt:new Date(t+10)},t,probes)?.courseId).toBe("course");
   expect(verifyRecoveryReceipt(record,t)).toBeNull();
   for(const patch of [{automationRunId:"check0"},{runtimeVersion:"old"},{outcome:"FETCH_FAILED"},
-    {message:"Booking for this date opens at noon"},{automationRun:null}])
+    {message:"Booking for this date opens at noon"},{automationRun:null},{rawSummary:probes[0].rawSummary},
+    {message:"Public calendar checked. Online reservations are paused."},{rawSummary:null},
+    ...[{reservationsPaused:true},{unsafeBookingUrlCount:1},{providerExecution:"SKIPPED"},{publicAvailability:null}].map(
+      change=>({rawSummary:{...probes[1].rawSummary as object,...change}}))])
     expect(verifyRecoveryReceipt(record,t,[probes[0],{...probes[1],...patch}])).toBeNull();
 });
 it("keeps the first repair time while requiring proof of the current cycle or revision",()=>{

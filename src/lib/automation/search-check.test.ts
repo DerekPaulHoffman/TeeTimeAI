@@ -983,6 +983,63 @@ describe("runSearchCheck email cadence", () => {
     vi.useRealTimers();
   });
 
+  const verification = {
+    ...search,
+    mode: "OUTDOOR",
+    trafficClass: "TEST",
+    syntheticMultiCycle: true,
+    alertEmail: "outdoor-verification@example.org",
+    user: { clerkUserId: "synthetic-outdoor-verification-v1", email: "outdoor-verification@example.org" },
+  };
+
+  it.each([null, new Date("2026-07-10T10:00:00Z")])(
+    "records responder checks without creating or retrying any delivery (last notice %s)",
+    async (statusEmailSentAt) => {
+      dbMocks.getActiveSearchForAutomation.mockResolvedValue({ ...verification, statusEmailSentAt });
+      const result = await runSearchCheck("search-1", "test");
+      expect(result).toMatchObject({ outcome: "success", newlyAlertedMatches: 0, statusEmailOutcome: "skipped" });
+      expect(result.courseResults).toHaveLength(1);
+      expect(deliveryOutboxMocks.listRetryableSearchEmailDeliveryGroups).not.toHaveBeenCalled();
+      expect(deliveryOutboxMocks.prepareSearchEmailDeliveryGroup).not.toHaveBeenCalled();
+      expect(deliveryOutboxMocks.prepareRecipientMatchDeliveryGroups).not.toHaveBeenCalled();
+      expect(deliveryOutboxMocks.drainSearchEmailDeliveryGroup).not.toHaveBeenCalled();
+      expect(dbMocks.markSearchStatusEmailSent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { trafficClass: "PUBLIC" }, { syntheticMultiCycle: false },
+    { user: { ...verification.user, clerkUserId: "another-owner" } },
+    { user: { ...verification.user, email: "another@example.org" } },
+    { alertEmail: null }, { additionalEmails: ["extra@example.org"] },
+  ])("preserves ordinary delivery handling for a different search %o", async (change) => {
+    dbMocks.getActiveSearchForAutomation.mockResolvedValue({ ...verification, ...change });
+    await runSearchCheck("search-1", "test");
+    expect(deliveryOutboxMocks.listRetryableSearchEmailDeliveryGroups).toHaveBeenCalled();
+  });
+
+  it("records a paused responder calendar without restoring monitoring or clearing inventory", async () => {
+    const bookingBaseUrl = "https://foreupsoftware.com/index.php/booking/19021/792#teetimes";
+    dbMocks.getActiveSearchForAutomation.mockResolvedValue({
+      ...verification, preferences: [{ rank: 1, course: {
+        ...search.preferences[0].course, detectedPlatform: "FOREUP", providerFamilyKey: "FOREUP",
+        detectedBookingUrl: bookingBaseUrl, bookingMetadata: { scheduleId: 792, bookingBaseUrl },
+        automationEligibility: "ALLOWED", automationReason: "NONE", policyNotes: null,
+      } }],
+    });
+    foreupPublicMocks.readForeupStandardPublicSchedule.mockResolvedValueOnce({
+      bookingBaseUrl, bookingClassId: 1, calendarOnly: true,
+    });
+    const result = await runSearchCheck("search-1", "test");
+    expect(result.courseResults[0]).toMatchObject({ outcome: "CHECK_PENDING", message: ONLINE_BOOKING_PAUSED });
+    expect(dbMocks.recordCourseProbe).toHaveBeenCalledWith(expect.objectContaining({
+      rawSummary: expect.objectContaining({ reservationsPaused: true }),
+    }));
+    expect(courseMonitoringMocks.recordCourseMonitoringSuccess).not.toHaveBeenCalled();
+    expect(dbMocks.commitCurrentCourseTeeTimeMatches).not.toHaveBeenCalled();
+    expect(deliveryOutboxMocks.prepareSearchEmailDeliveryGroup).not.toHaveBeenCalled();
+  });
+
   it("records the claimed schedule version in the completed search-check audit", async () => {
     const claimedScheduleVersion = 7;
 

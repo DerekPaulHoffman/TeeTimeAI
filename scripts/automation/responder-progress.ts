@@ -107,7 +107,7 @@ async function main(){
     teeSearchId:{in:searchIds},observedAt:{gte:start,lte:new Date(checked)},
     teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
       user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},select:{courseId:true,teeSearchId:true,
-      observedAt:true,outcome:true,message:true,runtimeVersion:true,automationRunId:true,
+      observedAt:true,outcome:true,message:true,runtimeVersion:true,rawSummary:true,automationRunId:true,
       automationRun:{select:{status:true,runtimeVersion:true}}}}):[];
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
   const calendarStatus=progressCalendarStatus(calendars.map(o=>({offering:o,calendar:o.publicCalendar})),checked,previous?.checked);

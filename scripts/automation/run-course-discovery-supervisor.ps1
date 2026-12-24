@@ -172,6 +172,20 @@ function ConvertTo-SafeDiscoveryLogLine {
         if ($null -ne $value -and ([string]$value) -match '^[A-Za-z0-9_.:+-]{1,200}$') { $safe[$key] = $value }
       }
       if ($record.workerMode -cin @('STAGEHAND_SOL', 'NATIVE_SOL', 'REUSE_ONLY')) { $safe.workerMode = $record.workerMode }
+      if ($record.event -ceq 'calendar_reported') {
+        if ($record.calendar -is [string] -and $record.calendar -cin @('anthony','shattuck','mullys','berlin','concord','unknown')) { $safe.calendar = $record.calendar }
+        if ($record.outcome -is [string] -and $record.outcome -cin @('PAGE','TIMEOUT','IDENTITY','CALENDAR','READ','UNKNOWN')) { $safe.outcome = $record.outcome }
+        $stages = @('LAUNCH','NAVIGATION','IDENTITY','CALENDAR')
+        if ($record.phase -is [string] -and ($record.phase -ceq 'START' -or $record.phase -cin $stages)) { $safe.phase = $record.phase }
+        $durations = [ordered]@{}
+        foreach ($stage in @('elapsedMs') + $stages) {
+          $duration = if ($stage -eq 'elapsedMs') { $record.elapsedMs } else { $record.times.$stage }
+          if (($duration -is [int] -or $duration -is [long]) -and $duration -ge 0 -and $duration -le 180000) {
+            if ($stage -eq 'elapsedMs') { $safe.elapsedMs = $duration } else { $durations[$stage] = $duration }
+          }
+        }
+        if ($durations.Count) { $safe.times = $durations }
+      }
       if ([string]$record.runtimeVersion -cmatch '^[a-f0-9]{40}$') { $safe.runtimeVersion = [string]$record.runtimeVersion }
       if ([string]$record.drainNonce -cmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$' -and $record.drained -is [bool]) {
         $safe.drainNonce = [string]$record.drainNonce; $safe.drained = [bool]$record.drained

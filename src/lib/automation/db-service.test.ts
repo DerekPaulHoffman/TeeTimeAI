@@ -891,6 +891,7 @@ describe("automation query payloads", () => {
         include: expect.objectContaining({
           user: {
             select: {
+              clerkUserId: true,
               email: true,
             },
           },
@@ -1717,6 +1718,7 @@ describe("schedule recovery fairness", () => {
           where: expect.objectContaining({
             OR: expect.arrayContaining([
               {
+                NOT: expect.objectContaining({ user: expect.objectContaining({ clerkUserId: "synthetic-outdoor-verification-v1" }) }),
                 AND: [
                   {
                     checkStatus: { in: ["WAITING", "FAILED"] },
@@ -1768,6 +1770,14 @@ describe("schedule recovery fairness", () => {
           where: expect.objectContaining({
             OR: expect.arrayContaining([
               {
+                NOT: expect.objectContaining({
+                  mode: "OUTDOOR",
+                  trafficClass: "TEST",
+                  syntheticMultiCycle: true,
+                  user: { clerkUserId: "synthetic-outdoor-verification-v1", email: "outdoor-verification@example.org" },
+                  alertEmail: { equals: "outdoor-verification@example.org", not: null },
+                  additionalEmails: { isEmpty: true },
+                }),
                 AND: [
                   {
                     statusEmailSentAt: null,
@@ -1809,6 +1819,10 @@ describe("schedule recovery fairness", () => {
           candidate.where.OR.some((branch) => branch.checkStatus === "IDLE"),
       )?.[0];
       const recoveryBranches = query?.where?.OR ?? [];
+      const excluded = recoveryBranches.filter((branch) => "NOT" in branch);
+      expect(excluded).toHaveLength(2);
+      expect(excluded[0]?.NOT).toEqual(excluded[1]?.NOT);
+      expect(excluded.every((branch) => "AND" in branch)).toBe(true);
       const deliveryBranch = recoveryBranches.find(
         (branch) => "AND" in branch && Array.isArray(branch.AND),
       );

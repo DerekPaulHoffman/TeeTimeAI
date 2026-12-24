@@ -1,5 +1,6 @@
 import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
 import {identityMessages} from "./outdoor-watch";
+import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
 export function movedCityPage(c:{website:string|null;name:string}) {
   if(!/^[A-Za-z ]+ Golf Course$/.test(c.name)) return null;
@@ -29,15 +30,10 @@ export function outdoorTestStarted(row:{
   return row.checkStatus==="QUEUED" && !!row.workflowRunId;
 }
 
-export function repeatOutdoorProof(observations:{
-  courseId:string;runtimeVersion:string|null;outcome:string;message:string|null;observedAt:Date;
-}[],id:string) {
+export function repeatOutdoorProof(observations:OutdoorProofProbe[],id:string) {
   const latest=observations.filter(p=>p.courseId===id)
     .sort((a,b)=>+b.observedAt-+a.observedAt).slice(0,2);
-  return latest.length===2 && +latest[0].observedAt>+latest[1].observedAt &&
-    latest.every(p=>!!p.runtimeVersion && p.runtimeVersion===latest[0].runtimeVersion &&
-      ["MATCH_FOUND","NO_MATCH"].includes(p.outcome) &&
-      !/^(Booking for |Based on recent releases, online tee times)/.test(p.message??""));
+  return latest.length===2 && independentOutdoorChecks(latest[1],latest[0]);
 }
 
 export function reviewedSheet(c:{website:string|null;name:string;address?:string|null},urls:string[]) {

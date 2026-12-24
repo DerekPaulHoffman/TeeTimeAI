@@ -366,6 +366,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
         await client.calendarResult(job, result, controller.signal);
         // Only closed status values and timings. Never log a URL, token, payload or page error.
         emit("calendar_reported", {
+          runtimeVersion,
           calendar: ["anthony","shattuck","mullys","berlin","concord"].includes(job.key) ? job.key : "unknown",
           outcome: ["PAGE","TIMEOUT","IDENTITY","CALENDAR"].includes(result?.failure) ? result.failure
             : Array.isArray(result?.days) && result.days.length ? "READ" : "UNKNOWN",

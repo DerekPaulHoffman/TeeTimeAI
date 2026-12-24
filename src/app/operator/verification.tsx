@@ -291,7 +291,7 @@ export function Verification({
             )}
           </div>
           <p className="ops-caption">
-            Verified in the last 30 days, including empty calendars and tests.
+            Verified in the last 30 days. Empty calendars and tests count. Paused reservations stay unverified.
           </p>
           <div className="ops-cohorts">
             {summaries
@@ -414,7 +414,7 @@ export function Verification({
         <summary>Check history, timing and feedback</summary>
         <p>
           Last {health.probeHours} hours · {health.successfulProbes} of{" "}
-          {health.totalProbes} customer checks succeeded · {overview.testProbes}{" "}
+          {health.totalProbes} customer checks returned a match or no match, including booking pauses · {overview.testProbes}{" "}
           test observations
         </p>
         <p>
@@ -496,6 +496,7 @@ export function Verification({
                     "Verified",
                     "Review",
                     "Waiting for release",
+                    "Online reservations paused",
                     "Untested",
                     "Stale",
                     "Restricted",
@@ -569,7 +570,8 @@ export function Verification({
                         >
                           {verdict(r, now)}
                         </b>
-                        {r.reservationsPaused && <small>Online reservations paused</small>}
+                        {r.reservationsPaused && verdict(r, now) !== "Online reservations paused" &&
+                          <small>Online reservations paused</small>}
                         <small>
                           {r.source} {r.outcome?.replaceAll("_", " ")} ·{" "}
                           {date(r.last)}
