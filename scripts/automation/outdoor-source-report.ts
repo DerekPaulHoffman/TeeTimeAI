@@ -1,4 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prisma } from "@/lib/prisma";
@@ -36,7 +37,7 @@ type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone"> & {
   refreshTick?:number;
 };
 const dir = join(
-  process.env.USERPROFILE!,
+  process.env.USERPROFILE || homedir(),
   ".codex",
   "automations",
   "tee-time-spot-course-support-responder",
