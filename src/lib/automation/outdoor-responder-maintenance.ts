@@ -2,14 +2,61 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
 import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
+import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
 const action = "outdoor_scheduled_review_v1";
 const batchSize = 3;
 
+// A retirement already authorized by the course lock has an exact event
+// linking this batch, incident, cycle and completion time. Reconcile only
+// its stranded run. Never infer a failure from the age of a heartbeat.
+async function closeRetiredOwner(tx: Prisma.TransactionClient, batchId?: string) {
+  const [owner] = await tx.$queryRaw<{ id: string; thread: string; finished: Date; heartbeat: Date }[]>`
+    select a.id, a."ownerThreadId" thread, b."completedAt" finished, a."heartbeatAt" heartbeat
+    from "AutomationRun" a
+    join "CourseSupportBatch" b on b."ownerAutomationRunId"=a.id
+      and b."ownerThreadId"=a."ownerThreadId" and b."baseSha"=a."runtimeVersion"
+    join "CourseSupportBatchIncident" e on e."batchId"=b.id
+    join "CourseMonitoringEvent" v on v."idempotencyKey"='retry-stale-outdoor-' || b.id
+      and v."courseId"=e."courseId" and v."incidentId"=e."incidentId" and v."occurredAt"=b."completedAt"
+    where a."promptVersion"=${COURSE_SUPPORT_RESPONDER_PROMPT_VERSION} and a.kind='COURSE_SUPPORT'
+      and a.status='RUNNING' and a."completedAt" is null and a.outcome is null
+      and a."heartbeatAt"<=b."leaseExpiresAt" and a."startedAt"<=b."leaseExpiresAt"
+      and b.status='RETRYABLE_FAILED' and b."completedAt"<=now() at time zone 'utc'
+      and b."leaseExpiresAt"<=b."completedAt"-interval '5 minutes'
+      and b."releaseSha"=b."baseSha" and b."deployedAt" is not null
+      and b."verificationRuntimeHold" is null and b."recheckDispatchedAt" is null
+      and b.summary->'plannedPaths'='[]'::jsonb and b.summary->'dispatchSourceSearchRefs'='[]'::jsonb
+      and b.summary->'selectionLane'->>'lane'='BACKGROUND' and b.summary ? 'dispatchAssignmentRef'
+      and b.summary->'remediation'->'allowUnchangedRuntime'='true'::jsonb
+      and ((b."recheckDispatchStartedAt" is null and not (b.summary ? 'recheckDispatch')) or
+        (b.summary->'recheckDispatch'->'affectedSearchRefs'='[]'::jsonb and b.summary->'recheckDispatch' @>
+          '{"affectedSearchCount":0,"queuedCount":0,"directStartCount":0,
+            "detachedVerificationCreatedCount":0,"detachedVerificationPendingCount":0}'::jsonb))
+      and e.result='RETRY_SCHEDULED' and e."proofSnapshot" is null and e."postProbeId" is null
+      and e."verifiedAt">=b."deployedAt" and e."verifiedAt"<=b."completedAt"
+      and v."eventType"='REVALIDATION_REQUESTED' and v.source='COURSE_SUPPORT_RESPONDER'
+      and v.audit->>'action'='expired_outdoor_verification' and v.audit->'cycle'=to_jsonb(e.cycle)
+      and not exists(select from "CourseSupportBatch" x where x."ownerAutomationRunId"=a.id and x.id<>b.id)
+      and not exists(select from "CourseSupportIncident" i where i."activeBatchId"=b.id)
+      and not exists(select from "CourseSupportBatchSearch" s where s."batchId"=b.id)
+      and not exists(select from "CourseSupportBatchIncident" x where x."batchId"=b.id and x.id<>e.id)
+      and not exists(select from "CourseSupportVerificationRequest" q where q."batchIncidentId"=e.id)
+      ${batchId ? Prisma.sql`and b.id=${batchId}` : Prisma.empty}
+    order by b."completedAt", a.id limit 1 for update of a skip locked`;
+  if (!owner) return;
+  await tx.automationRun.updateMany({
+    where: { id: owner.id, ownerThreadId: owner.thread, heartbeatAt: owner.heartbeat,
+      status: "RUNNING", completedAt: null, outcome: null },
+    data: { status: "FAILED", completedAt: owner.finished, outcome: "expired_outdoor_verification" },
+  });
+}
+
 // Only a detached, unchanged release with no dispatch, search, request or
 // proof can be retired here. Never import evidence across runtime versions.
 export async function retireStaleOutdoorVerification(apply = false) {
-  return prisma.$transaction(async tx => {
+  const { withCourseSupportWriteConflictRetry } = await import("./course-support-batches");
+  return withCourseSupportWriteConflictRetry(() => prisma.$transaction(async tx => {
     const [r] = await tx.$queryRaw<{
       batch: string; entry: string; incident: string; course: string; name: string;
       cycle: number; stamp: Date;
@@ -44,7 +91,11 @@ export async function retireStaleOutdoorVerification(apply = false) {
         and not exists(select from "CourseMonitoringEvent" v where v."courseId"=c.id
           and v.audit->>'action'='expired_outdoor_verification' and v."occurredAt">now()-interval '1 day')
       order by b."leaseExpiresAt", b.id limit 1`;
-    if (!r || !apply) return r?.name;
+    if (!apply) return r?.name;
+    if (!r) {
+      await closeRetiredOwner(tx);
+      return;
+    }
     await acquireCourseMonitoringWriteLockInTransaction(tx, r.course);
     const message = "Verification expired without a search or provider result. Verify again on the current release.";
     await tx.courseSupportBatch.update({where:{id:r.batch,status:"VERIFYING",completedAt:null,
@@ -60,8 +111,9 @@ export async function retireStaleOutdoorVerification(apply = false) {
       fromState:"AUTO_INVESTIGATING",toState:"AUTO_INVESTIGATING",message,
       idempotencyKey:`retry-stale-outdoor-${r.batch}`,
       audit:{action:"expired_outdoor_verification",cycle:r.cycle,customerDataIncluded:false}}});
+    await closeRetiredOwner(tx, r.batch);
     return r.name;
-  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000});
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:15000}), {maxAttempts:2});
 }
 
 export async function findExpiredOutdoorAssignment() {

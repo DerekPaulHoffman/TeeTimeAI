@@ -44,11 +44,19 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await client.courseMonitoringEvent.count({where})).toBe(4);
     const target = await client.courseSupportIncident.findUniqueOrThrow({where:{courseId:ids[3]}});
     const started = new Date(Date.now()-3600000);
+    const ownerThreadId=randomUUID();
+    const run=await client.automationRun.create({data:{
+      promptVersion:"tee-time-spot-course-support-responder-v4",kind:"COURSE_SUPPORT",
+      runtimeVersion:"a".repeat(40),ownerThreadId,startedAt:started,heartbeatAt:started,notes:"original evidence",
+    }});
+    const receipt={affectedSearchCount:0,affectedSearchRefs:[],queuedCount:0,directStartCount:0,
+      detachedVerificationCreatedCount:0,detachedVerificationPendingCount:0};
     const batch = await client.courseSupportBatch.create({data:{
+      ownerThreadId,ownerAutomationRunId:run.id,recheckDispatchStartedAt:started,
       reference:randomUUID(),providerFamilyKey:"WEBTRAC",failureFingerprint:"test",status:"VERIFYING",
       leaseToken:randomUUID(),leaseExpiresAt:started,heartbeatAt:started,baseSha:"a".repeat(40),
       releaseSha:"a".repeat(40),deployedAt:started,
-      summary:{plannedPaths:[],dispatchSourceSearchRefs:[],dispatchAssignmentRef:"test",
+      summary:{plannedPaths:[],dispatchSourceSearchRefs:[],dispatchAssignmentRef:"test",recheckDispatch:receipt,
         selectionLane:{lane:"BACKGROUND"},remediation:{allowUnchangedRuntime:true}}
     }});
     const incident = await client.courseSupportIncident.update({where:{id:target.id},data:{
@@ -59,8 +67,43 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await retireStaleOutdoorVerification()).toBe("CT");
     await client.courseSupportBatch.update({where:{id:batch.id},data:{leaseExpiresAt:new Date(Date.now()+60000)}});
     expect(await retireStaleOutdoorVerification(true)).toBeUndefined();
+    const owner=()=>client.automationRun.findUniqueOrThrow({where:{id:run.id}});
+    expect(await owner()).toMatchObject({status:"RUNNING",completedAt:null});
     await client.courseSupportBatch.update({where:{id:batch.id},data:{leaseExpiresAt:started}});
     expect(await retireStaleOutdoorVerification(true)).toBe("CT");
+    const closed=await client.courseSupportBatch.findUniqueOrThrow({where:{id:batch.id}});
+    const expected={status:"FAILED",completedAt:closed.completedAt,outcome:"expired_outdoor_verification",notes:"original evidence"};
+    expect(await owner()).toMatchObject(expected);
+    // Reproduce a previously closed batch whose owner was left running.
+    // A later heartbeat, another owner or a pending read must prevent cleanup.
+    const editRun=(data: Parameters<typeof client.automationRun.update>[0]["data"])=>
+      client.automationRun.update({where:{id:run.id},data});
+    await editRun({status:"RUNNING",completedAt:null,outcome:null,heartbeatAt:new Date()});
+    await retireStaleOutdoorVerification(true);
+    expect((await owner()).status).toBe("RUNNING");
+    await editRun({heartbeatAt:started,ownerThreadId:randomUUID()});
+    await retireStaleOutdoorVerification(true);
+    expect((await owner()).status).toBe("RUNNING");
+    await editRun({ownerThreadId});
+    await client.courseSupportBatch.update({where:{id:batch.id},data:{
+      summary:{...batch.summary as object,recheckDispatch:{...receipt,detachedVerificationPendingCount:1}},
+    }});
+    await retireStaleOutdoorVerification(true);
+    expect((await owner()).status).toBe("RUNNING");
+    await client.courseSupportBatch.update({where:{id:batch.id},data:{summary:batch.summary!}});
+    const key={idempotencyKey:"retry-stale-outdoor-"+batch.id};
+    const event=await client.courseMonitoringEvent.update({where:key,data:{occurredAt:started}});
+    await retireStaleOutdoorVerification(true);
+    expect((await owner()).status).toBe("RUNNING");
+    await client.courseMonitoringEvent.update({where:{id:event.id},data:{occurredAt:closed.completedAt!}});
+    await retireStaleOutdoorVerification(false);
+    expect((await owner()).status).toBe("RUNNING");
+    await Promise.all([retireStaleOutdoorVerification(true),retireStaleOutdoorVerification(true)]);
+    expect(await owner()).toMatchObject(expected);
+    expect(await client.courseSupportBatch.findUnique({where:{id:batch.id}})).toMatchObject({
+      revision:closed.revision,completedAt:closed.completedAt,status:"RETRYABLE_FAILED",
+    });
+    expect(await client.courseMonitoringEvent.count({where:key})).toBe(1);
     expect(await retireStaleOutdoorVerification(true)).toBeUndefined();
     expect(await client.courseSupportIncident.findUnique({where:{id:target.id}})).toMatchObject({
       activeBatchId:null,status:"AUTO_INVESTIGATING",resolution:null});
