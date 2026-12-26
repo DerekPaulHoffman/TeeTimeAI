@@ -196,6 +196,91 @@ describe("original Desktop full-repair continuation", () => {
     expect(existsSync(join(f.selected, ".codex-artifacts", `desktop-pending-implementation-${REF}.private.json`))).toBe(false);
   });
 
+  describe("contract-only implementation recovery", () => {
+    const path = "src/lib/automation/provider-contract-inspection.ts";
+    function contract() {
+      const f = fixture(), git = f.deps.git.getMockImplementation()!;
+      f.deps.git.mockImplementation((cwd, args) => args[0] === "log" ? "" : git(cwd, args));
+      const item = { ...f.item, continuationMode: "CONTRACT_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR",
+        releaseSha: null, plannedPaths: [path] };
+      const marker = join(f.selected, ".codex-artifacts", `desktop-contract-implementation-${REF}.private.json`);
+      return { ...f, marker, item, run: (change = {}) =>
+        prepareOwnedDesktopContinuation({ context: f.context, item: { ...item, ...change } }, f.deps) };
+    }
+
+    it("binds one wake to the same original owner, path set and assignment across later deployments", async () => {
+      const f = contract();
+      writeFileSync(f.launcherPath, JSON.stringify({ ...f.launcher, model: "gpt-6.1-sol" }));
+      const result = await f.run();
+      expect(result).toMatchObject({ messageRequired: true, model: "gpt-6.3-astra", threadId: CHILD, receiptPath: f.marker,
+        monitoringVerified: false });
+      const prompt = result.prompt;
+      for (const required of ["courseWorkerNativeIdentity", "Continuation mode: CONTRACT_IMPLEMENTATION", BEFORE,
+        "IMPLEMENT_REUSABLE_SUPPORT", "INSPECT_PROVIDER_CONTRACT", "No additional paths, research", "customer rechecks or email",
+        createHash("sha256").update(JSON.stringify([path])).digest("hex")]) expect(prompt).toContain(required);
+      const recover = prompt.indexOf("recover --batch-ref " + f.item.batchReference);
+      const update = prompt.indexOf("fast-forward only");
+      const packet = prompt.indexOf("packet --batch-ref " + f.item.batchReference);
+      expect(recover).toBeGreaterThan(0);
+      expect(update).toBeGreaterThan(recover);
+      expect(packet).toBeGreaterThan(update);
+      expect(prompt).not.toMatch(/INVESTIGATE_PUBLIC_SOURCE|full-repair release authorization|claim the necessary paths/);
+      expect(prompt).not.toContain(path);
+      expect(f.deps.git).toHaveBeenCalledWith(f.selected,
+        ["log", "-1", "--full-history", "--format=%H", BEFORE + ".." + CURRENT, "--", ":(icase,literal)" + path]);
+      expect(JSON.parse(readFileSync(f.marker, "utf8"))).toMatchObject({ continuationMode: "CONTRACT_IMPLEMENTATION",
+        plannedPathCount: 1, priorTurnId: TURN, childThreadId: CHILD, status: "REQUESTED_NOT_ACKNOWLEDGED" });
+      const next = "c".repeat(40), git = f.deps.git.getMockImplementation()!;
+      f.deps.git.mockImplementation((cwd, args) =>
+        cwd === f.selected && args[0] === "rev-parse" && ["HEAD", "origin/main"].includes(args[1]) ? next : git(cwd, args));
+      await expect(f.run()).resolves.toMatchObject({ outcome: "already_requested", messageRequired: false });
+      expect(f.deps.clientFactory).toHaveBeenCalledOnce();
+      expect(f.client.request.mock.calls.some(([method]) => /start|resume|steer|send/u.test(method))).toBe(false);
+    });
+
+    it.each([{ releaseSha: BEFORE }, { continuationTrigger: undefined }, { plannedPaths: [] }, { plannedPaths: [path, path] },
+      { plannedPaths: ["../other.ts"] }, { plannedPaths: ["/absolute.ts"] }, { plannedPaths: [" src/unsafe.ts"] },
+      { sourceReconciliationOnly: true }, { expiredDemandRecoveryOnly: true }, { failedLearningProgress: {} },
+      { observeExpiredRecovery: {} }, { allowedActions: ["INVESTIGATE_PUBLIC_SOURCE"] }, { verificationRequests: [{}] },
+    ])("refuses expanded or invalid contract evidence %j", async change => {
+      const f = contract();
+      await expect(f.run(change)).rejects.toThrow();
+      expect(f.deps.clientFactory).not.toHaveBeenCalled();
+      expect(existsSync(f.marker)).toBe(false);
+    });
+
+    it.each(["changed-base", "dirty", "branch", "other-worker", "active", "failed", "future", "path-history",
+      "not-ready", "worker-moved", "main-moved", "dirty-after-read", "origin-moved"])("preserves the contract wake on %s", async scenario => {
+      const f = contract(), git = f.deps.git.getMockImplementation()!, request = f.client.request.getMockImplementation()!;
+      if (scenario === "not-ready") f.deps.readProductionProof.mockReturnValue(null as never);
+      f.deps.git.mockImplementation((cwd, args) => {
+        if (scenario === "path-history" && args[0] === "log") return "d".repeat(40);
+        if (f.deps.clientFactory.mock.calls.length && scenario === "dirty-after-read" && cwd === f.worker && args[0] === "status") return " M changed.ts";
+        if (f.deps.clientFactory.mock.calls.length && scenario === "origin-moved" && args[1] === "origin/main") return BEFORE;
+        if (cwd === f.worker && args[0] === "status" && scenario === "dirty") return " M changed.ts";
+        if (cwd === f.worker && args[0] === "branch" && scenario === "branch") return "automation/course-support-another";
+        if (args[0] === "rev-parse" && args[1] === "HEAD") {
+          if (cwd === f.worker && (scenario === "changed-base" || (scenario === "worker-moved" && f.deps.clientFactory.mock.calls.length))) return CURRENT;
+          if (cwd === f.selected && scenario === "main-moved" && f.deps.clientFactory.mock.calls.length) return BEFORE;
+        }
+        return git(cwd, args);
+      });
+      f.client.request.mockImplementation(async method => {
+        if (method === "thread/read" && ["active", "other-worker"].includes(scenario))
+          return { thread: { id: scenario === "active" ? CHILD : PARENT, cwd: f.worker, status: { type: scenario === "active" ? "active" : "idle" } } };
+        if (method === "thread/turns/list" && ["failed", "future"].includes(scenario))
+          return { data: [{ id: TURN, status: scenario === "failed" ? "failed" : "completed", error: null,
+            itemsView: "notLoaded", items: [], completedAt: 1893456120 }] };
+        return request(method);
+      });
+      if (["main-moved", "worker-moved"].includes(scenario)) await expect(f.run()).rejects.toThrow("CONTINUATION_RUNTIME_CHANGED");
+      else if (["changed-base", "dirty", "branch", "other-worker", "failed"].includes(scenario)) await expect(f.run()).rejects.toThrow();
+      else await expect(f.run()).resolves.toMatchObject({ messageRequired: false });
+      if (["path-history", "not-ready"].includes(scenario)) expect(f.deps.clientFactory).not.toHaveBeenCalled();
+      expect(existsSync(f.marker)).toBe(false);
+    });
+  });
+
   it("returns an unpublished simulator repair to its original clean worker for release only", async () => {
     const f = fixture(), candidate = "c".repeat(40), fingerprint = "a".repeat(64);
     const path = "src/lib/course-discovery/owned-reader.ts";

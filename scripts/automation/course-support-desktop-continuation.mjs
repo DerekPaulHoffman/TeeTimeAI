@@ -67,6 +67,21 @@ function inactive(thread) {
     !thread.status.activeTurnId && !thread.status.activeTurn && !thread.status.pendingApproval && !thread.status.needsAttention;
 }
 
+function contractImplementationPrompt({ item, worker, branch, turn, currentSha, guide, guideBytes }) {
+  // Bind scope without embedding untrusted file names in a worker instruction.
+  const digest = createHash("sha256").update(JSON.stringify([...item.plannedPaths].sort())).digest("hex");
+  return [
+    "Continuation mode: CONTRACT_IMPLEMENTATION. Continue only the same expired implementation. This grants no new authority.",
+    `Original assignment: ${item.assignmentRef}. Original batch: ${item.batchReference}. Completed native turn: ${turn.id}.`,
+    `After the native identity check, verify SHA-256 ${createHash("sha256").update(guideBytes).digest("hex")} for ${guide}. Follow only its CONTRACT_IMPLEMENTATION section.`,
+    `Require your original clean checkout ${worker} on unchanged branch ${branch} at exact base ${item.baseSha}. Do not import newer main before recovery.`,
+    `Run the normal production-wrapped recover --batch-ref ${item.batchReference} once as the original owner. Require outcome ready and recovered=true before requesting any packet or importing main.`,
+    `Only after recovery, require unchanged qualified origin/main ${currentSha} and fast-forward only to that exact commit. Then run the production-wrapped packet --batch-ref ${item.batchReference}.`,
+    `Require fresh matching ownership, source, incident cycle and exactly the retained IMPLEMENT_REUSABLE_SUPPORT and INSPECT_PROVIDER_CONTRACT actions. Verify retainedContractPaths has ${item.plannedPaths.length} entries and SHA-256 ${digest} of UTF-8 JSON.stringify([...retainedContractPaths].sort()).`,
+    "Work only on those already claimed paths. No additional paths, research, replay of earlier operations, customer rechecks or email. Stop on drift, conflict, expired authority, ambiguous results or a failed check.",
+  ].join("\n");
+}
+
 /** Read-only execution observation plus a local one-use send marker. No claim,
  * lease, batch result, job clock, model turn or legacy CLI receipt is changed. */
 export async function prepareOwnedDesktopContinuation({ context, item }, dependencies = {}) {
@@ -116,6 +131,8 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       Date.parse(item.checkpoint.ownedStage.leaseExpiresAt) > now)) fail("DESKTOP_SIMULATOR_WAIT_REQUIRED");
   const publishedImplementation = item?.continuationMode === "PUBLISHED_IMPLEMENTATION";
   const pendingImplementation = item?.continuationMode === "PENDING_IMPLEMENTATION";
+  const contractImplementation = item?.continuationMode === "CONTRACT_IMPLEMENTATION";
+  const recoverAtBase = pendingImplementation || contractImplementation;
   const claimedImplementation = item?.continuationMode === "CLAIMED_IMPLEMENTATION";
   const firstClaimedImplementation = claimedImplementation && item.releaseSha === null;
   const registeredImplementation = item?.continuationMode === "REGISTERED_IMPLEMENTATION" || simulatorRelease;
@@ -130,7 +147,13 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       (!sourceReconciliationOnly || item.continuationMode !== "DATA_ONLY" || item.continuationTrigger !== "UNFINISHED_FULL_REPAIR")) {
     fail("DATA_ONLY_SOURCE_RECONCILIATION_REQUIRED");
   }
-  if (![undefined, "DATA_ONLY", "PUBLISHED_IMPLEMENTATION", "CLAIMED_IMPLEMENTATION", "REGISTERED_IMPLEMENTATION", "PENDING_IMPLEMENTATION"].includes(item?.continuationMode)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
+  if (![undefined, "DATA_ONLY", "PUBLISHED_IMPLEMENTATION", "CLAIMED_IMPLEMENTATION", "REGISTERED_IMPLEMENTATION", "PENDING_IMPLEMENTATION", "CONTRACT_IMPLEMENTATION"].includes(item?.continuationMode)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
+  // No late-learning, verification, release, source-reconciliation or additional recovery payload.
+  if (contractImplementation && (Object.keys(item).sort().join(",") !==
+      "assignmentRef,baseSha,batchReference,continuationMode,continuationTrigger,kind,launcherReceiptPath,plannedPaths,releaseSha,threadId" ||
+      item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" || item.releaseSha !== null || !validPaths(item.plannedPaths) ||
+      new Set(item.plannedPaths.map(path => path.toLowerCase())).size !== item.plannedPaths.length ||
+      item.plannedPaths.some(path => path.trim() !== path))) fail("ORIGINAL_CONTRACT_IMPLEMENTATION_REQUIRED");
   if (pendingImplementation && (simulator || item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" ||
       item.releaseSha !== null || item.plannedPaths !== undefined || sourceReconciliationOnly || expiredDemandRecoveryOnly ||
       item.failedLearningProgress !== undefined)) fail("ORIGINAL_PENDING_IMPLEMENTATION_REQUIRED");
@@ -139,7 +162,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   if ((!simulator && item?.kind !== "OWNED_OUTDOOR_FULL_REPAIR") || !UUID.test(item.threadId ?? "") || item.threadId === environment.CODEX_THREAD_ID ||
       !/^course-assignment-[a-f0-9-]{36}$/u.test(item.assignmentRef ?? "") ||
       !SHA.test(item.baseSha ?? "") ||
-      (!simulator && (!/^[A-Za-z0-9_-]{1,200}$/u.test(item.batchReference ?? "") || (!firstClaimedImplementation && !pendingImplementation &&
+      (!simulator && (!/^[A-Za-z0-9_-]{1,200}$/u.test(item.batchReference ?? "") || (!firstClaimedImplementation && !recoverAtBase &&
         (!SHA.test(item.releaseSha ?? "") || (publishedImplementation || registeredImplementation ? item.releaseSha === item.baseSha : item.releaseSha !== item.baseSha))))) ||
       !isAbsolute(item.launcherReceiptPath ?? "")) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
   const launcher = readJson(item.launcherReceiptPath);
@@ -150,7 +173,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const worker = realpathSync(launcher.cwd);
   if (execute(worker, ["branch", "--show-current"]) !== launcher.branch || execute(worker, ["status", "--porcelain"])) fail("ORIGINAL_WORKER_CHANGED");
   const workerHead = execute(worker, ["rev-parse", "HEAD"]);
-  if (pendingImplementation && workerHead !== item.baseSha) fail("ORIGINAL_PENDING_IMPLEMENTATION_BASE_CHANGED");
+  if (recoverAtBase && workerHead !== item.baseSha) fail("ORIGINAL_PENDING_IMPLEMENTATION_BASE_CHANGED");
   const progress = readFailedLearningProgress(item, now, simulatorLearning);
   const originalSimulatorAdmittedHere = simulatorLearning && progress?.simulatorExecutionRuntime === workerHead;
   const simulatorLearningMarkerName = `desktop-simulator-learning-${item.assignmentRef}-${item.releaseSha}.private.json`;
@@ -168,6 +191,8 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     ? `desktop-simulator-wait-${item.assignmentRef}-${item.claimRevision}.private.json`
     : pendingImplementation
     ? `desktop-pending-implementation-${item.assignmentRef}.private.json`
+    : contractImplementation
+    ? `desktop-contract-implementation-${item.assignmentRef}.private.json`
     : registeredImplementation || expiredDemandRecoveryOnly
     ? `desktop-repair-${expiredDemandRecoveryOnly ? "expired-demand" : "registered"}-${item.assignmentRef}-${item.releaseSha}.private.json`
     : `desktop-repair-continuation-${item.assignmentRef}-${currentSha}.private.json`);
@@ -248,6 +273,13 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const parentCommon = realpathSync(resolve(selected, execute(selected, ["rev-parse", "--git-common-dir"])));
   if (!same(common, parentCommon) || same(common, realpathSync(execute(worker, ["rev-parse", "--absolute-git-dir"])))) fail("ORIGINAL_LINKED_WORKER_REQUIRED");
   if (!localCandidate) execute(selected, ["merge-base", "--is-ancestor", workerHead, currentSha]);
+  // A different release never refreshes an expired path claim. Even a later
+  // revert requires reconciliation. Match literal paths on Windows as Git does.
+  if (contractImplementation && currentSha !== item.baseSha && execute(selected,
+    ["log", "-1", "--full-history", "--format=%H", `${item.baseSha}..${currentSha}`, "--",
+      ...item.plannedPaths.map(path => `:(icase,literal)${path}`)])) {
+    return { outcome: "contract_path_changed", messageRequired: false, monitoringVerified: false };
+  }
   let marker = primaryMarker, prior = null, registeredRuntimeChanged = false;
   // A one-use wake is not proof that the new turn ever ran. Only observe
   // an already-recovered detached assignment. Never replay its request.
@@ -303,7 +335,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const cli = (dependencies.inspectCli ?? inspectPinnedWorkerCli)(selected);
   const runtime = (dependencies.resolveRuntime ?? resolveCourseSupportWorkerRuntime)();
   if (cli.status !== "current" || runtime.status !== "available" || !isAbsolute(runtime.nodePath ?? "")) fail("PARENT_RUNTIME_UNAVAILABLE");
-  if (pendingImplementation || sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
+  if (recoverAtBase || sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
       (item.continuationMode === "DATA_ONLY" && currentSha !== item.baseSha)) {
     let proof;
     try { proof = await (dependencies.readProductionProof ?? readDesktopContinuationProduction)({ selected, nodePath: runtime.nodePath, currentSha }); }
@@ -344,6 +376,11 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     if (simulatorLearning && progress && !prior && (turn.completedAt + 1) * 1000 < Date.parse(progress.completedAt))
       return { outcome: "original_admission_turn_not_observed", messageRequired: false };
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
+    if (contractImplementation && (turn.completedAt * 1000 > now || execute(worker, ["branch", "--show-current"]) !== launcher.branch ||
+        execute(worker, ["status", "--porcelain"]) || execute(selected, ["rev-parse", "origin/main"]) !== currentSha ||
+        execute(selected, ["status", "--porcelain"]))) {
+      return { outcome: "contract_evidence_changed", messageRequired: false, monitoringVerified: false };
+    }
     if (expiredRecovery) {
       if ((turn.completedAt + 1) * 1000 < Date.parse(prior.preparedAt) || turn.completedAt * 1000 > now ||
           execute(worker, ["status", "--porcelain"])) return { outcome: "original_recovery_unconfirmed", messageRequired: false };
@@ -377,7 +414,9 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     const simulatorPurpose = progress
       ? `A linked late learner just failed. ${retainedMethodInstruction} If the evidence is insufficient, diagnose the failure and claim only the reusable tooling paths needed for a new, tested correction. This wake grants no provider reads. Do not repeat the failed learner or send email.`
       : `${retainedMethodInstruction} If the deployed repair adds missing browser evidence and the retained captures cannot establish a method, complete one unspent source-read only if a fresh inspection of your recovered claim explicitly lists it in researchGuide.suggestedReads. Follow the current source and mode exactly with the qualified browser. Keep the existing read count, source, access and provider limits. This is the original assignment's next authorized observation; no new budget, replay of a denied or uncertain read, or provider route supplied by the operator. If no method can be established, use recover-learning without a recipe only for a registered change to reader or discovery behavior relevant to a recorded failure. A reporting-only repair does not qualify an unchanged learner. Otherwise retain the original diagnosis. Do not edit configuration, request manual checks or send email. Keep the original failed clock. A queued result proves admission only.`;
-    const message = buildWorkerFirstTurnPrompt(simulatorRelease
+    const message = buildWorkerFirstTurnPrompt(contractImplementation
+      ? contractImplementationPrompt({ item, worker, branch: launcher.branch, turn, currentSha, guide, guideBytes })
+      : simulatorRelease
       ? `Resume only your SAME original simulator Desktop assignment ${item.assignmentRef}, with expired VERIFYING revision ${item.claimRevision}. Your preserved, registered candidate is ${item.releaseSha}. Revalidate your native identity and current original lease, source and planned paths before any writes. Continue its release using the existing exact-head CI run, ownership and production proof commands. If that CI failed, correct the proven defect within your existing claimed paths and qualify the new exact head. If main advanced, preserve committed code, merge the qualified main in your same branch, re-register the exact reviewed result and validate it. Verify First user Chrome. Do not replay any failed source read or run a second build of the same healthy candidate. This wake grants no provider reads, source changes, new claims, or email. After the existing release is qualified, hand a reusable method to independent replay only under the simulator full-repair guide.${commonInstruction}`
       : simulatorLearning
       ? `Resume your SAME original simulator Desktop assignment ${item.assignmentRef}, at expired VERIFYING revision ${item.claimRevision}. The human authorized your original ChatGPT Desktop continuation. Your exact own deployed repair is ${item.releaseSha}. On your clean original branch fast-forward to the exact reviewed main while preserving that registered SHA. Verify First user Chrome, then re-read the current owner, source and revision. ${simulatorPurpose} Stop on any changed claim, denied command or unverified runtime.${commonInstruction}`
@@ -395,7 +434,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       continuationMode: simulatorRelease ? "SIMULATOR_REGISTERED_RELEASE" : simulatorLearning ? "SIMULATOR_LEARNING_RECOVERY" :
         simulatorResearch ? "SIMULATOR_RESEARCH" : simulatorReadFailure ? "SIMULATOR_SETTLED_READ_FAILURE" :
         simulator ? "SIMULATOR_WAITING_IMPLEMENTATION" : item.continuationMode ?? "DATA_ONLY",
-      plannedPathCount: claimedImplementation ? item.plannedPaths.length : 0,
+      plannedPathCount: claimedImplementation || contractImplementation ? item.plannedPaths.length : 0,
       ...(simulator ? { claimRevision: item.claimRevision } : {}),
       ...(sourceReconciliationOnly ? { sourceReconciliationOnly: true } : {}),
       ...(expiredDemandRecoveryOnly ? { expiredDemandRecoveryOnly: true } : {}),

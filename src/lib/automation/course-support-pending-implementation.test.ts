@@ -44,6 +44,74 @@ function fixture() {
 }
 
 describe("scheduled implementation follow-through", () => {
+  function contractFixture() {
+    const f = fixture();
+    const { batch, audit } = f;
+    batch.status = "IMPLEMENTING";
+    batch.summary.plannedPaths.push("src/lib/automation/provider-contract-inspection.ts");
+    const route = { workMode: "IMPLEMENT_REUSABLE_SUPPORT", strategyAction: "REPAIR_PROVIDER_ADAPTER", playbookStage: "OFFICIAL_IDENTITY" };
+    Object.assign(batch.summary.remediation, { ...route, requiresImplementationPath: true, allowUnchangedRuntime: false });
+    Object.assign(batch.summary.claim.actionPlan, { route });
+    batch.summary.claim.actionPlan.allowedActions.push("INSPECT_PROVIDER_CONTRACT");
+    const entry = batch.incidents[0];
+    Object.assign(entry, { postProbeId: null, verifiedAt: null });
+    Object.assign(entry.incident, { engineeringOnly: false, activeRealSearchCount: 0, resolvedAt: null, decisionAt: null });
+    Object.assign(audit.target, { formerDemand: true });
+    return f;
+  }
+
+  it("wakes just the original contract owner with the existing paths, no release and no public research", async () => {
+    const f = contractFixture(), before = structuredClone(f.batch);
+    expect(await f.run()).toEqual([{ kind: "OWNED_OUTDOOR_FULL_REPAIR", continuationMode: "CONTRACT_IMPLEMENTATION",
+      continuationTrigger: "UNFINISHED_FULL_REPAIR", threadId: f.batch.ownerThreadId, baseSha: f.batch.baseSha, releaseSha: null,
+      plannedPaths: before.summary.plannedPaths, assignmentRef: f.audit.assignmentRef,
+      batchReference: f.batch.reference, launcherReceiptPath: f.audit.launcherReceiptPath }]);
+    expect(f.batch).toEqual(before);
+  });
+
+  it.each(["live", "missing-path", "traversal", "duplicate-path", "verification", "probe", "execution", "request",
+    "release", "imported-base", "deployed", "unchecked", "wrong-stage", "extra-action", "missing-action", "wrong-primary",
+    "foreign-owner", "foreign-base", "duplicate-receipt", "stale-source", "changed-provider", "changed-cycle", "changed-failure",
+    "new-demand", "missing-demand", "busy-provider", "resolved", "other-assignment", "busy-writer"])
+  ("does not consume a contract continuation when the claim is %s", async scenario => {
+    const f = contractFixture(), { batch, audit, now, tx } = f, { summary } = batch;
+    const entry = batch.incidents[0], plan = summary.claim.actionPlan;
+    if (scenario === "live") batch.leaseExpiresAt = new Date(+now + 1);
+    if (scenario === "missing-path") summary.plannedPaths.length = 0;
+    if (scenario === "traversal") summary.plannedPaths.push("src/../unowned.ts");
+    if (scenario === "duplicate-path") summary.plannedPaths.push(summary.plannedPaths[0].replace("provider", "Provider"));
+    if (scenario === "verification") entry.verificationRequests.push({ id: "previous" });
+    if (scenario === "probe") Object.assign(entry, { postProbeId: "previous" });
+    if (scenario === "execution") Object.assign(summary, { searchExecutionFence: { settled: false } });
+    if (scenario === "request") Object.assign(batch, { recheckDispatchStartedAt: now });
+    if (scenario === "release") Object.assign(batch, { releaseSha: "c".repeat(40) });
+    if (scenario === "imported-base") Object.assign(batch, { releaseSha: batch.baseSha });
+    if (scenario === "deployed") Object.assign(batch, { deployedAt: now });
+    if (scenario === "unchecked") Object.assign(summary.remediation, { allowUnchangedRuntime: true });
+    if (scenario === "wrong-stage") Object.assign(summary.remediation, { playbookStage: "CALENDAR" });
+    if (scenario === "extra-action") plan.allowedActions.push("INVESTIGATE_PUBLIC_SOURCE");
+    if (scenario === "missing-action") plan.allowedActions.pop();
+    if (scenario === "wrong-primary") plan.primaryAction = "VERIFY_CURRENT_RUNTIME";
+    if (scenario === "foreign-owner") audit.childThreadId = "foreign";
+    if (scenario === "foreign-base") audit.baseSha = "d".repeat(40);
+    if (scenario === "duplicate-receipt") tx.automationRun.findMany.mockResolvedValue([{ audit }, { audit }]);
+    if (scenario === "stale-source") summary.claim.providerSnapshotFingerprint = "d".repeat(64);
+    if (scenario === "changed-provider") entry.course.providerFamilyKey = "OTHER";
+    if (scenario === "changed-cycle") entry.incident.cycle++;
+    if (scenario === "changed-failure") summary.claim.failureFingerprint = "new";
+    if (scenario === "new-demand") Object.assign(entry.incident, { activeRealSearchCount: 1 });
+    if (scenario === "missing-demand") audit.target.detachedOutdoor = false;
+    if (scenario === "busy-provider") tx.providerRequestLease.findFirst.mockResolvedValue({ slot: 1 } as never);
+    if (scenario === "resolved") Object.assign(entry.incident, { resolvedAt: now });
+    if (scenario === "other-assignment") entry.incident.activeBatchId = "other";
+    if (scenario === "busy-writer") {
+      const active = { ...batch, id: "other", leaseExpiresAt: new Date(+now + 1000) };
+      expect(await collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient, [batch, active] as never, now)).toEqual([]);
+    } else if (scenario === "duplicate-receipt") {
+      await expect(f.run()).rejects.toThrow("ambiguous");
+    } else expect(await f.run()).toEqual([]);
+  });
+
   function cohort(count: number) {
     const members = Array.from({ length: count }, (_, index) => {
       const f = fixture(), suffix = String(index + 1).padStart(12, "0");

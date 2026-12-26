@@ -1,5 +1,16 @@
 # Continue the same unresolved Desktop repair
 
+## CONTRACT_IMPLEMENTATION
+
+This section is the entire procedure for a contract-only wake. No other continuation instructions apply to it.
+
+1. Verify the native identity, guide digest, original branch and clean original base in the private message. Use only the existing ChatGPT sign-in and `gpt-6.3-astra`. Run the normal production-wrapped `recover --batch-ref <reference>` once as that original owner, before importing main or reading the packet. Stop unless it returns `ready` and `recovered=true`.
+2. Require the exact approved Git release in the message to remain current on main and both production aliases. Fast-forward only to that commit on the same clean branch. Never rebase, reset, merge an unpublished candidate or register imported code as a repair. If main changed, stop.
+3. Read the protected `packet --batch-ref <reference>` under the recovered lease. Require one matching pending incident, current owner, cycle, provider snapshot, unexecuted claim and no release or verification. Check the count and digest of `retainedContractPaths` against the message. Require the original `IMPLEMENTATION_REQUIRED` plan with only `IMPLEMENT_REUSABLE_SUPPORT` and `INSPECT_PROVIDER_CONTRACT`. Stop on any difference, missing evidence, lost lease, conflicting owner or uncertain operation.
+4. Use retained evidence and only those claimed paths for a reusable implementation and focused offline tests. An inspection is permitted only if explicitly authorized, still unspent and within the protected contract command's bounds. Do not research sources, claim paths, retry spent operations, override access barriers, start another worker, run customer checks or send email. Preserve all existing release gates. Do not invoke a release or verification action that would exceed this scope. Report any remaining blocker without marking the course monitored.
+
+## Other continuation modes
+
 For `EXPIRED_DEMAND_CLOSEOUT_ONLY`, use the exact command in the sealed prompt from your original clean branch at the tested current main. This closes the original expired claim only after the database confirms its alert naturally completed, the registered release is published, and no learner or detached verification is active. The closed alert, failed learning clock, release and historical observations are retained. Stop after the typed closeout. Ordinary scheduling owns any new demand.
 
 Before a source-reconciliation-only intent is consumed, the controller reads both actual canonical deployment targets and requires the same Ready Git/main build for its exact tested runtime and project. Building, split or unavailable production evidence defers this tick without a native chat call or one-use marker. The next normal tick reconsiders after readiness changes. This prevents a valid original worker from being resumed into a deployment wait that cannot yet succeed; it grants no provider read, lease or replay of a failed command.

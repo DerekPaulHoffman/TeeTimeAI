@@ -121,7 +121,12 @@ async function livePublicCalendar(c:Venue,read:Read) {
     if(new URL(result.finalUrl).origin!==home.origin) return null;
     const facts=inspectPage(result.html,result.finalUrl,c.name);
     if(!facts.headings.length) return null;
-    const urls=[...new Set(facts.links.filter(l=>/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$|^daily rates (?:and|&) (?:online )?tee times$/i.test(l.label)).map(l=>l.url))];
+    // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
+    // every other booking destination in the ambiguity check, even unknown ones.
+    const urls=[...new Set(facts.links
+      .filter(l=>/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$|^daily rates (?:and|&) (?:online )?tee times$/i.test(l.label))
+      .map(l=>l.url)
+      .filter(url=>!url.startsWith("tel:") && !/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(url)))];
     if(urls.length!==1) return null;
     const target=teeItUp(urls[0]);
     if(target) {

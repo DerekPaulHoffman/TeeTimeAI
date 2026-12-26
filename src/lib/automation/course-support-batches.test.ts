@@ -22028,6 +22028,36 @@ describe("course-support batch ordinals", () => {
     };
   }
 
+  it("returns only the retained contract paths under the current owner, lease, plan and source", async () => {
+    const batch = sourceSearchBatch();
+    const entry = batch.incidents[0];
+    const route = { workMode: "IMPLEMENT_REUSABLE_SUPPORT", strategyAction: "REPAIR_PROVIDER_ADAPTER", playbookStage: "OFFICIAL_IDENTITY" };
+    Object.assign(batch, { reference: "batch-ref", createdAt: now, status: "IMPLEMENTING", releaseSha: null, deployedAt: null,
+      recheckDispatchStartedAt: null, providerFamilyKey: entry.incident.providerFamilyKey, failureFingerprint: entry.incident.failureFingerprint });
+    const paths = ["src/lib/automation/provider-contract-inspection.ts"];
+    Object.assign(batch, { recheckDispatchKey: null, recheckDispatchedAt: null });
+    const verificationRequests: { id: string }[] = [];
+    Object.assign(entry, { postProbeId: null, verifiedAt: null, verificationRequests });
+    Object.assign(batch.summary, { plannedPaths: paths, searchExecutionFence: null });
+    const directive = batch.summary.remediation;
+    Object.assign(directive, { ...route, reason: "IMPLEMENTATION_REQUIRED", requiresImplementationPath: true, allowUnchangedRuntime: false });
+    Object.assign(directive.attempts[0], { reason: directive.reason, approach: route, actionPlan: { schemaVersion: 1, route,
+      primaryAction: route.workMode, allowedActions: [route.workMode, "INSPECT_PROVIDER_CONTRACT"] } });
+    prismaMocks.batchFindFirst.mockResolvedValue(batch);
+    const read = () => getCourseSupportBatchPacket({ batchId: "batch-1", leaseToken: "lease-1", ownerThreadId: "owner-thread", now });
+    expect(await read()).toMatchObject({ outcome: "ready", retainedContractPaths: paths });
+    expect(prismaMocks.batchFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      leaseToken: "lease-1", ownerThreadId: "owner-thread", leaseExpiresAt: { gte: now } }) }));
+    paths.push("../not-claimed.ts");
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+    paths.pop();
+    verificationRequests.push({ id: "spent" });
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+    verificationRequests.pop();
+    verificationMocks.buildCourseSupportProviderSnapshotFingerprint.mockReturnValue("c".repeat(64));
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+  });
+
   it("freezes expired engineering lease eligibility in the owned packet", async () => {
     const base = sourceSearchBatch();
     const entry = base.incidents[0];

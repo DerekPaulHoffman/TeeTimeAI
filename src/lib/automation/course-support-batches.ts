@@ -3,7 +3,7 @@ import { excludeDiscoveryPilotTargets } from "@/lib/course-discovery/legacy-excl
 import { isGeneralDiscoveryEnabled } from "@/lib/course-discovery/config";
 
 import { Prisma } from "@prisma/client";
-import { fullRepairContinuationMode, fullRepairReadProgressMatchesClaim, interruptedClaimedFullRepairPaths, isDataOnlyFullRepair, readLegacyFullRepairBaseVerification, retainOlderFullRepairReleaseWindows } from "./course-support-full-repair";
+import { fullRepairContinuationMode, fullRepairReadProgressMatchesClaim, hasNoRepairExecution, interruptedClaimedFullRepairPaths, isDataOnlyFullRepair, readLegacyFullRepairBaseVerification, retainedContractImplementationPaths, retainOlderFullRepairReleaseWindows } from "./course-support-full-repair";
 import type {
   AutomationReason,
   BookingMethod,
@@ -7303,6 +7303,7 @@ export async function getCourseSupportBatchPacket(input: {
     },
     select: {
       reference: true,
+      status: true,
       providerFamilyKey: true,
       failureFingerprint: true,
       createdAt: true,
@@ -7310,7 +7311,9 @@ export async function getCourseSupportBatchPacket(input: {
       summary: true,
       releaseSha: true,
       deployedAt: true,
+      recheckDispatchKey: true,
       recheckDispatchStartedAt: true,
+      recheckDispatchedAt: true,
       incidents: {
         orderBy: [
           { course: { name: "asc" } },
@@ -7325,6 +7328,8 @@ export async function getCourseSupportBatchPacket(input: {
           proofSnapshot: true,
           verifiedAt: true,
           verifiedIncidentUpdatedAt: true,
+          postProbeId: true,
+          verificationRequests: { take: 1, select: { id: true } },
           course: {
             select: {
               ...DETACHED_VERIFICATION_COURSE_SELECT,
@@ -7333,6 +7338,9 @@ export async function getCourseSupportBatchPacket(input: {
           incident: {
             select: {
               id: true,
+              activeBatchId: true,
+              status: true,
+              failureFingerprint: true,
               cycle: true,
               kind: true,
               providerFamilyKey: true,
@@ -7364,6 +7372,23 @@ export async function getCourseSupportBatchPacket(input: {
   const remediationDirective = readCourseSupportRemediationDirective(
     batch.summary,
   );
+  // An owner must compare the exact path set again after recovering the
+  // original lease. This projection cannot add paths or grant source access.
+  const contractEntry = batch.incidents.length === 1 ? batch.incidents[0] : null;
+  const contractSummary = asJsonObject(batch.summary);
+  const contractClaim = batch.status === "IMPLEMENTING" && batch.releaseSha === null && !contractSummary.releaseProvenance &&
+    remediationDirective?.reason === "IMPLEMENTATION_REQUIRED" && contractEntry?.result === "PENDING" &&
+    contractEntry.postProbeId === null && contractEntry.verifiedAt === null && contractEntry.verificationRequests.length === 0 &&
+    hasNoRepairExecution({ ...batch, result: contractEntry.result, summary: contractSummary }) &&
+    contractEntry.incident.activeBatchId === input.batchId && contractEntry.incident.status === "AUTO_INVESTIGATING" &&
+    contractEntry.incident.failureFingerprint === batch.failureFingerprint &&
+    contractEntry.incident.cycle === contractEntry.cycle &&
+    contractEntry.incident.providerFamilyKey === batch.providerFamilyKey
+    ? readCourseSupportRemediationClaimAttempt({ summary: batch.summary, courseId: contractEntry.course.id, expectedAttemptCount: 1 }) : null;
+  const retainedContractPaths = contractClaim && contractClaim.failureFingerprint === batch.failureFingerprint &&
+    contractEntry && contractClaim.providerSnapshotFingerprint === buildCourseSupportProviderSnapshotFingerprint(contractEntry.course)
+    ? retainedContractImplementationPaths({ directive: remediationDirective, actionPlan: contractClaim.actionPlan,
+        paths: contractSummary.plannedPaths }) : null;
   const { discoveryEngineeringContext } = await import("@/lib/course-discovery/engineering-repair");
   const discoveryEngineeringContexts = new Map(await Promise.all(batch.incidents.map(async entry => [entry.id,
     await discoveryEngineeringContext(prisma, { courseId: entry.course.id }, entry.incident.id, now)] as const)));
@@ -7419,6 +7444,7 @@ export async function getCourseSupportBatchPacket(input: {
       )
       .map((entry) => entry.id),
     remediation: remediationDirective,
+    ...(retainedContractPaths ? { retainedContractPaths } : {}),
     verificationDiagnostics: retainedCourseSupportVerificationDiagnostics(batch.summary),
     courses: orderCourseSupportBatchIncidents(batch.incidents).map(
       (entry, index) => {

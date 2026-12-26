@@ -175,6 +175,37 @@ it("follows official tee time links only to a single matching facility",async()=
   expect(await findPublicCalendar(venue,read(target,'<a href="/other">Tee times</a>'))).toBeNull();
   expect(await findPublicCalendar({...venue,name:"Different Club"},read(target))).toBeNull();
 });
+it.each(["tel:+15555551212","https://www.driverpos.io/fixture/sign-in"])(
+  "keeps a unique public calendar beside %s and still verifies the facility",async old=>{
+    const course={...scheduled,...venue,address:"1 Main St, Dallas, TX 75001, USA"};
+    const target="https://green-valley.book.teeitup.com/?course=41";
+    const {store,event}=scheduledReview(course,target);
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:
+      '<h1>Green Valley Golf Club</h1><a href="'+old+'">Tee Times</a><a href="'+target+'">Book a Tee Time</a>'}));
+    const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+    const request=vi.fn(async()=>Response.json([facility]));
+    const check=()=>readCandidateCalendar(store as unknown as Store,course,now,read,request);
+    expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+    expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:target}},city:null});
+    request.mockResolvedValueOnce(Response.json([{...facility,id:42}]));
+    expect(await check()).toBeNull();
+    event.evidenceUrl=target+"2";
+    expect(await check()).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.every(([url])=>url===course.website)).toBe(true);
+  });
+it("keeps ambiguous tee time links blocked and preserves an existing booking destination",async()=>{
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const login="https://www.driverpos.io/fixture/sign-in";
+  const read=(...links:string[])=>vi.fn(async(finalUrl:string)=>({finalUrl,html:
+    "<h1>Green Valley Golf Club</h1>"+links.map(link=>'<a href="'+link+'">Book Tee Times</a>').join("")}));
+  expect(await findPublicCalendar(venue,read(login,"tel:+15555551212"))).toBeNull();
+  for(const other of [target+"2",login+"?redirect=calendar","https://other.example/sign-in","/other"])
+    expect(await findPublicCalendar(venue,read(login,target,other))).toBeNull();
+  const page=read(login,target);
+  expect(await findPublicCalendar({...venue,detectedBookingUrl:login},page)).toBeNull();
+  expect(page).not.toHaveBeenCalled();
+});
 it("requires exact venue and prior source before checking a moved calendar",()=>{
   const snow={name:"Mount Snow Golf Club",address:"95 Country Club Rd, West Dover, VT 05356, USA",
     family:"mountsnow.quick18.com",website:"https://www.mountsnow.com/explore-the-resort/activities-and-events/summer-activities/golf.aspx",

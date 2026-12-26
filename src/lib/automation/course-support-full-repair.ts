@@ -30,7 +30,7 @@ export function fullRepairContinuationMode(input: {
 /** A changed source with no implementation belongs to the original owner's
  * existing reconciliation path, never to research using the stale claim. */
 export function fullRepairSourceContinuation(input: {
-  mode: ReturnType<typeof fullRepairContinuationMode> | "REGISTERED_IMPLEMENTATION" | "PENDING_IMPLEMENTATION"; result: string;
+  mode: ReturnType<typeof fullRepairContinuationMode> | "REGISTERED_IMPLEMENTATION" | "PENDING_IMPLEMENTATION" | "CONTRACT_IMPLEMENTATION"; result: string;
   claimedFingerprint: string; currentFingerprint: string;
 }) {
   if (!input.mode || !/^[a-f0-9]{64}$/u.test(input.claimedFingerprint) ||
@@ -47,7 +47,8 @@ type UnexecutedFullRepairProgress = {
   summary: Record<string, unknown>;
 };
 
-function isUnexecutedFullRepair(input: UnexecutedFullRepairProgress) {
+export function hasNoRepairExecution(input: Pick<UnexecutedFullRepairProgress, "summary" | "result" | "deployedAt" |
+  "recheckDispatchKey" | "recheckDispatchStartedAt" | "recheckDispatchedAt">) {
   const fence = readPersistedCourseSupportSearchExecutionFence(input.summary.searchExecutionFence);
   // A first implementation can retain the empty fence captured at claim time.
   // Preserve a registered candidate only before any real search execution.
@@ -55,9 +56,13 @@ function isUnexecutedFullRepair(input: UnexecutedFullRepairProgress) {
     fence.memberships.length === 0 && fence.deletedSearchRefs.length === 0 && fence.probeEvidenceBySearch.length === 0 &&
     fence.probeEvidenceRefs.length === 0 && fence.providerExecutionAttemptCourseRefs.length === 0 &&
     fence.searchExecutionMayHaveStartedCourseRefs.length === 0;
-  return input.result === "PENDING" && input.deployedAt === null && input.leaseExpiresAt <= input.now &&
+  return input.result === "PENDING" && input.deployedAt === null &&
     input.recheckDispatchKey === null && input.recheckDispatchStartedAt === null && input.recheckDispatchedAt === null &&
     (input.summary.searchExecutionFence === null || emptyClaimFence) && input.summary.recheckDispatch == null;
+}
+
+function isUnexecutedFullRepair(input: UnexecutedFullRepairProgress) {
+  return input.leaseExpiresAt <= input.now && hasNoRepairExecution(input);
 }
 
 /** A stopped first turn can retain its original implementation authority
@@ -79,6 +84,30 @@ export function interruptedClaimedFullRepairPaths(input: UnexecutedFullRepairPro
     Array.isArray(paths) && paths.length > 0 && paths.length <= 32 &&
     paths.every(path => typeof path === "string" && path.length > 0 && path.length <= 300)
     ? paths as string[] : null;
+}
+
+/** Report only the retained paths of a provider contract repair. This does
+ * not grant the wider source investigation allowed for a failed learner. */
+export function retainedContractImplementationPaths(input: {
+  directive?: { reason: string | null; workMode: string; strategyAction: string; requiresImplementationPath: boolean;
+    allowUnchangedRuntime: boolean; playbookStage: string | null } | null;
+  actionPlan?: { primaryAction: string; allowedActions: readonly string[];
+    route: { workMode: string; strategyAction: string; playbookStage: string | null } } | null;
+  paths: unknown;
+}) {
+  const { directive, actionPlan, paths } = input;
+  if (directive?.reason !== "IMPLEMENTATION_REQUIRED" || directive.workMode !== "IMPLEMENT_REUSABLE_SUPPORT" ||
+      directive.playbookStage !== "OFFICIAL_IDENTITY" || directive.requiresImplementationPath !== true ||
+      directive.allowUnchangedRuntime !== false || actionPlan?.primaryAction !== "IMPLEMENT_REUSABLE_SUPPORT" ||
+      directive.strategyAction !== "REPAIR_PROVIDER_ADAPTER" || actionPlan.route?.workMode !== directive.workMode ||
+      actionPlan.route.playbookStage !== directive.playbookStage || actionPlan.route.strategyAction !== directive.strategyAction ||
+      actionPlan.allowedActions.length !== 2 || !actionPlan.allowedActions.includes("IMPLEMENT_REUSABLE_SUPPORT") ||
+      !actionPlan.allowedActions.includes("INSPECT_PROVIDER_CONTRACT") ||
+      !Array.isArray(paths) || paths.length < 1 || paths.length > 32 ||
+      !paths.every((path): path is string => typeof path === "string" && path.length <= 300 &&
+        /^(?:src|scripts|tests)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:ts|tsx|mjs|js)$/u.test(path)) ||
+      new Set(paths.map(path => path.toLowerCase())).size !== paths.length) return null;
+  return paths.slice().sort();
 }
 
 export function interruptedRegisteredFullRepairPaths(input: UnexecutedFullRepairProgress) {
