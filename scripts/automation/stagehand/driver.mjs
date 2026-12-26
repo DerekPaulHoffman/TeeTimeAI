@@ -285,7 +285,7 @@ export async function settleSourceDocument(read,{deadline,signal,now=Date.now,sl
 }
 
 export async function openStagehandSession({ model, deadline, cwd, signal, onMetrics, onNativeSourceWitness, onNativeFrameSourceWitness, onNativeIntermediaryWitness, modelDisabled = false, sourceRoutingOnly = false, ownedBrowser }, { loadRuntime = loadStagehandRuntime, createModel = createStagehandCodexModel, createNativePointer = createNativeAnchorPointer } = {}) {
-  if (!modelDisabled && model !== 'gpt-6.1-sol') throw new Error('SOL_ONLY_MODEL_REQUIRED');
+  if (!modelDisabled && model !== 'gpt-6.3-astra') throw new Error('ASTRA_ONLY_MODEL_REQUIRED');
   if (!Number.isFinite(deadline) || deadline <= Date.now()) throw new Error('ORIGINAL_DEADLINE_EXPIRED');
   const owned = validateOwnedBrowserConnection(ownedBrowser);
   const openedAt = Date.now();

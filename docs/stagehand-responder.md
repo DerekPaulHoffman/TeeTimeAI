@@ -1,4 +1,12 @@
-# Stagehand and Sol responder
+# Stagehand and Astra responder
+
+Both historical transport names (`STAGEHAND_SOL` and `NATIVE_SOL`) select GPT-6.3 Astra.
+On Windows, model turns use the signed Codex Desktop package with the existing ChatGPT account.
+The pinned metadata client can acknowledge a model that the service will decline at turn time.
+Keep the preparation receipt and the evidence of a completed model turn separate.
+Use `-UpgradeToAstra` only on the manual, drained upgrade from a verified Sol installation.
+After migration the normal updater requires Astra in the activation record and live poll.
+If model preparation is unavailable, saved recipes and public calendars remain independent.
 
 The local supervisor keeps durable jobs and immutable first-pickup/deadline
 timestamps in Postgres. Stagehand finds an official-linked public source;
@@ -86,12 +94,12 @@ every replay. Existing named-contact proofs retain their prior scope.
 `COURSE_DISCOVERY_WORKER_MODE` is local operator configuration:
 
 - `STAGEHAND_SOL` is the normal default. Source discovery uses the pinned
-  Stagehand 4.3.0 SDK and GPT-6.1 Sol at medium reasoning through the current
+  Stagehand 4.3.0 SDK and GPT-6.3 Astra at medium reasoning through the current
   ChatGPT sign-in. No API-key or alternate-model fallback exists.
 - `REUSE_ONLY` disables cold claims, model preparation and inference. Existing
   recipe executions retain their ordinary claim/result and cancellation checks.
   Use this mode for the restart/changed-parameter acceptance step.
-- `NATIVE_SOL` explicitly selects the prior Sol worker for rollback. A failed
+- `NATIVE_SOL` explicitly selects the native Astra worker for rollback. A failed
   Stagehand run never silently switches strategies or resets a clock.
 
 The managed startup event records the validated handler's effective `workerMode`.
@@ -234,7 +242,7 @@ Before another model extraction, the controller can propose the one strict
 supported public source found in two stable, current native document captures.
 The URL, document, loader, visibility and original deadline remain bound.
 Ambiguous choices, stale captures or overflowing link/frame lists retain the
-existing Stagehand/Sol path. This shortcut supplies routing only; it cannot
+existing Stagehand/Astra path. This shortcut supplies routing only; it cannot
 activate a method or provide identity or availability proof. Earlier model calls
 still count, and a native decision does not invent a model extraction result.
 

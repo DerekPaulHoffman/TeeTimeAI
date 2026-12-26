@@ -16,7 +16,7 @@ New outdoor handoffs initialize a missing investigation ledger with the valid em
 
 The normal dispatcher also initializes older queued handoffs when their ledger is still missing, the original episode remains current, and neither a learner nor a coding owner holds the target. This does not requeue the job, replace its receipt, change its clock or retry an owner's protected operation. Owned or changed-episode histories remain fenced.
 
-Workers use Sol through the existing ChatGPT/Codex sign-in. The launcher rejects old templates that direct another model. The worker must reproduce the failure, add regression coverage, repair reusable code, pass exact-commit CI, verify the Git deployment and fresh public inventory, and let the normal application pipeline deliver matching alerts. It must not manually send email, alter alert inputs for a pass, reopen a failed discovery clock, or weaken replay and identity checks.
+Workers use GPT-6.3 Astra through the existing ChatGPT/Codex sign-in. The launcher rejects old templates that direct another model. The worker must reproduce the failure, add regression coverage, repair reusable code, pass exact-commit CI, verify the Git deployment and fresh public inventory, and let the normal application pipeline deliver matching alerts. It must not manually send email, alter alert inputs for a pass, reopen a failed discovery clock, or weaken replay and identity checks.
 
 This uses the existing ten-minute course-support automation. It adds no scheduler, model provider, database or migration. New reader implementation and release can exceed fifteen minutes. Authenticated booking, verification-code and challenge requirements remain explicit unresolved outcomes.
 

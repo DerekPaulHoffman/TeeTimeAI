@@ -8,7 +8,7 @@ for(const expired of [false,true])test('teardown reconciles the same model close
   assertGuardedTargets:async()=>true,prepareNavigation:async()=>{},beforeAction:async()=>{},
   close:async()=>{hostCloses++;await new Promise(resolve=>setTimeout(resolve,700));return{browserClosed:true};}};
  const now=Date.now();
- const session=await openStagehandSession({model:'gpt-6.1-sol',deadline:now+(expired?4500:20000),sourceRoutingOnly:true,ownedBrowser:owned},{
+ const session=await openStagehandSession({model:'gpt-6.3-astra',deadline:now+(expired?4500:20000),sourceRoutingOnly:true,ownedBrowser:owned},{
   createModel:async()=>({model:{generate:async()=>{throw Error('NO_MODEL_CALLS');}},
    close:async()=>{modelCloses++;await new Promise(resolve=>setTimeout(resolve,4100));return{processExited:true,cleanup:{credentialsRemoved:true}};}}),
   loadRuntime:async()=>({localBrowser:{connect:async()=>browser},Stagehand:{create:async()=>({close:async()=>{}})}}),
@@ -149,7 +149,7 @@ const action = { method: 'selectOptionFromDropdown', selector: 'select', argumen
 
 test('installed SDK resolves as exact4.3.0 ESM without launching browser/model',async()=>{const sdk=await loadStagehandRuntime();assert.equal(typeof sdk.Stagehand.create,'function');assert.equal(typeof sdk.localBrowser.launch,'function');});
 test('unguarded or remote endpoint cannot create a browser/model or fall back to SDK launch',async()=>{
- await assert.rejects(openStagehandSession({model:'gpt-6.1-sol',deadline:Date.now()+1000}),/GUARDED_BROWSER_REQUIRED/);
+ await assert.rejects(openStagehandSession({model:'gpt-6.3-astra',deadline:Date.now()+1000}),/GUARDED_BROWSER_REQUIRED/);
  const owned={kind:'OWNED_GUARDED_STAGEHAND_CONTEXT',cdpUrl:'http://127.0.0.1:12345',targetId:'owned-target',assertGuardedTargets:async()=>true,beforeAction:async()=>{},prepareNavigation:async()=>{},close:async()=>({browserClosed:true})};
  assert.equal(validateOwnedBrowserConnection(owned),owned);
  for(const cdpUrl of['https://remote.example/','http://user:secret@127.0.0.1:12345/','http://127.0.0.1:12345/?token=secret'])assert.throws(()=>validateOwnedBrowserConnection({...owned,cdpUrl}),/GUARDED_BROWSER_REQUIRED/);
@@ -366,10 +366,10 @@ test('exact driver retains inner wrapped model failure only for the failing oper
  const owned={kind:'OWNED_GUARDED_STAGEHAND_CONTEXT',cdpUrl:'http://127.0.0.1:12345',targetId:'owned',assertGuardedTargets:async()=>true,beforeAction:async()=>{},prepareNavigation:async()=>{},
   snapshotFailure:async()=>{throw Error('LEGACY_SNAPSHOT_MUST_NOT_REPLACE_NATIVE');},
   snapshotFailures:async()=>{cleanupOrder.push('snapshot');return{ownedCdpFailure:cdpFailure,nativeRouterFailure:nativeFailure,hostGuardFailure:hostFailure};},close:async()=>{cleanupOrder.push('host');return{browserClosed:true,ownedCdpFailure:{layer:'SOCKET_CLOSE',pendingRequests:0}};}};
- const session=await openStagehandSession({model:'gpt-6.1-sol',deadline:Date.now()+10000,sourceRoutingOnly:true,ownedBrowser:owned},{
+ const session=await openStagehandSession({model:'gpt-6.3-astra',deadline:Date.now()+10000,sourceRoutingOnly:true,ownedBrowser:owned},{
   createModel:options=>createStagehandCodexModel({...options,clientFactory:async()=>({generate:async()=>{
    if(failModel)throw Object.assign(Error('SECRET_INNER'),{code:'LOCAL_MODEL_RPC_FAILED',diagnostics:{phase:'turn/start',rpcCode:-32600}});
-   return{value:{ok:true},model:'gpt-6.1-sol',effort:'medium',elapsedMs:1,usage:{totalTokens:3}};
+   return{value:{ok:true},model:'gpt-6.3-astra',effort:'medium',elapsedMs:1,usage:{totalTokens:3}};
   },close:async()=>{cleanupOrder.push('model');return{processExited:true,cleanup:{credentialsRemoved:true}};}})}),
   loadRuntime:async()=>({localBrowser:{connect:async()=>browser},Stagehand:{create:async options=>({
    extract:async()=>{try{return await options.model.generate({messages:[{role:'user',content:{type:'text',text:'Public'}}],responseFormat:{type:'json_schema',schema:{type:'object'}}});}catch{throw Error('PRIVATE_SDK_WRAPPER');}},

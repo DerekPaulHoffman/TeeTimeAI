@@ -13,6 +13,16 @@ import {
   playwrightChromiumRuntimeSmokeTimeoutMs
 } from "./course-support-preflight.mjs";
 
+export const COURSE_SUPPORT_WORKER_MODEL = "gpt-6.3-astra";
+
+// An already requested Desktop turn retains the original model in its receipt.
+// This only verifies provenance for same-owner setup and recovery, never launch.
+export function hasDesktopLaunchProvenance(launcher) {
+  return launcher?.schemaVersion === 1 && launcher.status === "DESKTOP_REQUESTED" &&
+    launcher.executionMode === "DESKTOP" && launcher.authentication === "ChatGPT" &&
+    (launcher.model === COURSE_SUPPORT_WORKER_MODEL || launcher.model === "gpt-6.1-sol");
+}
+
 // Windows npm.cmd can redirect to the roaming global prefix. Invoke the actual
 // CLI with a known Node executable, including when this module runs on bundled Node.
 export function resolveCourseSupportWorkerRuntime({
@@ -217,7 +227,7 @@ function matchesBoundLaunch(path, { checkout, selected, thread, branch, head, or
         record.workerBranch !== branch || launcher.branch !== branch ||
         ![record.workerCheckout, launcher.cwd].every(p => isAbsolute(p) && samePath(p, checkout)) ||
         !isAbsolute(record.selectedCheckout) || !samePath(record.selectedCheckout, selected) ||
-        launcher.model !== "gpt-6.1-sol" || launcher.authentication !== "ChatGPT" || launcher.historyMode !== "legacy" ||
+        !hasDesktopLaunchProvenance(launcher) || launcher.historyMode !== "legacy" ||
         launcher.approvalPolicy !== "never" || launcher.sandbox?.type !== "dangerFullAccess" ||
         launcher.activePermissionProfile?.id !== ":danger-full-access" || launcher.approvalRequests !== 0 ||
         marker.length !== 0 || launcher.promptSha256 !== record.promptSha256 ||

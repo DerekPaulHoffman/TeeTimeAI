@@ -89,11 +89,21 @@ const turnErrorCategories = new Set(['contextWindowExceeded', 'sessionBudgetExce
   'unauthorized', 'badRequest', 'threadRollbackFailed', 'sandboxError', 'other']);
 const structuredTurnErrors = new Set(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected',
   'responseTooManyFailedAttempts', 'activeTurnNotSteerable']);
-export const discoveryTurnErrorCategories = Object.freeze([...turnErrorCategories, ...structuredTurnErrors]);
+export const discoveryTurnErrorCategories = Object.freeze([...turnErrorCategories, ...structuredTurnErrors, 'modelUnavailable']);
 export function safeDiscoveryTurnFailure(turn) {
   if (!turn || typeof turn !== 'object' || Array.isArray(turn) || typeof turn.status !== 'string' ||
       !['failed', 'interrupted', 'inProgress'].includes(turn.status)) return undefined;
   const result = { turnStatus: turn.status };
+  // A local CLI can acknowledge a model before the service declines the turn.
+  // Keep just the typed refusal. Never forward provider text to the job.
+  const message = turn.error?.message;
+  if (turn.status === 'failed' && typeof message === 'string' && message.length <= 8192 && message.startsWith('{')) {
+    try {
+      const body = JSON.parse(message);
+      if (body?.type === 'error' && body.status === 400 && body.error?.type === 'invalid_request_error' &&
+          body.error.code === 'model_not_found') return { ...result, errorCategory: 'modelUnavailable', httpStatusCode: 400 };
+    } catch { /* Keep the ordinary structured error below. */ }
+  }
   const info = turn.error && typeof turn.error === 'object' && !Array.isArray(turn.error) ? turn.error.codexErrorInfo : undefined;
   if (typeof info === 'string' && turnErrorCategories.has(info)) result.errorCategory = info;
   else if (info && typeof info === 'object' && !Array.isArray(info)) {

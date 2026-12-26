@@ -16,7 +16,7 @@ test('SDK callback forwards the exact schema and instructions and closes the loc
   const outputSchema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false };
   let received;
   let closed = false;
-  const model = await createStagehandCodexModel({ deadline: Date.now() + 20000, clientFactory: async options => { assert.equal(options.model, 'gpt-6.1-sol'); assert.equal(options.effort, 'medium'); return { generate: async input => { received = input; return { value: { ok: true }, usage: { inputTokens: 10, outputTokens: 3, totalTokens: 13 }, elapsedMs: 1, model: 'gpt-6.1-sol', effort: 'medium' }; }, close: async () => { closed = true; } }; } });
+  const model = await createStagehandCodexModel({ deadline: Date.now() + 20000, clientFactory: async options => { assert.equal(options.model, 'gpt-6.3-astra'); assert.equal(options.effort, 'medium'); return { generate: async input => { received = input; return { value: { ok: true }, usage: { inputTokens: 10, outputTokens: 3, totalTokens: 13 }, elapsedMs: 1, model: 'gpt-6.3-astra', effort: 'medium' }; }, close: async () => { closed = true; } }; } });
   const result = await model.model.generate({ systemPrompt: 'Exact system instructions', messages: [{ role: 'user', content: { type: 'text', text: 'Exact request' } }], responseFormat: { type: 'json_schema', name: 'test', schema: outputSchema } });
   assert.equal(received.outputSchema, outputSchema);
   assert.equal(received.systemPrompt, 'Exact system instructions');
@@ -37,7 +37,7 @@ test('model failure is captured before SDK wrapping, privately projected, and cl
  let failing=true;
  const model=await createStagehandCodexModel({deadline:Date.now()+10000,clientFactory:async()=>({generate:async()=>{
   if(failing)throw Object.assign(Error('PRIVATE_MESSAGE https://private.example/?token=SECRET'),{code:'LOCAL_MODEL_RPC_FAILED',diagnostics:{phase:'turn/start',rpcCode:-32600,httpStatusCode:400,usage:{inputTokens:20,secret:'PRIVATE'},body:'PRIVATE'}});
-  return{value:{ok:true},model:'gpt-6.1-sol',effort:'medium',usage:{inputTokens:10},elapsedMs:1};
+  return{value:{ok:true},model:'gpt-6.3-astra',effort:'medium',usage:{inputTokens:10},elapsedMs:1};
  },close:async()=>({})})});
  const params={systemPrompt:'Read',messages:[{role:'user',content:{type:'text',text:'Public'}}],responseFormat:{type:'json_schema',schema:{type:'object'}}};
  await assert.rejects(model.model.generate(params));

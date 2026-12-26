@@ -58,7 +58,7 @@ async function run(options: { actions?: Action[]; mutate?: (value: ReturnType<ty
   let toolsDone = Promise.resolve(), processClosed = false, processStarted = false;
   try {
     const result = await runCourseDiscoveryWorker({ job: { ...original, ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}) },
-      client, cwd: process.cwd(), sourceHome: home, recipeSchema: {}, modelCatalogJson: JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }),
+      client, cwd: process.cwd(), sourceHome: home, recipeSchema: {}, modelCatalogJson: JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }),
       resolveCli: () => { options.resolveHook?.(); return "synthetic-no-process"; }, inspectProtocol, validateRecipe, executeRecipe, browserFactory,
       ...options.workerOptions,
       processFactory: config => { processStarted = true;
@@ -66,7 +66,8 @@ async function run(options: { actions?: Action[]; mutate?: (value: ReturnType<ty
         return ({ close: async () => { processClosed = true; options.onProcessClose?.();
         if (options.lateUsage !== undefined) await config.onMessage({ method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: options.lateUsage } } } }, () => {});
       }, notify: () => {}, request: async method => {
-        if (method === "thread/start") return { thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+        if (method === "account/read") return { account: { type: "chatgpt" } };
+        if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
         if (method === "turn/start") {
           toolsDone = Promise.resolve().then(async () => {
             await config.onMessage({ method: "turn/started", params: { threadId: "thread", turn: { id: "turn" } } }, () => {});

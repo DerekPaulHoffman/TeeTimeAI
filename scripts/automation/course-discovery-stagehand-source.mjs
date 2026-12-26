@@ -123,7 +123,7 @@ export function stagehandSourceFailureCode(report, job) {
     "PROVIDER_COORDINATION_UNAVAILABLE",
     "STAGEHAND_SOURCE_BUDGET_EXHAUSTED", "SOURCE_DISCOVERY_ABORTED", "WORK_DEADLINE_EXPIRED", "ADAPTER_SOURCE_NOT_OBSERVED",
     "FRAMEWORK_SOURCE_CANDIDATES_INVALID", "LOCAL_MODEL_EXISTING_CHATGPT_LOGIN_REQUIRED", "LOCAL_MODEL_TURN_FAILED",
-    "LOCAL_MODEL_ORIGINAL_DEADLINE", "LOCAL_MODEL_CALL_CANCELLED", "SOL_ONLY_MODEL_RESULT_REQUIRED", "STAGEHAND_VERSION_CHANGED",
+    "LOCAL_MODEL_ORIGINAL_DEADLINE", "LOCAL_MODEL_CALL_CANCELLED", "ASTRA_ONLY_MODEL_RESULT_REQUIRED", "STAGEHAND_VERSION_CHANGED",
     "SOURCE_EVIDENCE_LIMIT", "STAGEHAND_GUARDED_BROWSER_REQUIRED", "STAGEHAND_UNGUARDED_CONTEXT", "STAGEHAND_GUARDED_TARGET_MISSING",
     "STAGEHAND_SOURCE_OUTPUT_INVALID", "STAGEHAND_SOURCE_DISCOVERY_FAILED", "STAGEHAND_SOURCE_CLEANUP_UNCONFIRMED"]);
   if (!plain(report) || report.outcome !== "UNRESOLVED" || report.jobId !== job.id ||
@@ -131,13 +131,13 @@ export function stagehandSourceFailureCode(report, job) {
       report.framework.version !== "4.3.0" || report.frameworkMode !== STAGEHAND_SOURCE_MODE || report.frameworkRole !== "SOURCE_DISCOVERY_ONLY" ||
       report.frameworkExtractedTimes !== false || report.adapterSourceProposal !== null || report.recipe !== null || report.recipeJson != null ||
       report.result?.recipeJson != null || !Array.isArray(report.matchingSlots) || report.matchingSlots.length !== 0 ||
-      report.metrics?.model !== "gpt-6.1-sol" || report.metrics.reasoningEffort !== "medium") return undefined;
+      report.metrics?.model !== "gpt-6.3-astra" || report.metrics.reasoningEffort !== "medium") return undefined;
   if (report.frameworkFailureCode !== undefined && report.frameworkFailureCode !== "STAGEHAND_SOURCE_UNRESOLVED")
     return known.has(report.frameworkFailureCode) ? report.frameworkFailureCode : undefined;
   // An ordinary, completed no-proposal decision is a scoped failure, not a
   // malformed success report. This grants neither routing nor resume authority.
   if (report.browserClosed !== true || report.modelClosed !== true || !Array.isArray(report.metrics.localCodexCalls) ||
-      !report.metrics.localCodexCalls.every(call => call?.model === "gpt-6.1-sol" && (call.effort === undefined || call.effort === "medium"))) return undefined;
+      !report.metrics.localCodexCalls.every(call => call?.model === "gpt-6.3-astra" && (call.effort === undefined || call.effort === "medium"))) return undefined;
   try {
     const sourceEnd = Math.min(Date.parse(job.firstPickedUpAt) + STAGEHAND_SOURCE_BUDGET_MS, stagehandWorkDeadline(job));
     const started = Date.parse(report.startedAt), finished = Date.parse(report.finishedAt), work = Date.parse(report.workDeadlineAt);
@@ -172,9 +172,9 @@ export function validateStagehandSourceReport(report, job) {
     (rootWidget || report.outcome === "SOURCE_PROPOSED_UNVERIFIED") && report.browserClosed === true && report.modelClosed === true &&
     report.recipe === null && report.recipeJson == null && report.result?.recipeJson == null &&
     Array.isArray(report.matchingSlots) && report.matchingSlots.length === 0 &&
-    report.metrics?.model === "gpt-6.1-sol" && report.metrics.reasoningEffort === "medium", "STAGEHAND_SOURCE_REPORT_INVALID");
+    report.metrics?.model === "gpt-6.3-astra" && report.metrics.reasoningEffort === "medium", "STAGEHAND_SOURCE_REPORT_INVALID");
   requireFact(!Array.isArray(report.metrics.localCodexCalls) || report.metrics.localCodexCalls.every(call =>
-    call?.model === "gpt-6.1-sol" && (call.effort === undefined || call.effort === "medium")), "STAGEHAND_SOURCE_REPORT_INVALID");
+    call?.model === "gpt-6.3-astra" && (call.effort === undefined || call.effort === "medium")), "STAGEHAND_SOURCE_REPORT_INVALID");
   const sourceEnd = Math.min(Date.parse(job.firstPickedUpAt) + STAGEHAND_SOURCE_BUDGET_MS, stagehandWorkDeadline(job));
   const started = Date.parse(report.startedAt), completed = Date.parse(report.finishedAt);
   requireFact(Number.isFinite(started) && Number.isFinite(completed) && started >= Date.parse(job.firstPickedUpAt) - 5000 &&
@@ -219,7 +219,7 @@ export function stagehandRoutingReport(report, job) {
     framework: { name: "Stagehand", version: "4.3.0" }, frameworkMode: STAGEHAND_SOURCE_MODE,
     frameworkRole: "SOURCE_DISCOVERY_ONLY", frameworkExtractedTimes: false, outcome: report.outcome,
     browserClosed: true, modelClosed: true, recipe: null, matchingSlots: [], adapterSourceProposal: rootWidget ? null : validateStagehandSourceProposal(report.adapterSourceProposal),
-    metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium" },
+    metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium" },
     ...(['NATIVE_UNIQUE_SUPPORTED_SOURCE','NATIVE_PUBLIC_ROOT_WIDGET'].includes(report.decisionOrigin)?{decisionOrigin:report.decisionOrigin}:{}),
     ...(rootWidget ? { rootWidgetWitness: rootWidgetRoutingWitness(report, job.request.identity.officialUrl, publicStagehandSourceUrl) } : {}),
     ...(report.notFoundRecovery ? { notFoundRecovery: structuredClone(notFoundRecovery(report,job)) } : {}),

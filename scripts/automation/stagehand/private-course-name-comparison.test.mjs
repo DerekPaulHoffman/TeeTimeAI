@@ -25,8 +25,8 @@ async function failedInspection() {
     visitedUrls: [official, booking], officialLinkLedger: [{ pageUrl: official, links: [{ href: booking }] }], frameLedger: [],
     actions: [{ sourceUrl: official, action: { method: 'click' }, observedTarget: { tag: 'A', href: booking }, afterUrl: booking }],
     initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 },
-    metrics: { model: 'gpt-6.1-sol', reasoningEffort: 'medium', localCodexCalls: [
-      { model: 'gpt-6.1-sol', usage: { totalTokens: 12, inputTokens: 10, outputTokens: 2 } }] } };
+    metrics: { model: 'gpt-6.3-astra', reasoningEffort: 'medium', localCodexCalls: [
+      { model: 'gpt-6.3-astra', usage: { totalTokens: 12, inputTokens: 10, outputTokens: 2 } }] } };
   const primary = Object.assign(Error('ADAPTER_IDENTITY_MISMATCH'), { code: 'ADAPTER_IDENTITY_MISMATCH', details: {
     browserDiagnostics: { cpsCatalogIdentityFailureStage: 'NAMED_COURSE_NAMES' }, privateCourseNameComparison: comparison() } });
   let current = official, closed = 0;

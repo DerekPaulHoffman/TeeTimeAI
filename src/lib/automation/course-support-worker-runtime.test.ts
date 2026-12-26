@@ -190,7 +190,7 @@ function fixture() {
   return { root, checkout, selectedCheckout, options: { checkout, selectedCheckout, cwd: checkout, environment }, dependencies };
 }
 
-function boundOutdoorFixture() {
+function boundOutdoorFixture(model = "gpt-6.3-astra") {
   const { checkout, selectedCheckout, options: initial, dependencies: deps } = fixture();
   const child = "aaaaaaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
   const suffix = "11111111-2222-7333-8444-555555555555";
@@ -205,7 +205,7 @@ function boundOutdoorFixture() {
     childThreadId:child, workerCheckout:checkout, selectedCheckout, workerBranch:branch };
   writeFileSync(boundSupervisor, JSON.stringify(worker));
   const launcher = join(dir, "launcher.receipt.private.json");
-  writeFileSync(launcher, JSON.stringify({...shared, threadId:child, cwd:checkout, branch, model:"gpt-6.1-sol",
+  writeFileSync(launcher, JSON.stringify({...shared, threadId:child, cwd:checkout, branch, model,
     authentication:"ChatGPT", historyMode:"legacy", approvalPolicy:"never", sandbox:{type:"dangerFullAccess"},
     activePermissionProfile:{id:":danger-full-access"}, approvalRequests:0}));
   writeFileSync(launcher + ".first-turn-started", "");
@@ -227,8 +227,8 @@ function boundOutdoorFixture() {
   return {options,dependencies,dir,project,git,worker,launcher};
 }
 
-it("completes offline binding and setup on the original Desktop launch after main advances",()=>{
-  const {options,dependencies,project}=boundOutdoorFixture();
+it.each(["gpt-6.3-astra", "gpt-6.1-sol"])("completes offline setup on the original %s Desktop receipt after main advances", model=>{
+  const {options,dependencies,project}=boundOutdoorFixture(model);
   const binding=establishCourseSupportWorkerBinding(options,dependencies);
   expect(binding).toMatchObject({outcome:"binding_ready",bindingAction:"created",
     guards:{boundLaunchVerified:true,atLocalOriginMain:false,bindingMatches:false}});
@@ -242,8 +242,8 @@ it("completes offline binding and setup on the original Desktop launch after mai
 });
 
 it.each(["legacy","other child","other checkout","other branch","different base","simulator","diverged",
-  "missing marker","changed prompt","unbound","wrong path","shared receipt"])("refuses stale setup for %s",reason=>{
-  const {options,dependencies,project,git,dir,worker,launcher}=boundOutdoorFixture();
+  "unknown model","missing marker","changed prompt","unbound","wrong path","shared receipt"])("refuses stale setup for %s",reason=>{
+  const {options,dependencies,project,git,dir,worker,launcher}=boundOutdoorFixture(reason === "unknown model" ? "gpt-6-sol" : undefined);
   if(reason==="other child") options.environment.CODEX_THREAD_ID=worker.parentThreadId;
   if(reason==="other branch") git.branch="automation/course-support-other";
   if(reason==="other checkout") dependencies.approvedCheckouts=[];

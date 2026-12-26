@@ -51,11 +51,11 @@ export async function prepareSourceDiscovery({ cwd = process.cwd(), loadRuntime 
   } catch { throw fail('LOCAL_GENERATED_PRISMA_CLIENT_UNAVAILABLE'); }
   await loadRuntime();
   const helpers = loadHelpers ? await loadHelpers() : await import(pathToFileURL(join(resolve(cwd),'scripts/automation/course-discovery-worker.mjs')).href);
-  helpers.prepareDiscoveryModelCatalog({ model: 'gpt-6.1-sol' });
+  helpers.prepareDiscoveryModelCatalog({ model: 'gpt-6.3-astra' });
   helpers.resolveDiscoveryCli(resolve(cwd));
   const auth = JSON.parse(read(join(process.env.CODEX_HOME || join(homedir(),'.codex'),'auth.json'),'utf8'));
   if (auth.auth_mode !== 'chatgpt' || typeof auth.tokens?.access_token !== 'string' || !auth.tokens.access_token) throw fail('LOCAL_MODEL_EXISTING_CHATGPT_LOGIN_REQUIRED');
-  return { ready: true, generatedClientReady: true, model: 'gpt-6.1-sol', reasoningEffort: 'medium', framework: { name:'Stagehand',version:'4.3.0' }, chatgptSignInFileAvailable: true, readinessAccountRpcPerformed:false, accountTypeCheckedByClientBeforeModelCall:true };
+  return { ready: true, generatedClientReady: true, model: 'gpt-6.3-astra', reasoningEffort: 'medium', framework: { name:'Stagehand',version:'4.3.0' }, chatgptSignInFileAvailable: true, readinessAccountRpcPerformed:false, accountTypeCheckedByClientBeforeModelCall:true };
 }
 
 export const sourceDecision = z.object({ decision: z.enum(['CONTINUE', 'WAIT', 'SOURCE_FOUND', 'UNRESOLVED', 'OPEN_FRAME']), reason: z.string(), nextActionInstruction: z.string(), bookingUrl: z.string().nullable() }).strict();
@@ -224,7 +224,7 @@ const closedFailure = error => {
   if(code==='STAGEHAND_SOURCE_NOT_FOUND')return 'STAGEHAND_SOURCE_LOADING_INCOMPLETE';
   return ['STAGEHAND_SOURCE_BUDGET_EXHAUSTED','SOURCE_DISCOVERY_ABORTED','WORK_DEADLINE_EXPIRED','ADAPTER_SOURCE_NOT_OBSERVED','FRAMEWORK_SOURCE_CANDIDATES_INVALID','FRAMEWORK_SOURCE_CANDIDATES_LIMIT',
     'LOCAL_MODEL_EXISTING_CHATGPT_LOGIN_REQUIRED','LOCAL_MODEL_TURN_FAILED','LOCAL_MODEL_ORIGINAL_DEADLINE','LOCAL_MODEL_CALL_CANCELLED',
-    'SOL_ONLY_MODEL_RESULT_REQUIRED','STAGEHAND_VERSION_CHANGED','SOURCE_EVIDENCE_LIMIT','STAGEHAND_GUARDED_BROWSER_REQUIRED',
+    'ASTRA_ONLY_MODEL_RESULT_REQUIRED','STAGEHAND_VERSION_CHANGED','SOURCE_EVIDENCE_LIMIT','STAGEHAND_GUARDED_BROWSER_REQUIRED',
     'STAGEHAND_UNGUARDED_CONTEXT','STAGEHAND_GUARDED_TARGET_MISSING','STAGEHAND_NATIVE_HOST_DEADLINE',
     'STAGEHAND_NATIVE_HOST_SCOPE_INVALID','STAGEHAND_NATIVE_HOST_INVALID','STAGEHAND_NATIVE_HOST_FAILED',
     'STAGEHAND_GUARDED_SOURCE_REJECTED','OWNED_STAGEHAND_CDP_UNAVAILABLE','OWNED_PUBLIC_CDP_UNAVAILABLE',
@@ -241,7 +241,7 @@ export async function sourceDiscover({ job, cwd = process.cwd(), deadlineAt, sig
     deadlineAt:request.deadlineAt, workDeadlineAt:request.workDeadlineAt, startedAt:new Date().toISOString(), outcome:'UNRESOLVED',
     adapterSourceProposal:null, matchingSlots:[], recipe:null, methodArtifactSaved:false, methodSaved:false, evidenceSummary:'',
     visitedUrls:[], officialLinkLedger:[], frameLedger:[], actions:[], actionAttempts:[], plannerFeedback:[],
-    metrics:{model:'gpt-6.1-sol',reasoningEffort:'medium',modelTransport:'CODEX_APP_SERVER_CLIENT_LLM',completedSteps:0,calls:0,completedLocalCodexCalls:0,localCodexCalls:[]}, browserClosed:false, modelClosed:false };
+    metrics:{model:'gpt-6.3-astra',reasoningEffort:'medium',modelTransport:'CODEX_APP_SERVER_CLIENT_LLM',completedSteps:0,calls:0,completedLocalCodexCalls:0,localCodexCalls:[]}, browserClosed:false, modelClosed:false };
   let session, startup, ownedBrowser, sourceError, phase='GUARDED_HOST', completed = false, consecutiveWaits = 0, rejections = 0;
   let finalDecision=null,stopCondition='RUNNING',lastActionKind=null,activeAct,activeFrame;
   report.nativeFrameNavigations=[];
@@ -312,7 +312,7 @@ export async function sourceDiscover({ job, cwd = process.cwd(), deadlineAt, sig
       if(sessionFactory===openStagehandSession&&typeof createGuardedBrowser!=='function')throw fail('STAGEHAND_GUARDED_BROWSER_REQUIRED');
       if(createGuardedBrowser)ownedBrowser=await createGuardedBrowser({deadlineAt:request.workDeadlineAt,signal});
       if(completed||signal?.aborted||Date.now()>=workDeadline){await ownedBrowser?.close();throw fail('SOURCE_DISCOVERY_ABORTED');}
-      return sessionFactory({model:'gpt-6.1-sol',deadline:workDeadline,cwd:resolve(cwd),signal,onMetrics:()=>metrics(),onNativeSourceWitness,onNativeFrameSourceWitness,onNativeIntermediaryWitness,sourceRoutingOnly:true,ownedBrowser});
+      return sessionFactory({model:'gpt-6.3-astra',deadline:workDeadline,cwd:resolve(cwd),signal,onMetrics:()=>metrics(),onNativeSourceWitness,onNativeFrameSourceWitness,onNativeIntermediaryWitness,sourceRoutingOnly:true,ownedBrowser});
     });
     startup.then(value=>{if(completed)void value.close().catch(()=>{});}).catch(()=>{});
     session = await bounded(()=>startup);

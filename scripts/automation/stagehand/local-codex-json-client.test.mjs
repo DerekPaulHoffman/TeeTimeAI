@@ -45,8 +45,8 @@ test('remote URLs, local images, unknown roles and unsupported parts fail closed
   assert.throws(() => normalizeModelMessages([{ role: 'unknown', content: 'x' }]), /ROLE_UNSUPPORTED/u);
 });
 
-test('Sol-only model and bounded effort/deadline validated before auth/process work', async () => {
-  for (const options of [{ model: 'gpt-6-astra' }, { model: 'other' }, { effort: 'high' }, { effort: 'ultra' },
+test('Only GPT-6.3 Astra and bounded effort/deadline validated before auth/process work', async () => {
+  for (const options of [{ model: 'gpt-6.1-sol' }, { model: 'gpt-6-astra' }, { model: 'other' }, { effort: 'high' }, { effort: 'ultra' },
     { deadlineAt: new Date(Date.now() - 1000).toISOString() }, { deadlineAt: new Date(Date.now() + 16 * 60000).toISOString() }])
     await assert.rejects(createLocalCodexJsonClient({ deadlineAt: new Date(Date.now() + 1000).toISOString(), ...options }), /CONFIGURATION_INVALID/u);
 });

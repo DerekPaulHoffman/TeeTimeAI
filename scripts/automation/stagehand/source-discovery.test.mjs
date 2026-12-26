@@ -60,7 +60,7 @@ function job(){const t=Date.now();return{id:'assigned-job',firstPickedUpAt:new D
  target:{courseId:'assigned-course',kind:'OUTDOOR'},input:{date:'2026-11-01',timeZone:'America/New_York',players:2,startTime:'08:00',endTime:'18:00'},trustedContext:{canonicalCoursePhone:'PRIVATE_PHONE'}},leaseToken:'PRIVATE_LEASE'};}
 function fixture({invalid=false,closeReject=false,afterAct}={}){
  let current=official,extracts=0,closes=0,evaluations=0,acts=0;const calls=[],instructions=[];
- const call=()=>calls.push({elapsedMs:1,usage:{inputTokens:10,outputTokens:2,totalTokens:12,cachedInputTokens:0,reasoningOutputTokens:1},model:'gpt-6.1-sol',effort:'medium'});
+ const call=()=>calls.push({elapsedMs:1,usage:{inputTokens:10,outputTokens:2,totalTokens:12,cachedInputTokens:0,reasoningOutputTokens:1},model:'gpt-6.3-astra',effort:'medium'});
  const session={startupMs:1,localCodexCalls:calls,browser:{context:{addInitScript:async()=>{}}},page:{url:async()=>current,evaluate:async()=>{
    evaluations++;if(evaluations%2===0)return[];return{url:current,links:current===official?[{href:booking,text:'Book public availability'}]:[],frames:[],dom:[],network:{requests:[]}};}},
  goto:async()=>({status:()=>200}),extract:async(instruction,schema)=>{instructions.push(instruction);extracts++;call();call();const decision=extracts===1?
@@ -205,7 +205,7 @@ test('empty continue is distinguishable from explicit unresolved and an early gu
  assert.deepEqual(rejected.sourceDiagnostic.sourceStop,{finalDecision:null,condition:'ERROR',lastActionKind:'INITIAL_NAVIGATION'});
 });
 test('actual SDK-shaped extract/observe/act routes exact ancestor then exports only strict source with completed usage',async()=>{
- const f=fixture(),updates=[];const r=await sourceDiscover({job:job(),sessionFactory:async options=>{assert.equal(options.model,'gpt-6.1-sol');assert.equal(options.sourceRoutingOnly,true);return f.session;},onMetrics:m=>updates.push(m)});
+ const f=fixture(),updates=[];const r=await sourceDiscover({job:job(),sessionFactory:async options=>{assert.equal(options.model,'gpt-6.3-astra');assert.equal(options.sourceRoutingOnly,true);return f.session;},onMetrics:m=>updates.push(m)});
  assert.equal(r.outcome,'SOURCE_PROPOSED_UNVERIFIED',JSON.stringify({failure:r.frameworkFailureCode,actions:r.actions,eligible:r.eligibleBookingSourceUrls}));assert.deepEqual(r.adapterSourceProposal,{schemaVersion:1,kind:'EXISTING_ADAPTER_SOURCE',bookingUrl:booking});
  assert.equal(r.recipe,null);assert.deepEqual(r.matchingSlots,[]);assert.equal(r.frameworkExtractedTimes,false);assert.equal(r.browserClosed,true);assert.equal(f.closes,1);
  assert.equal(r.metrics.completedLocalCodexCalls,5);assert.equal(r.metrics.calls,3);assert.ok(updates.length>0);

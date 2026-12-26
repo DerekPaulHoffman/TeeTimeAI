@@ -7,6 +7,7 @@ param(
   [switch]$ReviewedSearchPackages,
   [ValidatePattern('^\d+\.\d+\.\d+$')][string]$InstalledReaderVersion,
   [switch]$ScheduledMaintenance,
+  [switch]$UpgradeToAstra,
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -92,6 +93,20 @@ function RefreshDrain {
     targetRuntimeVersion=$RuntimeVersion;issuedAt=$at.ToString('o');expiresAt=$at.AddMinutes(3).ToString('o')}
   $script:drainOwned=$true
 }
+function AssertReaderModel {
+  # STAGEHAND_SOL is the existing transport name. Only a manual migration
+  # can accept a previous model, and only from the installed clean release.
+  if($UpgradeToAstra){
+    if($ScheduledMaintenance -or $activation.model -cne 'gpt-6.1-sol' -or $activation.headSha -cne $oldHead -or
+       $oldHead -ceq $RuntimeVersion -or $activation.productionOrigin -cne 'https://teetimespot.com' -or
+       $activation.taskName -cne $task.TaskName -or $activation.taskPath -cne $task.TaskPath -or
+       -not (Select-String -LiteralPath (Join-Path $runtimeRoot 'scripts\automation\course-discovery-worker.mjs') -CaseSensitive -Pattern '^export const DISCOVERY_MODEL = "gpt-6\.1-sol";$')){
+      throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'
+    }
+    $catalog=Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.codex\models_cache.json') -Raw|ConvertFrom-Json
+    if(@($catalog.models|Where-Object {$_.slug -ceq 'gpt-6.3-astra'}).Count -ne 1){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
+  }elseif($activation.model -cne 'gpt-6.3-astra'){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
+}
 function WaitIdle([string]$Expected,[DateTimeOffset]$Since,[int]$Seconds) {
   $until=[DateTimeOffset]::UtcNow.AddSeconds($Seconds); $seen=[Collections.Generic.HashSet[string]]::new()
   do {
@@ -99,6 +114,7 @@ function WaitIdle([string]$Expected,[DateTimeOffset]$Since,[int]$Seconds) {
     $script:phase='WAIT_DRAIN_ACKNOWLEDGEMENT'
     $state=InspectRuntime
     if($state.ready -and $state.runtimeVersion -ceq $Expected -and $state.drainNonce -ceq $nonce -and
+       ($Expected -cne $RuntimeVersion -or ($state.model -ceq 'gpt-6.3-astra' -and $state.workerMode -ceq 'STAGEHAND_SOL')) -and
        $state.drained -eq $true -and $state.activeOperations -eq 0 -and $state.lastHeartbeatAt -and
        [DateTimeOffset]$state.lastHeartbeatAt -ge $Since){[void]$seen.Add([string]$state.lastHeartbeatAt)}
     if($seen.Count -ge 2){return $state}
@@ -125,9 +141,9 @@ function AssertScheduledWindow([string]$Stage) {
   if($currentReceipt.headSha -cne $oldHead -or $currentReceipt.workspacePath -ine $runtimeRoot -or
     $currentReceipt.enabled -ne $true -or $currentReceipt.productionOrigin -cne 'https://teetimespot.com' -or
     $currentReceipt.taskName -cne $task.TaskName -or $currentReceipt.taskPath -cne $task.TaskPath -or
-    $currentReceipt.model -cne 'gpt-6.1-sol' -or $currentReceipt.authentication -cne 'ChatGPT sign-in' -or
+    $currentReceipt.model -cne 'gpt-6.3-astra' -or $currentReceipt.authentication -cne 'ChatGPT sign-in' -or
     $currentReceipt.runtimeMode -cne 'STAGEHAND_SOL' -or (GitText $sourceRoot @('rev-parse','HEAD')) -cne $RuntimeVersion -or
-    (GitText $sourceRoot @('status','--porcelain'))){throw 'ACTIVE_SOL_READER_SCOPE_REQUIRED'}
+    (GitText $sourceRoot @('status','--porcelain'))){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
   $window=NativeText $node @('--import','tsx',(Join-Path $PSScriptRoot 'reader-update-window.ts'),$Stage,$oldHead,$RuntimeVersion)
   if($window -cin @('DISPATCH_REQUIRED','CHROME_REQUIRED','WAIT_FOR_CALENDARS','WORK_ACTIVE','PAUSED')){
     throw ('MAINTENANCE_'+$window)
@@ -179,8 +195,8 @@ try {
   $private=[IO.Path]::GetDirectoryName($config);$activationPath=Join-Path $private 'activation-receipt.json';$drainPath=Join-Path $private 'drain-request.json'
   $activation=Get-Content -LiteralPath $activationPath -Raw|ConvertFrom-Json
   $phase='VALIDATE_ACTIVATION'
-  if($activation.enabled -ne $true -or $activation.workspacePath -ine $runtimeRoot -or $activation.model -cne 'gpt-6.1-sol' -or
-     $activation.authentication -notlike '*ChatGPT*' -or $activation.runtimeMode -cne 'STAGEHAND_SOL'){throw 'ACTIVE_SOL_READER_SCOPE_REQUIRED'}
+  if($activation.enabled -ne $true -or $activation.workspacePath -ine $runtimeRoot -or
+     $activation.authentication -cne 'ChatGPT sign-in' -or $activation.runtimeMode -cne 'STAGEHAND_SOL'){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
   $phase='VALIDATE_MANAGED_CHECKOUT'
   if(-not (Test-Path -LiteralPath (Join-Path $runtimeRoot '.git')) -or
      -not (Test-Path -LiteralPath $wrapper -PathType Leaf) -or
@@ -195,12 +211,13 @@ try {
   if((GitText $sourceRoot @('remote','get-url','origin')) -cne (GitText $runtimeRoot @('remote','get-url','origin'))){throw 'RUNTIME_REPOSITORY_CHANGED'}
   if((GitText $runtimeRoot @('status','--porcelain'))){throw 'DIRTY_MANAGED_RUNTIME'}
   $oldHead=GitText $runtimeRoot @('rev-parse','HEAD')
+  AssertReaderModel
   if($ScheduledMaintenance){
     $managed=Join-Path $env:USERPROFILE '.codex\worktrees\learn-course-availability\TeeTimeAI'
     if(-not $Apply -or $ProductionSchemaEnvFile -or $ReviewedSearchPackages -or $InstalledReaderVersion -or
        $runtimeRoot -ine $managed -or $private -ine (Join-Path $env:USERPROFILE '.codex\private\course-discovery') -or
        $activation.headSha -cne $oldHead -or $sourceRoot -ine 'C:\dev\TeeTimeAI-responder-self-healing' -or
-       (Get-Location).Path -ine $sourceRoot){throw 'ACTIVE_SOL_READER_SCOPE_REQUIRED'}
+       (Get-Location).Path -ine $sourceRoot){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
     $DrainMinutes=1
   }
   [void](GitText $runtimeRoot @('fetch','origin','main'))
@@ -256,6 +273,7 @@ try {
   $state=InspectRuntime
   if(-not $state.ready -or $state.runtimeVersion -cne $oldHead){throw 'NATIVE_DRAIN_PROTOCOL_BOOTSTRAP_REQUIRED'}
   if($state.workerMode -cne 'STAGEHAND_SOL'){throw 'CURRENT_STAGEHAND_MODE_REQUIRED'}
+  if(-not $UpgradeToAstra -and $state.model -cne 'gpt-6.3-astra'){throw 'ACTIVE_ASTRA_READER_SCOPE_REQUIRED'}
   if($oldHead -ceq $RuntimeVersion){@{outcome='already_current';runtimeVersion=$RuntimeVersion;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
   if(-not $Apply){@{outcome='ready_to_update';fromRuntimeVersion=$oldHead;runtimeVersion=$RuntimeVersion;apply=$false;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
   if($ScheduledMaintenance){
@@ -325,7 +343,7 @@ try {
   $newProcesses=@(Supervisors)
   if($newProcesses.Count -ne 1 -or $newProcesses[0].ProcessId -eq $oldProcesses[0].ProcessId){throw 'NEW_SINGLETON_RUNTIME_NOT_PROVED'}
   if((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $configHash -or (TaskDigest) -cne $taskHash){throw 'RUNTIME_CONFIGURATION_CHANGED'}
-  foreach($item in @{headSha=$RuntimeVersion;deploymentId=$proof.deployment.deploymentId;preparedAt=[DateTimeOffset]::UtcNow.ToString('o');
+  foreach($item in @{headSha=$RuntimeVersion;model=$healthy.model;deploymentId=$proof.deployment.deploymentId;preparedAt=[DateTimeOffset]::UtcNow.ToString('o');
     startupVerified=$true;firstHealthyPollAt=$healthy.lastHeartbeatAt;acceptanceComplete=$false;
     releaseEvidence=@{sha=$RuntimeVersion;ciRunId=$proof.ciRunId;ciConclusion='success';deploymentProof=$proof.deployment};
     currentRecoveryEvidence=@{processId=$newProcesses[0].ProcessId;freshHeartbeatAt=$healthy.lastHeartbeatAt;taskStartRequests=$taskStartRequests;firstStoppedTaskResult=$firstStoppedTaskResult;acceptanceRestartProof=$false;liveAcceptance='PENDING'}}.GetEnumerator()){
@@ -342,7 +360,7 @@ try {
   $codes=@('ORIGINAL_NATIVE_OWNER_REQUIRED','EXPECTED_RUNNING_MANAGED_TASK_REQUIRED','MANAGED_TASK_ACTION_CHANGED',
     'MAINTENANCE_READER_BUSY','MAINTENANCE_DISPATCH_REQUIRED','MAINTENANCE_CHROME_REQUIRED','MAINTENANCE_WAIT_FOR_CALENDARS',
     'MAINTENANCE_WORK_ACTIVE','MAINTENANCE_PAUSED','MAINTENANCE_INSPECTION_FAILED',
-    'MANAGED_TASK_PATHS_CHANGED','ACTIVE_SOL_READER_SCOPE_REQUIRED','CLEAN_COMMITTED_SOURCE_REQUIRED','OWNED_SOURCE_BRANCH_REQUIRED',
+    'MANAGED_TASK_PATHS_CHANGED','ACTIVE_ASTRA_READER_SCOPE_REQUIRED','CLEAN_COMMITTED_SOURCE_REQUIRED','OWNED_SOURCE_BRANCH_REQUIRED',
     'CURRENT_PUBLISHED_RUNTIME_REQUIRED','RUNTIME_REPOSITORY_CHANGED','DIRTY_MANAGED_RUNTIME','MANAGED_RUNTIME_CHECKOUT_MISSING',
     'DEPENDENCY_SCHEMA_OR_INSTALLED_READER_ROLLOUT_REQUIRED','EXACT_RELEASE_PROOF_REQUIRED','RUNTIME_VALIDATION_FAILED',
     'NATIVE_DRAIN_PROTOCOL_BOOTSTRAP_REQUIRED','CURRENT_STAGEHAND_MODE_REQUIRED','SINGLE_MANAGED_SUPERVISOR_REQUIRED',

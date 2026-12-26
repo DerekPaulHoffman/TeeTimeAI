@@ -17,7 +17,7 @@ prove inbox placement or human reading.
    It runs at most three jobs, while the existing two global / one per-provider
    request leases still control provider traffic. Warm recipe checks have
    priority over new investigations.
-3. The normal local controller uses Stagehand4.3.0 with GPT-6.1 Sol through the
+3. The normal local controller uses Stagehand4.3.0 with GPT-6.3 Astra through the
    existing ChatGPT sign-in. Its source-only model session has no client tools,
    shell, database, email or activation authority. Stagehand observes and follows
    guarded public navigation for at most four minutes from the original pickup;

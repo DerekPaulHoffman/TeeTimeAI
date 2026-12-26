@@ -39,7 +39,7 @@ async function run(options: {
   replay?: () => Promise<unknown>;
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "rex-worker-fallback-"));
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
   writeFileSync(join(home, "auth.json"), "synthetic-test-auth");
   const events: string[] = [], configs: Config[] = [], requests: Array<{ index: number; input: Record<string, unknown> }> = [];
   const checkpoints: Checkpoint[] = [], replies: unknown[] = [], closed: number[] = [];
@@ -59,7 +59,8 @@ async function run(options: {
   const actions = options.actions ?? [open(official), open(entry)];
   let toolsDone: Promise<void> = Promise.resolve();
   const processFactory = config => ({ close: vi.fn(async () => {}), notify: vi.fn(), request: async method => {
-    if (method === "thread/start") return { thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+    if (method === "account/read") return { account: { type: "chatgpt" } };
+    if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
     if (method === "turn/start") {
       toolsDone = Promise.resolve().then(async () => {
         await config.onMessage({ method: "turn/started", params: { threadId: "thread", turn: { id: "turn" } } }, () => {});

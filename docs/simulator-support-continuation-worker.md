@@ -32,7 +32,7 @@ read. Review the new evidence using the full-repair guide before deciding
 whether it supports a method. Plain `recover-learning` is appropriate only when the
 registered release changes a reader or discovery behavior relevant to a recorded
 failure. An update to error reporting alone calls for using the improved evidence
-to continue diagnosis. The command verifies the managed Sol runtime. Preserve
+to continue diagnosis. The command verifies the managed `gpt-6.3-astra` runtime. Preserve
 the original failed job and clock. The learner independently replays a method
 before handing it to the usual workflow. Admission does not prove replay,
 matching times or delivery. Keep the same owner and stop on any changed source,

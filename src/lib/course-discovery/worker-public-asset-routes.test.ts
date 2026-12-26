@@ -127,7 +127,7 @@ async function run(options: { engine?: string; actions?: Action[]; checkpoint?: 
   validate?: (value: { recipe: unknown }) => { valid: boolean };
   snapshot?: (config: Config, input: Record<string, unknown>, index: number) => Record<string, unknown> } = {}) {
   const home = mkdtempSync(join(tmpdir(), "worker-public-assets-")), original = job();
-  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+  writeFileSync(join(home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
   writeFileSync(join(home, "auth.json"), "synthetic-test-auth");
   const replies: unknown[] = [], checkpoints: unknown[] = [], browsers: object[] = [], closed: number[] = [];
   const client = { helperEnvironment: () => ({ COURSE_DISCOVERY_BROWSER_TRANSPORT: transport }),
@@ -144,7 +144,8 @@ async function run(options: { engine?: string; actions?: Action[]; checkpoint?: 
     const result = await runCourseDiscoveryWorker({ job: { ...original, ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}) }, client,
       cwd: process.cwd(), sourceHome: home, recipeSchema: options.recipeSchema ?? {}, resolveCli: () => "synthetic-no-process", validateRecipe, executeRecipe,
       processFactory: config => ({ close: async () => {}, notify: () => {}, request: async method => {
-        if (method === "thread/start") return { thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+        if (method === "account/read") return { account: { type: "chatgpt" } };
+        if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
         if (method === "turn/start") {
           toolsDone = Promise.resolve().then(async () => {
             await config.onMessage({ method: "turn/started", params: { threadId: "thread", turn: { id: "turn" } } }, () => {});

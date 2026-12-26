@@ -25,7 +25,7 @@ function fixture() {
   writeFileSync(join(selected, "docs", "simulator-support-continuation-worker.md"), "Trusted original simulator continuation guide.");
   const launcherPath = join(root, "launcher.receipt.private.json");
   const launcher = { schemaVersion: 1, status: "DESKTOP_REQUESTED", executionMode: "DESKTOP", threadId: CHILD,
-    cwd: worker, baseSha: BEFORE, branch: "automation/course-support-test", model: "gpt-6.1-sol", authentication: "ChatGPT",
+    cwd: worker, baseSha: BEFORE, branch: "automation/course-support-test", model: "gpt-6.3-astra", authentication: "ChatGPT",
     approvalPolicy: "never", sandbox: { type: "dangerFullAccess" }, activePermissionProfile: { id: ":danger-full-access" } };
   writeFileSync(launcherPath, JSON.stringify(launcher));
   const context = { kind: "course_support_preflight_context", exactHead: true, selectedCheckout: selected };
@@ -153,12 +153,22 @@ describe("original Desktop full-repair continuation", () => {
     },
   );
 
-  it("returns one expired unstarted implementation to its exact original owner without broadening its actions", async () => {
+  it.each(["gpt-6.2-astra", "gpt-6-sol"])("rejects unrecognized %s launch proof", async model => {
     const f = fixture();
+    writeFileSync(f.launcherPath, JSON.stringify({ ...f.launcher, model }));
+    await expect(prepareOwnedDesktopContinuation({ context: f.context, item: f.item }, f.deps)).rejects.toThrow("ORIGINAL_DESKTOP_PROOF_REQUIRED");
+  });
+
+  it.each(["gpt-6.1-sol", "gpt-6.3-astra"])("returns expired implementation to its %s owner on Astra without broadening its actions", async model => {
+    const f = fixture();
+    f.launcher.model = model;
+    writeFileSync(f.launcherPath, JSON.stringify(f.launcher));
     const item = { ...f.item, releaseSha: null, continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR" };
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
     expect(result).toMatchObject({ outcome: "desktop_continuation_message_required", threadId: CHILD,
       monitoringVerified: false, prompt: expect.stringContaining("do not import newer main before recovery") });
+    expect(result.model).toBe("gpt-6.3-astra");
+    expect(result.prompt).toContain("Use only gpt-6.3-astra through the existing ChatGPT sign-in");
     expect(result.prompt).toContain("same-owner recovery");
     expect(result.prompt).toContain("course-support-assigned-worker.md");
     expect(result.prompt).toContain("no new action, public read, path, lease, source change or full-repair authority");
@@ -205,7 +215,7 @@ describe("original Desktop full-repair continuation", () => {
       return previousGit(cwd, args);
     });
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
-    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.1-sol", messageRequired: true,
+    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.3-astra", messageRequired: true,
       prompt: expect.stringContaining("Continue its release using the existing exact-head CI run") });
     expect(result.receiptPath).toContain("desktop-simulator-registered-");
     expect(result.prompt).toContain("Do not replay any failed source read");
@@ -226,7 +236,7 @@ describe("original Desktop full-repair continuation", () => {
       },
     };
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
-    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.1-sol", messageRequired: true,
+    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.3-astra", messageRequired: true,
       prompt: expect.stringContaining("WAITING_IMPLEMENTATION revision 5") });
     expect(result.prompt).toContain("First user Chrome");
     expect(result.prompt).not.toContain("REGISTERED_RELEASE_RECONCILIATION");
@@ -298,7 +308,7 @@ describe("original Desktop full-repair continuation", () => {
       }));
     }
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
-    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.1-sol", messageRequired: true });
+    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.3-astra", messageRequired: true });
     expect(result.prompt).toContain("First user Chrome");
     expect(result.prompt).toContain(failed ? "grants no provider operation" : "fresh owner guide explicitly permits an untried observation");
     if (failed) {
@@ -327,7 +337,7 @@ describe("original Desktop full-repair continuation", () => {
     f.deps.git.mockImplementation((cwd, args) => cwd === f.worker && args[0] === "rev-parse" && args[1] === "HEAD"
       ? releaseSha : git(cwd, args));
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
-    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.1-sol", messageRequired: true,
+    expect(result).toMatchObject({ threadId: CHILD, model: "gpt-6.3-astra", messageRequired: true,
       prompt: expect.stringContaining("recover-learning --recipe for independent verification before considering generic discovery") });
     expect(result.prompt).toContain("First user Chrome");
     expect(result.prompt).toContain("source-read settlement receipt rules");
@@ -456,7 +466,7 @@ describe("original Desktop full-repair continuation", () => {
       ? { data: [{ id: "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa", status: "completed", error: null, itemsView: "notLoaded", items: [], completedAt: later / 1000 }] }
       : request(method));
     const followthrough = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
-    expect(followthrough).toMatchObject({ threadId: CHILD, messageRequired: true, model: "gpt-6.1-sol",
+    expect(followthrough).toMatchObject({ threadId: CHILD, messageRequired: true, model: "gpt-6.3-astra",
       prompt: expect.stringContaining("Inspect the recorded CI result and the shared changes") });
     expect(JSON.parse(readFileSync(followthrough.receiptPath, "utf8"))).toMatchObject({ registeredRuntimeChanged: true });
     expect(await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps))
@@ -725,7 +735,7 @@ describe("original Desktop full-repair continuation", () => {
     const f = fixture();
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item: f.item }, f.deps);
     expect(result).toMatchObject({ outcome: "desktop_continuation_message_required", threadId: CHILD,
-      model: "gpt-6.1-sol", monitoringVerified: false });
+      model: "gpt-6.3-astra", monitoringVerified: false });
     expect(result.prompt).toContain("courseWorkerNativeIdentity");
     expect(result.prompt).toContain("SAME owned full repair");
     expect(result.prompt).toContain(CURRENT);
@@ -783,7 +793,7 @@ describe("original Desktop full-repair continuation", () => {
     const item = { ...f.item, continuationTrigger: "UNFINISHED_FULL_REPAIR" };
     const result = await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps);
     expect(result).toMatchObject({ outcome: "desktop_continuation_message_required", monitoringVerified: false,
-      model: "gpt-6.1-sol", prompt: expect.stringContaining("Do not rerun unchanged verification or an exhausted read") });
+      model: "gpt-6.3-astra", prompt: expect.stringContaining("Do not rerun unchanged verification or an exhausted read") });
     expect(JSON.parse(readFileSync(result.receiptPath, "utf8"))).toMatchObject({ unchangedRuntime: true,
       continuationTrigger: "UNFINISHED_FULL_REPAIR", priorTurnId: TURN, runtimeSha: BEFORE, monitoringVerified: false });
     expect(await prepareOwnedDesktopContinuation({ context: f.context, item }, f.deps))

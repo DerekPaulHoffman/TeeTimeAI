@@ -43,9 +43,9 @@ function fixture() {
     visitedUrls: [official, booking], officialLinkLedger: [{ pageUrl: official, links: [{ href: booking }] }], frameLedger: [],
     actions: [{ sourceUrl: official, action: { method: "click" }, observedTarget: { tag: "A", href: booking }, afterUrl: booking }],
     initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 },
-    metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium", localCodexCalls: [
-      { model: "gpt-6.1-sol", usage: { totalTokens: 12, inputTokens: 10, outputTokens: 2 } },
-      { model: "gpt-6.1-sol", usage: { totalTokens: 8, inputTokens: 6, outputTokens: 2 } },
+    metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium", localCodexCalls: [
+      { model: "gpt-6.3-astra", usage: { totalTokens: 12, inputTokens: 10, outputTokens: 2 } },
+      { model: "gpt-6.3-astra", usage: { totalTokens: 8, inputTokens: 6, outputTokens: 2 } },
     ] } };
   return { job, report, clock: first + 2000 };
 }
@@ -486,14 +486,14 @@ describe("regular Stagehand source worker", () => {
     expect(genericWorker).not.toHaveBeenCalled(); expect(t.client.activate).not.toHaveBeenCalled();
   });
 
-  it.each(["UNSUPPORTED_ADAPTER_SOURCE", "CPS_PUBLIC_BUILD_UNSUPPORTED", "ADAPTER_CONFIGURATION_UNVERIFIED", "ADAPTER_IDENTITY_MISMATCH", "OFFICIAL_PHYSICAL_CONTACT_UNVERIFIED", "OFFICIAL_POSTAL_SOURCE_UNVERIFIED"])("hands only a freshly closed %s inspection to generic Sol and activates exactly once", async code => {
+  it.each(["UNSUPPORTED_ADAPTER_SOURCE", "CPS_PUBLIC_BUILD_UNSUPPORTED", "ADAPTER_CONFIGURATION_UNVERIFIED", "ADAPTER_IDENTITY_MISMATCH", "OFFICIAL_PHYSICAL_CONTACT_UNVERIFIED", "OFFICIAL_POSTAL_SOURCE_UNVERIFIED"])("hands only a freshly closed %s inspection to generic Astra and activates exactly once", async code => {
     const t = setup(), before = structuredClone(t.f.job);
     const request = t.request.getMockImplementation()!;
     t.request.mockImplementation(async action => {
       if (action.action === "inspect_adapter") throw Object.assign(Error("unsupported public format"), { code });
       return request(action);
     });
-    const genericMetrics = { model: "gpt-6.1-sol", tokenUsage: { totalTokens: 7 }, cleanup: { browserClosed: true, modelClosed: true } };
+    const genericMetrics = { model: "gpt-6.3-astra", tokenUsage: { totalTokens: 7 }, cleanup: { browserClosed: true, modelClosed: true } };
     const genericWorker = vi.fn(async options => {
       expect(t.close).toHaveBeenCalledOnce(); expect(options.job).toBe(t.f.job);
       expect(options.job).toEqual(before); expect(options.freshOfficialStart).toBe(true);
@@ -1374,7 +1374,7 @@ describe("regular Stagehand source worker", () => {
   });
   it("routes once, freshly inspects, validates real schema, closes, then independently verifies both backend challenges and activates", async () => {
     const t = setup(), result = await t.run();
-    expect(result.outcome).toBe("activated"); expect(result.metrics).toMatchObject({ model: "gpt-6.1-sol", modelCalls: 2,
+    expect(result.outcome).toBe("activated"); expect(result.metrics).toMatchObject({ model: "gpt-6.3-astra", modelCalls: 2,
       tokenUsage: { totalTokens: 20, inputTokens: 16, outputTokens: 4 }, fixedInspectionModelCalls: 0, replayModelCalls: 0, sourceResumed: false });
     expect(t.sourceDiscover).toHaveBeenCalledOnce(); expect(t.executeRecipe).toHaveBeenCalledTimes(2);
     expect(t.executeRecipe.mock.calls.map(([args]) => args.input)).toEqual([t.f.job.request.input, { ...t.f.job.request.input, date: "2030-01-04", players: 3 }]);

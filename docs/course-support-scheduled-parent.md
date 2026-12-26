@@ -12,7 +12,7 @@ run customer searches, change alert settings, force rechecks or send emails.
 Keep both the initial learning deadline and the worker retry schedule intact.
 
 After dispatch and required verification, the same scheduled parent may
-advance the existing Sol reader on an idle tick. Use the selected clean
+advance the existing `gpt-6.3-astra` reader on an idle tick. Use the selected clean
 responder checkout and its update-course-discovery-runtime.ps1 with
 -ScheduledMaintenance -Apply, the current release and the native thread ID.
 Skip if there is a pending handoff, active work or a current reader. The
@@ -35,7 +35,7 @@ The narrower `--outdoor-background` option still excludes active searches and
 learner handoffs. No scoped schedule falls through to legacy inspection.
 
 New assigned workers execute through the human-authorized Desktop transport in
-`docs/course-support-desktop-worker.md`, using Sol/ChatGPT and First user Chrome.
+`docs/course-support-desktop-worker.md`, using `gpt-6.3-astra`/ChatGPT and First user Chrome.
 The supervisor still owns preparation and binding; the supported Desktop chat
 tool owns the inference turn. Do not fall back to the browser-unqualified native
 CLI model runner. Existing explicitly returned legacy continuations retain their

@@ -29,7 +29,7 @@ The existing public adapter and learned recipes retain their complete public pro
 
 ### `repeat-identity-rejection`
 
-Repeating the same rejected profile does not repair its postal typo. The fixed inspector now permits a fresh Sol investigation after an identity rejection, constrained to independently verified typed adapters. It cannot evade identity checks through generic DOM or JSON extraction.
+Repeating the same rejected profile does not repair its postal typo. The fixed inspector now permits a fresh Astra investigation after an identity rejection, constrained to independently verified typed adapters. It cannot evade identity checks through generic DOM or JSON extraction.
 
 ## Material Reopen Triggers
 

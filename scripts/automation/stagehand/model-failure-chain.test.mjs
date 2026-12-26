@@ -13,7 +13,7 @@ import { readStagehandSourceCheckpoint, stagehandDataHash } from '../course-disc
 
 // Real owned channel/parser and client lifecycle, with inert fake stdio only.
 // It never reads a user's auth, spawns a process, or performs inference/network.
-async function fixture({ terminalInfo, notificationInfo, usage, rpcFailure = false, notificationOnly = false } = {}) {
+async function fixture({ terminalInfo, notificationInfo, usage, rpcFailure = false, notificationOnly = false, modelFault } = {}) {
   const sourceHome = mkdtempSync(join(tmpdir(), 'tts-model-fixture-'));
   writeFileSync(join(sourceHome, 'auth.json'), JSON.stringify({ fixture: 'NO_REAL_CREDENTIAL' }));
   const child = new EventEmitter();
@@ -32,16 +32,19 @@ async function fixture({ terminalInfo, notificationInfo, usage, rpcFailure = fal
       else if (packet.method === 'account/read') reply({ account: { type: 'chatgpt' } });
       else if (packet.method === 'thread/start') {
         call++;
-        assert.equal(packet.params.model, 'gpt-6.1-sol');
+        assert.equal(packet.params.model, 'gpt-6.3-astra');
         assert.equal(packet.params.ephemeral, true); assert.deepEqual(packet.params.dynamicTools, []);
         assert.equal(packet.params.sandbox, 'read-only'); assert.equal(packet.params.approvalPolicy, 'never');
-        reply({ thread: { id: `thread-${call}` }, sandbox: { type: 'readOnly' }, approvalPolicy: 'never', model: 'gpt-6.1-sol' });
+        reply({ thread: { id: `thread-${call}` }, sandbox: { type: 'readOnly' }, approvalPolicy: 'never',
+          model: modelFault === 'missing' ? undefined : modelFault === 'wrong' ? 'gpt-6.1-sol' : 'gpt-6.3-astra' });
       } else if (packet.method === 'turn/start') {
+        assert.equal(packet.params.model, 'gpt-6.3-astra');
         assert.deepEqual(packet.params.outputSchema, schema); assert.equal(packet.params.effort, 'medium');
         if (rpcFailure && mode === 'fail') { send({ id: packet.id, error: { code: -32602, message: 'PRIVATE_SCHEMA https://private.example/', httpStatusCode: 400 } }); continue; }
         reply({ turn: { id: `turn-${call}` } });
         setImmediate(() => {
           const event = (method, params) => send({ method, params: { threadId: `thread-${call}`, ...params } });
+          if (modelFault === 'rerouted') event('model/rerouted', { turnId: `turn-${call}`, toModel: 'gpt-6.1-sol' });
           // Foreign thread/turn events must not contaminate the active failure.
           send({ method: 'error', params: { threadId: 'foreign', error: { codexErrorInfo: 'unauthorized' }, willRetry: true } });
           event('error', { turnId: 'foreign-turn', error: { codexErrorInfo: 'unauthorized' }, willRetry: true });
@@ -77,6 +80,13 @@ async function fixture({ terminalInfo, notificationInfo, usage, rpcFailure = fal
     const params = { messages: [{ role: 'user', content: { type: 'text', text: 'PRIVATE_PROMPT' } }],
       systemPrompt: 'PRIVATE_SYSTEM', responseFormat: { type: 'json_schema', schema } };
     let primary;
+    if (modelFault) {
+      mode = 'success';
+      await assert.rejects(model.model.generate(params), /ASTRA_ONLY_MODEL_RESULT_REQUIRED/u);
+      assert.equal(model.calls.length, 0);
+      assert.equal(packets.filter(packet => packet.method === 'turn/start').length, modelFault === 'rerouted' ? 1 : 0);
+      return;
+    }
     try { await model.model.generate(params); } catch (error) { primary = error; }
     assert.ok(primary); const captured = model.lastFailure;
     const wrapped = Object.assign(Error('PRIVATE_SDK_WRAPPER'), { cause: { code: -32603, message: 'PRIVATE_SDK_DETAIL' } });
@@ -112,6 +122,10 @@ async function fixture({ terminalInfo, notificationInfo, usage, rpcFailure = fal
     rmSync(sourceHome, { recursive: true, force: true });
   }
 }
+
+test('missing, wrong and rerouted models cannot supply successful Astra results', async () => {
+  for (const modelFault of ['missing', 'wrong', 'rerouted']) await fixture({ modelFault });
+});
 
 test('owned terminal/notification errors reach checkpoint with distinct provenance and actual partial usage', async () => {
   const diagnostic = await fixture({ terminalInfo: { responseStreamDisconnected: { httpStatusCode: 503, additionalDetails: 'PRIVATE' } },

@@ -4,8 +4,8 @@ This file is the operating contract for Codex and other coding agents working in
 
 ## Model Preference
 
-- Use Sol through the existing ChatGPT/Codex sign-in for browser inspection, implementation, debugging, tests, and workers. The current selected model is GPT-6.1 Sol.
-- Never use Astra or fall back to API-key authentication. Confirm the Sol model and ChatGPT sign-in before launching a worker.
+- Use GPT-6.3 Astra through the existing ChatGPT/Codex sign-in for browser inspection, implementation, debugging, tests, and workers.
+- Never fall back to API-key authentication or a different model. Confirm GPT-6.3 Astra and ChatGPT sign-in before launching a worker.
 
 ## Installed Local Reader
 
@@ -411,7 +411,7 @@ The sole `tee-time-spot-course-support-responder` automation runs every ten minu
 
 The failure register, corrective decisions and outcome gates are in `docs/course-support-simplification.md`. The normal scheduled bridge and worker commands replace procedural bookkeeping; they do not weaken source, request, ownership, release or email boundaries.
 
-A current server-validated failed learner handoff assigns its coding owner the full repair mission in `docs/course-support-full-repair.md`, rather than repeating unchanged stage-only verification. Its persisted action plan explicitly includes `INVESTIGATE_PUBLIC_SOURCE`. Use Sol and First user Chrome for bounded signed-out research. A settled negative release verification returns `repair_required` and keeps the same owner for diagnosis and a different tested descendant fix. Known terminal ordinary read failures may lead to a different read-only approach; ambiguous mutations and source/lease/ownership/access failures remain fenced. Tooling failure is an engineering limitation, never proof that the venue has no public inventory. Provider restoration, saved-method replay, actual customer recovery and inbox evidence remain separate gates.
+A current server-validated failed learner handoff assigns its coding owner the full repair mission in `docs/course-support-full-repair.md`, rather than repeating unchanged stage-only verification. Its persisted action plan explicitly includes `INVESTIGATE_PUBLIC_SOURCE`. Use GPT-6.3 Astra and First user Chrome for bounded signed-out research. A settled negative release verification returns `repair_required` and keeps the same owner for diagnosis and a different tested descendant fix. Known terminal ordinary read failures may lead to a different read-only approach; ambiguous mutations and source/lease/ownership/access failures remain fenced. Tooling failure is an engineering limitation, never proof that the venue has no public inventory. Provider restoration, saved-method replay, actual customer recovery and inbox evidence remain separate gates.
 
 #### Recovering A Retained Source With Rejected Identity
 

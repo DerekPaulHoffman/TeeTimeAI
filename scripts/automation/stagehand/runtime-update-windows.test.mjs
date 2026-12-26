@@ -230,6 +230,15 @@ test('Windows updater requires two fresh idle acknowledgements and preserves a f
       function Start-Sleep {param($Seconds)}
       [void](WaitIdle $oldHead $since 10)
       if($count -ne 4){throw 'Idle proof accepted stale or busy poll'}
+      $script:count=0
+      function InspectRuntime {
+        $script:count++
+        $model=switch ($script:count) {1 {$null} 2 {'gpt-6.1-sol'} default {'gpt-6.3-astra'}}
+        @{ready=$true;runtimeVersion=$RuntimeVersion;workerMode='STAGEHAND_SOL';model=$model;drainNonce=$nonce;
+          drained=$true;activeOperations=0;lastHeartbeatAt=$since.AddSeconds($script:count).ToString('o')}
+      }
+      $healthy=WaitIdle $RuntimeVersion $since 10
+      if($count -ne 4 -or $healthy.model -cne 'gpt-6.3-astra'){throw 'Replacement model was not proved twice'}
       'WINDOWS_RUNTIME_PROTOCOL_PASSED'
     } finally {if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
   `], { encoding: 'utf8', windowsHide: true, timeout: 15000 });

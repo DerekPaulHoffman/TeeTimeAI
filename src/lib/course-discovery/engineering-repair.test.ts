@@ -65,7 +65,7 @@ describe("private retained source-routing evidence", () => {
         ...(nativeLabels ? { kind: "NATIVE_VISIBLE_DOM", observedAt: "2030-01-01T12:00:02.000Z", documentHash: "c".repeat(64) } : {}),
         links: [{ href: booking, ...(nativeLabels ? { text: "Golf Now", label: "", visible: true } : {}) }] }], frameLedger: [],
       actions: [{ sourceUrl: official, action: { method: "click" }, observedTarget: { tag: "A", href: booking }, afterUrl: booking }],
-      initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium" } };
+      initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium" } };
     job.checkpoint = { stagehandSource: createStagehandSourceCheckpoint({ ...job, attempts: 1,
       firstPickedUpAt: picked.toISOString(), deadlineAt: job.deadlineAt.toISOString() }, report) };
     return { job, official, booking };

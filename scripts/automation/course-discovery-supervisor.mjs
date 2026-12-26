@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createCourseDiscoveryClient, discoveryError } from "./course-discovery-client.mjs";
-import { noVerifiedRecipeDiagnostic, DISCOVERY_NONRETRYABLE_GUARD_CODES } from "./course-discovery-worker.mjs";
+import { DISCOVERY_MODEL, noVerifiedRecipeDiagnostic, DISCOVERY_NONRETRYABLE_GUARD_CODES } from "./course-discovery-worker.mjs";
 import { createCourseDiscoveryHandlers, DISCOVERY_WORKER_MODES } from "./course-discovery-handlers.mjs";
 import { STAGEHAND_SOURCE_BUDGET_MS } from "./course-discovery-stagehand-source.mjs";
 import { createRuntimeDrainReader } from "./course-discovery-runtime-drain.mjs";
@@ -239,7 +239,12 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
           activatedEvent = { ...jobEvent, completedAt: new Date(now()).toISOString(), metrics: outcome.metrics };
         }
       } catch (error) {
-        let retryableFailure = error?.retryable !== false && error?.code !== "STAGEHAND_SOURCE_BUDGET_EXHAUSTED" &&
+        // Let the existing Desktop repair handoff investigate on Astra. An
+        // account/model refusal is a tool failure, never venue evidence.
+        const modelFailure = error?.discoveryMetrics?.modelFailure;
+        const unavailable = ["DISCOVERY_TURN_FAILED", "LOCAL_MODEL_TURN_FAILED"].includes(error?.code) &&
+          modelFailure?.turnStatus === "failed" && modelFailure.errorCategory === "modelUnavailable" && modelFailure.httpStatusCode === 400;
+        let retryableFailure = !unavailable && error?.retryable !== false && error?.code !== "STAGEHAND_SOURCE_BUDGET_EXHAUSTED" &&
           !DISCOVERY_NONRETRYABLE_GUARD_CODES.includes(error?.code);
         if (!execution && !activationAcknowledgedAt && job.attempts === 1 && transientModelFailure(error)) {
           // Delay only the existing retry. Keep this owned lease and heartbeat
@@ -408,7 +413,14 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
           }
           // Warm recipes need no model catalog. Prepare cold-worker capability
           // before claiming a job so a local prerequisite cannot consume an attempt.
-          await ensureWorkerPrepared();
+          try {
+            await ensureWorkerPrepared();
+          } catch (error) {
+            // Signed-out calendar refreshes do not use the model. Keep them
+            // running while cold discovery waits for Desktop readiness.
+            if (!stopped && !signal.aborted && !drainRequest()) await pollCalendars(signal);
+            throw error;
+          }
           if (stopped || drainRequest()) break;
           const { job } = await client.next(workerId, signal);
           if (stopped) break;
@@ -429,6 +441,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       const drain = drainRequest();
       emit("poll_completed", { observedAt: new Date(now()).toISOString(),
         ...(mode ? { workerMode: mode } : {}),
+        ...(mode === "STAGEHAND_SOL" || mode === "NATIVE_SOL" ? { model: DISCOVERY_MODEL } : {}),
         ...(runtimeVersion ? { runtimeVersion } : {}),
         ...(drain ? { drainNonce: drain.nonce, drained: active.size === 0 } : {}) });
     }

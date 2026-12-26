@@ -108,7 +108,7 @@ async function fixture(transport: "PLAYWRIGHT" | "STAGEHAND", mode: Mode) {
     trace.enabled = true;
     let navigate: () => Promise<unknown>;
     if (transport === "STAGEHAND") {
-      session = await openStagehandSession({ model: "gpt-6.1-sol", modelDisabled: true, sourceRoutingOnly: true,
+      session = await openStagehandSession({ model: "gpt-6.3-astra", modelDisabled: true, sourceRoutingOnly: true,
         deadline: deadlineAt.getTime(), cwd: process.cwd(), signal: abort.signal, ownedBrowser: host,
         ...(mode.startsWith("ANCHOR_") || mode === "PUBLIC_ENTRY_BEFORE_HOURS" ? { onNativeSourceWitness: () => {} } : {}) }, {
         createModel: async () => { trace.inferenceCalls++; throw Error("MODEL_FORBIDDEN_IN_LOCAL_FIXTURE"); },

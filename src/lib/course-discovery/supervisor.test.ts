@@ -334,13 +334,23 @@ describe("bounded discovery supervisor", () => {
     const supervisor = createCourseDiscoverySupervisor({ client, startWorker, prepareWorker, executeRecipe: vi.fn() });
     await supervisor.start();
     expect(client.next).not.toHaveBeenCalled(); expect(startWorker).not.toHaveBeenCalled(); expect(client.fail).not.toHaveBeenCalled();
-    catalog = { models: [{ slug: "gpt-6.1-sol" }] };
+    catalog = { models: [{ slug: "gpt-6.3-astra" }] };
     await supervisor.tick(); await supervisor.tick();
     expect(client.next).toHaveBeenCalledTimes(2);
     expect(prepareWorker).toHaveBeenCalledTimes(2); // One failed read, one successful immutable snapshot.
     await supervisor.stop();
   });
 
+  it("keeps independent calendars running when the Astra client cannot start", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const client = { nextCalendar: vi.fn(async () => ({ job: null })), next: vi.fn() };
+    const supervisor = createCourseDiscoverySupervisor({ client, startWorker: vi.fn(), readCalendar: vi.fn(),
+      runtimeVersion: "a".repeat(40), prepareWorker: () => { throw new Error("ASTRA_DESKTOP_CLIENT_REQUIRED"); } });
+    await supervisor.tick();
+    expect(client.nextCalendar).toHaveBeenCalledOnce();
+    expect(client.next).not.toHaveBeenCalled();
+    await supervisor.stop();
+  });
   it("runs warm recipes even when cold model preparation fails, without burning a cold attempt", async () => {
     vi.useFakeTimers(); vi.setSystemTime(now);
     const warm = { id: "warm", leaseToken: "lease", recipe: {}, input: {}, deadlineAt: new Date(now + 182_100).toISOString() };
@@ -491,7 +501,7 @@ describe("bounded discovery supervisor", () => {
     const firstPickedUpAt = new Date(now - 10_000).toISOString();
     const assigned = { ...job(), firstPickedUpAt, deadlineAt: new Date(Date.parse(firstPickedUpAt) + 900_000).toISOString() };
     const onEvent = vi.fn();
-    const metrics = { model: "gpt-6.1-sol", tokenUsage: { totalTokens: 400 } };
+    const metrics = { model: "gpt-6.3-astra", tokenUsage: { totalTokens: 400 } };
     const error = Object.assign(new Error("failed"), { code: "DISCOVERY_NO_VERIFIED_RECIPE", discoveryMetrics: metrics });
     const client = { next: vi.fn().mockResolvedValueOnce({ job: assigned }).mockResolvedValue({ job: null }), heartbeat: vi.fn(), fail: vi.fn(async () => ({})) };
     const supervisor = createCourseDiscoverySupervisor({ client, startWorker: async () => { throw error; }, onEvent });
@@ -643,11 +653,12 @@ describe("first-attempt model overload cooldown", () => {
   it("retains the exact bounded generic tool reply trace after an unsupported checkpoint without page data", async () => {
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-tool-trace-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({})), replies: Array<{ result: { contentItems: Array<{ text: string }> } }> = [];
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -688,6 +699,19 @@ describe("first-attempt model overload cooldown", () => {
   ])("leaves another model failure unchanged: %s / %s", async (category, code) => {
     const f = await setup(job(), overloaded(category, code));
     expect(f.client.fail).toHaveBeenCalledExactlyOnceWith(f.assigned.id, f.assigned.leaseToken, "TOOL_FAILURE", true);
+    expect(f.supervisor.activeCount).toBe(0); await f.supervisor.stop();
+  });
+  it.each(["DISCOVERY_TURN_FAILED", "LOCAL_MODEL_TURN_FAILED"])("hands off a refused model without retrying or blaming the venue (%s)", async code => {
+    const { safeDiscoveryTurnFailure } = await import("../../../scripts/automation/course-discovery-diagnostics.mjs");
+    const message = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", code: "model_not_found", message: "PRIVATE" } });
+    const failure = safeDiscoveryTurnFailure({ status: "failed", error: { message, codexErrorInfo: "other" } });
+    expect(failure).toEqual({ turnStatus: "failed", errorCategory: "modelUnavailable", httpStatusCode: 400 });
+    expect(safeDiscoveryTurnFailure({ status: "failed", error: { message: "model_not_found", codexErrorInfo: "other" } }))
+      .toEqual({ turnStatus: "failed", errorCategory: "other" });
+    const error = overloaded("other", code);
+    Object.assign(error.discoveryMetrics, { modelFailure: failure });
+    const f = await setup(job(), error);
+    expect(f.client.fail).toHaveBeenCalledExactlyOnceWith(f.assigned.id, f.assigned.leaseToken, "TOOL_FAILURE", false);
     expect(f.supervisor.activeCount).toBe(0); await f.supervisor.stop();
   });
   it("cancels the cooldown on supervisor stop without sending fail or leaving a delayed retry", async () => {
@@ -867,7 +891,7 @@ describe("controller-only verification", () => {
   });
 
   it("removes model execution capabilities and product secrets", () => {
-    const restricted = restrictedModelCatalog({ models: [{ slug: "gpt-6.1-sol", apply_patch_tool_type: "freeform", shell_type: "unified_exec", experimental_supported_tools: ["clock"] }] });
+    const restricted = restrictedModelCatalog({ models: [{ slug: "gpt-6.3-astra", apply_patch_tool_type: "freeform", shell_type: "unified_exec", experimental_supported_tools: ["clock"] }] });
     expect(restricted.models[0]).toMatchObject({ apply_patch_tool_type: null, shell_type: "disabled", experimental_supported_tools: [], supports_search_tool: false });
     expect(discoveryProcessEnvironment({ PATH: "bin", TSX_DISABLE_CACHE: "", LOCAL_READER_DEVICE_TOKEN: "private", DATABASE_URL: "private", RESEND_API_KEY: "private", AUTOMATION_API_KEY: "private" })).toEqual({ PATH: "bin", TSX_DISABLE_CACHE: "1" });
   });
@@ -875,7 +899,7 @@ describe("controller-only verification", () => {
   it("pins one restricted catalog before three workers even if the shared cache is replaced", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-catalog-test-"));
     const cache = join(sourceHome, "models_cache.json");
-    writeFileSync(cache, JSON.stringify({ models: [{ slug: "gpt-6.1-sol", shell_type: "unified_exec", experimental_supported_tools: ["shell"] }, { slug: "other-model" }] }));
+    writeFileSync(cache, JSON.stringify({ models: [{ slug: "gpt-6.3-astra", shell_type: "unified_exec", experimental_supported_tools: ["shell"] }, { slug: "other-model" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "offline-auth-fixture");
     const read = vi.fn((path: string, encoding: BufferEncoding) => readFileSync(path, encoding));
     let modelCatalogJson: string;
@@ -897,7 +921,7 @@ describe("controller-only verification", () => {
       await supervisor.start(); await supervisor.stop();
       expect(prepareWorker).toHaveBeenCalledOnce(); expect(read).toHaveBeenCalledOnce(); expect(startWorker).toHaveBeenCalledTimes(3);
       expect(processFactory).toHaveBeenCalledTimes(3);
-      expect(catalogs).toEqual(Array(3).fill({ models: [expect.objectContaining({ slug: "gpt-6.1-sol", shell_type: "disabled", experimental_supported_tools: [] })] }));
+      expect(catalogs).toEqual(Array(3).fill({ models: [expect.objectContaining({ slug: "gpt-6.3-astra", shell_type: "disabled", experimental_supported_tools: [] })] }));
       expect(JSON.parse(modelCatalogJson!)).toEqual(catalogs[0]);
     } finally { await supervisor.stop(); rmSync(sourceHome, { recursive: true, force: true }); }
   });
@@ -987,14 +1011,15 @@ describe("controller-only verification", () => {
 
   it.each([false, true])("reports a redacted model failure and preserves Any-duration intent: %s", async anyDuration => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-turn-failure-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const client = { candidate: vi.fn(), activate: vi.fn(), helperEnvironment: () => ({}) };
     const modelInputs: Array<Record<string, unknown>> = [];
     const demand = job(), testJob = { ...demand, request: { ...demand.request, ...(anyDuration ? { durationPreference: "ANY",
       target: { ...demand.request.target, kind: "SIMULATOR", offeringId: "offering-1" }, input: { ...demand.request.input, durationMinutes: 60 } } : {}) } };
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string, params: Record<string, unknown> = {}) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         modelInputs.push(JSON.parse((params.input as Array<{ text: string }>)[0].text));
         queueMicrotask(async () => {
@@ -1023,7 +1048,7 @@ describe("controller-only verification", () => {
 
   it("keeps controller credentials out of model input and rejects model-supplied verification", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-source-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "AUTH_SECRET_SENTINEL");
     const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
     const replies: unknown[] = [];
@@ -1035,7 +1060,8 @@ describe("controller-only verification", () => {
         notify: vi.fn(), close: vi.fn(async () => {}),
         request: async (method: string, params: Record<string, unknown>) => {
           requests.push({ method, params });
-          if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+          if (method === "account/read") return { account: { type: "chatgpt" } };
+          if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
           if (method === "turn/start") {
             queueMicrotask(async () => {
               await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1067,7 +1093,7 @@ describe("controller-only verification", () => {
     { timing: "close", inputTokens: 39533, nativeFatal: true },
   ])("retains final trusted cleanup guard and supervisor retry disposition: %j", async ({ timing, inputTokens, nativeFatal }) => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-late-usage-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({})), closeBrowser = vi.fn(async () => {});
     const client = { helperEnvironment: () => ({}), checkpoint, candidate: vi.fn(), activate: vi.fn() };
@@ -1081,7 +1107,8 @@ describe("controller-only verification", () => {
         } } } }, () => {});
       };
       return { notify: vi.fn(), close: vi.fn(async () => { if (timing === "close") await emitUsage(); }), request: async (method: string) => {
-        if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+        if (method === "account/read") return { account: { type: "chatgpt" } };
+        if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
         if (method === "turn/start") {
           queueMicrotask(async () => {
             await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1133,7 +1160,7 @@ describe("controller-only verification", () => {
 
   it.each([false, true])("serializes legitimate batched tool calls before independent replay (late over-budget usage=%s)", async lateOverBudget => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-queue-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const order: string[] = [];
     const replies: unknown[] = [];
@@ -1161,7 +1188,8 @@ describe("controller-only verification", () => {
         totalTokens: lateOverBudget ? 39583 : 200, inputTokens: lateOverBudget ? 39533 : 180, cachedInputTokens: lateOverBudget ? 0 : 100, outputTokens: lateOverBudget ? 50 : 20,
       } } } }, () => {});
     }), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1210,14 +1238,15 @@ describe("controller-only verification", () => {
     { context: "one unsupported adapter", failureCode: "UNSUPPORTED_ADAPTER_SOURCE", loading: false },
   ])("cannot terminalize an unsupported report based on $context", async ({ failureCode, loading }) => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-unverified-limit-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({}));
     const client = { helperEnvironment: () => ({}), checkpoint, candidate: vi.fn(), activate: vi.fn() };
     const replies: unknown[] = [];
     const inputJob = job();
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1259,13 +1288,14 @@ describe("controller-only verification", () => {
   ])("requires current browser access evidence before an access checkpoint: %j", async ({ observed, failNavigation, reobserve }) => {
     const accessAllowed = observed && (!failNavigation || reobserve);
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-access-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({}));
     const client = { helperEnvironment: () => ({}), checkpoint, candidate: vi.fn(), activate: vi.fn() };
     const replies: unknown[] = [];
     const processFactory = (options) => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1304,7 +1334,7 @@ describe("controller-only verification", () => {
 
   it("releases a failed finish and reopens within the original deadline while retaining metrics", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-reset-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const inputJob = job();
     const checkpoint = vi.fn(async () => ({}));
@@ -1312,7 +1342,8 @@ describe("controller-only verification", () => {
     const closes: ReturnType<typeof vi.fn>[] = [];
     const replies: unknown[] = [];
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1351,7 +1382,7 @@ describe("controller-only verification", () => {
   });
   it("retains only trusted iframe admission across reset and retry without granting proposal source proof", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-frame-reset-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const official = "https://example.org/", entry = "https://booking.example.org/";
     const excluded = ["https://unmarked.example.org/", "https://diagnostic.example.org/", "https://model.example.org/"];
@@ -1362,7 +1393,8 @@ describe("controller-only verification", () => {
     const client = { helperEnvironment: () => ({}), checkpoint: async (_id, _token, value) => { checkpoints.push(value); }, candidate: vi.fn(), activate: vi.fn() };
     let phase = 1;
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1419,7 +1451,7 @@ describe("controller-only verification", () => {
 
   it.each(["PUBLIC_BOOTSTRAP", "PUBLIC_AVAILABILITY"])("keeps %s and successful data reads out of navigation authority across reset and checkpoint resume", async readPurpose => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-bootstrap-authority-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const official = "https://example.org/", bootstrap = readPurpose === "PUBLIC_BOOTSTRAP" ? "https://example.org/App/GlobalTenantSettings" :
       "https://www.sevenrooms.com/api-yoa/availability/widget/range?venue=publicrental&time_slot=12:00&party_size=1&halo_size_interval=16&start_date=10-23-2026&num_days=1&channel=SEVENROOMS_WIDGET&selected_lang_code=en";
@@ -1436,7 +1468,8 @@ describe("controller-only verification", () => {
       checkpoint: async (_id, _token, value) => { checkpoints.push(structuredClone(value)); }, candidate: vi.fn(), activate: vi.fn() };
     let phase = 1, dataOpenDispatches = 0;
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string, params: { input?: Array<{ text: string }> } = {}) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         resumeUrls.push(JSON.parse(params.input![0].text).trustedResumeUrls);
         queueMicrotask(async () => {
@@ -1501,7 +1534,7 @@ describe("controller-only verification", () => {
 
   it.each(["current", "open", "finish", "navigation", "failed-inspect", "failed-replay"])("uses only a current fixed inspection for source evidence (%s)", async invalidation => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-inspector-source-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const officialUrl = "https://example.org/", bookingUrl = "https://booking.example.org/calendar";
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl, bookingUrl: null } } };
@@ -1522,7 +1555,8 @@ describe("controller-only verification", () => {
     let inspections = 0;
     const executeRecipe = vi.fn(async () => invalidation === "failed-replay" ? { status: "INCOMPLETE", complete: false } : { status: "EMPTY", complete: true });
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1562,7 +1596,7 @@ describe("controller-only verification", () => {
 
   it.each([false, true])("requires fresh controls after failed replay and bounds final activation (failure: %s)", async activationFails => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-replay-reopen-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const officialUrl = "https://example.org/";
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl, bookingUrl: officialUrl } } };
@@ -1594,7 +1628,8 @@ describe("controller-only verification", () => {
         : { status: "EMPTY", complete: true };
     });
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1658,13 +1693,14 @@ describe("controller-only verification", () => {
 
   it("keeps observed controls usable when a proposal lacks booking-source evidence", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-source-correction-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl: "https://example.org/", bookingUrl: null } } };
     const candidate = vi.fn(), replies: unknown[] = [];
     let closed = false, usableAfterRejection = false;
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1695,7 +1731,7 @@ describe("controller-only verification", () => {
 
   it("keeps the browser open for local validation correction and carries safe feedback to the next attempt", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-validation-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({}));
     const candidate = vi.fn();
@@ -1703,7 +1739,8 @@ describe("controller-only verification", () => {
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl: "https://example.org/", bookingUrl: "https://example.org/" } } };
     let browserClosed = false, observedAfterValidation = false;
     const processFactory = (options) => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1739,7 +1776,8 @@ describe("controller-only verification", () => {
       expect(readDiscoveryControllerCheckpoint(stored, "https://example.org/").lastFeedback).toEqual(stored.controller.lastFeedback);
       let retryInput: { previousDiagnostic?: unknown } | undefined;
       const retryFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string, params: { input: Array<{ text: string }> }) => {
-        if (method === "thread/start") return { thread: { id: "retry" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+        if (method === "account/read") return { account: { type: "chatgpt" } };
+        if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "retry" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
         if (method === "turn/start") { retryInput = JSON.parse(params.input[0].text); queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "retry", turn: { id: "turn-2" } } }, () => {});
           await options.onMessage({ method: "turn/completed", params: { threadId: "retry", turn: { id: "turn-2", status: "completed" } } }, () => {});
@@ -1753,13 +1791,14 @@ describe("controller-only verification", () => {
 
   it("persists the underlying inspector failure after an observation with passive denials and normal model completion", async () => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-terminal-diagnostic-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const checkpoint = vi.fn(async () => ({}));
     const client = { helperEnvironment: () => ({}), checkpoint };
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl: "https://example.org/" } } };
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1795,14 +1834,15 @@ describe("controller-only verification", () => {
 
   it.each([false, true])("uses only current-context fixed-inspector proof (context reopened: %s)", async reopened => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-proof-context-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const client = { helperEnvironment: () => ({}), checkpoint: vi.fn(async () => ({})) };
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl: "https://example.org/", bookingUrl: "https://example.org/" } } };
     const observedAdapter = { family: "TEEITUP", alias: "public", facilityIds: [7], officialIdentityProof: { digest: "fixed-inspector-proof" } };
     const proposals: Array<{ adapter: { officialIdentityProof?: unknown } }> = [];
     const processFactory = options => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});
@@ -1834,7 +1874,7 @@ describe("controller-only verification", () => {
 
   it.each([403, 429])("retries HTTP %i only when eligible, with a fixed alternate transport and persisted observations", async status => {
     const sourceHome = mkdtempSync(join(tmpdir(), "discovery-fallback-test-"));
-    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+    writeFileSync(join(sourceHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.3-astra" }] }));
     writeFileSync(join(sourceHome, "auth.json"), "test-auth");
     const configured: Array<{ deadlineAt: string; helperEnvironment: Record<string, string> }> = [];
     const observedUrl = "https://example.org/#teetimes";
@@ -1843,7 +1883,8 @@ describe("controller-only verification", () => {
     const client = { helperEnvironment: () => ({ COURSE_DISCOVERY_BROWSER_TRANSPORT: "NATIVE_CHROME" }), checkpoint };
     const inputJob = { ...job(), request: { ...job().request, identity: { name: "Public golf", officialUrl: observedUrl, bookingUrl: observedUrl } } };
     const processFactory = (options) => ({ notify: vi.fn(), close: vi.fn(async () => {}), request: async (method: string) => {
-      if (method === "thread/start") return { thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
+      if (method === "account/read") return { account: { type: "chatgpt" } };
+      if (method === "thread/start") return { model: "gpt-6.3-astra", thread: { id: "thread-1" }, approvalPolicy: "never", sandbox: { type: "readOnly" } };
       if (method === "turn/start") {
         queueMicrotask(async () => {
           await options.onMessage({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1" } } }, () => {});

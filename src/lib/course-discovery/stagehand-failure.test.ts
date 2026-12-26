@@ -219,7 +219,7 @@ function fixture() {
     adapterSourceProposal: { schemaVersion: 1, kind: "EXISTING_ADAPTER_SOURCE", bookingUrl: booking },
     visitedUrls: [official, booking], officialLinkLedger: [{ pageUrl: official, links: [{ href: booking }] }], frameLedger: [],
     actions: [{ sourceUrl: official, action: { method: "click" }, observedTarget: { tag: "A", href: booking }, afterUrl: booking }],
-    initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium", localCodexCalls: [] } };
+    initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium", localCodexCalls: [] } };
   report.sourceDiagnostic = sourceFailureDiagnostic({ error: { code: "LOCAL_MODEL_RPC_FAILED", diagnostics: { phase: "account/read", message: "PRIVATE_MESSAGE" } }, phase: "MODEL_CLIENT", report,
     startedAt: Date.now(), cleanup: { browserClosed: true, modelClosed: true } });
   const metrics = { modelCalls: 2, tokenUsage: { totalTokens: 20 }, sourceElapsedMs: 1000, sourceResumed: false, replayDurationsMs: [100], inspection: { browserClosed: true } };

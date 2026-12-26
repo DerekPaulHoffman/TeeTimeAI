@@ -20,7 +20,7 @@ export async function prepareCourseDiscoveryStagehandWorker({ cwd, prepareSource
 }
 
 function sourceMetrics(report) {
-  const calls = Array.isArray(report?.metrics?.localCodexCalls) ? report.metrics.localCodexCalls.filter(call => call?.usage && call.model === "gpt-6.1-sol") : [];
+  const calls = Array.isArray(report?.metrics?.localCodexCalls) ? report.metrics.localCodexCalls.filter(call => call?.usage && call.model === "gpt-6.3-astra") : [];
   const tokenUsage = {};
   for (const field of ["totalTokens", "inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens"])
     tokenUsage[field] = calls.reduce((sum, call) => sum + (Number.isSafeInteger(call.usage[field]) && call.usage[field] >= 0 ? call.usage[field] : 0), 0);
@@ -95,9 +95,9 @@ export async function runCourseDiscoveryStagehandWorker({
   executeRecipe = args => executeDiscoveryRecipe({ cwd, helperEnvironment: client.helperEnvironment("discovery", job), ...args }),
   genericWorker = runCourseDiscoveryWorker,
   officialAdapterInspector = inspectOfficialAdapter,
-  now = Date.now, model = "gpt-6.1-sol", onMetrics = () => {},
+  now = Date.now, model = "gpt-6.3-astra", onMetrics = () => {},
 }) {
-  if (model !== "gpt-6.1-sol") throw discoveryError("DISCOVERY_MODEL_NOT_ALLOWED");
+  if (model !== "gpt-6.3-astra") throw discoveryError("DISCOVERY_MODEL_NOT_ALLOWED");
   const deadline = stagehandWorkDeadline(job, workDeadlineAt), started = now();
   const check = () => {
     signal?.throwIfAborted();
@@ -106,7 +106,7 @@ export async function runCourseDiscoveryStagehandWorker({
   if (!job || !/^[A-Za-z0-9_-]{1,200}$/u.test(job.id ?? "") || typeof job.leaseToken !== "string" || job.leaseToken.length < 16 ||
       ![1, 2].includes(job.attempts) || !publicStagehandSourceUrl(job.request?.identity?.officialUrl) ||
       Date.parse(job.firstPickedUpAt) > now() + 5000) throw discoveryError("DISCOVERY_JOB_INVALID");
-  const metrics = { model: "gpt-6.1-sol", reasoningEffort: "medium", framework: "Stagehand", frameworkRole: "SOURCE_DISCOVERY_ONLY",
+  const metrics = { model: "gpt-6.3-astra", reasoningEffort: "medium", framework: "Stagehand", frameworkRole: "SOURCE_DISCOVERY_ONLY",
     modelCalls: 0, tokenUsage: {}, sourceUsageRecordedLowerBound: true, sourceResumed: false, sourceElapsedMs: 0, fixedInspectionModelCalls: 0, replayModelCalls: 0, replayDurationsMs: [] };
   const publishMetrics = () => { try { onMetrics(structuredClone(metrics)); } catch { /* Diagnostic listeners confer no worker authority. */ } };
   let reference, report, lastProgress, checkpointTail = Promise.resolve(), activationAcknowledged = false, checkpointLeaseRetired = false, phase = "SOURCE_RESUME";
@@ -142,7 +142,7 @@ export async function runCourseDiscoveryStagehandWorker({
         ...(inspectionFeedback ? { inspectionFeedback } : {}),
         ...(retryPlan ? { retryPlan } : {}),
         // An identity rejection may be a stale route or the wrong public
-        // facility. Let Sol investigate again, but never escape that typed
+        // facility. Let Astra investigate again, but never escape that typed
         // identity/scope rejection through generic DOM or JSON extraction.
         ...(["ADAPTER_CONFIGURATION_UNVERIFIED", "ADAPTER_IDENTITY_MISMATCH", "OFFICIAL_PHYSICAL_CONTACT_UNVERIFIED", "SOURCE_PUBLIC_SIMULATOR_LINK_REJECTED"].includes(trigger) ? { recipeEngineConstraint: "EXISTING_ADAPTER" } : {}),
         beforeActivate: async () => { check(); await beforeActivate(); },

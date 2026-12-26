@@ -22,8 +22,8 @@ function setup(reason: "path" | "pending", mode = "valid") {
     adapterSourceProposal: { schemaVersion: 1, kind: "EXISTING_ADAPTER_SOURCE", bookingUrl: booking }, visitedUrls: [official, booking],
     officialLinkLedger: [{ pageUrl: official, links: [{ href: booking }] }], frameLedger: [],
     actions: [{ sourceUrl: official, action: { method: "click" }, observedTarget: { tag: "A", href: booking }, afterUrl: booking }],
-    initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium",
-      localCodexCalls: [{ model: "gpt-6.1-sol", usage: { totalTokens: 20, inputTokens: 16, outputTokens: 4 } }] } };
+    initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium",
+      localCodexCalls: [{ model: "gpt-6.3-astra", usage: { totalTokens: 20, inputTokens: 16, outputTokens: 4 } }] } };
   const abort = new AbortController(), checkpoints: unknown[] = [];
   let current = official;
   const request = vi.fn(async (action: { action: string; url?: string }) => {

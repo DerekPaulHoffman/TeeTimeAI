@@ -15,20 +15,20 @@ function setup(mode?: string) {
 }
 
 describe("normal learning worker and restart-only selection", () => {
-  it("uses the verified Stagehand/Sol path by default", async () => {
+  it("uses the verified Stagehand/Astra path by default", async () => {
     const f = setup();
     await f.handlers.prepareWorker();
     await f.handlers.startWorker({ job: { id: "job" }, workDeadlineAt: "original" });
     expect(f.prepareStagehand).toHaveBeenCalledExactlyOnceWith({ cwd: "/owned/worktree" });
-    expect(f.runStagehand).toHaveBeenCalledWith(expect.objectContaining({ client: f.client, cwd: "/owned/worktree", model: "gpt-6.1-sol", workDeadlineAt: "original" }));
+    expect(f.runStagehand).toHaveBeenCalledWith(expect.objectContaining({ client: f.client, cwd: "/owned/worktree", model: "gpt-6.3-astra", workDeadlineAt: "original" }));
     expect(f.prepareNative).not.toHaveBeenCalled();
     expect(f.runNative).not.toHaveBeenCalled();
   });
-  it("keeps an explicit Sol-only rollback without silently falling back on failure", async () => {
+  it("keeps an explicit Astra-only rollback without silently falling back on failure", async () => {
     const f = setup("NATIVE_SOL");
     await f.handlers.prepareWorker();
     await f.handlers.startWorker({ job: { id: "job" } });
-    expect(f.runNative).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-6.1-sol", modelCatalogJson: "catalog" }));
+    expect(f.runNative).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-6.3-astra", modelCatalogJson: "catalog" }));
     expect(f.runStagehand).not.toHaveBeenCalled();
     const selected = setup();
     selected.runStagehand.mockRejectedValueOnce(new Error("source failed"));

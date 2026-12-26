@@ -6,7 +6,7 @@ independently qualifies the failed learner, current demand, offering source and
 incident before the claim. A checkpoint or a private note cannot grant this
 mission. Controlled research retries retain their narrower scope.
 
-Use Sol through the existing ChatGPT/Codex sign-in and Chrome's **First user**
+Use `gpt-6.3-astra` through the existing ChatGPT/Codex sign-in and Chrome's **First user**
 profile. Keep the original failed learner terminal and its pickup/deadline
 unchanged. This is engineering recovery, not a new pass for that old clock.
 
@@ -17,7 +17,7 @@ code commit, deployment or heartbeat is intermediate evidence.
 After the original worker records the deployed proof for its code-bearing
 repair, use `automation:simulator-support -- recover-learning` with the
 current assignment token and revision. The command qualifies the current
-published Sol runtime and delegates one linked late learner for that exact
+published `gpt-6.3-astra` runtime and delegates one linked late learner for that exact
 repair. It preserves the original failed job and its clock. The independent
 replay hands the method to the usual workflow, which owns matching and email.
 If the operation stops before admission, the scheduler may continue the same

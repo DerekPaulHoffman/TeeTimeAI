@@ -172,6 +172,7 @@ function ConvertTo-SafeDiscoveryLogLine {
         if ($null -ne $value -and ([string]$value) -match '^[A-Za-z0-9_.:+-]{1,200}$') { $safe[$key] = $value }
       }
       if ($record.workerMode -cin @('STAGEHAND_SOL', 'NATIVE_SOL', 'REUSE_ONLY')) { $safe.workerMode = $record.workerMode }
+      if ($record.event -ceq 'poll_completed' -and $record.model -is [string] -and $record.model -ceq 'gpt-6.3-astra') { $safe.model = $record.model }
       if ($record.event -ceq 'calendar_reported') {
         if ($record.calendar -is [string] -and $record.calendar -cin @('anthony','shattuck','mullys','berlin','concord','unknown')) { $safe.calendar = $record.calendar }
         if ($record.outcome -is [string] -and $record.outcome -cin @('PAGE','TIMEOUT','IDENTITY','CALENDAR','READ','UNKNOWN')) { $safe.outcome = $record.outcome }

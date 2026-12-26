@@ -1,7 +1,8 @@
 import { discoveryError } from "./course-discovery-client.mjs";
-import { executeDiscoveryRecipe, prepareDiscoveryModelCatalog, runCourseDiscoveryWorker } from "./course-discovery-worker.mjs";
+import { DISCOVERY_MODEL, executeDiscoveryRecipe, prepareDiscoveryModelCatalog, runCourseDiscoveryWorker } from "./course-discovery-worker.mjs";
 import { prepareCourseDiscoveryStagehandWorker, runCourseDiscoveryStagehandWorker } from "./course-discovery-stagehand-worker.mjs";
 
+// Legacy mode names identify the transport only. DISCOVERY_MODEL selects the model.
 export const DISCOVERY_WORKER_MODES = Object.freeze(["STAGEHAND_SOL", "NATIVE_SOL", "REUSE_ONLY"]);
 
 /** Controller selection is operator configuration, never model input.
@@ -19,12 +20,12 @@ export function createCourseDiscoveryHandlers({ client, cwd, mode = "STAGEHAND_S
     client: effectiveClient,
     prepareWorker: async () => {
       if (mode === "STAGEHAND_SOL") return prepareStagehand({ cwd });
-      if (mode === "NATIVE_SOL") modelCatalogJson = prepareNative({ model: "gpt-6.1-sol" });
+      if (mode === "NATIVE_SOL") modelCatalogJson = prepareNative({ model: DISCOVERY_MODEL });
     },
     startWorker: options => {
       if (mode === "REUSE_ONLY") throw discoveryError("DISCOVERY_MODELS_DISABLED");
-      if (mode === "STAGEHAND_SOL") return runStagehand({ ...options, client: effectiveClient, cwd, model: "gpt-6.1-sol" });
-      return runNative({ ...options, client: effectiveClient, cwd, model: "gpt-6.1-sol", modelCatalogJson });
+      if (mode === "STAGEHAND_SOL") return runStagehand({ ...options, client: effectiveClient, cwd, model: DISCOVERY_MODEL });
+      return runNative({ ...options, client: effectiveClient, cwd, model: DISCOVERY_MODEL, modelCatalogJson });
     },
     executeRecipe: options => executeRecipe({ ...options, cwd }),
   };

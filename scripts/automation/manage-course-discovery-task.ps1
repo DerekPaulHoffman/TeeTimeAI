@@ -112,6 +112,7 @@ try {
         }
         if ($heartbeat) {
           if ($heartbeat.workerMode -cin @('STAGEHAND_SOL', 'NATIVE_SOL', 'REUSE_ONLY')) { $summary.workerMode = $heartbeat.workerMode }
+          if ($heartbeat.event -ceq 'poll_completed' -and $heartbeat.model -is [string] -and $heartbeat.model -ceq 'gpt-6.3-astra') { $summary.model = $heartbeat.model }
           if ([string]$heartbeat.runtimeVersion -cmatch '^[a-f0-9]{40}$') { $summary.runtimeVersion = [string]$heartbeat.runtimeVersion }
           if ($heartbeat.active -is [ValueType] -and [string]$heartbeat.active -cmatch '^[0-3]$') { $summary.activeOperations = [int]$heartbeat.active }
           if ([string]$heartbeat.drainNonce -cmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$' -and $heartbeat.drained -is [bool]) {

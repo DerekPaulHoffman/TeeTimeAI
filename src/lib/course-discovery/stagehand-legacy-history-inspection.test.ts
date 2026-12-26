@@ -18,7 +18,7 @@ describe("fresh legacy-provider document and history routing", () => {
       initialNavigation: { requestedUrl: official, finalUrl: alias, status: 200 },
       officialLinkLedger: [{ kind: "NATIVE_VISIBLE_DOM", pageUrl: alias, observedAt: stamp, documentHash: "a".repeat(64), links: [{ href: page, visible: true }] },
         { kind: "NATIVE_VISIBLE_DOM", pageUrl: page, observedAt: stamp, documentHash: "b".repeat(64), links: [{ href: booking, visible: true }] }],
-      metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium", localCodexCalls: [] } };
+      metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium", localCodexCalls: [] } };
     let current = alias;
     const request = vi.fn(async ({ action, url }: { action: string; url?: string }) => {
       if (action === "inspect_adapter") throw Object.assign(Error("fixture adapter boundary"), { code: "ADAPTER_IDENTITY_MISMATCH" });
@@ -62,7 +62,7 @@ describe("fresh legacy-provider document and history routing", () => {
       nativeHistoryNavigations: [{ kind: "NATIVE_DOCUMENT_HISTORY_ROUTE", documentUrl: served, finalUrl: booking, finalStatus: 200,
         observedAt: stamp, completedAt: stamp, documentHash: "b".repeat(64) }],
       actions: [{ sourceUrl: official, action: { method: "click" }, observedTarget: { tag: "A", href: legacy, text: "Public tee times", label: "", rowText: "" }, afterUrl: served }],
-      initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.1-sol", reasoningEffort: "medium", localCodexCalls: [] } };
+      initialNavigation: { requestedUrl: official, finalUrl: official, status: 200 }, metrics: { model: "gpt-6.3-astra", reasoningEffort: "medium", localCodexCalls: [] } };
     let current = official;
     const request = vi.fn(async ({ action, url }: { action: string; url?: string }) => {
       if (action === "inspect_adapter") throw Object.assign(Error("fixture terminal adapter boundary"), { code: "ADAPTER_IDENTITY_MISMATCH" });

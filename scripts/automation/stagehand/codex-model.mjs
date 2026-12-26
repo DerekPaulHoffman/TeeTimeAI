@@ -22,7 +22,7 @@ export function stagehandStructuredResult(result) {
 
 export async function createStagehandCodexModel({ deadline, cwd, signal, onMetrics, clientFactory = createLocalCodexJsonClient }) {
   const controller = new AbortController();
-  const client = await clientFactory({ deadlineAt: new Date(deadline).toISOString(), cwd, signal, model: 'gpt-6.1-sol', effort: 'medium' });
+  const client = await clientFactory({ deadlineAt: new Date(deadline).toISOString(), cwd, signal, model: 'gpt-6.3-astra', effort: 'medium' });
   const calls = [];
   let attemptedCalls = 0;
   let lastFailure;
@@ -35,7 +35,7 @@ export async function createStagehandCodexModel({ deadline, cwd, signal, onMetri
         attemptedCalls++;
         try{
         const result = await client.generate({ messages, systemPrompt: params.systemPrompt, outputSchema: params.responseFormat.schema, signal: controller.signal });
-        if (result.model !== 'gpt-6.1-sol' || result.effort !== 'medium') throw new Error('SOL_ONLY_MODEL_RESULT_REQUIRED');
+        if (result.model !== 'gpt-6.3-astra' || result.effort !== 'medium') throw new Error('ASTRA_ONLY_MODEL_RESULT_REQUIRED');
         calls.push({ elapsedMs: result.elapsedMs, usage: result.usage, model: result.model, effort: result.effort });
         try { onMetrics?.({ completedModelCalls: calls.length, usage: structuredClone(result.usage ?? {}) }); } catch { /* Metrics cannot alter model authority. */ }
         return stagehandStructuredResult(result);

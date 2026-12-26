@@ -37,8 +37,8 @@ describe("independent replay receipts", () => {
       .rejects.toMatchObject({ code: "DISCOVERY_PROPOSAL_INVALID" });
     expect(client.candidate).not.toHaveBeenCalled(); expect(client.activate).not.toHaveBeenCalled();
   });
-  it("pins the requested Sol model, ChatGPT sign-in and a consistent reasoning effort with no model fallback", () => {
-    expect(DISCOVERY_MODEL).toBe("gpt-6.1-sol");
+  it("pins the requested Astra model, ChatGPT sign-in and a consistent reasoning effort with no model fallback", () => {
+    expect(DISCOVERY_MODEL).toBe("gpt-6.3-astra");
     expect(DISCOVERY_CONFIG).toMatchObject({ forced_login_method: "chatgpt", model_reasoning_effort: "medium" });
     const catalog = { models: [{ slug: DISCOVERY_MODEL }, { slug: "gpt-6-astra" }] };
     expect(restrictedModelCatalog(catalog).models.map(model => model.slug)).toEqual([DISCOVERY_MODEL]);

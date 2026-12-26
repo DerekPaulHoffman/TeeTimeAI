@@ -53,7 +53,7 @@ function fixture(mode?: "SIMULATOR") {
     prepare: vi.fn(async ({ receiptPath, historyMode = "legacy" }: { receiptPath: string; historyMode?: string }) => {
       calls.push("prepare");
       writeFileSync(receiptPath, JSON.stringify({ schemaVersion: 1, status: "PREPARED", threadId: CHILD, approvalPolicy: "never",
-        model: "gpt-6.1-sol", authentication: "ChatGPT", historyMode, nativeIdentityVerified: false, approvalRequests: 0,
+        model: "gpt-6.3-astra", authentication: "ChatGPT", historyMode, nativeIdentityVerified: false, approvalRequests: 0,
         branch: workerBranch, baseSha: SHA, cliPath: context.workerCli.cliPath, cliVersion: context.workerCli.cliVersion,
         sandbox: { type: "dangerFullAccess" }, activePermissionProfile: { id: ":danger-full-access" }, cwd: worker }));
       return { outcome: "prepared", threadId: CHILD, receiptPath };
@@ -157,7 +157,7 @@ describe("course worker launch supervisor", () => {
     expect(f.deps.prepare).toHaveBeenCalledWith(expect.objectContaining({ historyMode: "legacy", enableResearchBridge: false }));
     const input = { receiptPath: result.receiptPath, parentThreadId: PARENT, expectedChildThreadId: CHILD, expectedAssignmentRef: REF };
     const prepared = claimPreparedDesktopWorker(input, f.deps);
-    expect(prepared).toMatchObject({ outcome: "desktop_message_required", threadId: CHILD, model: "gpt-6.1-sol",
+    expect(prepared).toMatchObject({ outcome: "desktop_message_required", threadId: CHILD, model: "gpt-6.3-astra",
       thinking: "high", monitoringVerified: false, messageAcceptance: "PENDING" });
     expect(prepared.prompt).toContain("courseWorkerNativeIdentity");
     expect(prepared.prompt).toContain(REF);
@@ -187,7 +187,7 @@ describe("course worker launch supervisor", () => {
 
   it.each([
     { schemaVersion: 2 }, { nativeIdentityVerified: true }, { turnId: CHILD },
-    { approvalRequests: 1 }, { authentication: "apiKey" }, { model: "unexpected-model" },
+    { approvalRequests: 1 }, { authentication: "apiKey" }, { model: "unexpected-model" }, { model: "gpt-6.1-sol" },
     { branch: "automation/course-support-other" }, { baseSha: "b".repeat(40) }, { historyMode: "paginated" },
   ])("refuses changed prepared native proof before reserving Desktop execution: %j", async (change) => {
     const f = fixture();
@@ -410,10 +410,10 @@ describe("course worker launch supervisor", () => {
     expect(workerInstructions("OUTDOOR", f.selected, REF, f.deps)).toContain(REF);
     expect(f.calls).toEqual(["template:outdoor"]);
   });
-  it.each(["OUTDOOR", "SIMULATOR"])("keeps the %s coding worker on Sol and includes terminal-learning recovery gates", mode => {
+  it.each(["OUTDOOR", "SIMULATOR"])("keeps the %s coding worker on GPT-6.3 Astra and includes terminal-learning recovery gates", mode => {
     const f = fixture();
     const prompt = workerInstructions(mode, f.selected, REF, f.deps);
-    expect(prompt).toContain("Use only gpt-6.1-sol through the existing ChatGPT/Codex sign-in");
+    expect(prompt).toContain("Use only gpt-6.3-astra through the existing ChatGPT/Codex sign-in");
     expect(prompt).toContain("await cua.getState()");
     expect(prompt).toContain("already has an active request");
     expect(prompt).toContain("times out during service_info");
@@ -433,10 +433,10 @@ describe("course worker launch supervisor", () => {
     expect(prompt).toContain("only when that current context explicitly permits tooling repair");
     expect(prompt).toContain("Nonzero or unfinished protected commands");
   });
-  it("rejects an old template that directs a worker to another model", () => {
+  it.each(["Astra Medium", "Sol", "gpt-6.1-sol", "gpt-6.2-astra"])("rejects an old template that directs a worker to %s", model => {
     const f = fixture();
-    f.deps.readFile = () => "<assignment-ref> <selected-checkout> may use Astra Medium";
-    expect(() => workerInstructions("OUTDOOR", f.selected, REF, f.deps)).toThrow("SOL_ONLY_WORKER_TEMPLATE_REQUIRED");
+    f.deps.readFile = () => `<assignment-ref> <selected-checkout> may use ${model}`;
+    expect(() => workerInstructions("OUTDOOR", f.selected, REF, f.deps)).toThrow("ASTRA_ONLY_WORKER_TEMPLATE_REQUIRED");
   });
   it.each(["OUTDOOR", "SIMULATOR"])("keeps bounded native identity corroboration separate from %s provider authority", mode => {
     const f = fixture(), prompt = workerInstructions(mode, f.selected, REF, f.deps);

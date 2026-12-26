@@ -48,7 +48,7 @@ function fixture() {
   const thread = {
     id: THREAD, cwd, ephemeral: false, historyMode: "legacy", status: { type: "idle" }, turns: [], source: "vscode",
   };
-  const ack = { model: "gpt-6.1-sol", cwd, approvalPolicy: "never", sandbox: { type: "dangerFullAccess" }, activePermissionProfile: { id: WORKER_PERMISSION_PROFILE }, thread };
+  const ack = { model: "gpt-6.3-astra", cwd, approvalPolicy: "never", sandbox: { type: "dangerFullAccess" }, activePermissionProfile: { id: WORKER_PERMISSION_PROFILE }, thread };
   const inspectCheckout = vi.fn(() => checkout);
   const inspectCli = vi.fn(() => "codex-cli 0.160.0");
   const options = { cliPath, cwd, receiptPath, promptPath, inspectCheckout, inspectCli, nodePath: process.execPath };
@@ -96,9 +96,9 @@ describe("course worker preparation contract", () => {
     expect(server.request.mock.calls.some(([method]) => method === "thread/start" || method === "turn/start")).toBe(false);
     expect(f.readReceipt().status).toBe("FAILED_BEFORE_CREATION");
   });
-  it("will not start a turn if the server does not acknowledge Sol", async () => {
-    const f = fixture(), server = fakeServer(f, { "thread/start": () => ({ ...f.ack, model: "unexpected-model" }) });
-    await expect(prepareCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).rejects.toThrow("SOL_MODEL_NOT_ACKNOWLEDGED");
+  it("will not start a turn if the server does not acknowledge GPT-6.3 Astra", async () => {
+    const f = fixture(), server = fakeServer(f, { "thread/start": () => ({ ...f.ack, model: "gpt-6.1-sol" }) });
+    await expect(prepareCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).rejects.toThrow("WORKER_MODEL_NOT_ACKNOWLEDGED");
     expect(server.request.mock.calls.some(([method]) => method === "turn/start")).toBe(false);
     expect(f.readReceipt().threadId).toBe(THREAD);
   });
@@ -110,7 +110,7 @@ describe("course worker preparation contract", () => {
     expect(server.request.mock.calls.map(([method]) => method)).toEqual(["initialize", "permissionProfile/list", "account/read", "thread/start", "thread/name/set"]);
     expect(server.request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toEqual({
       dynamicTools: [courseBrowserTool],
-      model: "gpt-6.1-sol",
+      model: "gpt-6.3-astra",
       cwd: f.cwd, ephemeral: false, historyMode: "legacy", approvalPolicy: "never", permissions: WORKER_PERMISSION_PROFILE,
       runtimeWorkspaceRoots: [f.cwd], threadSource: "agent_created_thread",
     });
@@ -209,6 +209,23 @@ describe("one first turn after external binding", () => {
     return { f, server: fakeServer(f, overrides) };
   }
 
+  it("interrupts a rerouted turn even after the server acknowledged Astra", async () => {
+    const { f, server } = await prepared({ "turn/start": (_params, hooks) => {
+      hooks.onMessage({ method: "turn/started", params: { threadId: THREAD, turn: { id: TURN } } });
+      hooks.onMessage({ method: "model/rerouted", params: { threadId: THREAD, turnId: TURN, toModel: "gpt-6.1-sol" } });
+      return { turn: { id: TURN } };
+    } });
+    await expect(runPreparedCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).rejects.toThrow("WORKER_MODEL_REROUTED");
+    expect(server.request.mock.calls.at(-1)).toEqual(["turn/interrupt", { threadId: THREAD, turnId: TURN }]);
+    expect(f.readReceipt()).toMatchObject({ status: "STOPPED", failureCode: "WORKER_MODEL_REROUTED" });
+  });
+
+  it("never resumes an unused Sol preparation for a new turn", async () => {
+    const { f, server } = await prepared();
+    writeFileSync(f.options.receiptPath, JSON.stringify({ ...f.readReceipt(), model: "gpt-6.1-sol" }));
+    await expect(runPreparedCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).rejects.toThrow("UNUSED_PREPARED_RECEIPT_REQUIRED");
+    expect(server.request.mock.calls.some(([method]) => method === "thread/resume" || method === "turn/start")).toBe(false);
+  });
   it("checks empty durable history, re-acknowledges full access, then records native identity and completion", async () => {
     const { f, server } = await prepared();
     await expect(runPreparedCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).resolves.toEqual({
@@ -220,7 +237,7 @@ describe("one first turn after external binding", () => {
     const start = server.request.mock.calls.find(([method]) => method === "turn/start")?.[1];
     expect(start).toMatchObject({ threadId: THREAD, cwd: f.cwd, approvalPolicy: "never", permissions: WORKER_PERMISSION_PROFILE });
     expect(start).not.toHaveProperty("sandboxPolicy");
-    expect(start).toHaveProperty("model", "gpt-6.1-sol");
+    expect(start).toHaveProperty("model", "gpt-6.3-astra");
     expect(f.readReceipt()).toMatchObject({ status: "COMPLETED", turnId: TURN, nativeIdentityVerified: true });
     await expect(runPreparedCourseSupportWorker({ ...f.options, clientFactory: server.clientFactory })).rejects.toThrow("UNUSED_PREPARED_RECEIPT_REQUIRED");
     expect(server.request.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(1);

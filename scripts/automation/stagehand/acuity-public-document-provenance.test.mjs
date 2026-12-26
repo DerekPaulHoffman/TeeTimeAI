@@ -27,7 +27,7 @@ test('an actual new-tab legacy calendar route survives checkpoint projection and
  const r=fixture();Object.assign(r,{jobId:'legacy-calendar-job',firstPickedUpAt:new Date(stamp-1000).toISOString(),deadlineAt:new Date(stamp+899000).toISOString(),
   startedAt:new Date(stamp-900).toISOString(),finishedAt:new Date(stamp).toISOString(),workDeadlineAt:new Date(stamp+100000).toISOString(),framework:{name:'Stagehand',version:'4.3.0'},
   frameworkMode:'HYBRID_SOURCE_DISCOVERY',frameworkRole:'SOURCE_DISCOVERY_ONLY',frameworkExtractedTimes:false,outcome:'SOURCE_PROPOSED_UNVERIFIED',browserClosed:true,modelClosed:true,
-  recipe:null,matchingSlots:[],adapterSourceProposal:{schemaVersion:1,kind:'EXISTING_ADAPTER_SOURCE',bookingUrl:calendar},metrics:{model:'gpt-6.1-sol',reasoningEffort:'medium'}});
+  recipe:null,matchingSlots:[],adapterSourceProposal:{schemaVersion:1,kind:'EXISTING_ADAPTER_SOURCE',bookingUrl:calendar},metrics:{model:'gpt-6.3-astra',reasoningEffort:'medium'}});
  r.visitedUrls=[root,calendar];r.officialLinkLedger[0].links[0].href=entry;r.officialLinkLedger[1].pageUrl=calendar;
  r.officialLinkLedger.forEach((row,i)=>row.observedAt=new Date(stamp-800+i*100).toISOString());
  Object.assign(r.actions[0],{afterUrl:calendar,openedNewPage:true});Object.assign(r.actions[0].observedTarget,{href:entry,text:'Book now ↗'});

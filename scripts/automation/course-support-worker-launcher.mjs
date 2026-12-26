@@ -4,8 +4,9 @@ import { appendFileSync, closeSync, openSync, readFileSync, realpathSync, rename
 import { dirname, isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { courseSupportWorkerRuntimeEnvironment, resolveCourseSupportWorkerRuntime } from "./course-support-worker-runtime.mjs";
+import { COURSE_SUPPORT_WORKER_MODEL, courseSupportWorkerRuntimeEnvironment, resolveCourseSupportWorkerRuntime } from "./course-support-worker-runtime.mjs";
 import { courseBrowserTool, createCourseBrowserBridge } from "./course-support-browser-bridge.mjs";
+import { resolveAstraClient } from "./course-model-client.mjs";
 
 export const WORKER_PERMISSION_PROFILE = ":danger-full-access";
 export const WORKER_RPC_TIMEOUT_MS = 40_000;
@@ -61,13 +62,12 @@ export function assertFullAccessAcknowledgement(result, cwd) {
   return result;
 }
 
-export const COURSE_SUPPORT_SOL_MODEL = "gpt-6.1-sol";
 async function requireChatGptSignIn(client) {
   const account = await client.request("account/read", { refreshToken: false });
   if (account?.account?.type !== "chatgpt") throw failure("EXISTING_CHATGPT_SIGN_IN_REQUIRED");
 }
-function requireSolAcknowledgement(result) {
-  if (result?.model !== COURSE_SUPPORT_SOL_MODEL) throw failure("SOL_MODEL_NOT_ACKNOWLEDGED");
+function requireWorkerModelAcknowledgement(result) {
+  if (result?.model !== COURSE_SUPPORT_WORKER_MODEL) throw failure("WORKER_MODEL_NOT_ACKNOWLEDGED");
 }
 
 export function assertUnusedWorkerThread(thread, expectedId, historyMode) {
@@ -292,7 +292,7 @@ export async function prepareCourseSupportWorker(options) {
     if (approvalSeen) throw failure("UNEXPECTED_APPROVAL_REQUEST");
     receipt.status = "CREATING"; receipt.nativeCreationPossible = true; writeReceipt(receiptPath, receipt);
     const started = await client.request("thread/start", {
-      model: COURSE_SUPPORT_SOL_MODEL, cwd: checkout.cwd, ephemeral: false, historyMode, approvalPolicy: "never",
+      model: COURSE_SUPPORT_WORKER_MODEL, cwd: checkout.cwd, ephemeral: false, historyMode, approvalPolicy: "never",
       permissions: WORKER_PERMISSION_PROFILE, runtimeWorkspaceRoots: [checkout.cwd],
       threadSource: "agent_created_thread",
       dynamicTools: options.enableResearchBridge === false ? [] : [courseBrowserTool],
@@ -300,7 +300,7 @@ export async function prepareCourseSupportWorker(options) {
     if (UUID.test(started?.thread?.id ?? "")) receipt.threadId = started.thread.id;
     writeReceipt(receiptPath, receipt);
     assertFullAccessAcknowledgement(started, checkout.cwd);
-    requireSolAcknowledgement(started);
+    requireWorkerModelAcknowledgement(started);
     assertUnusedWorkerThread(started.thread, receipt.threadId, historyMode);
     if (transportFailure) throw transportFailure;
     if (approvalSeen) throw failure("UNEXPECTED_APPROVAL_REQUEST");
@@ -308,7 +308,7 @@ export async function prepareCourseSupportWorker(options) {
     if (transportFailure) throw transportFailure;
     if (approvalSeen) throw failure("UNEXPECTED_APPROVAL_REQUEST");
     receipt.status = "PREPARED";
-    receipt.model = COURSE_SUPPORT_SOL_MODEL; receipt.authentication = "ChatGPT";
+    receipt.model = COURSE_SUPPORT_WORKER_MODEL; receipt.authentication = "ChatGPT";
     receipt.approvalPolicy = started.approvalPolicy;
     receipt.sandbox = started.sandbox;
     receipt.activePermissionProfile = started.activePermissionProfile;
@@ -330,7 +330,7 @@ export function buildWorkerFirstTurnPrompt(prompt, threadId, nodePath) {
   const script = `const actual=process.env.CODEX_THREAD_ID;const expected=${JSON.stringify(threadId)};console.log(JSON.stringify({courseWorkerNativeIdentity:{present:Boolean(actual),matchesExpected:actual===expected}}));if(actual!==expected)process.exitCode=76;`;
   const quote = process.platform === "win32" ? (value) => `'${value.replaceAll("'", "''")}'` : (value) => `'${value.replaceAll("'", "'\\''")}'`;
   const command = `${process.platform === "win32" ? "& " : ""}${quote(nodePath)} -e ${quote(script)}`;
-  return `Before any file write, provider operation, or production command, run this exact read-only native identity check as your first shell command:\n${command}\nStop immediately if it exits nonzero or matchesExpected is false. Never assign, replace, or fabricate CODEX_THREAD_ID. Complete every binding and ownership check required by the authorized instructions below before any provider or production operation. Do not send email.\n\n${prompt}`;
+  return `Before any file write, provider operation, or production command, run this exact read-only native identity check as your first shell command:\n${command}\nStop immediately if it exits nonzero or matchesExpected is false. Never assign, replace, or fabricate CODEX_THREAD_ID. Complete every binding and ownership check required by the authorized instructions below before any provider or production operation. Do not send email. Use only ${COURSE_SUPPORT_WORKER_MODEL} through the existing ChatGPT sign-in. This replaces any earlier model selection for this assignment.\n\n${prompt}`;
 }
 
 export function hasNativeIdentityProof(message) {
@@ -351,6 +351,7 @@ export async function runPreparedCourseSupportWorker(options) {
     writeReceipt = privateWrite } = options;
   const receipt = JSON.parse(readFileSync(absoluteFile(receiptPath), "utf8"));
   if (receipt.schemaVersion !== 1 || receipt.status !== "PREPARED" || !UUID.test(receipt.threadId ?? "") ||
+      receipt.model !== COURSE_SUPPORT_WORKER_MODEL || receipt.authentication !== "ChatGPT" ||
       !["legacy", "paginated"].includes(receipt.historyMode) || receipt.nativeIdentityVerified !== false ||
       receipt.turnId != null || receipt.approvalRequests !== 0) throw failure("UNUSED_PREPARED_RECEIPT_REQUIRED");
   assertFullAccessAcknowledgement(receipt, receipt.cwd);
@@ -363,6 +364,10 @@ export async function runPreparedCourseSupportWorker(options) {
       turnTimeoutMs < 1 || turnTimeoutMs > WORKER_TURN_TIMEOUT_MS) {
     throw failure("INVALID_FIRST_TURN_LIMITS");
   }
+  // Preserve the exact preparation CLI and receipt. The model turn needs
+  // the same signed Desktop client used for public discovery.
+  const turnClient = process.platform === "win32" && clientFactory === createWorkerAppServer ? resolveAstraClient() : null;
+  if (turnClient) receipt.turnCliVersion = turnClient.version;
   const marker = openSync(`${receiptPath}.first-turn-started`, "wx", 0o600); closeSync(marker);
   receipt.status = "RUN_PREPARING"; receipt.launcherPid = process.pid;
   receipt.promptSha256 = createHash("sha256").update(prompt).digest("hex");
@@ -379,7 +384,7 @@ export async function runPreparedCourseSupportWorker(options) {
   const browserBridge = createCourseBrowserBridge({ cwd: receipt.cwd, threadId: receipt.threadId,
     nativeIdentityVerified: () => receipt.nativeIdentityVerified === true && !fatal });
   try {
-    client = clientFactory({ ...receipt, onToolCall(params) {
+    client = clientFactory({ ...receipt, cliPath: turnClient?.path ?? receipt.cliPath, onToolCall(params) {
       if (params?.threadId !== receipt.threadId || params?.turnId !== receipt.turnId || params?.tool !== courseBrowserTool.name) {
         return { success: false, contentItems: [{ type: "inputText", text: "Browser call does not match the original native worker." }] };
       }
@@ -388,6 +393,9 @@ export async function runPreparedCourseSupportWorker(options) {
       let changed = false;
       if (isApprovalRequest(message)) {
         receipt.approvalRequests += 1; fatal = failure("UNEXPECTED_APPROVAL_REQUEST"); wake(); changed = true;
+      }
+      if (message.method === "model/rerouted" && message.params?.threadId === receipt.threadId) {
+        fatal ??= failure("WORKER_MODEL_REROUTED"); wake();
       }
       if (message.method === "turn/started" && message.params?.threadId === receipt.threadId) {
         receipt.turnId = message.params.turn.id; receipt.status = "RUNNING"; changed = true;
@@ -410,17 +418,17 @@ export async function runPreparedCourseSupportWorker(options) {
     await requireChatGptSignIn(client);
     await readUnusedThread(client, receipt);
     const resumed = await client.request("thread/resume", {
-      model: COURSE_SUPPORT_SOL_MODEL, threadId: receipt.threadId, cwd: receipt.cwd, approvalPolicy: "never",
+      model: COURSE_SUPPORT_WORKER_MODEL, threadId: receipt.threadId, cwd: receipt.cwd, approvalPolicy: "never",
       permissions: WORKER_PERMISSION_PROFILE, runtimeWorkspaceRoots: [receipt.cwd],
     });
     assertFullAccessAcknowledgement(resumed, receipt.cwd);
-    requireSolAcknowledgement(resumed);
+    requireWorkerModelAcknowledgement(resumed);
     assertUnusedWorkerThread(resumed.thread, receipt.threadId, receipt.historyMode);
     await readUnusedThread(client, receipt);
     if (fatal) throw fatal;
     receipt.status = "TURN_STARTING"; writeReceipt(receiptPath, receipt);
     const started = await client.request("turn/start", {
-      model: COURSE_SUPPORT_SOL_MODEL, threadId: receipt.threadId, input: [{ type: "text", text: firstPrompt }],
+      model: COURSE_SUPPORT_WORKER_MODEL, threadId: receipt.threadId, input: [{ type: "text", text: firstPrompt }],
       cwd: receipt.cwd, approvalPolicy: "never", permissions: WORKER_PERMISSION_PROFILE,
       runtimeWorkspaceRoots: [receipt.cwd], turnTrigger: "course_support_assigned_worker",
     });
