@@ -36,7 +36,7 @@ test('draining prevents both warm and cold admission and model preparation', asy
   await supervisor.tick();
   assert.equal(cold, 0); assert.equal(warm, 0); assert.equal(prepared, 0);
   assert.deepEqual(events.at(-1), { event: 'poll_completed', active: 0, observedAt: events.at(-1).observedAt,
-    runtimeVersion: oldSha, workerMode: 'STAGEHAND_SOL', drainNonce: nonce, drained: true });
+    runtimeVersion: oldSha, workerMode: 'STAGEHAND_SOL', model: 'gpt-6.3-astra', drainNonce: nonce, drained: true });
   drain = null;
   await supervisor.tick();
   assert.equal(cold, 1); assert.equal(warm, 1); assert.equal(prepared, 1);
