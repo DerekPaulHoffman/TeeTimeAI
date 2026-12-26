@@ -15,7 +15,7 @@ async function compileLauncher(output: string, env: Record<string, string>) {
   const source = fileURLToPath(new URL("./SimulatorCalendarChrome.cs", import.meta.url));
   await promisify(execFile)(compiler, [
     "/nologo", "/noconfig", "/target:winexe", "/platform:x64", "/out:" + output, source,
-  ], { env, windowsHide: true, timeout: 10_000 });
+  ], { env: { ...env, NODE_ENV: "production" }, windowsHide: true, timeout: 10_000 });
   return readFile(output);
 }
 
