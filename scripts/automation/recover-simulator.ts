@@ -12,6 +12,8 @@ import {fiveIronEvidence,isFiveIronSource} from "@/lib/automation/five-iron-reco
 import {hostedSource,hostedEvidence} from "@/lib/automation/hosted-simulator-rental";
 import {rentalWrites,verificationTime} from "@/lib/automation/rental-verification-writes";
 import {executeAccessRecipe} from "@/lib/course-discovery/executor";
+import {withSimulatorRecoveryChrome} from "@/lib/course-discovery/public-browser-launch";
+import {prepareSimulatorRecoveryChrome} from "./simulator-calendar-browser";
 import {parseAccessRecipe,hashAccessRecipe,accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {deriveCourseTrustedContext} from "@/lib/course-discovery/trusted-context";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
@@ -299,4 +301,5 @@ async function main(){
   await revalidateHealthySimulators(roster.simulators,runtime);
   if(settled.some(item=>item.status==="rejected")) throw Error("Verification group unavailable");
 }
-main().catch(()=>{console.error("Public rental verification deferred");process.exitCode=1}).finally(()=>prisma.$disconnect());
+const recovery = process.platform === "win32" ? withSimulatorRecoveryChrome(prepareSimulatorRecoveryChrome, main) : main();
+recovery.catch(()=>{console.error("Public rental verification deferred");process.exitCode=1}).finally(()=>prisma.$disconnect());

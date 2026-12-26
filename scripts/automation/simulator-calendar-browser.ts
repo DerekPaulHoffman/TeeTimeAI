@@ -9,6 +9,24 @@ import { promisify } from "node:util";
 // from an earlier check or give the compiler the supervisor's credentials.
 let compiled: Promise<Buffer> | undefined;
 
+export function simulatorBrowserEnv() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([k]) =>
+      /^(?:systemroot|windir|temp|tmp|path|programfiles(?:\(x86\))?|userprofile|appdata|localappdata|comspec)$/i.test(k),
+    ),
+  ) as Record<string, string>;
+}
+
+export async function prepareSimulatorRecoveryChrome() {
+  const env = simulatorBrowserEnv();
+  const launcher = await prepareCalendarBrowser(env);
+  if (!launcher.options.executablePath) {
+    await launcher.cleanup();
+    throw new Error("Isolated Chrome unavailable");
+  }
+  return { executablePath: launcher.options.executablePath, env, cleanup: launcher.cleanup };
+}
+
 async function compileLauncher(output: string, env: Record<string, string>) {
   if (!env.SystemRoot && !env.SYSTEMROOT) throw new Error("Windows directory unavailable");
   const compiler = join(env.SystemRoot ?? env.SYSTEMROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");

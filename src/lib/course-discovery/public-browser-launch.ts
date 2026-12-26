@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -5,6 +6,15 @@ import { createServer } from "node:net";
 import type { Browser, LaunchOptions } from "@playwright/test";
 
 const ownedLocalCdp = new WeakMap<Browser, string>();
+type BackgroundChrome = { executablePath: string; env: Record<string, string>; cleanup: () => Promise<void> };
+const simulatorChrome = new AsyncLocalStorage<() => Promise<BackgroundChrome>>();
+
+// Only the simulator recovery worker opts in. Outdoor checks and interactive
+// discovery can use the same readers without inheriting this launch mode.
+export function withSimulatorRecoveryChrome<T>(prepare: () => Promise<BackgroundChrome>, run: () => Promise<T>) {
+  return simulatorChrome.run(prepare, run);
+}
+
 /** Private controller seam; never include the result in model/tool/report data. */
 export function ownedPublicBrowserCdp(browser: Browser) {
   const value = ownedLocalCdp.get(browser);
@@ -18,7 +28,9 @@ export async function launchPublicReadBrowser(options: LaunchOptions, privateOpt
   if (privateOptions.extensionOrigin && (!privateOptions.localCdp || !/^chrome-extension:\/\/[a-p]{32}$/u.test(privateOptions.extensionOrigin))) throw new Error("OWNED_PUBLIC_CDP_UNAVAILABLE");
   const parent = resolve(tmpdir());
   const profile = await mkdtemp(join(parent, "tee-time-public-browser-"));
+  let isolated: BackgroundChrome | undefined;
   const cleanup = async () => {
+    await isolated?.cleanup().catch(() => {});
     if (dirname(profile) !== parent || !basename(profile).startsWith("tee-time-public-browser-")) throw new Error("UNSAFE_BROWSER_PROFILE_PATH");
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
@@ -35,8 +47,10 @@ export async function launchPublicReadBrowser(options: LaunchOptions, privateOpt
       cdpPort = address.port;
       await new Promise<void>((done, fail) => reservation.close(error => error ? fail(error) : done()));
     }
+    if (options.headless === false) isolated = await simulatorChrome.getStore()?.();
     const context = await chromium.launchPersistentContext(profile, {
       ...options, serviceWorkers: "block", acceptDownloads: false,
+      ...(isolated ? { channel: undefined, executablePath: isolated.executablePath, env: isolated.env } : {}),
       ...(privateOptions.localCdp ? {
         ...(options.proxy ? { proxy: { ...options.proxy, bypass: `127.0.0.1:${cdpPort}` } } : {}),
         args: [...(options.args ?? []), "--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${cdpPort}`,

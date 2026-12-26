@@ -1,7 +1,7 @@
 import type { Browser, Page, Request } from "@playwright/test";
 import { createNativePublicBrowserProxy } from "../../src/lib/course-discovery/native-public-browser";
 import { launchPublicReadBrowser } from "../../src/lib/course-discovery/public-browser-launch";
-import { prepareCalendarBrowser } from "./simulator-calendar-browser";
+import { prepareCalendarBrowser, simulatorBrowserEnv } from "./simulator-calendar-browser";
 import {
   calendarJob,
   addDays,
@@ -233,13 +233,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
   const snap = key === "anthony" || key === "shattuck";
   const backNineKey = key === "concord" || key === "berlin" ? key : null;
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) =>
-        /^(?:systemroot|windir|temp|tmp|path|programfiles(?:\(x86\))?|userprofile|appdata|localappdata|comspec)$/i.test(
-          k,
-        ),
-      ),
-    ) as Record<string, string>;
+    const env = simulatorBrowserEnv();
     progress?.("LAUNCH");
     launcher = await prepareCalendarBrowser(env);
     stop.throwIfAborted();

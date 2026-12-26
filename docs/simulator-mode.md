@@ -20,6 +20,10 @@ The supervisor compiles the bundled launcher once per process, keeps the bytes
 in memory, and removes each temporary copy after use. If isolation fails, the
 check reports a failure without opening a window on the user's desktop.
 
+The separate Windows simulator recovery job also uses this launcher when
+it needs the full Chrome browser to verify a rental. Headless reads and
+outdoor recovery jobs keep their normal launch settings.
+
 The signed calendar endpoint grants a short lease on one exact rental and
 the background provider slot. It accepts only the assigned dates, bay IDs
 and local starts. The latest result replaces the previous one. The supervisor
