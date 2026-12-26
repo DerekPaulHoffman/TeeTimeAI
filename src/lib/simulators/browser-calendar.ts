@@ -33,7 +33,8 @@ export const calendars = {
     booking: "https://book.thebackninegolf.com/local/concord-nh/bookings/",
     root: "https://book.thebackninegolf.com/local/concord-nh/bookings/",
     resources: ["1119", "1120", "1121", "1122"],
-    backNine: { locality: "Concord, NH", franchiseId: 462 as number | null, firstPublicBay: 2, rangeDays: 3,
+    // Concord displays one day per Next range click and prefetches the next date.
+    backNine: { locality: "Concord, NH", franchiseId: 462 as number | null, firstPublicBay: 2, rangeDays: 1,
       excludedBay: { id: "1118", title: "Bay 1" }, publicHours: null as { start: string; end: string } | null },
   },
   berlin: {

@@ -4,11 +4,21 @@
 
 The Windows discovery supervisor uses idle capacity to refresh the reviewed
 one-hour rentals at The Shattuck, Mount Anthony, Mully’s and The Back Nine in
-Concord. The PC must be awake with its existing supervised Chrome runtime
-running. No golfer search or provider account is needed. Each read opens an
-isolated minimized browser, reads the seven dates starting today in Eastern
-time, and closes it. The only UI actions are selecting dates and expanding
-the list of times. A missing date stays unconfirmed.
+Concord and Berlin. The PC must be awake with the discovery supervisor running
+and Chrome installed. No golfer search, provider account or open Chrome tab is
+needed. Each check reads the seven dates starting today in Eastern time, then
+closes its browser. The only UI actions are selecting dates and expanding the
+list of times. A missing date stays unconfirmed.
+
+On Windows each check uses a temporary Chrome profile on a separate desktop.
+Minimizing the first window still allowed the calendar to appear on the user's
+desktop. Headless Chrome returned HTTP 403 for the TeeSnap and Back Nine pages.
+The launcher keeps the existing Chrome session isolated without switching
+desktops or changing the signed-out request rules. It requires machine-wide
+Chrome under Program Files and the Windows .NET Framework 64-bit compiler.
+The supervisor compiles the bundled launcher once per process, keeps the bytes
+in memory, and removes each temporary copy after use. If isolation fails, the
+check reports a failure without opening a window on the user's desktop.
 
 The signed calendar endpoint grants a short lease on one exact rental and
 the background provider slot. It accepts only the assigned dates, bay IDs

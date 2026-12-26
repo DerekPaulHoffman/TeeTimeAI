@@ -1,11 +1,62 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import * as browserLauncher from "../course-discovery/public-browser-launch";
+import * as calendarBrowser from "../../../scripts/automation/simulator-calendar-browser";
 import { calendars, hourStart, validCalendarDays, venueClock } from "./browser-calendar";
 import { readAppointments, readHourSheet, readPublicBays, readReviewedBackNineFranchise } from "../../../scripts/automation/simulator-calendar-data";
-import { calendarPageMatches, calendarPhaseBudget, calendarRequest, noFutureSheetStarts } from "../../../scripts/automation/simulator-calendar-reader";
+import { calendarPageMatches, calendarPhaseBudget, calendarRequest, noFutureSheetStarts, readCalendar } from "../../../scripts/automation/simulator-calendar-reader";
 
 const date = "2026-12-19";
 describe("signed-out simulator calendar evidence", () => {
+  const job = () => ({
+    key: "concord", offeringId: "test", dates: [date],
+    leaseToken: crypto.randomUUID(), deadline: new Date(Date.now() + 70_000).toISOString(),
+  });
+  it.runIf(process.platform === "win32")("uses disposable Windows launchers for consecutive reads", async () => {
+    const env = { SystemRoot: process.env.SystemRoot!, TEMP: process.env.TEMP!, TMP: process.env.TMP! };
+    const paths = new Set<string>();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const launcher = await calendarBrowser.prepareCalendarBrowser(env);
+      const { executablePath } = launcher.options;
+      try {
+        expect(executablePath).toMatch(/SimulatorCalendarChrome\.exe$/);
+        expect(existsSync(executablePath!)).toBe(true);
+        paths.add(executablePath!);
+      } finally {
+        await launcher.cleanup();
+      }
+      expect(existsSync(executablePath!)).toBe(false);
+    }
+    expect(paths.size).toBe(2);
+  }, 15_000);
+  it("only uses the isolated calendar launcher and cleans it up when Chrome fails", async () => {
+    const cleanup = vi.fn(async () => {});
+    const options = { executablePath: "isolated-calendar-browser.exe", headless: false };
+    const prepare = vi.spyOn(calendarBrowser, "prepareCalendarBrowser").mockResolvedValue({ options, cleanup });
+    const launch = vi.spyOn(browserLauncher, "launchPublicReadBrowser").mockRejectedValue(new Error("launch failed"));
+    try {
+      const result = await readCalendar(job(), new AbortController().signal);
+      expect(result).toEqual({ failure: "PAGE" });
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch.mock.calls[0][0]).toMatchObject({ ...options, args: ["--disable-quic"] });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    } finally {
+      prepare.mockRestore();
+      launch.mockRestore();
+    }
+  });
+  it("never falls back to a visible Chrome window if desktop isolation fails", async () => {
+    const prepare = vi.spyOn(calendarBrowser, "prepareCalendarBrowser").mockRejectedValue(new Error("unavailable"));
+    const launch = vi.spyOn(browserLauncher, "launchPublicReadBrowser").mockRejectedValue(new Error("unexpected launch"));
+    try {
+      expect(await readCalendar(job(), new AbortController().signal)).toEqual({ failure: "PAGE" });
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      prepare.mockRestore();
+      launch.mockRestore();
+    }
+  });
   it("uses spare time for slow startup and navigation within one existing lease", () => {
     expect(calendarPhaseBudget("launch", 70000)).toBe(25000);
     expect(calendarPhaseBudget("navigation", 65000)).toBe(35000);
@@ -111,6 +162,14 @@ describe("signed-out simulator calendar evidence", () => {
     expect(() => read({ booked: [block] })).toThrow();
     expect(() => read({ bays: bays.map((b) => ({ ...b, memberships: [1] })) })).toThrow();
     expect(() => read({ bays: bays.map(b => ({ ...b, franchises_id: 555 })) })).toThrow();
+  });
+  it("advances through each displayed date at Concord and the five-day range at Berlin", () => {
+    const nextRangeOffsets = (key: "berlin" | "concord") => {
+      const step = calendars[key].backNine.rangeDays;
+      return Array.from({ length: Math.ceil(7 / step) - 1 }, (_, i) => (i + 1) * step);
+    };
+    expect(nextRangeOffsets("concord")).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(nextRangeOffsets("berlin")).toEqual([5]);
   });
   it("admits only Berlin's exact reviewed public request and keeps Concord's franchise binding", () => {
     const root = calendars.berlin.root, url = root + "fetch_availability";

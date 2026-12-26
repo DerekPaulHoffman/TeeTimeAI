@@ -1,6 +1,7 @@
 import type { Browser, Page, Request } from "@playwright/test";
 import { createNativePublicBrowserProxy } from "../../src/lib/course-discovery/native-public-browser";
 import { launchPublicReadBrowser } from "../../src/lib/course-discovery/public-browser-launch";
+import { prepareCalendarBrowser } from "./simulator-calendar-browser";
 import {
   calendarJob,
   addDays,
@@ -226,6 +227,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
   const stop = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(remaining)]);
   const proxy = await createNativePublicBrowserProxy({ signal: stop, requireHostAdmission: true });
   let browser: Browser | undefined;
+  let launcher: Awaited<ReturnType<typeof prepareCalendarBrowser>> | undefined;
   let phase: "PAGE" | "IDENTITY" | "CALENDAR" = "PAGE";
   const root = calendars[key].root;
   const snap = key === "anthony" || key === "shattuck";
@@ -239,11 +241,12 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
       ),
     ) as Record<string, string>;
     progress?.("LAUNCH");
+    launcher = await prepareCalendarBrowser(env);
+    stop.throwIfAborted();
     browser = await launchPublicReadBrowser({
-      channel: "chrome",
-      headless: false,
+      ...launcher.options,
       env,
-      args: ["--disable-quic", "--start-minimized"],
+      args: ["--disable-quic"],
       timeout: calendarPhaseBudget("launch", finishBy - Date.now()),
       proxy: { server: proxy.server, bypass: "<-loopback>" },
     });
@@ -283,7 +286,8 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
           req.resourceType(),
           req.method() === "POST" ? req.postDataJSON() : {},
         );
-        if (!query) return await route.abort();
+        // The last visible range can prefetch beyond the assigned week.
+        if (!query || (query.kind === "bays" && !dates.includes(query.date))) return await route.abort();
         admitted.set(req, query);
         proxy.allowHostConnections(new URL(req.url()).hostname);
         await route.continue();
@@ -397,6 +401,7 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
   } finally {
     cancel.abort();
     await browser?.close().catch(() => {});
+    await launcher?.cleanup().catch(() => {});
     await proxy.close();
   }
 }
