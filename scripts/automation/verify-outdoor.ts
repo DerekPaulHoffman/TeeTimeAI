@@ -213,7 +213,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
-async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus">,
+async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & {updatedAt?:Date},
   createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean}) {
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
   const scheduled=source.family==="TEEITUP" && candidate.incidentStatus==="AUTO_INVESTIGATING";
@@ -222,7 +222,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
   if (!state || !incident || (scheduled ?
       state.state!=="AUTO_INVESTIGATING" || incident.status!=="AUTO_INVESTIGATING" ||
-        incident.humanReviewReason!==null || incident.failureClass!=="MISSING_SOURCE" ||
+        incident.humanReviewReason!==null ||
         !await matchesScheduledCalendar(tx,candidate,source.url,state.stateChangedAt) :
       repair ?
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||

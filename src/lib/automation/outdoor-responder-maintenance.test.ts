@@ -32,6 +32,16 @@ beforeEach(() => {
 });
 
 describe("unconsumed official booking signals", () => {
+  it("requires a confirmed pause after consumption and before the fresh same-link opening", () => {
+    const hint={...lead(),semanticKey:undefined,changedAt:"2030-01-01T11:59:00.000Z"};
+    const before=event({cycle:2});
+    const pause="2030-01-01T11:52:00.000Z";
+    expect(isUnprocessedOutdoorReviewSignal(hint,[before],now,pause)).toBe(true);
+    for(const invalid of [undefined,"not-a-date",before.occurredAt.toISOString(),hint.changedAt,now.toISOString()])
+      expect(isUnprocessedOutdoorReviewSignal(hint,[before],now,invalid)).toBe(false);
+    const seen={...event(),occurredAt:new Date("2030-01-01T11:58:00.000Z")};
+    expect(isUnprocessedOutdoorReviewSignal(hint,[before,seen],now,pause)).toBe(false);
+  });
   it("does not mistake a later incident note for consumption of a fresh signal", () => {
     const laterNote = new Date("2030-01-01T11:55:00.000Z");
     expect(+laterNote).toBeGreaterThan(Date.parse(changedAt));

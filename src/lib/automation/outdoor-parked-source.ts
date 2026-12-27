@@ -1,7 +1,7 @@
 import type {Prisma} from "@prisma/client";
 import {z} from "zod";
 import {inspectPage} from "./outdoor-calendar-verification";
-import {parseForeupPublicConfiguration} from "./foreup-public-configuration";
+import {hasDisabledPublicCalendar,parseForeupPublicConfiguration} from "./foreup-public-configuration";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {tryBackgroundProviderRead} from "./provider-request-lease";
 import {outdoorSourceHints} from "./outdoor-source-report";
@@ -10,7 +10,7 @@ import {outdoorSourceHints} from "./outdoor-source-report";
 // official site independently. A change can authorize research, never a new
 // binding, a terminal decision, a customer search or an availability claim.
 export const parkedSourceVersion="outdoor-stopped-source-v1";
-const foreup=/^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d{0,8})(?:\/[1-9]\d{0,8})?\/?(?:#\/?teetimes)?$/;
+const foreup=/^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d{0,8})(?:\/([1-9]\d{0,8}))?\/?(?:#\/?teetimes)?$/;
 const chrono=/^https:\/\/www\.chronogolf\.com\/club\/([a-z0-9-]{2,110})$/;
 const site=(s:string)=>{
   const u=new URL(s);
@@ -22,13 +22,20 @@ type Row=Source & {id:string;incident:string;cycle:number;revision:number;event:
 const changed="PUBLIC_CALENDAR_FOR_REVIEW";
 const paused="PROVIDER_BOOKING_PAUSED";
 const unknown="UNCONFIRMED";
+// The same numbered sheet can be linked twice with different spellings
+// of the tee-times tab. Compare the two tabs without inventing a new URL.
+function calendarKey(url:string) {
+  return foreup.exec(url)?.[2] ? url.replace(/#\/?teetimes$/,"#teetimes") : url;
+}
 export function parkedCalendarLink(source:Source,html:string,landing:string) {
   if (site(source.website)!==site(landing)) return null;
   const page=inspectPage(html,landing,source.name);
   if (source.name.trim().length<5 || !page.text.toLowerCase().includes(source.name.toLowerCase())) return null;
   const links=[...new Set(page.links.filter(l=>/^(?:book|reserve)(?: a)? tee ?times?$/i.test(l.label.trim())).map(l=>l.url))];
-  if (links.length!==1 || !outdoorSourceHints({observedUrls:[],linkCandidates:[{url:links[0],label:"Book Tee Times"}]}).urls.includes(links[0])) return null;
-  return chrono.test(links[0]) || foreup.test(links[0]) ? links[0] : null;
+  if (new Set(links.map(calendarKey)).size!==1) return null;
+  const url=links.includes(source.booking)?source.booking:links[0];
+  if (!outdoorSourceHints({observedUrls:[],linkCandidates:[{url,label:"Book Tee Times"}]}).urls.includes(url)) return null;
+  return chrono.test(url) || foreup.test(url) ? url : null;
 }
 
 export function parkedProviderSignal(source:Source,url:string,html:string) {
@@ -44,17 +51,20 @@ export function parkedProviderSignal(source:Source,url:string,html:string) {
           typeof club.features?.onlineBookingEnabled!=="boolean") return unknown;
       return club.features.onlineBookingEnabled ? changed : paused;
     }
-    const facility=foreup.exec(url)?.[1];
+    const [,facility,sheet]=foreup.exec(url)??[];
     if(!facility) return unknown;
     const records=[...html.matchAll(/^[ \t]*COURSE\s*=\s*(\{[^\r\n]+\});[ \t]*\r?$/gm)];
     if(records.length!==1) return unknown;
     const data=JSON.parse(records[0][1]);
     if(String(data.course_id)!==facility || data.online_booking_protected!=="0") return unknown;
+    if(sheet && hasDisabledPublicCalendar(html,Number(facility),source.name)) return paused;
     const notice=String(data.online_booking_welcome_message??"").replace(/<[^>]*>|&#(?:65279|160);/gu," ").replace(/\s+/g," ");
     // A shared facility pause does not identify the specific course sheet.
     if(data.online_booking==="0" && /online booking disabled for the year/i.test(notice) &&
         /call the golf shop to schedule your tee time/i.test(notice)) return paused;
-    return data.online_booking==="1" && parseForeupPublicConfiguration({bookingUrl:url,courseName:source.name,html}) ? changed : unknown;
+    if(data.online_booking!=="1")return unknown;
+    const config=parseForeupPublicConfiguration({bookingUrl:url,courseName:source.name,html});
+    return config && (!sheet || Number(sheet)===config.scheduleId) ? changed : unknown;
   } catch {return unknown;}
 }
 
@@ -119,7 +129,7 @@ export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boo
     if(!enabled()) return;
     const completedAt=new Date();
     const audit={courseId:row.id,cycle:row.cycle,incidentId:row.incident,event:row.event,revision:row.revision,
-      updated:row.updated.toISOString(),url,signal,changedLink:!!url && row.booking!==url};
+      updated:row.updated.toISOString(),url,signal,changedLink:!!url && calendarKey(row.booking)!==calendarKey(url)};
     await db.automationRun.createMany({skipDuplicates:true,data:[{id:parkedSourceVersion+"-"+row.event+"-"+Math.floor(+startedAt/600000),
       startedAt,completedAt,promptVersion:parkedSourceVersion,runtimeVersion:runtime,status:"COMPLETED",outcome:signal,audit}]});
   }
@@ -128,27 +138,47 @@ export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boo
 const evidence=z.object({courseId:z.string(),event:z.string(),incidentId:z.string(),cycle:z.number().int(),
   updated:z.iso.datetime(),revision:z.number().int(),signal:z.literal(changed),url:z.string().max(500),changedLink:z.boolean()});
 export async function parkedSourceLeads(db:Store) {
-  const rows=await db.$queryRaw<{audit:unknown;name:string;website:string;updated:Date;completed:Date}[]>`
-    select a.audit,c.name,c.website,c."updatedAt" as updated,a."completedAt" as completed
+  const rows=await db.$queryRaw<{audit:unknown;name:string;website:string;booking:string;updated:Date;completed:Date;pause:Date|null}[]>`
+    select a.audit,c.name,c.website,c."detectedBookingUrl" as booking,c."updatedAt" as updated,
+      a."completedAt" as completed,previous.pause
     from "AutomationRun" a join "Course" c on c.id=a.audit->>'courseId'
       join "CourseSupportIncident" i on i.id=a.audit->>'incidentId' and i."courseId"=c.id
-      join "CourseMonitoringEvent" e on e.id=a.audit->>'event' and e."incidentId"=i.id
+      join "CourseMonitoringEvent" e on e.id=a.audit->>'event' and e."incidentId"=i.id and e."courseId"=c.id
       join "CourseMonitoringStatus" m on m."courseId"=c.id and m."stateChangedAt"=e."occurredAt"
+      left join lateral (
+        select prior."completedAt" as pause from "AutomationRun" prior
+        where prior."promptVersion"=${parkedSourceVersion} and prior.status='COMPLETED' and prior.outcome=${paused}
+          and prior.audit->>'signal'=${paused} and prior.audit->>'event'=e.id
+          and prior.audit->>'courseId'=c.id and prior.audit->>'incidentId'=i.id
+          and prior.audit->'cycle'=a.audit->'cycle' and prior.audit->'revision'=a.audit->'revision'
+          and prior.audit->>'url'=a.audit->>'url' and prior.audit->>'updated'=a.audit->>'updated'
+          and prior."startedAt">=greatest(e."occurredAt",c."updatedAt")
+          and prior."completedAt">=prior."startedAt" and prior."completedAt"<a."startedAt"
+        order by prior."completedAt" desc limit 1
+      ) previous on true
     where a."promptVersion"=${parkedSourceVersion} and a.status='COMPLETED' and a.outcome=${changed}
       and a."completedAt" between (now() at time zone 'utc')-interval '24 hours' and now() at time zone 'utc'
-      and i.status='NEEDS_HUMAN' and i."engineeringOnly" and i."activeRealSearchCount"=0
+      and a."startedAt" between greatest(e."occurredAt",c."updatedAt") and a."completedAt"
+      and c.website is not null and c."detectedBookingUrl" is not null and c."activeAccessRecipeId" is null
+      and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF') and m.state='ENGINEERING_VERIFICATION_NEEDED'
+      and i.status='NEEDS_HUMAN' and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
+      and i."humanReviewReason"='AUTOMATION_STALLED' and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
       and i.revision::text=a.audit->>'revision' and i.cycle::text=a.audit->>'cycle'
+      and e."eventType"='HUMAN_REVIEW_REQUESTED' and e.source='COURSE_SUPPORT_RESPONDER'
+      and e.audit->>'reason'='ORCHESTRATION_RETRY_BUDGET_EXHAUSTED' and e.audit->>'cycle'=i.cycle::text
       and e.audit->'stoppedBackgroundImplementation'='true'::jsonb
-      and (a.audit->'changedLink'='true'::jsonb or exists(select from "AutomationRun" prior
-        where prior."promptVersion"=${parkedSourceVersion} and prior.status='COMPLETED' and prior.outcome=${paused}
-          and prior.audit->>'event'=e.id and prior."completedAt"<a."startedAt"))
+      and (a.audit->'changedLink'='true'::jsonb or previous.pause is not null)
+      and not exists(select from "AutomationRun" newer where newer."promptVersion"=${parkedSourceVersion}
+        and newer.status='COMPLETED' and newer.audit->>'event'=e.id and newer.id<>a.id
+        and newer."completedAt">=a."completedAt")
     order by a."completedAt" desc limit 20`;
   return rows.flatMap(r=>{
     const result=evidence.safeParse(r.audit);
     if(!result.success || result.data.updated!==r.updated.toISOString()) return [];
     const {courseId:id,cycle,url}=result.data;
-    if(!chrono.test(url) && !foreup.test(url)) return [];
+    if((!chrono.test(url) && !foreup.test(url)) || result.data.changedLink!==(calendarKey(r.booking)!==calendarKey(url)) ||
+       (!result.data.changedLink && !r.pause)) return [];
     return [{id,cycle,url,name:r.name,sourceWebsite:r.website,evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[url]]),
-      changedAt:r.completed.toISOString()}];
+      changedAt:r.completed.toISOString(),pauseAt:r.pause?.toISOString()}];
   });
 }

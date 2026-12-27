@@ -2,7 +2,6 @@ import "./load-local-env";
 import { cityReviewLeads } from "@/lib/automation/outdoor-directory-recovery";
 import { outdoorReviewLeads } from "@/lib/automation/outdoor-review-leads";
 import { endedOwnerSchema, matchesEndedOwner } from "@/lib/automation/course-support-ended-owner";
-import { parkedSourceLeads } from "@/lib/automation/outdoor-parked-source";
 import { completedDispatch, saveDispatchCompletion } from "@/lib/automation/responder-dispatch-evidence";
 
 import { execFileSync } from "node:child_process";
@@ -279,11 +278,7 @@ async function main() {
               }
             } catch { /* Optional hints cannot block scheduled work. */ }
           }
-          if (input.allCourses || input.outdoorBackground) {
-            const reopened=await parkedSourceLeads(prisma).catch(()=>[]);
-            leads.push(...reopened.filter(r=>!leads.some(l=>l.id===r.id && l.url===r.url)));
-          }
-          await scheduleOutdoorReviews(true, leads);
+          await scheduleOutdoorReviews(true, leads, Boolean(input.allCourses || input.outdoorBackground));
         } catch {
           console.warn("Outdoor review admission deferred. Existing work keeps priority.");
         }

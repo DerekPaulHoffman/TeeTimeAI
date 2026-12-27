@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
 import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
+import { parkedSourceLeads } from "./outdoor-parked-source";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
 const action = "outdoor_scheduled_review_v1";
@@ -156,7 +157,8 @@ function canonicalSemanticKey(value:unknown) {
 
 /** A signal is consumed by its source facts, not by a later incident note or
  * unrelated review. This grants selection only, never provider-read authority. */
-export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:readonly ReviewConsumption[], now:Date) {
+export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:readonly ReviewConsumption[], now:Date,
+  verifiedPauseAt?:string) {
   const changed = Date.parse(lead.changedAt ?? "");
   if (!lead.sourceWebsite || !lead.evidenceKey || !Number.isFinite(changed) || changed > +now || +now-changed > 86400000 ||
       lead.evidenceKey !== JSON.stringify(["CHECK_COURSE_IDENTITY", [lead.url]]) ||
@@ -173,6 +175,13 @@ export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:
   if (!relevant.length) return true;
   if (relevant.some(event => !(event.occurredAt instanceof Date) || !Number.isFinite(+event.occurredAt))) return false;
   const latestAt = Math.max(...relevant.map(event => +event.occurredAt));
+  // A later confirmed pause and reopening of this exact sheet is new
+  // evidence even when the URL hasn't changed since the previous season.
+  // Only the database observation pair can supply this clock.
+  if(verifiedPauseAt!==undefined) {
+    const pause=Date.parse(verifiedPauseAt);
+    return latestAt<pause && pause<changed;
+  }
   const latest = relevant.filter(event => +event.occurredAt === latestAt);
   // A return to earlier facts is new only after different facts were durably
   // consumed. An old matching event must not erase that intervening transition.
@@ -212,13 +221,19 @@ function reviewLeads(leads:readonly OutdoorReviewLead[]) {
 // Background reviews never restart searches. Retain old attempts in their own
 // cycle. The time window is per course, independent of deploys and worker IDs.
 export async function scheduleOutdoorReviews(apply = false,
-  leads: OutdoorReviewLead[] = []) {
+  leads: OutdoorReviewLead[] = [], includeParked = false) {
   return prisma.$transaction(async tx => {
     if (apply) {
       const [lock] = await tx.$queryRaw<{ok:boolean}[]>`select pg_try_advisory_xact_lock(833509, 1) as ok`;
       if (!lock.ok) return [];
     }
-    const validated=reviewLeads(leads);
+    // Read the pair in this transaction. A report may supply an ordinary
+    // hint but cannot manufacture a pause, or hide a newer matching receipt.
+    const reopened=includeParked ? await parkedSourceLeads(tx) : [];
+    const confirmedPauses=new Map<OutdoorReviewLead,string|undefined>(reopened.map(row=>[row,row.pauseAt]));
+    const local=leads.filter(lead=>!reopened.some(row=>row.id===lead.id && row.url===lead.url &&
+      row.cycle===lead.cycle && row.name===lead.name && row.sourceWebsite===lead.sourceWebsite));
+    const validated=reviewLeads([...local,...reopened]);
     let hints=validated.map(lead=>({...lead,unprocessed:false}));
     if(validated.some(lead=>lead.changedAt && lead.evidenceKey && lead.sourceWebsite)) {
       const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;
@@ -229,7 +244,7 @@ export async function scheduleOutdoorReviews(apply = false,
         select:{courseId:true,evidenceUrl:true,occurredAt:true,audit:true},
         orderBy:[{occurredAt:"desc"},{id:"desc"}],take:signalHistoryLimit+1});
       if(history.length<=signalHistoryLimit) hints=validated.map(lead=>({...lead,
-        unprocessed:isUnprocessedOutdoorReviewSignal(lead,history,clock.now)}));
+        unprocessed:isUnprocessedOutdoorReviewSignal(lead,history,clock.now,confirmedPauses.get(lead))}));
     }
     const rows = await tx.$queryRaw<Review[]>`
       with stamp as (select now() at time zone 'utc' as ts)

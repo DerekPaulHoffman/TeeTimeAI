@@ -155,13 +155,24 @@ it("corroborates the exact public provider identity before trying a dated read",
   expect(request).toHaveBeenCalledTimes(1);
 });
 it("allows a scheduled handoff only for the same active review and link",async()=>{
-  const candidate={id:"c",cycle:3,incidentId:"incident"};
+  const candidate={...scheduled,id:"c"};
+  const {store,reserved,find}=scheduledReview(candidate,calendar);
   const event={courseId:"c",incidentId:"incident",eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
     evidenceUrl:calendar,toState:"AUTO_INVESTIGATING",occurredAt:now,
     audit:{action:"outdoor_scheduled_review_v1",cycle:3,priorReason:"AUTOMATION_STALLED"}};
   const check=(patch:object)=>matchesScheduledCalendar(
-    {courseMonitoringEvent:{findUnique:async()=>({...event,...patch})}} as unknown as Store,candidate,calendar,now);
+    {...store,courseMonitoringEvent:{findUnique:async()=>({...event,...patch})}} as unknown as Store,candidate,calendar,now);
   expect(await check({})).toBe(true);
+  expect(find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+    providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:null,bookingMethod:"UNKNOWN",automationEligibility:"UNKNOWN",
+    supportIncident:expect.objectContaining({failureClass:{in:["MISSING_SOURCE","MISSING_METADATA"]},
+      humanReviewReason:null,revision:candidate.revision,activeBatchId:null,activeRealSearchCount:0})})}));
+  reserved.mockResolvedValueOnce({id:"new-owner"});
+  expect(await check({})).toBe(false);
+  find.mockResolvedValueOnce(null);
+  expect(await check({})).toBe(false);
+  expect(await matchesScheduledCalendar(store as unknown as Store,{...candidate,updatedAt:undefined},calendar,now)).toBe(false);
+  expect(await matchesScheduledCalendar(store as unknown as Store,candidate,calendar,new Date(+now+1))).toBe(false);
   for(const patch of [{audit:{...event.audit,cycle:2}},{audit:null},{evidenceUrl:calendar+"2"},{courseId:"other"},
     {incidentId:"other"},{occurredAt:new Date(+now-1)},{source:"OPERATOR"}]) expect(await check(patch)).toBe(false);
 });

@@ -3,7 +3,7 @@ import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
-import {activeScheduledCalendar,scheduledCalendarUrl} from "./outdoor-directory-authority";
+import {activeScheduledCalendar} from "./outdoor-directory-authority";
 import {outdoorReadTarget} from "./outdoor-followup";
 import type {Prisma} from "@prisma/client";
 
@@ -71,8 +71,12 @@ async function confirmedFacility(c:Venue & {timeZone:string},url:string,fetchImp
 // It is still the same repair only when the live review names this exact
 // calendar in this incident cycle and no other actor has superseded it.
 export async function matchesScheduledCalendar(db:Prisma.TransactionClient,
-  c:{id:string;incidentId:string;cycle:number},url:string,stateChangedAt:Date) {
-  return await scheduledCalendarUrl(db,c,stateChangedAt)===url;
+  c:{id:string;incidentId:string;cycle:number;revision:number;updatedAt?:Date},url:string,stateChangedAt:Date) {
+  // Repeat the complete read gate in the binding transaction. A matching
+  // event alone cannot override changed metadata, a reservation or live demand.
+  if(!c.updatedAt || !Number.isFinite(+c.updatedAt))return false;
+  const current=await activeScheduledCalendar(db,{...c,updatedAt:c.updatedAt});
+  return current?.url===url && +current.stateChangedAt===+stateChangedAt;
 }
 
 type Read=(url:string,home:string)=>Promise<{html:string;finalUrl:string}>;

@@ -32,7 +32,9 @@ export async function activeScheduledCalendar(db:Prisma.TransactionClient,
       preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
       monitoringStatus:{state:"AUTO_INVESTIGATING"},
       supportIncident:{id:c.incidentId,cycle:c.cycle,revision:c.revision,status:"AUTO_INVESTIGATING",
-        failureClass:"MISSING_SOURCE",humanReviewReason:null,activeBatchId:null,activeRealSearchCount:0,
+        // A review preserves the original failure class. Both incomplete
+        // states require the same empty course record and exact review URL.
+        failureClass:{in:["MISSING_SOURCE","MISSING_METADATA"]},humanReviewReason:null,activeBatchId:null,activeRealSearchCount:0,
         decisionAt:null,resolvedAt:null,resolution:null}},
     select:{website:true,address:true,bookingMetadata:true,monitoringStatus:{select:{stateChangedAt:true}}},
   });
@@ -41,5 +43,5 @@ export async function activeScheduledCalendar(db:Prisma.TransactionClient,
     await db.automationRun.findFirst({where:{promptVersion:"course-support-course-dispatch-v1",status:"RUNNING",
       audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}))return null;
   const url=await scheduledCalendarUrl(db,c,stamp);
-  return url ? {url,website:current.website,address:current.address} : null;
+  return url ? {url,website:current.website,address:current.address,stateChangedAt:stamp} : null;
 }

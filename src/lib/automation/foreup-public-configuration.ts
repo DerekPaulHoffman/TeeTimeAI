@@ -536,7 +536,7 @@ async function readForeupPublicDocument(input: {
 
 // Neither a missing class nor a different default sheet is proof of a closure.
 // Require the provider's own disabled state for the exact named facility.
-function hasDisabledPublicCalendar(html: string, facilityId: number, courseName: string): boolean {
+export function hasDisabledPublicCalendar(html: string, facilityId: number, courseName: string): boolean {
   const title = html.match(/<title>([^<>]+) - Online Booking<\/title>/u)?.[1];
   if (title?.trimEnd() !== courseName) return false;
   const assignments = [...html.matchAll(/^[ \t]*COURSE\s*=\s*(\{[^\r\n]+\});[ \t]*\r?$/gm)];

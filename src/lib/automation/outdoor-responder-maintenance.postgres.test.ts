@@ -176,7 +176,7 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const {dueParkedSources,parkedSourceLeads,parkedSourceVersion}=await import("./outdoor-parked-source");
     const parkedAt=new Date(Date.now()-60000);
     const parked=await client.course.create({data:{googlePlaceId:randomUUID(),name:"Test Course",latitude:41,longitude:-73,
-      timeZone:"America/New_York",stateCode:"CT",isPublic:true,website:"https://example.org/",
+      timeZone:"America/New_York",stateCode:"CT",isPublic:true,website:"https://example.org/",updatedAt:new Date(+parkedAt-1000),
       detectedBookingUrl:"https://foreupsoftware.com/index.php/booking/12345/",providerFamilyKey:"FOREUP",
       offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
       monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED",stateChangedAt:parkedAt}},
@@ -192,8 +192,11 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect((await scheduleOutdoorReviews()).some(r=>r.courseId===parked.id)).toBe(false);
     const record={courseId:parked.id,incidentId:parkedIncident.id,event:marker.id,revision:parkedIncident.revision,
       cycle:parkedIncident.cycle,updated:parked.updatedAt.toISOString(),changedLink:true,url:"https://www.chronogolf.com/club/test-course"};
-    const observe=async(signal:string)=>client.automationRun.create({data:{promptVersion:parkedSourceVersion,
-      status:"COMPLETED",completedAt:new Date(),outcome:signal,audit:{...record,signal}}});
+    // Keep both observations strictly after the review and before the query,
+    // independent of millisecond differences between the two clocks.
+    const observe=async(signal:string,elapsed=signal==="PROVIDER_BOOKING_PAUSED"?10000:20000)=>client.automationRun.create({data:{
+      promptVersion:parkedSourceVersion,startedAt:new Date(+parkedAt+elapsed-1000),
+      status:"COMPLETED",completedAt:new Date(+parkedAt+elapsed),outcome:signal,audit:{...record,signal}}});
     await observe("PROVIDER_BOOKING_PAUSED");
     expect(await dueParkedSources(client)).toEqual([]);
     expect(await parkedSourceLeads(client)).toEqual([]);
@@ -201,8 +204,42 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const leads=await parkedSourceLeads(client);
     expect(leads).toMatchObject([{id:parked.id,url:record.url}]);
     expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(true);
+    // A different provider's pause, an older revision or a URL hint from
+    // disk must never reopen the existing sheet. A fresh matched pair can.
+    record.url=parked.detectedBookingUrl!;
+    record.changedLink=false;
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",24000);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    record.revision++;
+    await observe("PROVIDER_BOOKING_PAUSED",26000);
+    record.revision--;
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",28000);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    const previousUrl=record.url;
+    const previousKey=JSON.stringify(["CHECK_COURSE_IDENTITY",[previousUrl]]);
+    const priorReview=await client.courseMonitoringEvent.create({data:{courseId:parked.id,incidentId:parkedIncident.id,
+      source:"COURSE_SUPPORT_RESPONDER",eventType:"TOOLING_INCIDENT",occurredAt:new Date(+parkedAt-60000),
+      evidenceUrl:previousUrl,message:"Earlier review",audit:{action:"reviewed_outdoor_calendar",sourceEvidenceKey:previousKey}}});
+    const report={id:parked.id,name:parked.name,cycle:parkedIncident.cycle,url:previousUrl,
+      sourceWebsite:parked.website!,evidenceKey:previousKey,changedAt:null,pauseAt:new Date(+parkedAt+30000).toISOString()};
+    const ready=async(extra:typeof report[]=[report])=>
+      (await scheduleOutdoorReviews(false,extra,true)).some(r=>r.courseId===parked.id);
+    expect(await ready()).toBe(false);
+    await observe("PROVIDER_BOOKING_PAUSED",30000);
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",35000);
+    expect(await ready()).toBe(true);
+    expect(await ready([{...report,url:"https://other.cps.golf/"}])).toBe(false);
+    await client.courseMonitoringEvent.update({where:{id:priorReview.id},data:{occurredAt:new Date(+parkedAt+36000)}});
+    expect(await ready()).toBe(false);
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",40000);
+    expect(await ready()).toBe(false);
+    await observe("PROVIDER_BOOKING_PAUSED",43000);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",45000);
+    expect(await ready()).toBe(true);
     await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{activeRealSearchCount:1}});
     expect(await parkedSourceLeads(client)).toEqual([]);
+    expect(await ready()).toBe(false);
     expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(false);
     const {checkOutdoorSeasons,deferredOutdoorImplementations}=await import("./outdoor-season-review");
     const winter=await client.course.create({data:{
@@ -253,5 +290,49 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     await checkOutdoorSeasons(client,"a".repeat(40),()=>true,busy);
     expect(busy).toHaveBeenCalledTimes(1);
     expect(await withheld()).toEqual(new Set());
+
+    // Use the real scheduling transaction and the Prisma predicates at both
+    // ends of a public calendar read. No provider or customer calls.
+    const {matchesScheduledCalendar,readCandidateCalendar}=await import("./outdoor-public-calendar");
+    const sheetUrl="https://green-valley.book.teeitup.com/?course=41";
+    const missing=await client.course.create({data:{name:"Green Valley Golf Club",googlePlaceId:randomUUID(),
+      timeZone:"America/New_York",stateCode:"CT",address:"1 Main St, Hartford, CT 06103, USA",
+      website:"https://valley.example/",isPublic:true,latitude:41,longitude:-73,
+      providerFamilyKey:"SOURCE_MISSING",monitoringMode:"AUTOMATIC",bookingMethod:"UNKNOWN",
+      automationEligibility:"UNKNOWN",automationReason:"NONE",
+      offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Green Valley Golf Club",
+        platformSnapshot:"UNKNOWN",failureClass:"MISSING_METADATA",status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED",
+        engineeringOnly:true,activeRealSearchCount:0}}},include:{supportIncident:true}});
+    const scoped={id:missing.id,name:missing.name,cycle:missing.supportIncident!.cycle,url:sheetUrl,
+      sourceWebsite:missing.website!,changedAt:new Date().toISOString(),evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[sheetUrl]])};
+    const admission=await scheduleOutdoorReviews(true,[scoped]);
+    expect(admission.some(r=>r.courseId===missing.id)).toBe(true);
+    const scheduledIncident=await client.courseSupportIncident.findUniqueOrThrow({where:{courseId:missing.id}});
+    expect(scheduledIncident).toMatchObject({status:"AUTO_INVESTIGATING",failureClass:"MISSING_METADATA",cycle:scoped.cycle+1});
+    const row={...missing,family:missing.providerFamilyKey,incidentId:scheduledIncident.id,revision:scheduledIncident.revision,
+      cycle:scheduledIncident.cycle,incidentStatus:"AUTO_INVESTIGATING" as const};
+    const stamp=(await client.courseMonitoringStatus.findUniqueOrThrow({where:{courseId:missing.id}})).stateChangedAt;
+    const html='<h1>'+row.name+'</h1><a href="'+sheetUrl+'">Book Tee Times</a>';
+    const read=vi.fn(async (finalUrl:string)=>({finalUrl,html}));
+    const provider=vi.fn(async()=>Response.json([{id:41,name:row.name,address:row.address,timeZone:row.timeZone}]));
+    expect((await readCandidateCalendar(client,row,new Date(),read,provider))?.sheet.metadata.bookingBaseUrl).toBe(sheetUrl);
+    const eligible=()=>matchesScheduledCalendar(client,row,sheetUrl,stamp);
+    expect(await eligible()).toBe(true);
+    expect(await matchesScheduledCalendar(client,row,sheetUrl+"2",stamp)).toBe(false);
+    expect(await matchesScheduledCalendar(client,{...row,revision:row.revision+1},sheetUrl,stamp)).toBe(false);
+    for(const change of [{failureClass:"AUTH" as const},{humanReviewReason:"SOURCE_UNVERIFIED" as const},{activeRealSearchCount:1}]){
+      await client.courseSupportIncident.update({where:{id:row.incidentId},data:change});
+      expect(await eligible()).toBe(false);
+      expect(await readCandidateCalendar(client,row,new Date(),read,provider)).toBeNull();
+      await client.courseSupportIncident.update({where:{id:row.incidentId},data:{failureClass:"MISSING_SOURCE",humanReviewReason:null,activeRealSearchCount:0}});
+      expect(await eligible()).toBe(true);
+    }
+    expect(provider).toHaveBeenCalledOnce();
+    await client.course.update({where:{id:row.id},data:{providerFamilyKey:"FOREUP",updatedAt:row.updatedAt}});
+    expect(await eligible()).toBe(false);
+    await client.course.update({where:{id:row.id},data:{providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:sheetUrl,updatedAt:row.updatedAt}});
+    expect(await eligible()).toBe(false);
   } finally {await client.$disconnect();}
 },30000);
