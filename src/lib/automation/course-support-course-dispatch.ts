@@ -822,8 +822,22 @@ export async function planCourseSupportCourseDispatch(input: {
     }
     const continuation = outdoorOnly || retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
     const fullRepairContinuationItems = input.outdoorBackground || retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
+    // activeCount measures occupied capacity. It includes overdue owners
+    // whose paths remain protected even though their lease has ended.
+    // Report the lease evidence independently, without changing admission.
+    const repairExpiries = [
+      ...activeBatches.map(batch => batch.leaseExpiresAt?.getTime() ?? NaN),
+      ...live.flatMap(run => run.parsed?.state === "CONSUMED"
+        ? [Date.parse(run.parsed.simulatorClaim?.leaseExpiresAt ?? "")] : []),
+    ];
     return {
       tickRef: tick,
+      repairActivity: {
+        activeRepairLeases: repairExpiries.filter(expiry => expiry > +now).length,
+        expiredProtectedOwners: repairExpiries.filter(expiry => expiry <= +now).length,
+        unknownLeaseCount: repairExpiries.filter(expiry => !Number.isFinite(expiry)).length,
+        activeCountIncludesExpiredOwners: true,
+      },
       activeCount: capacityBatches.length,
       activeCourseCount: capacityCourses.size,
       occupiedCourseCount: occupiedCourses.size,

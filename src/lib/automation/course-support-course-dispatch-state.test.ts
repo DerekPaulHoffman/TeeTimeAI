@@ -318,9 +318,19 @@ describe("durable course dispatch state and transaction boundaries", () => {
     });
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, maxStarts: 15 });
     expect(plan.activeCount).toBe(1);
+    expect(plan.repairActivity).toMatchObject({ activeRepairLeases: 1, expiredProtectedOwners: 0, unknownLeaseCount: 0 });
     expect(plan.activeCourseCount).toBe(5);
     expect(plan.launchItems).toHaveLength(10);
     expect(plan.occupiedCourseCount).toBe(15);
+  });
+
+  it("distinguishes protected owners from active work without freeing a slot or authorizing a wake", async () => {
+    store.batches.push({id:"expired",status:"IMPLEMENTING",summary:{},leaseExpiresAt:now,incidents:[{courseId:"held"}]});
+    const plan=await planCourseSupportCourseDispatch({ownerThreadId:"parent-a",baseSha,now});
+    expect(plan).toMatchObject({activeCount:1,activeCourseCount:1,occupiedCourseCount:1,
+      repairActivity:{activeRepairLeases:0,expiredProtectedOwners:1,unknownLeaseCount:0,activeCountIncludesExpiredOwners:true},
+      fullRepairContinuationItems:[],launchItems:[],attention:{expiredBatchCount:1}});
+    expect(store.batches).toHaveLength(1);
   });
 
   it.each([true, false])("releases only a valid runtime hold and preserves the original course (valid=%s)", async valid => {
@@ -365,6 +375,7 @@ describe("durable course dispatch state and transaction boundaries", () => {
     const plan = await planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, maxStarts: 15 });
     expect(plan.launchItems).toHaveLength(10);
     expect(plan.reservedCount).toBe(11);
+    expect(plan.repairActivity).toMatchObject({activeRepairLeases:0,expiredProtectedOwners:1,unknownLeaseCount:0});
     expect(plan.attention.expiredBatchCount).toBe(1);
     expect(store.runs[0].audit.state).toBe("CONSUMED");
     expect(new Set(store.runs.flatMap(run => run.audit.target.searchRefs.map(ref => ref.id))).size).toBe(3);

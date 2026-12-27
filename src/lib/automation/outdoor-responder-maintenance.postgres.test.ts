@@ -177,7 +177,7 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const parkedAt=new Date(Date.now()-60000);
     const parked=await client.course.create({data:{googlePlaceId:randomUUID(),name:"Test Course",latitude:41,longitude:-73,
       timeZone:"America/New_York",stateCode:"CT",isPublic:true,website:"https://example.org/",updatedAt:new Date(+parkedAt-1000),
-      detectedBookingUrl:"https://foreupsoftware.com/index.php/booking/12345/",providerFamilyKey:"FOREUP",
+      detectedBookingUrl:"https://foreupsoftware.com/index.php/booking/12345/789#teetimes",providerFamilyKey:"FOREUP",
       offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
       monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED",stateChangedAt:parkedAt}},
       supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Test Course",
@@ -225,17 +225,39 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const ready=async(extra:typeof report[]=[report])=>
       (await scheduleOutdoorReviews(false,extra,true)).some(r=>r.courseId===parked.id);
     expect(await ready()).toBe(false);
+    const otherTab=previousUrl.replace("#teetimes","#/teetimes");
+    // Neither another sheet nor the same sheet number at a different facility counts.
+    record.url=otherTab.replace("/789#","/790#");
+    await observe("PROVIDER_BOOKING_PAUSED",28100);
+    record.url=otherTab.replace("/12345/","/12346/");
+    await observe("PROVIDER_BOOKING_PAUSED",28200);
+    record.url=previousUrl;
+    await observe("PUBLIC_CALENDAR_FOR_REVIEW",29500);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    record.url=otherTab;
     await observe("PROVIDER_BOOKING_PAUSED",30000);
+    record.url=previousUrl;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",35000);
+    expect(await parkedSourceLeads(client)).toMatchObject([{url:previousUrl,pauseAt:new Date(+parkedAt+30000).toISOString()}]);
     expect(await ready()).toBe(true);
+    const alias={...report,url:otherTab,evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[otherTab]])};
+    expect(await ready([alias])).toBe(true);
+    const full=Array.from({length:100},(_,idx)=>({...report,id:"c"+String(idx).padStart(23,"0")}));
+    expect(await ready(full)).toBe(true);
+    expect(await ready([...full.slice(1),{...report,url:"https://other.cps.golf/"}])).toBe(false);
     expect(await ready([{...report,url:"https://other.cps.golf/"}])).toBe(false);
     await client.courseMonitoringEvent.update({where:{id:priorReview.id},data:{occurredAt:new Date(+parkedAt+36000)}});
     expect(await ready()).toBe(false);
+    record.url=otherTab;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",40000);
+    expect(await ready([])).toBe(false);
     expect(await ready()).toBe(false);
+    record.url=previousUrl;
     await observe("PROVIDER_BOOKING_PAUSED",43000);
     expect(await parkedSourceLeads(client)).toEqual([]);
+    record.url=otherTab;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",45000);
+    expect(await parkedSourceLeads(client)).toMatchObject([{url:otherTab,pauseAt:new Date(+parkedAt+43000).toISOString()}]);
     expect(await ready()).toBe(true);
     await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{activeRealSearchCount:1}});
     expect(await parkedSourceLeads(client)).toEqual([]);

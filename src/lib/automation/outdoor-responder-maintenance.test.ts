@@ -103,6 +103,31 @@ describe("unconsumed official booking signals", () => {
 });
 
 describe("scheduled outdoor signal handoff", () => {
+  it("vetoes conflicting directory leads without losing other courses in a full roster",async()=>{
+    const full=Array.from({length:100},(_,i)=>({...lead(),id:"c"+String(i).padStart(23,"0")}));
+    const conflict={...full[0],url:"https://other.cps.golf/"};
+    await scheduleOutdoorReviews(false,[...full,conflict]);
+    const admitted=JSON.parse(mocks.due.mock.calls[0][1][0]) as Array<{id:string}>;
+    expect(admitted.map(row=>row.id)).toEqual(full.slice(1).map(row=>row.id));
+    await scheduleOutdoorReviews(false,[...full,lead()]);
+    expect(JSON.parse(mocks.due.mock.calls[1][1][0])).toEqual([]);
+  });
+  it("consumes only the two spellings of the same numbered ForeUP tab",async()=>{
+    const base="https://foreupsoftware.com/index.php/booking/12345";
+    const key=(u:string)=>JSON.stringify(["CHECK_COURSE_IDENTITY",[u]]);
+    for(const path of ["/789","/789/","","/","/0789","/789?other=1"]){
+      const first=base+path+"#teetimes",next=base+path+"#/teetimes";
+      const signal={...lead(),url:next,evidenceKey:key(next)};
+      const consumed={...event({sourceEvidenceKey:key(first)}),evidenceUrl:first};
+      expect(isUnprocessedOutdoorReviewSignal(signal,[consumed],now)).toBe(!["/789","/789/"].includes(path));
+      if(path==="/789"){
+        const stale={...signal,changedAt:"2030-01-01T11:55:00.000Z"};
+        const legacy={...consumed,audit:{...consumed.audit,sourceSemanticKey:undefined}};
+        expect(isUnprocessedOutdoorReviewSignal(stale,[legacy],now)).toBe(false);
+        expect(isUnprocessedOutdoorReviewSignal(stale,[legacy],now,"2030-01-01T11:50:00.000Z")).toBe(true);
+      }
+    }
+  });
   it("passes a recurring state through normal admission only after a different consumed state", async () => {
     const signal={...lead(),changedAt:"2030-01-01T11:50:00.000Z"};
     mocks.history.mockResolvedValue([

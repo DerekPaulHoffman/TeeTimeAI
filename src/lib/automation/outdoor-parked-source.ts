@@ -5,6 +5,7 @@ import {hasDisabledPublicCalendar,parseForeupPublicConfiguration} from "./foreup
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {tryBackgroundProviderRead} from "./provider-request-lease";
 import {outdoorSourceHints} from "./outdoor-source-report";
+import {calendarKey,numberedTabPattern} from "./outdoor-review-leads";
 
 // Stopped implementation assignments have no monitoring evidence. Revisit the
 // official site independently. A change can authorize research, never a new
@@ -22,11 +23,6 @@ type Row=Source & {id:string;incident:string;cycle:number;revision:number;event:
 const changed="PUBLIC_CALENDAR_FOR_REVIEW";
 const paused="PROVIDER_BOOKING_PAUSED";
 const unknown="UNCONFIRMED";
-// The same numbered sheet can be linked twice with different spellings
-// of the tee-times tab. Compare the two tabs without inventing a new URL.
-function calendarKey(url:string) {
-  return foreup.exec(url)?.[2] ? url.replace(/#\/?teetimes$/,"#teetimes") : url;
-}
 export function parkedCalendarLink(source:Source,html:string,landing:string) {
   if (site(source.website)!==site(landing)) return null;
   const page=inspectPage(html,landing,source.name);
@@ -151,7 +147,10 @@ export async function parkedSourceLeads(db:Store) {
           and prior.audit->>'signal'=${paused} and prior.audit->>'event'=e.id
           and prior.audit->>'courseId'=c.id and prior.audit->>'incidentId'=i.id
           and prior.audit->'cycle'=a.audit->'cycle' and prior.audit->'revision'=a.audit->'revision'
-          and prior.audit->>'url'=a.audit->>'url' and prior.audit->>'updated'=a.audit->>'updated'
+          and prior.audit->>'updated'=a.audit->>'updated'
+          and (prior.audit->>'url'=a.audit->>'url' or (
+            (a.audit->>'url') ~ ${numberedTabPattern} and prior.audit->>'url' in (
+              replace(a.audit->>'url','#/teetimes','#teetimes'),replace(a.audit->>'url','#teetimes','#/teetimes'))))
           and prior."startedAt">=greatest(e."occurredAt",c."updatedAt")
           and prior."completedAt">=prior."startedAt" and prior."completedAt"<a."startedAt"
         order by prior."completedAt" desc limit 1

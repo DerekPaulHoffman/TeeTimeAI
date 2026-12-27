@@ -1,6 +1,18 @@
 // Selection only. A worker must rediscover the link on the official site
 // before it can propose a binding, and still needs independent proof.
 import { outdoorSourceHints,validOutdoorSemanticKey } from "./outdoor-source-report";
+// Match only the two spellings of the tee-times tab on the identical
+// numbered sheet. Keep observed links for requests and durable evidence.
+export const numberedTabPattern="^https://foreupsoftware[.]com/index[.]php/booking/[1-9][0-9]{0,8}/[1-9][0-9]{0,8}/?#/?teetimes$";
+const numberedTab=new RegExp(numberedTabPattern);
+export function alternateCalendarTab(url:string) {
+  if (!numberedTab.test(url)) return undefined;
+  return url.endsWith("#teetimes") ? url.replace("#teetimes","#/teetimes") : url.replace("#/teetimes","#teetimes");
+}
+export function calendarKey(url:string) {
+  return numberedTab.test(url) ? url.replace("#/teetimes","#teetimes") : url;
+}
+
 export function outdoorEvidenceKey(report: {reason:string; urls:string[]}) {
   return JSON.stringify([report.reason, [...new Set(report.urls)].sort()]);
 }
@@ -11,7 +23,8 @@ export function outdoorEvidenceObservation(
   checked:string,
 ) {
   const evidenceKey = outdoorEvidenceKey(report);
-  return {evidenceKey, changedAt:prior && outdoorEvidenceKey(prior)!==evidenceKey
+  const comparison=(row:typeof report)=>outdoorEvidenceKey({reason:row.reason,urls:row.urls.map(calendarKey)});
+  return {evidenceKey, changedAt:prior && comparison(prior)!==comparison(report)
     ? checked : prior?.changedAt ?? null};
 }
 

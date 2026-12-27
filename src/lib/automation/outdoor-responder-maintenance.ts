@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
 import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
 import { parkedSourceLeads } from "./outdoor-parked-source";
+import { alternateCalendarTab } from "./outdoor-review-leads";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
 const action = "outdoor_scheduled_review_v1";
@@ -163,13 +164,14 @@ export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:
   if (!lead.sourceWebsite || !lead.evidenceKey || !Number.isFinite(changed) || changed > +now || +now-changed > 86400000 ||
       lead.evidenceKey !== JSON.stringify(["CHECK_COURSE_IDENTITY", [lead.url]]) ||
       (lead.semanticKey !== undefined && canonicalSemanticKey(lead.semanticKey)!==lead.semanticKey)) return false;
+  const alternate=alternateCalendarTab(lead.url);
   const relevant = events.filter(event => {
-    if(event.courseId!==lead.id || event.evidenceUrl!==lead.url) return false;
+    if(event.courseId!==lead.id || (event.evidenceUrl!==lead.url && event.evidenceUrl!==alternate)) return false;
     const audit=event.audit && typeof event.audit==="object" && !Array.isArray(event.audit)
       ? event.audit as Record<string,unknown> : {};
     if(![action,"reviewed_outdoor_calendar"].includes(String(audit.action))) return false;
     const evidence=typeof audit.sourceEvidenceKey==="string" ? audit.sourceEvidenceKey : null;
-    if(evidence && evidence!==lead.evidenceKey) return false;
+    if(evidence && evidence!==JSON.stringify(["CHECK_COURSE_IDENTITY",[event.evidenceUrl]])) return false;
     return true;
   });
   if (!relevant.length) return true;
@@ -193,13 +195,22 @@ export function isUnprocessedOutdoorReviewSignal(lead:OutdoorReviewLead, events:
     const semantic=canonicalSemanticKey(audit.sourceSemanticKey);
     if(semantic && lead.semanticKey!==undefined) return semantic===lead.semanticKey;
     // An unknown intermediate state cannot erase an older consumed signal.
-    if(typeof audit.sourceEvidenceKey==="string" && lead.semanticKey===undefined) return true;
+    // Older reports could advance the clock on a tab spelling change.
+    // A numbered sheet with missing prior facts needs a proven transition.
+    if(typeof audit.sourceEvidenceKey==="string" && (lead.semanticKey===undefined || alternate)) return true;
     return +event.occurredAt>=changed;
   });
 }
 
-function reviewLeads(leads:readonly OutdoorReviewLead[]) {
-  if(leads.length>100) return [];
+function reviewLeads(local:readonly OutdoorReviewLead[], reopened:readonly OutdoorReviewLead[]) {
+  // A full local report cannot crowd out a confirmed reopening. Resolve
+  // conflicts before truncating, so a conflicting last row still vetoes it.
+  // The local report and signed directory each supply at most one lead
+  // per course from the same 100-course roster, sometimes disagreeing.
+  if(local.length>200 || new Set(local.map(row=>row.id)).size>100 || reopened.length>20) return [];
+  const leads=[...reopened,...local.filter(lead=>!reopened.some(row=>row.id===lead.id &&
+    (row.url===lead.url || alternateCalendarTab(row.url)===lead.url) && row.cycle===lead.cycle &&
+    row.name===lead.name && row.sourceWebsite===lead.sourceWebsite))];
   const counts=new Map<string,number>();
   for(const lead of leads) counts.set(lead.id,(counts.get(lead.id)??0)+1);
   return leads.filter(lead => {
@@ -215,7 +226,7 @@ function reviewLeads(leads:readonly OutdoorReviewLead[]) {
         (!website || ["https:","http:"].includes(website.protocol) && !website.username && !website.password && !website.port) &&
         outdoorSourceHints({observedUrls:[],linkCandidates:[{url:lead.url,label:"Book Tee Times"}]}).urls.includes(lead.url);
     } catch { return false; }
-  });
+  }).slice(0,100);
 }
 
 // Background reviews never restart searches. Retain old attempts in their own
@@ -231,21 +242,28 @@ export async function scheduleOutdoorReviews(apply = false,
     // hint but cannot manufacture a pause, or hide a newer matching receipt.
     const reopened=includeParked ? await parkedSourceLeads(tx) : [];
     const confirmedPauses=new Map<OutdoorReviewLead,string|undefined>(reopened.map(row=>[row,row.pauseAt]));
-    const local=leads.filter(lead=>!reopened.some(row=>row.id===lead.id && row.url===lead.url &&
-      row.cycle===lead.cycle && row.name===lead.name && row.sourceWebsite===lead.sourceWebsite));
-    const validated=reviewLeads([...local,...reopened]);
+    const validated=reviewLeads(leads,reopened);
     let hints=validated.map(lead=>({...lead,unprocessed:false}));
     if(validated.some(lead=>lead.changedAt && lead.evidenceKey && lead.sourceWebsite)) {
       const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;
       if(!(clock?.now instanceof Date) || !Number.isFinite(+clock.now)) throw Error("Outdoor review clock unavailable");
       const history=await tx.courseMonitoringEvent.findMany({where:{courseId:{in:validated.map(lead=>lead.id)},
-        AND:[{OR:validated.map(lead=>({courseId:lead.id,evidenceUrl:lead.url}))},
+        AND:[{OR:validated.map(lead=>{
+          const alternate=alternateCalendarTab(lead.url);
+          return {courseId:lead.id,evidenceUrl:alternate?{in:[lead.url,alternate]}:lead.url};
+        })},
           {OR:[{audit:{path:["action"],equals:action}},{audit:{path:["action"],equals:"reviewed_outdoor_calendar"}}]}]},
         select:{courseId:true,evidenceUrl:true,occurredAt:true,audit:true},
         orderBy:[{occurredAt:"desc"},{id:"desc"}],take:signalHistoryLimit+1});
       if(history.length<=signalHistoryLimit) hints=validated.map(lead=>({...lead,
         unprocessed:isUnprocessedOutdoorReviewSignal(lead,history,clock.now,confirmedPauses.get(lead))}));
     }
+    const candidates=hints.map(lead=>{
+      const alternateUrl=alternateCalendarTab(lead.url);
+      const alternateKey=alternateUrl && lead.evidenceKey===JSON.stringify(["CHECK_COURSE_IDENTITY",[lead.url]])
+        ? JSON.stringify(["CHECK_COURSE_IDENTITY",[alternateUrl]]) : undefined;
+      return {...lead,alternateUrl,alternateKey};
+    });
     const rows = await tx.$queryRaw<Review[]>`
       with stamp as (select now() at time zone 'utc' as ts)
       select i.id, c.id as "courseId", c.name, i.cycle, i.revision, m.revision as "monitoringRevision",
@@ -253,9 +271,9 @@ export async function scheduleOutdoorReviews(apply = false,
         hint."semanticKey", hint."changedAt", hint.unprocessed as "newSourceSignal"
       from "CourseSupportIncident" i join "Course" c on c.id=i."courseId"
         join "CourseMonitoringStatus" m on m."courseId"=c.id cross join stamp
-        left join jsonb_to_recordset(${JSON.stringify(hints)}::jsonb)
+        left join jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
           as hint(id text, name text, cycle integer, url text, "evidenceKey" text, "semanticKey" text,
-            "changedAt" timestamp, "sourceWebsite" text, unprocessed boolean)
+            "changedAt" timestamp, "sourceWebsite" text, unprocessed boolean, "alternateUrl" text, "alternateKey" text)
           on hint.id=c.id and hint.name=c.name and hint.cycle=i.cycle
           and c.website is not null
           and (hint."sourceWebsite" is null or c.website=hint."sourceWebsite")
@@ -281,8 +299,8 @@ export async function scheduleOutdoorReviews(apply = false,
           and r."promptVersion"='course-support-course-dispatch-v1' and r.audit->'target'->>'courseId'=c.id)
         and (hint.unprocessed or (not exists(select from "CourseMonitoringEvent" e where e."courseId"=c.id
           and e."occurredAt" > stamp.ts - interval '30 days' and e.audit->>'action'=${action}
-          and (hint.url is null or (e."evidenceUrl"=hint.url and
-            (hint."evidenceKey" is null or (e.audit->>'sourceEvidenceKey'=hint."evidenceKey" and
+          and (hint.url is null or (e."evidenceUrl" in (hint.url,hint."alternateUrl") and
+            (hint."evidenceKey" is null or (e.audit->>'sourceEvidenceKey' in (hint."evidenceKey",hint."alternateKey") and
                 (hint."semanticKey" is null or e.audit->>'sourceSemanticKey'=hint."semanticKey" or
                   (e.audit->>'sourceSemanticKey' is null and (hint."changedAt" is null or e."occurredAt">=hint."changedAt")))) or
               (e.audit->>'sourceEvidenceKey' is null and

@@ -1,6 +1,19 @@
 import { expect, it } from "vitest";
 import { outdoorReviewLeads, outdoorEvidenceObservation } from "./outdoor-review-leads";
 
+it("does not advance the change time when only the numbered sheet tab spelling changes",()=>{
+  const url="https://foreupsoftware.com/index.php/booking/12345/789#teetimes",other=url.replace("#teetimes","#/teetimes");
+  const checked="2030-01-02T00:00:00Z",changedAt="2030-01-01T00:00:00Z";
+  const row={reason:"CHECK_COURSE_IDENTITY",urls:[other]};
+  for(const urls of [[url],[url,other],[other,url,url]]){
+    const prior={...row,urls,changedAt};
+    expect(outdoorEvidenceObservation(row,prior,checked)).toEqual({
+      evidenceKey:JSON.stringify([row.reason,[other]]),changedAt});
+    expect(outdoorEvidenceObservation({...row,urls:[url.replace("/789","/790")]},prior,checked).changedAt).toBe(checked);
+    expect(outdoorEvidenceObservation({...row,reason:"RESERVATIONS_PAUSED"},prior,checked).changedAt).toBe(checked);
+  }
+});
+
 it("only hands fresh public calendar leads to the next review", () => {
   const row = { version:4, id:"c"+"a".repeat(24), name:"Town", cycle:3,
     reason:"CHECK_COURSE_IDENTITY", checked:new Date().toISOString(), urls:["https://town.cps.golf/"] };

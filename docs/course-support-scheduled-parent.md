@@ -11,6 +11,13 @@ Use only the assigned public read-only repair and verification paths. Do not
 run customer searches, change alert settings, force rechecks or send emails.
 Keep both the initial learning deadline and the worker retry schedule intact.
 
+The plan reports current repair leases in `repairActivity.activeRepairLeases`.
+The older `activeCount` measures occupied batch slots and can include owners
+whose lease has expired. Keep those owners and their files protected. Report
+them as overdue. Unknown lease state, reservations, continuations, handoffs
+and actual running work still require deferral. These counts alone never
+authorize a reader update.
+
 After dispatch and required verification, the same scheduled parent may
 advance the existing `gpt-6.3-astra` reader on an idle tick. Use the selected clean
 responder checkout and its update-course-discovery-runtime.ps1 with
