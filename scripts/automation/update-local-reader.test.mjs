@@ -2,7 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { validateRelease } from "./update-local-reader.mjs";
+import { newerReaderAvailable, validateRelease } from "./update-local-reader.mjs";
+
+test("an enrolled local reader waits for a newer release without downgrading", () => {
+  assert.equal(newerReaderAvailable("1.13.53", "1.13.52"), false);
+  assert.equal(newerReaderAvailable("1.13.53", "1.13.53"), false);
+  assert.equal(newerReaderAvailable("1.13.53", "1.13.54"), true);
+  assert.equal(newerReaderAvailable("1.13.9", "1.13.10"), true);
+  assert.throws(() => newerReaderAvailable("1.13.53", "invalid"));
+});
 
 test("only the three approved public sheets can be added",()=>{
   const next=JSON.parse(readFileSync("tools/local-chrome-reader/manifest.json","utf8"));

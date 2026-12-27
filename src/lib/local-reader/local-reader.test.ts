@@ -518,6 +518,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
     },
     URL,
     AbortController,
+    AbortSignal,
     TextEncoder,
     clearTimeout,
     console,
@@ -538,6 +539,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
       };
     },
     chrome: {
+      windows: { getAll: async () => [{id:1,type:"normal",incognito:false}] },
       alarms: {
         create: async () => undefined,
         onAlarm: { addListener }
@@ -610,62 +612,94 @@ describe("claimed reads without a current Chrome window", () => {
       finish:h.context.finishJob as (id:number,result:object)=>Promise<void>};
   }
 
-  it("drains two slots in one minimized window and closes only the owned tabs",async()=>{
+  it("does not claim work or create a window when Chrome is closed",async()=>{
     const h=windowHarness();
     await h.poll();
-    expect(h.createWindow).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,type:"normal",
-      state:"minimized",focused:false,incognito:false});
-    expect(h.createTab).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,active:false,windowId:90});
-    expect(Object.keys(h.getPendingJobs() as object)).toEqual(["42","43"]);
-    for (const [tabId,jobId] of [[42,h.job.id],[43,"second"]] as const) {
-      await h.finish(tabId,{jobId, status:"NO_AVAILABILITY",slots:[]});
-      expect(h.removeTab).toHaveBeenCalledWith(tabId);
-    }
-    expect(h.submittedJobIds).toEqual([h.job.id,"second"]);
+    expect(h.queue).toHaveLength(2);
+    expect(h.createWindow).not.toHaveBeenCalled();
+    expect(h.createTab).not.toHaveBeenCalled();
     expect(h.getPendingJobs()).toEqual({});
-    expect(h.removeWindow).not.toHaveBeenCalled();
   });
 
-  it("keeps normal jobs inactive and never opens another window on a tab error",async()=>{
+  it("sends only public work to the companion and posts results through the paired worker",async()=>{
+    const h=windowHarness();
+    const observations:Record<string,unknown>[]=[];
+    const context=h.context;
+    const sign=context.hmacHex as (key:string,data:string)=>Promise<string>;
+    const key="a".repeat(64);
+    const fetchJob=context.fetch as (url:string,init?:{body:string})=>Promise<unknown>;
+    const runtime=(context.chrome as {runtime:object}).runtime;
+    Object.assign(runtime,{getURL:(file:string)=>file});
+    context.fetch=async(url:string,init?:{body:string})=>{
+      if (url==="update-request.json") return {json:async()=>({})};
+      if (url==="background-reader.json") return {json:async()=>({key})};
+      if (url!=="http://127.0.0.1:4318/read") return fetchJob(url,init);
+      const packet=JSON.parse(init!.body);
+      expect(packet.signature).toEqual(await sign(key,"request\n"+packet.body));
+      const request=JSON.parse(packet.body);
+      if(request.job) observations.push(request.job);
+      const body=JSON.stringify(request.ready ? {version:"test"} :
+        {id:request.job.id,result:{jobId:request.job.id,status:"NO_AVAILABILITY",slots:[]}});
+      const signature=await sign(key,"response\n"+request.nonce+"\n"+body);
+      return {ok:true,json:async()=>({body,signature})};
+    };
+    await h.poll();
+    await vi.waitFor(()=>expect(h.submittedJobIds.sort()).toEqual([h.job.id,"second"].sort()));
+    expect(observations).toHaveLength(2);
+    expect(observations[0]).toMatchObject({courseKey:h.job.courseKey,bookingUrl:h.job.bookingUrl});
+    for(const job of observations) {
+      expect(job).not.toHaveProperty("leaseToken");
+      expect(job).not.toHaveProperty("deviceToken");
+      expect([h.job.id,"second"]).not.toContain(job.id);
+    }
+    expect(h.getPendingJobs()).toEqual({});
+    expect(h.createWindow).not.toHaveBeenCalled();
+    expect(h.createTab).not.toHaveBeenCalled();
+    expect(h.removeTab).not.toHaveBeenCalled();
+  });
+
+  it("never opens a window when the companion is offline",async()=>{
+    const h=windowHarness();
+    Object.assign((h.context.chrome as {runtime:object}).runtime,{getURL:(file:string)=>file});
+    h.context.fetch=async(url:string)=>{
+      if(url==="background-reader.json")return {json:async()=>({key:"a".repeat(64)})};
+      throw Error("offline");
+    };
+    await h.poll();
+    expect(h.queue).toHaveLength(2);
+    expect(h.createWindow).not.toHaveBeenCalled();
+    expect(h.createTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps normal tabs inactive and never opens a window if the chosen window closes",async()=>{
     const h=windowHarness();
     h.getAll.mockReset().mockResolvedValue([{...h.normal,incognito:true,id:2,focused:true},h.normal]);
-    h.createTab.mockRejectedValueOnce(new Error("unrelated failure"));
+    h.createTab.mockRejectedValueOnce(new Error("window closed"));
     await h.poll();
     expect(h.createTab).toHaveBeenCalledExactlyOnceWith({url:h.job.bookingUrl,active:false,windowId:90});
     expect(h.createWindow).not.toHaveBeenCalled();
   });
 
-  it.each(["incognito","missing","expired","unsafe","no lease"])("does not open a window for %s",async reason=>{
+  it.each(["incognito","missing","unsafe"])("does not open a tab for %s",async reason=>{
     const h=windowHarness();
-    if(reason==="incognito") h.getAll.mockReset().mockResolvedValue([{...h.normal,incognito:true}]);
-    if(reason==="missing") h.getAll.mockReset().mockResolvedValue(undefined);
-    if(reason==="expired") h.job.leaseExpiresAt=new Date(0).toISOString();
+    h.getAll.mockReset().mockResolvedValue(reason==="missing"?undefined:[{...h.normal,incognito:reason==="incognito"}]);
     if(reason==="unsafe") h.job.bookingUrl="https://invalid.example.org/";
-    if(reason==="no lease") h.job.leaseToken="";
     await h.poll();
     expect(h.createWindow).not.toHaveBeenCalled();
     expect(h.createTab).not.toHaveBeenCalled();
     expect(h.getPendingJobs()).toEqual({});
   });
 
-  it("fails closed if the new window has ambiguous tabs",async()=>{
-    const h=windowHarness();
-    h.createWindow.mockResolvedValueOnce({...h.normal,tabs:[h.tab,{...h.tab,id:99}]});
-    await h.poll();
-    expect(h.getPendingJobs()).toEqual({});
-    expect(h.removeTab).not.toHaveBeenCalled();
-    expect(h.removeWindow).not.toHaveBeenCalled();
-  });
-
   it("closes its one new tab on a storage error without ever closing the window",async()=>{
     const h=windowHarness();
+    h.getAll.mockReset().mockResolvedValue([h.normal]);
     const set=h.api.storage.local.set;
     h.api.storage.local.set=async data=>{
       if ("pendingJobs" in data) throw new Error("test storage failure");
       await set(data);
     };
     await h.poll();
-    expect(h.removeTab).toHaveBeenCalledExactlyOnceWith(42);
+    expect(h.removeTab).toHaveBeenCalledExactlyOnceWith(43);
     expect(h.removeWindow).not.toHaveBeenCalled();
     expect(h.getPendingJobs()).toEqual({});
   });
@@ -769,7 +803,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.52");
+    expect(manifest.version).toBe("1.13.53");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

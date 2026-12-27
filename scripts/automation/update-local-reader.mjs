@@ -119,6 +119,12 @@ async function offer(version, commitInstall) {
     timer.unref();
   });
 }
+export function newerReaderAvailable(current, offered) {
+  if (![current, offered].every(v => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v))) {
+    throw Error("Invalid release");
+  }
+  return offered.localeCompare(current, "en", { numeric: true }) > 0;
+}
 async function main() {
   const before=installed();
   if (process.argv[2]==="--enroll") {
@@ -132,7 +138,9 @@ async function main() {
   if (!response.ok) throw Error("Release unavailable");
   const {commit,version}=await response.json();
   const manifest=JSON.parse(before["manifest.json"]);
-  if (manifest.version===version) return;
+  // A reviewed local installation can be ahead of the published build.
+  // Don't attempt a downgrade or fetch Git for a non-update.
+  if (!newerReaderAvailable(manifest.version, version)) return;
   if (!/^[a-f0-9]{40}$/.test(commit) || !/^\d+\.\d+\.\d+$/.test(version)) throw Error("Invalid release");
   const origin="https://github.com/DerekPaulHoffman/TeeTimeAI.git";
   if (git("remote","get-url","origin").trim()!==origin) throw Error("Unexpected repository");

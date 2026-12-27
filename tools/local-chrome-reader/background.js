@@ -558,37 +558,96 @@ async function findReusableEzLinksTab(job) {
   );
 }
 
-// Chrome can keep alarms alive with no browser window. In that state
-// tabs.create has no current window to receive a claimed job. Use one
-// minimized normal window only for a live, approved job. The poll loop
-// serializes tab creation and owns the tab, never the entire window.
-async function createReaderTab(job, emptyQueue) {
-  const url = job.bookingUrl;
-  if (!chrome.windows?.getAll) return chrome.tabs.create({ url, active: false });
+// Never create a desktop window, even briefly. Pin fallback tabs to a known
+// normal window so closing it between the claim and tab creation fails closed.
+async function readerDestination() {
+  if (chrome.runtime.getURL) {
+    const file = chrome.runtime.getURL("background-reader.json");
+    const config = await fetch(file, { cache: "no-store" }).then(r => r.json()).catch(() => null);
+    if (config) {
+      if (!/^[a-f0-9]{64}$/.test(config.key)) throw Error("Invalid background reader configuration.");
+      const ready = await backgroundRequest(config.key, { ready: true });
+      if (ready.version !== chrome.runtime.getManifest().version) throw Error("Background reader updating.");
+      return { key: config.key };
+    }
+  }
   const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-  if (!Array.isArray(windows)) throw new Error("Reader window inventory unavailable.");
-  const regular = windows.filter(w => w?.type === "normal" && w.incognito === false &&
+  const normal = windows.filter(w => w?.type === "normal" && w.incognito === false &&
     Number.isInteger(w.id) && w.id > 0);
-  const target = regular.find(w => w.focused) || regular[0];
-  if (target) return chrome.tabs.create({ url, active: false, windowId: target.id });
-  if (windows.length || !emptyQueue || !isAllowlistedJob(job) ||
-      typeof job.leaseToken !== "string" || !job.leaseToken ||
-      !(Date.parse(job.leaseExpiresAt) > Date.now()) || !(Date.parse(job.expiresAt) > Date.now())) {
-    throw new Error("No normal window for this reader job.");
-  }
-  const created = await chrome.windows.create({
-    url, type: "normal", state: "minimized", focused: false, incognito: false
+  const window = normal.find(w => w.focused) || normal[0];
+  return window ? { windowId: window.id } : null;
+}
+
+async function backgroundRequest(key, payload) {
+  const nonce = crypto.randomUUID();
+  const body = JSON.stringify({ ...payload, nonce });
+  const signature = await hmacHex(key, "request\n" + body);
+  const response = await fetch("http://127.0.0.1:4318/read", {
+    method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(18000), body: JSON.stringify({ body, signature })
   });
-  if (!created?.id || created.type !== "normal" || created.incognito !== false) {
-    throw new Error("Reader window was not available.");
+  if (!response.ok) throw Error("Background browser unavailable.");
+  const reply = await response.json();
+  if (typeof reply.body !== "string" || reply.body.length > 262144 ||
+      reply.signature !== await hmacHex(key, "response\n" + nonce + "\n" + reply.body)) {
+    throw Error("Unexpected background reply.");
   }
-  const tabs = created.tabs ?? await chrome.tabs.query({ windowId: created.id });
-  const tab = tabs.length === 1 ? tabs[0] : null;
-  if (!tab?.id || tab.windowId !== created.id || tab.incognito !== false ||
-      (!created.tabs && (tab.pendingUrl || tab.url) !== url)) {
-    throw new Error("Reader tab ownership could not be verified.");
+  return JSON.parse(reply.body);
+}
+
+// This entry point is called only inside a fresh unpaired, headless browser.
+// Content scripts and the allowlist are the same as the installed reader.
+globalThis.readIsolatedCourse = async function readIsolatedCourse(job) {
+  const settings = await getSettings();
+  if (settings.enabled || settings.deviceToken || job.leaseToken || !isAllowlistedJob(job) ||
+      !(Date.parse(job.leaseExpiresAt) > Date.now()) || !(Date.parse(job.expiresAt) > Date.now())) {
+    throw Error("Invalid isolated read.");
   }
-  return tab;
+  const tab = await chrome.tabs.create({ url: job.bookingUrl, active: false });
+  await mutatePendingJobs(jobs => {
+    jobs[tab.id] = { job, isolated: true, openedAt: new Date().toISOString(), closeTabOnFinish: true };
+    return { changed: true };
+  });
+  await wakePendingTab(tab.id);
+  while (Date.now() < Math.min(Date.parse(job.leaseExpiresAt), Date.parse(job.expiresAt))) {
+    const pending = (await readPendingJobsSnapshot())[tab.id];
+    if (pending?.result) return pending.result;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw Error("Isolated read expired.");
+};
+
+const runningBackgroundReads = new Set();
+async function readInBackground(slot, pending, key) {
+  const { job, backgroundId } = pending;
+  if (runningBackgroundReads.has(backgroundId)) return;
+  runningBackgroundReads.add(backgroundId);
+  try {
+    // Keep the real job ID, lease, credentials and all recipient data here.
+    const observation = { id: backgroundId };
+    for (const field of ["purpose", "directory", "courseKey", "bookingUrl", "courseName",
+      "targetDate", "players", "requestedAt", "expiresAt", "leaseExpiresAt",
+      "historyWindowCheck", "courseRules", "cardTextIncludes", "requiredCapability",
+      "sourceUrl", "contextKey", "course"]) {
+      if (job[field] !== undefined) observation[field] = job[field];
+    }
+    const deadline = Math.min(Date.parse(job.leaseExpiresAt), Date.parse(job.expiresAt));
+    while (Date.now() < deadline) {
+      const reply = await backgroundRequest(key, { job: observation });
+      if (reply.pending === true) continue;
+      if (reply.id !== backgroundId || !reply.result || Date.now() >= deadline) {
+        throw Error("Background read unavailable.");
+      }
+      const result = { ...reply.result };
+      if ("jobId" in result) result.jobId = job.id;
+      await finishJob(slot, result, job);
+      return;
+    }
+  } catch {
+    await setLastStatus("RETRYING", "Waiting for the background browser.");
+  } finally {
+    runningBackgroundReads.delete(backgroundId);
+  }
 }
 
 async function cleanStalePendingJobs() {
@@ -602,7 +661,7 @@ async function cleanStalePendingJobs() {
       const leaseExpiresAt = Date.parse(pending.job?.leaseExpiresAt || "");
       let tabExists = true;
       try {
-        await chrome.tabs.get(Number(tabId));
+        if (!pending.backgroundId) await chrome.tabs.get(Number(tabId));
       } catch {
         tabExists = false;
       }
@@ -704,7 +763,7 @@ async function finishJob(tabId, result, expectedJob) {
     jobs[String(tabId)] = { ...current, result };
     return { changed: true, value: jobs[String(tabId)] };
   });
-  if (!pending) return;
+  if (!pending || pending.isolated) return;
 
   try {
     if (!await submitPendingResult(tabId, pending)) return;
@@ -860,6 +919,20 @@ async function poll() {
     }
     jobs = await readPendingJobsSnapshot();
     if (await updateWhenIdle(jobs)) return;
+    const destination = await readerDestination();
+    if (!destination) {
+      await setLastStatus("WAITING", "No background browser or open Chrome window.");
+      return;
+    }
+    // A submission can finish while the companion answers the readiness check.
+    jobs = await readPendingJobsSnapshot();
+    if (destination.key) {
+      for (const [slot, pending] of Object.entries(jobs)) {
+        if (pending.backgroundId && !pending.result) {
+          void readInBackground(Number(slot), pending, destination.key);
+        }
+      }
+    }
     const readerVersion = chrome.runtime.getManifest().version;
     const capabilities = READER_CAPABILITIES.map(
       ([key, parserVersion]) => `${key}:${parserVersion}`
@@ -881,9 +954,29 @@ async function poll() {
       if (!isAllowlistedJob(payload.job)) {
         throw new Error("The backend returned a non-allowlisted reader job.");
       }
+      if (destination.key) {
+        const job = payload.job;
+        if (!job.leaseToken || !(Date.parse(job.leaseExpiresAt) > Date.now()) ||
+            !(Date.parse(job.expiresAt) > Date.now())) throw Error("Expired reader job.");
+        // Chrome tab IDs are positive. Reserve negative IDs for local reads,
+        // including while retrying an unacknowledged submission.
+        const pending = { job, backgroundId: crypto.randomUUID(),
+          openedAt: new Date().toISOString(), closeTabOnFinish: false };
+        const slot = await mutatePendingJobs(current => {
+          const free = current[-1] ? -2 : -1;
+          if (current[free]) throw Error("No free reader slot.");
+          current[free] = pending;
+          return { changed: true, value: free };
+        });
+        jobs = await readPendingJobsSnapshot();
+        claimedAny = true;
+        void readInBackground(slot, pending, destination.key);
+        continue;
+      }
       const reusableTab = await findReusableEzLinksTab(payload.job);
-      const tab = reusableTab ||
-        (await createReaderTab(payload.job, Object.keys(jobs).length === 0));
+      const tab = reusableTab || await chrome.tabs.create({
+        url: payload.job.bookingUrl, active: false, windowId: destination.windowId
+      });
       if (!tab?.id) throw new Error("Chrome did not create a worker tab.");
       try {
         await mutatePendingJobs((currentJobs) => {

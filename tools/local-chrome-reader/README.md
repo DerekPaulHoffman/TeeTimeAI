@@ -1,5 +1,28 @@
 # Local Chrome tee-time reader
 
+Version 1.13.53 never creates a desktop Chrome window. On the Windows host
+the paired extension claims and submits signed jobs. A local helper renders
+the public pages in disposable, sandboxed headless Chromium profiles. The
+helper receives only the public observation and a temporary identifier.
+The device token, real job ID and lease stay in the paired extension.
+The helper checks the installed file hashes before each launch. Repeated
+requests for the same observation share one read.
+
+The Windows task **Tee Time Spot Background Reader** starts the installed
+copy of `scripts/automation/background-reader.mjs` at sign-in through
+`start-reader-hidden.vbs read`. The same launcher accepts `update` for the
+five-minute reader updater and `verify` for scheduled outdoor verification.
+Keep the local helper beside the existing updater and `installed-reader.json`.
+It listens on loopback port 4318 and writes a private per-start key in
+`background-reader.json` in the unpacked extension. Never commit this file.
+The existing updater still owns port 4317. No new Chrome permissions are needed.
+
+When the helper is configured but unavailable, the reader waits. On machines
+without the helper, it can use an inactive tab in an existing regular Chrome
+window. With no such window it does not claim a job. Keep **Enable polling**
+on in the original paired extension. Verify a fresh signed heartbeat, a real
+completed read and no new visible windows after installing.
+
 Version 1.13.19 reads enabled Chronogolf cards when Chrome suspends the
 opening animation of an open booking dialog in a background tab. The
 selected date, layout visibility and availability checks still apply.
@@ -204,8 +227,8 @@ alerts. POST `/jobs` accepts `courseKey`, `targetDate`, and `players`;
 2. Select this `tools/local-chrome-reader` folder.
 3. In the options page, enter the device token configured as
    `LOCAL_READER_DEVICE_TOKEN` in production, check **Enable polling**, and save.
-4. Leave Chrome running. The extension polls outbound every 30 seconds and opens
-   an inactive tab only when a signed allowlisted reader job is waiting.
+4. Leave Chrome running. The extension polls outbound every 30 seconds and
+   reads only signed, allowlisted work.
 
 The worker reports its build and parser capabilities with every poll. The
 backend leases only compatible work and automatically requeues exact

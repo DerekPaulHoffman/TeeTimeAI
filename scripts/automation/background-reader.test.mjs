@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { backgroundOptions, backgroundServer, checkEnrollment } from "./background-reader.mjs";
+
+const directory = "tools/local-chrome-reader";
+const installed = Object.fromEntries(readdirSync(directory)
+  .filter(file => /\.(js|html)$/.test(file) || file === "manifest.json")
+  .map(file => [file, createHash("sha256").update(
+    readFileSync(join(directory, file), "utf8").replaceAll("\r\n", "\n")
+  ).digest("hex")]));
+
+test("uses isolated headless Chromium and the existing reader only", () => {
+  const options = backgroundOptions({SystemRoot:"Windows", LOCAL_READER_DEVICE_TOKEN:"private", DATABASE_URL:"private"});
+  assert.equal(options.headless, true);
+  assert.equal(options.chromiumSandbox, true);
+  assert.equal(options.acceptDownloads, false);
+  assert.deepEqual(options.env, {SystemRoot:"Windows"});
+  assert.deepEqual(options.args.map(arg => arg.replaceAll("\\","/")), [
+    "--disable-extensions-except=C:/dev/TeeTimeAI/tools/local-chrome-reader",
+    "--load-extension=C:/dev/TeeTimeAI/tools/local-chrome-reader",
+  ]);
+});
+
+test("starts only with the enrolled reader, including all packaged content scripts", () => {
+  assert.equal(checkEnrollment(directory, installed), JSON.parse(readFileSync(join(directory,"manifest.json"),"utf8")).version);
+  assert.throws(() => checkEnrollment(directory, {...installed, "background.js":"changed"}));
+  const missing = {...installed};
+  delete missing["chronogolf-reader.js"];
+  assert.throws(() => checkEnrollment(directory, missing));
+  assert.throws(() => checkEnrollment(directory, {...installed, "../bad.js":"unknown"}));
+});
+
+test("requires the local extension, rejects stale work and rejoins one read per observation", async () => {
+  const key = randomBytes(32).toString("hex");
+  const sign = data => createHmac("sha256", key).update(data).digest("hex");
+  let reads = 0;
+  const server = backgroundServer(key, () => "test", async () => {
+    reads++;
+    return { status: "NO_AVAILABILITY", slots: [] };
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + server.address().port + "/read";
+  const origin = "chrome-extension://haiifpkpedmfbjdakfaanockdnebbpjn";
+  const request = async (payload, from = origin, valid = true) => {
+    const nonce = payload.nonce ?? randomUUID();
+    const body = JSON.stringify({ ...payload, nonce });
+    const response = await fetch(url, { method: "POST", headers: {origin:from}, body:
+      JSON.stringify({body,signature:valid ? sign("request\n" + body) : "0".repeat(64)}) });
+    if (!response.ok) return response.status;
+    const reply = await response.json();
+    assert.equal(reply.signature, sign("response\n" + nonce + "\n" + reply.body));
+    return JSON.parse(reply.body);
+  };
+  const until = new Date(Date.now() + 60000).toISOString();
+  const job = { id:randomUUID(), leaseExpiresAt:until, expiresAt:until };
+  try {
+    const ready = {ready:true,nonce:randomUUID()};
+    assert.equal(await request(ready,"https://example.com"),403);
+    assert.equal(await request(ready,origin,false),403);
+    assert.deepEqual(await request(ready),{version:"test"});
+    assert.equal(await request(ready),403);
+    assert.equal(await request({job:{...job,leaseToken:"private"}}),403);
+    assert.equal(await request({job:{...job,deviceToken:"private"}}),403);
+    assert.equal(await request({job:{...job,expiresAt:new Date(0).toISOString()}}),403);
+    const result = await request({job});
+    assert.equal(result.id,job.id);
+    assert.equal(result.result.status,"NO_AVAILABILITY");
+    assert.deepEqual(await request({job}),result);
+    assert.equal(await request({job:{...job,players:3}}),403);
+    assert.equal(reads,1);
+  } finally { server.close(); }
+});

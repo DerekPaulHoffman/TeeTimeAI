@@ -30,3 +30,6 @@ tsconfig.tsbuildinfo
 
 .env*.local
 /.swc
+/tools/local-chrome-reader/background-reader.json
+/tools/local-chrome-reader/background-reader.json.*.tmp
+/tools/local-chrome-reader/update-request.json
