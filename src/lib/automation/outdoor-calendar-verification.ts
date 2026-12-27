@@ -10,6 +10,14 @@ import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/cl
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
 
+// Discovery and independent verification must agree on the exact facility
+// link. Its presence alone proves neither course identity nor availability.
+export const teeItUpFacilityUrl = /^https:\/\/([a-z0-9-]+)\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,8})$/;
+export const dailyRatesTeeTimes = /^daily rates (?:and|&) (?:online )?tee times$/i;
+export function isFacilityOpeningsLink(link: {url:string; label:string}) {
+  return /^check openings$/i.test(link.label.trim()) && teeItUpFacilityUrl.test(link.url);
+}
+
 // Follow one unambiguous official calendar landing page. Never guess which
 // facility a directory means or expand to arbitrary off-site links.
 export async function findNamedReader(html:string,page:string,name:string,

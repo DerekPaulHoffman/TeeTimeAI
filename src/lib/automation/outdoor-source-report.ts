@@ -1,7 +1,7 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { inspectPage } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPage, isFacilityOpeningsLink, teeItUpFacilityUrl } from "./outdoor-calendar-verification";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 export type SourceEvidence = {
@@ -142,6 +142,7 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
       webTimes ||
       frame ||
       webTrac ||
+      teeItUpFacilityUrl.test(link.url) ||
       /(?:\.cps\.golf|\.teesnap\.net|\.quick18\.com|\.book\.teeitup\.golf)$/.test(
         u.hostname,
       ) ||
@@ -240,7 +241,8 @@ export async function followOutdoorSourceHints(
   let result = retainLead(first,initial.visibleText);
   for (let depth = 0; depth < 2; depth++) {
     const navigation = [...new Set((evidence.linkCandidates ?? [])
-      .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()))
+      .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()) ||
+        dailyRatesTeeTimes.test(link.label.trim()) || isFacilityOpeningsLink(link))
       // Phone and account destinations are not competing public calendars.
       // Keep unknown/unsafe alternatives ambiguous; never fetch these routes.
       .filter(link => {
@@ -255,6 +257,8 @@ export async function followOutdoorSourceHints(
     // course-specific evidence rather than selecting the first link.
     if (navigation.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
     if (navigation.length !== 1 || !safe(navigation[0]) || visited.has(navigation[0])) return result;
+    if (evidence.linkCandidates?.some(link => link.url === navigation[0] && dailyRatesTeeTimes.test(link.label.trim())) &&
+        !/\/(?:daily-rates-and-)?tee-times\/?$/.test(new URL(navigation[0]).pathname)) return result;
     visited.add(navigation[0]);
     let page;
     try { page = await read(navigation[0], root.href); }

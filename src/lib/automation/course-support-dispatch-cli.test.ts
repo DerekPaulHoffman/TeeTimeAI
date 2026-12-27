@@ -232,6 +232,7 @@ describe("course dispatcher legacy service fallback", () => {
       { reservedCount: 1 }, { eligibleCount: 1 },
       { attention: { startingCount: 1, boundCount: 0, expiredBatchCount: 0 } },
       { attention: { startingCount: 0, boundCount: 1, expiredBatchCount: 0 } },
+      { attention: { startingCount: 0, boundCount: 0, expiredBatchCount: 1, expiredRecoveredImplementationCount: 1 } },
       { continuationItems: [{ mode: "SIMULATOR", assignmentRef: "original-assignment", threadId: "original-child" }] },
       { continuationAttentionCount: 1 },
     ]) {

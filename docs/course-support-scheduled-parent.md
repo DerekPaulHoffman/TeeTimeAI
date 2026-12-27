@@ -73,6 +73,14 @@ original launcher receipt or claims completion/identity evidence it did not
 observe. One exclusive marker per assignment/runtime prevents duplicate
 continuation. For a registered release awaiting proof, its exact registered
 commit is the key, so a later shared runtime cannot repeat that intent.
+For an ordinary contract implementation, the plan can wake only the original
+claim. Once that worker recovers the lease, a second expiry stays visible in
+`attention.expiredRecoveredImplementationCount`, a subset of `expiredBatchCount`.
+The owner keeps its slot and claimed files. A stale plan that finds a previous
+request must leave it alone, even if the worker has since edited a file.
+Neither this count nor a request receipt proves monitoring, authorizes cleanup,
+or permits another inspection. Continue processing independent assignments.
+
 Only the original worker can update its own clean branch, read/recover its same
 packet under existing fences, and continue or safely requeue the superseded
 runtime. Read the current full-repair continuation guide for that scope.

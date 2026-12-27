@@ -10,7 +10,8 @@ vi.mock("./course-support-batches", async importOriginal => {
     readCourseSupportRemediationClaimAttempt: ({ summary }: { summary: { claim: unknown } }) => summary.claim,
   };
 });
-import { collectOwnedFullRepairContinuations } from "./course-support-course-dispatch";
+import { collectOwnedFullRepairContinuations, countExpiredRecoveredImplementations } from "./course-support-course-dispatch";
+import { appendCourseSupportLineage, createCourseSupportLineage } from "./course-support-lineage";
 import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-verification";
 
 function fixture() {
@@ -48,6 +49,7 @@ describe("scheduled implementation follow-through", () => {
     const f = fixture();
     const { batch, audit } = f;
     batch.status = "IMPLEMENTING";
+    Object.assign(batch.summary, { ownershipLineageV1: createCourseSupportLineage("run-1", batch.ownerThreadId, batch.createdAt) });
     batch.summary.plannedPaths.push("src/lib/automation/provider-contract-inspection.ts");
     const route = { workMode: "IMPLEMENT_REUSABLE_SUPPORT", strategyAction: "REPAIR_PROVIDER_ADAPTER", playbookStage: "OFFICIAL_IDENTITY" };
     Object.assign(batch.summary.remediation, { ...route, requiresImplementationPath: true, allowUnchangedRuntime: false });
@@ -67,6 +69,45 @@ describe("scheduled implementation follow-through", () => {
       plannedPaths: before.summary.plannedPaths, assignmentRef: f.audit.assignmentRef,
       batchReference: f.batch.reference, launcherReceiptPath: f.audit.launcherReceiptPath }]);
     expect(f.batch).toEqual(before);
+  });
+
+  it("keeps a recovered original owner visible after expiry without issuing a second wake", async () => {
+    const f = contractFixture(), { batch, now } = f;
+    const count = () => countExpiredRecoveredImplementations([batch] as never, now);
+    expect(count()).toBe(0);
+    for (const background of [false, true]) {
+      const owner = batch.ownerThreadId;
+      const at = new Date(+now - 1000);
+      batch.leaseExpiresAt = new Date(+now + 1);
+      const summary = appendCourseSupportLineage(contractFixture().batch.summary, {
+        kind: "RECOVERY_TRANSFER", actorThreadId: owner, ownerThreadId: owner, previousOwnerThreadId: owner,
+      }, at);
+      if (background) summary.backgroundRecoveryRunV1 = { schemaVersion: 1, ownerThreadId: owner, recoveredAt: at.toISOString() };
+      Object.assign(batch, { summary });
+      expect(count()).toBe(0);
+      expect(await f.run()).toEqual([]);
+      batch.leaseExpiresAt = now;
+      const before = structuredClone(batch);
+      expect(count()).toBe(1);
+      expect(await f.run()).toEqual([]);
+      expect(await f.run()).toEqual([]);
+      expect(batch).toEqual(before);
+      expect(countExpiredRecoveredImplementations([{ ...batch, releaseSha: "a".repeat(40) }] as never, now)).toBe(0);
+    }
+  });
+
+  it.each(["missing", "foreign", "future", "incomplete", "unpaired-recovery", "invalid"])
+  ("does not treat %s ownership evidence as a first wake or a proven recovery", async scenario => {
+    const f = contractFixture(), { batch, now } = f;
+    const lineage = createCourseSupportLineage("run-1", batch.ownerThreadId, batch.createdAt);
+    if (scenario === "foreign") Object.assign(lineage.events[0], { ownerThreadId: "other", actorThreadId: "other" });
+    if (scenario === "future") lineage.events[0].observedAt = new Date(+now + 1).toISOString();
+    if (scenario === "incomplete") Object.assign(lineage, { completeness: "INVALID_EVENT_INCOMPLETE", omittedEventCount: 1 });
+    if (scenario === "unpaired-recovery") Object.assign(batch.summary, { backgroundRecoveryRunV1: { ownerThreadId: batch.ownerThreadId } });
+    if (scenario === "invalid") lineage.events[0].sequence = 4;
+    Object.assign(batch.summary, { ownershipLineageV1: scenario === "missing" ? undefined : lineage });
+    expect(await f.run()).toEqual([]);
+    expect(countExpiredRecoveredImplementations([batch] as never, now)).toBe(0);
   });
 
   it.each(["live", "missing-path", "traversal", "duplicate-path", "verification", "probe", "execution", "request",

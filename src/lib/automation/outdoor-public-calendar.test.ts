@@ -3,6 +3,8 @@ import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledC
 import {inspectDirectories} from "./outdoor-directory-recovery";
 import {assertDirectory} from "../local-reader/outdoor-directory";
 import {checkOutdoorSource,outdoorReadTarget} from "./outdoor-followup";
+import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
+import {outdoorEvidenceKey,outdoorReviewLeads} from "./outdoor-review-leads";
 
 const venue={family:"SOURCE_MISSING",address:null,website:"https://example.org/",name:"Green Valley Golf Club",detectedBookingUrl:null};
 it.each([
@@ -162,6 +164,48 @@ it("allows a scheduled handoff only for the same active review and link",async()
   expect(await check({})).toBe(true);
   for(const patch of [{audit:{...event.audit,cycle:2}},{audit:null},{evidenceUrl:calendar+"2"},{courseId:"other"},
     {incidentId:"other"},{occurredAt:new Date(+now-1)},{source:"OPERATOR"}]) expect(await check(patch)).toBe(false);
+});
+it.each(["com","golf"])("carries a rates-page opening on .%s through the report, review and fresh facility check",async suffix=>{
+  const course={...scheduled,...venue,id:"c"+"a".repeat(24),address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup."+suffix+"/?course=41";
+  const rates=venue.website+"daily-rates-and-tee-times/";
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Green Valley Golf Club</h1>'+
+    (finalUrl===venue.website?'<a href="'+rates+'">Daily Rates &amp; Online Tee Times</a>':
+      '<a href="https://www.driverpos.io/fixture/sign-in">Book Tee Times</a><a href="'+target+'">Check openings</a>')}));
+  const report=await followOutdoorSourceHints(course.website,course.name,{observedUrls:[],
+    linkCandidates:[{label:"Daily Rates & Online Tee Times",url:rates}]},read);
+  expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[target]});
+  expect(read.mock.calls).toEqual([[rates,venue.website]]);
+  const leads=outdoorReviewLeads([{...report,id:course.id,cycle:course.cycle,name:course.name,version:4,
+    navigationVersion:2,sourceWebsite:course.website,checked:now.toISOString(),evidenceKey:outdoorEvidenceKey(report)}],+now);
+  expect(leads.map(lead=>lead.url)).toEqual([target]);
+  const {store}=scheduledReview(course,leads[0].url);
+  const request=vi.fn(async()=>Response.json([{id:41,name:course.name,address:course.address,timeZone:course.timeZone}]));
+  expect(await readCandidateCalendar(store as unknown as Store,course,now,read,request))
+    .toMatchObject({sheet:{metadata:{bookingBaseUrl:target,facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([rates,course.website,rates]);
+  expect(request).toHaveBeenCalledOnce();
+  expect(outdoorSourceHints({observedUrls:[target]}).urls).toEqual([target]);
+});
+
+it("never follows arbitrary rates destinations or chooses between competing calendars",async()=>{
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:""}));
+  for(const url of [venue.website+"offers",venue.website+"account/tee-times/","https://other.example/tee-times/"]) {
+    await followOutdoorSourceHints(venue.website,venue.name,{observedUrls:[],linkCandidates:[
+      {label:"Daily Rates and Tee Times",url}]},read);
+  }
+  expect(read).not.toHaveBeenCalled();
+  const competing=[target,target+"2"].map(url=>({url,label:"Check openings"}));
+  expect(await followOutdoorSourceHints(venue.website,venue.name,{observedUrls:[],linkCandidates:competing},read))
+    .toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+  expect(await findPublicCalendar(venue,async finalUrl=>({finalUrl,html:"<h1>"+venue.name+"</h1>"+
+    competing.map(({url,label})=>'<a href="'+url+'">'+label+'</a>').join("")}))).toBeNull();
+  for(const bad of [target+"&course=2",target+"&token=secret",target.replace("https","http"),
+    target.replace("41","0"),target.replace("green-","other.green-"),target+"#login"]) {
+    expect(outdoorSourceHints({observedUrls:[bad]}).urls).toEqual([]);
+  }
+  expect(outdoorSourceHints({observedUrls:[target],linkCandidates:[{label:"Members Only",url:target}]}).urls).toEqual([]);
 });
 it("follows official tee time links only to a single matching facility",async()=>{
   const target="https://green-valley.book.teeitup.com/?course=41";

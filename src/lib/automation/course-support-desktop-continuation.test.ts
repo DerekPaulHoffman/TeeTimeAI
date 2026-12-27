@@ -238,6 +238,34 @@ describe("original Desktop full-repair continuation", () => {
       expect(f.client.request.mock.calls.some(([method]) => /start|resume|steer|send/u.test(method))).toBe(false);
     });
 
+    it.each(["imported", "dirty", "different-path", "other-owner", "wrong-base", "wrong-batch", "prior-error",
+      "no-turn", "future", "legacy", "corrupt"])("withholds stale plans after an attempted wake (%s)", async scenario => {
+      const f = contract();
+      await f.run();
+      const receipt = JSON.parse(readFileSync(f.marker, "utf8"));
+      if (scenario === "other-owner") receipt.childThreadId = PARENT;
+      if (scenario === "wrong-base") receipt.baseSha = CURRENT;
+      if (scenario === "wrong-batch") receipt.batchReference = "another-batch";
+      if (scenario === "prior-error") receipt.priorTurnError = "interrupted";
+      if (scenario === "no-turn") delete receipt.priorTurnId;
+      if (scenario === "future") receipt.preparedAt = "2040-01-01T00:00:00.000Z";
+      if (scenario === "legacy") delete receipt.plannedPathsDigest;
+      const saved = scenario === "corrupt" ? "{" : JSON.stringify(receipt);
+      writeFileSync(f.marker, saved);
+      const git = f.deps.git.getMockImplementation()!;
+      f.deps.git.mockImplementation((cwd, args) => {
+        if (cwd === f.worker && args[0] === "status" && scenario === "dirty") return " M " + path;
+        if (cwd === f.worker && args[1] === "HEAD") return CURRENT;
+        return git(cwd, args);
+      });
+      const change = scenario === "different-path" ? { plannedPaths: ["src/other.ts"] } : {};
+      expect(await f.run(change)).toEqual({ messageRequired: false, monitoringVerified: false,
+        outcome: ["imported", "dirty"].includes(scenario) ? "already_requested" : "original_recovery_unconfirmed" });
+      expect(f.deps.clientFactory).toHaveBeenCalledOnce();
+      expect(f.deps.readProductionProof).toHaveBeenCalledOnce();
+      expect(readFileSync(f.marker, "utf8")).toBe(saved);
+    });
+
     it.each([{ releaseSha: BEFORE }, { continuationTrigger: undefined }, { plannedPaths: [] }, { plannedPaths: [path, path] },
       { plannedPaths: ["../other.ts"] }, { plannedPaths: ["/absolute.ts"] }, { plannedPaths: [" src/unsafe.ts"] },
       { sourceReconciliationOnly: true }, { expiredDemandRecoveryOnly: true }, { failedLearningProgress: {} },

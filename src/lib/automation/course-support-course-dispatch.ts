@@ -46,6 +46,7 @@ import {
   courseSupportRecoveryBatchesConflict,
 } from "./course-support-batches";
 import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, hasStoppedFullRepairVerification, interruptedClaimedFullRepairPaths, interruptedRegisteredFullRepairPaths, isPendingOwnedImplementation, retainedContractImplementationPaths } from "./course-support-full-repair";
+import { readCourseSupportLineage } from "./course-support-lineage";
 import { readOwnedFailedLearningProgress } from "./course-support-learning-followthrough";
 import { isCourseSupportVerificationRuntimeHeld, readCourseSupportVerificationRuntimeHold } from "./course-support-runtime-hold";
 import { retryCourseSupportWriterAdmission } from "./course-support-writer-admission";
@@ -570,7 +571,7 @@ export async function planCourseSupportCourseDispatch(input: {
     const sameTick = runs.filter((run) => run.parsed?.tickRef === tick);
     const activeBatches = await tx.courseSupportBatch.findMany({
       where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] } },
-      select: { id: true, status: true, leaseExpiresAt: true, providerFamilyKey: true, failureFingerprint: true,
+      select: { id: true, status: true, ownerThreadId: true, releaseSha: true, leaseExpiresAt: true, providerFamilyKey: true, failureFingerprint: true,
         summary: true, verificationRuntimeHold: true, incidents: { select: { courseId: true } } },
     });
     const live = runs.filter((run) => run.status === "RUNNING" &&
@@ -833,6 +834,7 @@ export async function planCourseSupportCourseDispatch(input: {
         startingCount: runs.filter((run) => run.status === "RUNNING" && run.parsed?.state === "STARTING").length,
         boundCount: runs.filter((run) => run.status === "RUNNING" && run.parsed?.state === "BOUND").length,
         runtimeHoldCount: activeBatches.length - capacityBatches.length,
+        expiredRecoveredImplementationCount: countExpiredRecoveredImplementations(capacityBatches, now),
         expiredBatchCount: capacityBatches.filter((batch) => batch.leaseExpiresAt <= now).length +
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
@@ -867,6 +869,30 @@ type RecoveryContinuationBatch = {
   providerFamilyKey: string; failureFingerprint: string; summary: Prisma.JsonValue | null;
   verificationRuntimeHold?: Prisma.JsonValue | null;
 };
+
+// A recovered owner may have imported main or left work on their claimed
+// paths. Its next expiry is not another first wake, even on a machine that
+// lacks the local send receipt. This is a veto only, never a closeout.
+function contractOwnerHistory(batch: { summary: unknown; ownerThreadId: string | null }, now: Date) {
+  const lineage = readCourseSupportLineage(batch.summary);
+  if (lineage?.completeness !== "COMPLETE_FROM_CLAIM" || !batch.ownerThreadId ||
+      lineage.events.some(event => event.ownerThreadId !== batch.ownerThreadId || Date.parse(event.observedAt) > now.getTime())) {
+    return "unconfirmed";
+  }
+  if (lineage.events.length === 1 && !(batch.summary as Prisma.JsonObject).backgroundRecoveryRunV1) return "original";
+  return lineage.events.some(event => event.kind === "RECOVERY_TRANSFER" && event.previousOwnerThreadId === batch.ownerThreadId)
+    ? "recovered" : "unconfirmed";
+}
+
+/** A subset of expiredBatchCount. Never subtract these owners from capacity. */
+export function countExpiredRecoveredImplementations(batches: readonly {
+  status: CourseSupportBatchStatus; ownerThreadId: string | null; summary: Prisma.JsonValue | null;
+  releaseSha: string | null; leaseExpiresAt: Date;
+}[], now: Date) {
+  return batches.filter(batch => batch.status === "IMPLEMENTING" && batch.releaseSha === null &&
+    batch.leaseExpiresAt <= now && readCourseSupportRemediationDirective(batch.summary)?.reason === "IMPLEMENTATION_REQUIRED" &&
+    contractOwnerHistory(batch, now) === "recovered").length;
+}
 
 /** Admission readiness only, never recovery authority. Do not consume a native
  * continuation's one-use marker just to discover an already known writer
@@ -968,7 +994,8 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     // Ordinary implementation owners may have stopped after claiming a file
     // but before writing code. Never route them into a learner investigation.
     const contract = batch.status === "IMPLEMENTING" && directive?.reason === "IMPLEMENTATION_REQUIRED";
-    if (contract && (!audit || !entry || !claim || !firstClaimedPaths || entry.verificationRequests.length ||
+    if (contract && (contractOwnerHistory(batch, now) !== "original" ||
+        !audit || !entry || !claim || !firstClaimedPaths || entry.verificationRequests.length ||
         entry.postProbeId !== null || entry.verifiedAt !== null || batch.verificationRuntimeHold !== null ||
         entry.incident.resolvedAt !== null || entry.incident.decisionAt !== null ||
         batch.providerFamilyKey !== audit.target.providerFamilyKey || batch.failureFingerprint !== audit.target.failureFingerprint ||

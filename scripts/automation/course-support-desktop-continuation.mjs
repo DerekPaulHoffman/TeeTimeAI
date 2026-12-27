@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { approvedCourseSupportResponderCheckouts } from "./course-support-preflight.mjs";
@@ -67,9 +67,38 @@ function inactive(thread) {
     !thread.status.activeTurnId && !thread.status.activeTurn && !thread.status.pendingApproval && !thread.status.needsAttention;
 }
 
+const contractScopeDigest = item => createHash("sha256").update(JSON.stringify([...item.plannedPaths].sort())).digest("hex");
+
+// A stale plan may race the first worker's recovery or edits. A marker is
+// only a reason to withhold a send. It never establishes acknowledgement,
+// current checkout contents, a finished turn, or permission to release.
+function previousContractRequest(marker, item, now) {
+  const withheld = { messageRequired: false, monitoringVerified: false };
+  try {
+    const info = lstatSync(marker, { throwIfNoEntry: false });
+    if (!info) return null;
+    const prior = info.isFile() && info.size <= 16384 ? readJson(marker) : null;
+    if (prior?.schemaVersion === 1 && prior.kind === "OWNED_DESKTOP_CONTINUATION_REQUESTED" &&
+        prior.status === "REQUESTED_NOT_ACKNOWLEDGED" && prior.monitoringVerified === false &&
+        prior.assignmentRef === item.assignmentRef && prior.batchReference === item.batchReference &&
+        prior.childThreadId === item.threadId && UUID.test(prior.parentThreadId ?? "") && prior.parentThreadId !== item.threadId &&
+        prior.continuationMode === item.continuationMode && prior.continuationTrigger === item.continuationTrigger &&
+        UUID.test(prior.priorTurnId ?? "") && prior.priorTurnStatus === "completed" && prior.priorTurnError === null &&
+        SHA.test(prior.runtimeSha ?? "") && prior.baseSha === item.baseSha &&
+        prior.plannedPathCount === item.plannedPaths.length && prior.plannedPathsDigest === contractScopeDigest(item) &&
+        typeof prior.preparedAt === "string" && Date.parse(prior.preparedAt) <= now &&
+        new Date(prior.preparedAt).toISOString() === prior.preparedAt) {
+      return { outcome: "already_requested", ...withheld };
+    }
+  } catch {
+    // An unreadable receipt cannot prove that a message was never sent.
+  }
+  return { outcome: "original_recovery_unconfirmed", ...withheld };
+}
+
 function contractImplementationPrompt({ item, worker, branch, turn, currentSha, guide, guideBytes }) {
   // Bind scope without embedding untrusted file names in a worker instruction.
-  const digest = createHash("sha256").update(JSON.stringify([...item.plannedPaths].sort())).digest("hex");
+  const digest = contractScopeDigest(item);
   return [
     "Continuation mode: CONTRACT_IMPLEMENTATION. Continue only the same expired implementation. This grants no new authority.",
     `Original assignment: ${item.assignmentRef}. Original batch: ${item.batchReference}. Completed native turn: ${turn.id}.`,
@@ -170,6 +199,11 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       (simulator && launcher.branch !== item.branch) ||
       !isAbsolute(launcher.cwd ?? "") || !/^automation\/course-support-[a-z0-9-]+$/u.test(launcher.branch ?? "")) fail("ORIGINAL_DESKTOP_PROOF_REQUIRED");
   assertFullAccessAcknowledgement(launcher, launcher.cwd);
+  const contractMarkerName = `desktop-contract-implementation-${item.assignmentRef}.private.json`;
+  if (contractImplementation) {
+    const previous = previousContractRequest(join(selected, ".codex-artifacts", contractMarkerName), item, now);
+    if (previous) return previous;
+  }
   const worker = realpathSync(launcher.cwd);
   if (execute(worker, ["branch", "--show-current"]) !== launcher.branch || execute(worker, ["status", "--porcelain"])) fail("ORIGINAL_WORKER_CHANGED");
   const workerHead = execute(worker, ["rev-parse", "HEAD"]);
@@ -192,7 +226,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     : pendingImplementation
     ? `desktop-pending-implementation-${item.assignmentRef}.private.json`
     : contractImplementation
-    ? `desktop-contract-implementation-${item.assignmentRef}.private.json`
+    ? contractMarkerName
     : registeredImplementation || expiredDemandRecoveryOnly
     ? `desktop-repair-${expiredDemandRecoveryOnly ? "expired-demand" : "registered"}-${item.assignmentRef}-${item.releaseSha}.private.json`
     : `desktop-repair-continuation-${item.assignmentRef}-${currentSha}.private.json`);
@@ -435,6 +469,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
         simulatorResearch ? "SIMULATOR_RESEARCH" : simulatorReadFailure ? "SIMULATOR_SETTLED_READ_FAILURE" :
         simulator ? "SIMULATOR_WAITING_IMPLEMENTATION" : item.continuationMode ?? "DATA_ONLY",
       plannedPathCount: claimedImplementation || contractImplementation ? item.plannedPaths.length : 0,
+      ...(contractImplementation ? { baseSha: item.baseSha, plannedPathsDigest: contractScopeDigest(item) } : {}),
       ...(simulator ? { claimRevision: item.claimRevision } : {}),
       ...(sourceReconciliationOnly ? { sourceReconciliationOnly: true } : {}),
       ...(expiredDemandRecoveryOnly ? { expiredDemandRecoveryOnly: true } : {}),
