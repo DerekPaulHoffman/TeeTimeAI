@@ -2,7 +2,7 @@
 schemaVersion: 1
 providerFamily: FOREUP
 registrySupport: RUNNABLE
-lastReviewedAt: 2026-11-04
+lastReviewedAt: 2026-12-27
 lastVerifiedRelease: null
 ---
 
@@ -28,6 +28,10 @@ Existing public monitoring remains supported. New learned-recipe support for a s
 
 ## Approaches That Failed Or Were Inconclusive
 
+### `schedule-link-with-protected-document`
+
+Failure class `UNKNOWN`. A schedule in the landing link alone could mask a managed protection document on that same sheet. Keep the exact retained link and the rendered protection evidence for independent confirmation. A restriction on a different page cannot establish a restriction on this sheet. Reconsider when fresh signed-out evidence on the exact target changes. The offline regression in `src/lib/automation/browser-discovery.test.ts` covers the precedence rule in `src/lib/automation/browser-discovery.ts`. Live access and monitoring remain unverified.
+
 ### `home-page-only-identity`
 
 A home page without its street address cannot satisfy a complete physical contact proof. Repeating that page or accepting an unobserved same-origin URL does not fix the gap. The reader must follow the independently captured Contact edge.
@@ -39,3 +43,7 @@ Changed official identity/contact route, conflicting addresses or phones, a miss
 ## Next Novel Action
 
 Verify released unattended discovery, independent replays, durable activation, matching application email and restart reuse. Keep the original failed jobs and deadlines unchanged.
+
+## Change Log
+
+- 2026-12-27 — Preserve exact-sheet protection evidence during URL-only discovery.

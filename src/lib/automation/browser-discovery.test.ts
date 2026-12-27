@@ -891,6 +891,60 @@ describe("buildBrowserDiscovery", () => {
     });
   });
 
+  it("keeps managed protection on the exact ForeUP sheet instead of learning from its URL alone", () => {
+    const root = "https://managed-course.example/green/";
+    const target = "https://foreupsoftware.com/index.php/booking/22739/11739";
+    const bookingUrl = target + "#/teetimes";
+    const control = {
+      kind: "MANAGED_PROTECTION_DOCUMENT",
+      scope: "COURSE_SCOPED_BOOKING",
+      url: target,
+    } as const;
+    const discovery = buildBrowserDiscovery({
+      courseId: "managed-sheet",
+      courseName: "Green Golf Course",
+      sourceUrl: root,
+      officialCourseWebsite: root,
+      finalUrl: bookingUrl,
+      observedUrls: [root, bookingUrl],
+      linkCandidates: [{ url: bookingUrl, label: "Book tee times" }],
+      retainedBookingTarget: { kind: "RETAINED_COURSE_BOOKING_TARGET", url: bookingUrl },
+      renderedAccessControls: [control],
+    });
+
+    expect(discovery).toMatchObject({
+      status: "BLOCKED",
+      bookingUrl,
+      automationReason: "CAPTCHA_OR_QUEUE",
+      evidence: { renderedAccessControls: [control] },
+    });
+    expect(discovery.apiMetadata).toBeUndefined();
+  });
+
+  it("keeps URL-only sheet evidence when only the official home page was protected", () => {
+    const root = "https://managed-course.example/";
+    const bookingUrl = "https://foreupsoftware.com/index.php/booking/22739/11739#/teetimes";
+    const discovery = buildBrowserDiscovery({
+      courseId: "managed-root",
+      courseName: "Green Golf Course",
+      sourceUrl: root,
+      officialCourseWebsite: root,
+      finalUrl: bookingUrl,
+      observedUrls: [root, bookingUrl],
+      linkCandidates: [{ url: bookingUrl, label: "Book tee times" }],
+      renderedAccessControls: [
+        { kind: "MANAGED_PROTECTION_DOCUMENT", scope: "RETAINED_ROOT", url: root },
+      ],
+    });
+
+    expect(discovery).toMatchObject({
+      status: "LEARNED",
+      bookingUrl,
+      apiMetadata: { scheduleId: 11739 },
+      evidence: { learnedFrom: "foreup-booking-url" },
+    });
+  });
+
   it("lets proven ForeUP evidence win over a managed root observation", () => {
     const rootUrl = "https://managed-course.example/";
     const bookingUrl =

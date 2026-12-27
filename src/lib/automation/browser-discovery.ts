@@ -986,15 +986,18 @@ export function buildBrowserDiscovery(
   );
   const renderedManagedProtectionClassification =
     learnRenderedManagedProtectionClassification(unscopedEvidence);
-  const inspectedTargetHasRenderedProtection = Boolean(
-    firstProviderDiscovery?.status === "INSPECTED" &&
-    firstProviderDiscovery.bookingUrl &&
+  // A schedule in the landing URL survives even when the document is a
+  // challenge. Only a marker for that same target overrides URL-only learning.
+  const targetHasRenderedProtection = Boolean(
+    firstProviderDiscovery?.bookingUrl &&
+    (firstProviderDiscovery.status === "INSPECTED" ||
+      firstProviderDiscovery.evidence.learnedFrom === "foreup-booking-url") &&
     renderedManagedProtectionClassification?.bookingUrl &&
     normalizeManagedProtectionTargetUrl(firstProviderDiscovery.bookingUrl) ===
       normalizeManagedProtectionTargetUrl(renderedManagedProtectionClassification.bookingUrl)
   );
 
-  if (firstProviderDiscovery && !inspectedTargetHasRenderedProtection) {
+  if (firstProviderDiscovery && !targetHasRenderedProtection) {
     return withCourseIdentityCorroboration(firstProviderDiscovery, evidence);
   }
 
