@@ -136,6 +136,33 @@ describe("owned redacted client-code references", () => {
     expect(Buffer.from(view.routes[1].fulfill.mock.calls[0][0].body).toString()).toBe(script);
     expect(JSON.stringify(result.clientCodeEvidence)).not.toMatch(/client-code-private|11111111-2222/u);
   });
+  it.each(["after load", "during capture"])("includes a delayed blocked request from an ordinary script %s", async timing => {
+    const asset = "https://official.example.test/public.js";
+    const html = `<h1>Public rentals</h1><script src='${asset}'></script>`;
+    const view = renderedBrowser([{ url: sourceUrl }, { url: asset, kind: "script" }], html);
+    const abort = vi.fn(async () => undefined), fulfill = vi.fn();
+    const pending: Promise<void>[] = [];
+    const notify = () => {
+      const handler = view.context.route.mock.calls[0][1];
+      pending.push(handler({ abort, fulfill, request: () => ({
+        url: () => "https://official.example.test/api/availability", method: () => "POST",
+        resourceType: () => "fetch", isNavigationRequest: () => false,
+        allHeaders: async () => { await new Promise<void>(resolve => setImmediate(resolve)); return {}; },
+      }) } as unknown as Route));
+    };
+    if (timing === "after load") view.page.waitForTimeout.mockImplementationOnce(async () => { notify(); });
+    else view.page.content.mockImplementationOnce(async () => { notify(); return html; });
+    const fetch = vi.fn(async (url: unknown) => String(url) === sourceUrl ? response(html)
+      : String(url) === asset ? response(script, 200, "text/javascript") : (() => { throw Error("Unexpected request"); })());
+    const result = await collectSimulatorSupportResearch({ url: sourceUrl, render: true }, { fetch, lease, browser: view.factory });
+    await Promise.all(pending);
+    expect(result).toMatchObject({ blockedRequests: 1, admittedRequests: 2, renderComplete: false,
+      renderWarning: "SECONDARY_REQUESTS_BLOCKED", clientCodeEvidence: { authority: "EVIDENCE_ONLY" } });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(fulfill).not.toHaveBeenCalled();
+    expect(view.page.mouse.click).not.toHaveBeenCalled();
+  });
   it.each([401, 403, 404, 500])("does not return code from a terminal HTTP%s source", async status => {
     const result = await collectSimulatorSupportResearch({ url: sourceUrl }, { lease,
       fetch: vi.fn(async () => new Response(`<script>${script}</script>`, { status, headers: { "content-type": "text/html" } })) });

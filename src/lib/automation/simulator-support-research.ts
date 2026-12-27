@@ -743,7 +743,7 @@ function blockedRequestPathShape(url: URL) {
 function publicAssetDestinations(html: string, sourceUrl: string) {
   const assets = new Set<string>();
   let hasDeferredScripts = false;
-  let hasModulePreload = false;
+  let needsScriptSettle = false;
   const add = (value: string) => {
     try {
       const url = publicUrl(new URL(value, sourceUrl).href);
@@ -767,7 +767,7 @@ function publicAssetDestinations(html: string, sourceUrl: string) {
         // consume the bounded allowance for exact external declarations.
         add(url.href);
         if (script?.deferred) hasDeferredScripts = true;
-        if (node.tagName === "link" && rel.includes("modulepreload")) hasModulePreload = true;
+        if ((script && !script.deferred) || (node.tagName === "link" && rel.includes("modulepreload"))) needsScriptSettle = true;
       }
     } catch { /* Untrusted resource declarations cannot expand request authority. */ } }
     const scriptType = attrs.find(attr => attr.name === "type")?.value.trim().toLowerCase();
@@ -777,7 +777,7 @@ function publicAssetDestinations(html: string, sourceUrl: string) {
     for (const child of node.childNodes ?? []) visit(child);
   };
   visit(parse(html));
-  return { urls: [...assets], hasDeferredScripts, hasModulePreload };
+  return { urls: [...assets], hasDeferredScripts, needsScriptSettle };
 }
 
 function publicOccupancyUrl(url: URL, slug: string | undefined) {
@@ -959,7 +959,7 @@ async function collectOwnedSimulatorSupportResearch(input: { url: string; render
   const assets = new Map<string, string>();
   let assetsObserved = false;
   let hasDeferredScripts = false;
-  let hasModulePreload = false;
+  let needsScriptSettle = false;
   let renderedAssetInspections = 0;
   let renderedAssetAdmissions = 0;
   const inspectRenderedAsset = async (target: URL) => {
@@ -1068,10 +1068,14 @@ async function collectOwnedSimulatorSupportResearch(input: { url: string; render
   };
   const settleStartedRoutes = async () => {
     try {
-      if (!activeRoutes.size) { if (hasRouteFailure) throw routeFailure; return; }
-      const results = await beforeDeadline(Promise.allSettled([...activeRoutes]), deadline);
-      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (failure) throw failure.reason;
+      // A script can start another route while its own handler is finishing.
+      // Keep the original deadline for all waves, including the final capture.
+      while (activeRoutes.size) {
+        const results = await beforeDeadline(Promise.allSettled([...activeRoutes]), deadline);
+        const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+        if (failure) throw failure.reason;
+        if (hasRouteFailure) throw routeFailure;
+      }
       if (hasRouteFailure) throw routeFailure;
     } catch (error) { throw tagSimulatorResearchFailure(error, "BROWSER_REQUEST"); }
   };
@@ -1196,7 +1200,7 @@ async function collectOwnedSimulatorSupportResearch(input: { url: string; render
               const declared = publicAssetDestinations(response.body.toString("utf8"), response.url);
               for (const asset of declared.urls) assets.set(asset, asset);
               hasDeferredScripts = declared.hasDeferredScripts;
-              hasModulePreload = declared.hasModulePreload;
+              needsScriptSettle = declared.needsScriptSettle;
               contractSlug ??= publishedYourGolfBookingSlug(response.body.toString("utf8"), response.url);
             }
             if (kind === "script" && response.status >= 200 && response.status < 300 && /(?:javascript|ecmascript)/iu.test(response.contentType)) {
@@ -1273,9 +1277,9 @@ async function collectOwnedSimulatorSupportResearch(input: { url: string; render
     await settleStartedRoutes();
     if (hasRouteFailure) throw routeFailure;
     if (deadline.aborted) throw new Error("SIMULATOR_RESEARCH_DEADLINE");
-    if ((renderedAssetAdmissions > 0 || hasModulePreload) && !terminalMainDocument && !accessControls.size) {
-      // Dynamically imported modules can update the document after load even
-      // when preload already fetched the script and no new route is pending.
+    if ((renderedAssetAdmissions > 0 || needsScriptSettle) && !terminalMainDocument && !accessControls.size) {
+      // Load waits for ordinary scripts, but their fetches and module
+      // imports may reach the browser's route handler after that event.
       for (let turn = 0; turn < 4; turn += 1) {
         await beforeDeadline(page.waitForTimeout(150), deadline);
         await settleStartedRoutes();
@@ -1300,12 +1304,18 @@ async function collectOwnedSimulatorSupportResearch(input: { url: string; render
     try {
       const url = publicUrl(page.url()).href;
       if (!sameOfficialHost(requestedUrl, url) || !navigation) throw new Error("SIMULATOR_RESEARCH_DESTINATION_CHANGED");
+      // Reading the DOM yields to the browser. Account for requests intercepted
+      // during that read before deciding whether the render was complete.
+      const capturedNavigation = navigation;
+      const html = terminalMainDocument || accessControls.size || secondaryBudgetExhausted
+        ? null : await beforeDeadline(page.content(), deadline);
+      await settleStartedRoutes();
+      if (navigation !== capturedNavigation || publicUrl(page.url()).href !== url) throw new Error("SIMULATOR_RESEARCH_DESTINATION_CHANGED");
       if (terminalMainDocument) return terminalMainObservation();
       if (accessControls.size) return { requestedUrl, url, observedAt: now().toISOString(), httpStatus: navigation.status, text: "", links: [], method: "BROWSER", accessControls: [...accessControls], blockedRequests, admittedRequests: requestCount, ...blockedRequestFields(), renderComplete: false, contentProvenance: "MAIN_DOCUMENT_HTTP" };
       if (secondaryBudgetExhausted) return partialMainDocument(
         secondaryStylesheetUrlRejected ? "SECONDARY_STYLESHEET_URL_REJECTED" : secondaryAssetBodyLimitExceeded ? "SECONDARY_ASSET_BODY_LIMIT_EXCEEDED" : "SECONDARY_REQUEST_BUDGET_EXHAUSTED");
-      const html = await beforeDeadline(page.content(), deadline);
-      if (hasRouteFailure) throw routeFailure;
+      if (html === null) throw new Error("SIMULATOR_RESEARCH_REQUEST_LIMIT");
       if (Buffer.byteLength(html, "utf8") > MAX_BODY_BYTES) throw new Error("SIMULATOR_RESEARCH_BODY_LIMIT");
       const renderedControls = detectSimulatorResearchAccessControls(html);
       if (renderedControls.length) return { requestedUrl, url, observedAt: now().toISOString(), httpStatus: navigation.status, text: "", links: [], method: "BROWSER", accessControls: renderedControls, blockedRequests, admittedRequests: requestCount, ...blockedRequestFields(), renderComplete: false, contentProvenance: "RENDERED_DOM" };
