@@ -112,7 +112,9 @@ async function main() {
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
-      directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
+      countyPortal(c) ? directoryVersion+"-county-v4" :
+      directoryFor(c) ? directoryVersion+"-calendar-v3" :
+      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-rates-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
         "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",

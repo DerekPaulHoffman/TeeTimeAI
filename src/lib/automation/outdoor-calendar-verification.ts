@@ -18,6 +18,17 @@ export function isFacilityOpeningsLink(link: {url:string; label:string}) {
   return /^check openings$/i.test(link.label.trim()) && teeItUpFacilityUrl.test(link.url);
 }
 
+export const driverSignIn = /^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/;
+
+// Count unknown destinations as competitors too. Never discard a previously
+// broken portal just because a new booking button appeared alongside it.
+export function teeTimeDestinations(links:{url:string;label:string}[]) {
+  return [...new Set(links.filter(l=>
+    /^(?:(?:book|reserve|find|view|available|online) )?(?:a |your |online )?tee times?$|^golf reservations$|^check openings$/i.test(l.label.trim()) ||
+    dailyRatesTeeTimes.test(l.label.trim()) || teeItUpFacilityUrl.test(l.url))
+    .map(l=>l.url).filter(url=>!url.startsWith("tel:") && !driverSignIn.test(url)))];
+}
+
 // Follow one unambiguous official calendar landing page. Never guess which
 // facility a directory means or expand to arbitrary off-site links.
 export async function findNamedReader(html:string,page:string,name:string,

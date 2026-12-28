@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createReaderTemporary } from "./reader-temporary";
 import { createServer } from "node:net";
 import type { Browser, LaunchOptions } from "@playwright/test";
 
@@ -26,13 +26,11 @@ export function ownedPublicBrowserCdp(browser: Browser) {
  * contexts. Existing user profiles are never read or modified. */
 export async function launchPublicReadBrowser(options: LaunchOptions, privateOptions: { localCdp?: boolean; extensionOrigin?: string } = {}): Promise<Browser> {
   if (privateOptions.extensionOrigin && (!privateOptions.localCdp || !/^chrome-extension:\/\/[a-p]{32}$/u.test(privateOptions.extensionOrigin))) throw new Error("OWNED_PUBLIC_CDP_UNAVAILABLE");
-  const parent = resolve(tmpdir());
-  const profile = await mkdtemp(join(parent, "tee-time-public-browser-"));
+  const {directory:profile,cleanup:removeProfile}=await createReaderTemporary("public-browser");
   let isolated: BackgroundChrome | undefined;
   const cleanup = async () => {
     await isolated?.cleanup().catch(() => {});
-    if (dirname(profile) !== parent || !basename(profile).startsWith("tee-time-public-browser-")) throw new Error("UNSAFE_BROWSER_PROFILE_PATH");
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await removeProfile();
   };
   try {
     await mkdir(join(profile, "Default"));

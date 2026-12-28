@@ -1,5 +1,5 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
-import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -127,12 +127,10 @@ async function livePublicCalendar(c:Venue,read:Read) {
     if(!facts.headings.length) return null;
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
     // every other booking destination in the ambiguity check, even unknown ones.
-    const urls=[...new Set(facts.links
-      .filter(l=>/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/i.test(l.label) ||
-        dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l))
-      .map(l=>l.url)
-      .filter(url=>!url.startsWith("tel:") && !/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(url)))];
-    if(urls.length!==1) return null;
+    const urls=teeTimeDestinations(facts.links);
+    if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] &&
+      (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/i.test(l.label) ||
+        dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l)))) return null;
     const target=teeItUp(urls[0]);
     if(target) {
       const slug=c.name.toLowerCase().replace(/ golf (course|club)$/,"").replace(/[^a-z0-9]+/g,"-");

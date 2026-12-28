@@ -14,6 +14,7 @@ import {rentalWrites,verificationTime} from "@/lib/automation/rental-verificatio
 import {executeAccessRecipe} from "@/lib/course-discovery/executor";
 import {withSimulatorRecoveryChrome} from "@/lib/course-discovery/public-browser-launch";
 import {prepareSimulatorRecoveryChrome} from "./simulator-calendar-browser";
+import {recoverReaderTemporary} from "./reader-temporary-recovery";
 import {parseAccessRecipe,hashAccessRecipe,accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {deriveCourseTrustedContext} from "@/lib/course-discovery/trusted-context";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
@@ -168,6 +169,11 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
 async function main(){
   if(process.argv.slice(2).some(a=>a!=="--apply")) throw Error("Invalid arguments");
   const runtime=await release();
+  if(process.platform==="win32" && process.argv.includes("--apply") && process.env.SCHEDULED_VERIFICATION==="1"){
+    // No browser or verification slot is held while checking old owners.
+    void recoverReaderTemporary().then(removed=>console.log({readerFoldersRemoved:removed}))
+      .catch(()=>console.warn("Reader folder cleanup deferred"));
+  }
   const targets=await prisma.courseOffering.findMany({where:{OR:[backgroundScope(new Date()),transitionScope(new Date())]},select:{id:true,providerFamilyKey:true},
     take:30,orderBy:{updatedAt:"asc"}});
   const roster=rosterSchema.parse(JSON.parse(readFileSync(join(process.env.USERPROFILE!, ".codex","automations",

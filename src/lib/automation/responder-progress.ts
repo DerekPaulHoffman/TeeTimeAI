@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
-import { calendarDays, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
+import { calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 
 export const progressVersion = "responder-progress-v1";
@@ -20,6 +20,11 @@ const minute = 60_000;
 export const nativeReaderGrace = 48 * minute;
 const releaseSha = z.string().regex(/^[a-f0-9]{40}$/);
 const readerVersions = z.array(releaseSha).max(8);
+const calendarAttempt = z.object({
+  key:calendarKey, observedAt:z.number().int().positive(), readerVersion:releaseSha,
+  failure:z.enum(["PAGE","IDENTITY","CALENDAR","TIMEOUT"]).nullable(),
+  nextCheckAt:z.number().int().positive().optional(),
+}).strict();
 const nativeReaderSchema = z.object({
   expected:releaseSha, observed:readerVersions,
   status:z.enum(["current","updating","overdue","unavailable"]),
@@ -48,6 +53,7 @@ export const sampleSchema = z.object({
   readerUpgradeId:z.string().regex(/^reader-transition-[a-f0-9]{64}$/).optional(),
   readerTransitionIds:z.array(z.string().min(1).max(128)).max(5).optional(),
   nativeReader:nativeReaderSchema.optional(),
+  calendarActivity:z.array(calendarAttempt).max(8).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
@@ -57,6 +63,22 @@ export const sampleSchema = z.object({
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
+
+const venueNames = {berlin:"Berlin",concord:"Concord",anthony:"Mt. Anthony",shattuck:"The Shattuck",mullys:"Mully’s"};
+export function calendarActivitySummary(sample:Progress,now:number) {
+  if (sample.evidenceVersion!==6 || now<sample.checked || now-sample.checked>maxSampleGap) return null;
+  const attempts=sample.calendarActivity?.filter(a=>a.observedAt<=sample.checked &&
+    sample.checked-a.observedAt<=calendarMaxAge);
+  if (!attempts?.length) return null;
+  const latest=Math.max(...attempts.map(a=>a.observedAt));
+  const failed=attempts.filter(a=>a.failure!==null);
+  const next=Math.min(...failed.map(a=>a.nextCheckAt ?? Infinity));
+  return {
+    recent:now-latest<=calendarMaxAge,
+    failed:[...new Set(failed.map(a=>venueNames[a.key]))].sort(),
+    nextRetry:Number.isFinite(next) && next>now ? next : null,
+  };
+}
 
 /** Only fresh, fully validated calendar observations can prove an update.
  * A new deployment alone never renews the grace period. The worker must
@@ -92,7 +114,11 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
   if (paused || !fresh(dispatch,maxSampleGap)) interruptions.push("Responder dispatch overdue");
   if (!fresh(chrome,5*minute)) interruptions.push("Chrome reader overdue");
-  if (!fresh(calendars,5*minute)) interruptions.push("Calendar reader overdue");
+  if (!fresh(calendars,5*minute)) {
+    const recent=sample.calendarActivity?.filter(a=>fresh(a.observedAt,calendarMaxAge));
+    interruptions.push(recent?.length ? "Calendar coverage incomplete" :
+      recent ? "No recent calendar activity confirmed" : "Calendar reader overdue");
+  }
   else if(sample.nativeReader?.status==="unavailable") interruptions.push("Native reader version unavailable");
   else if(sample.nativeReader?.status==="overdue") interruptions.push("Native reader update overdue");
   if (worktrees+5>60 || freeGB<120) interruptions.push("Storage guard");
@@ -172,6 +198,25 @@ export function progressCalendarStatus(rows:readonly {offering:CourseOffering & 
   calendar:SimulatorCalendar|null}[],checked:number,previousChecked?:number) {
   const healthy=rows.length>0 && rows.every(({offering,calendar})=>
     !!calendar && healthyProgressCalendar(offering,calendar,offering.course.timeZone,checked));
+  // Only settled reads can explain an interrupted report. A failed read
+  // never supplies coverage, release confirmation or a new grace period.
+  const calendarActivity:z.infer<typeof calendarAttempt>[]=[];
+  if (!healthy && rows.length<=8) for (const {offering,calendar} of rows) {
+    const at=calendar?.observedAt;
+    if (!at || +at>checked || checked-+at>calendarMaxAge || calendar.offeringId!==offering.id ||
+        calendar.sourceFingerprint!==getSimulatorOfferingSourceFingerprint(offering)) continue;
+    const key=eligibleCalendar(offering,offering.course.timeZone,new Date(checked));
+    if (!key || !offering.verifiedAt || offering.verifiedAt>at) continue;
+    if (calendar.failure===null) {
+      if (!healthyProgressCalendar(offering,calendar,offering.course.timeZone,checked)) continue;
+    } else if (offering.monitoringState!=="DEGRADED_RETRYING" || calendar.days!==null ||
+        !offering.lastFailureAt || offering.lastFailureAt<at || +offering.lastFailureAt>checked) continue;
+    const attempt=calendarAttempt.safeParse({key,observedAt:+at,readerVersion:calendar.readerVersion,
+      failure:calendar.failure,...(!calendar.leaseToken && +calendar.nextCheckAt>checked ?
+        {nextCheckAt:+calendar.nextCheckAt}:{})});
+    if (attempt.success) calendarActivity.push(attempt.data);
+  }
   return {healthy,calendars:healthy?Math.min(...rows.map(r=>+r.calendar!.observedAt!)):0,
+    calendarActivity,
     unhealthyGap:previousChecked!==undefined && rows.some(r=>+(r.offering.lastFailureAt??0)>previousChecked)};
 }

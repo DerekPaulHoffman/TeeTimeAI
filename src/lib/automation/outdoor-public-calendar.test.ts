@@ -249,6 +249,36 @@ it.each(["tel:+15555551212","https://www.driverpos.io/fixture/sign-in"])(
     expect(request).toHaveBeenCalledTimes(2);
     expect(read.mock.calls.every(([url])=>url===course.website)).toBe(true);
   });
+it.each([true,false])("checks a new rates page without replacing a saved sign-in (login still shown: %s)",async shown=>{
+  const login="https://www.driverpos.io/fixture/sign-in";
+  const course={...venue,detectedBookingUrl:login};
+  const rates=venue.website+"daily-rates-and-tee-times/";
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const observe=vi.fn();
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:"<h1>"+course.name+"</h1>"+
+    (finalUrl===venue.website?(shown?`<a href="${login}">Book Tee Times</a>`:"")+`<a href="${rates}">Daily Rates and Tee Times</a>`:
+      `<a href="${target}">Check openings</a>`)}));
+  expect(await checkOutdoorSource(course,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls).toEqual([[course.website,course.website],[rates,course.website]]);
+  expect(observe).not.toHaveBeenCalled();
+  expect(await findPublicCalendar(course,read)).toBeNull();
+  expect(course.detectedBookingUrl).toBe(login);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+it("refuses to renew the saved login from an unnamed replacement or a conflicting rates page",async()=>{
+  const login="https://www.driverpos.io/fixture/sign-in";
+  const course={...venue,detectedBookingUrl:login};
+  const observe=vi.fn();
+  for(const named of [false,true]){
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===venue.website?
+      (named?"<h1>"+course.name+"</h1>":"<h1>Other</h1>")+'<a href="/tee-times">Tee Times</a>':
+      '<a href="https://new.cps.golf/">Tee Times</a><a href="/unknown">Check openings</a>'}));
+    expect(await checkOutdoorSource(course,async()=>false,{read,observe}))
+      .toBe(named?"NEEDS_RENDERED_REVIEW":"NO_CORROBORATED_VENUE");
+    expect(read).toHaveBeenCalledTimes(named?2:1);
+  }
+  expect(observe).not.toHaveBeenCalled();
+});
 it("keeps ambiguous tee time links blocked and preserves an existing booking destination",async()=>{
   const target="https://green-valley.book.teeitup.com/?course=41";
   const login="https://www.driverpos.io/fixture/sign-in";
@@ -258,6 +288,10 @@ it("keeps ambiguous tee time links blocked and preserves an existing booking des
   for(const other of [target+"2",login+"?redirect=calendar","https://other.example/sign-in","/other"])
     expect(await findPublicCalendar(venue,read(login,target,other))).toBeNull();
   const page=read(login,target);
+  const competing=async(finalUrl:string)=>({finalUrl,html:(await page(finalUrl)).html+'<a href="/other">Golf Reservations</a>'});
+  expect(await findPublicCalendar(venue,competing)).toBeNull();
+  expect(await checkOutdoorSource(venue,async()=>false,{read:competing})).toBe("NEEDS_RENDERED_REVIEW");
+  page.mockClear();
   expect(await findPublicCalendar({...venue,detectedBookingUrl:login},page)).toBeNull();
   expect(page).not.toHaveBeenCalled();
 });

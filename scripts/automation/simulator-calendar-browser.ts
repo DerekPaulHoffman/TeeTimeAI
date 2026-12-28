@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
+import { createReaderTemporary } from "../../src/lib/course-discovery/reader-temporary";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -41,9 +41,8 @@ export async function prepareCalendarBrowser(env: Record<string, string>) {
   if (process.platform !== "win32") {
     return { options: { channel: "chrome", headless: true }, cleanup: async () => {} };
   }
-  const directory = await mkdtemp(join(tmpdir(), "tee-time-calendar-"));
+  const {directory,cleanup} = await createReaderTemporary("calendar");
   const executablePath = join(directory, "SimulatorCalendarChrome.exe");
-  const cleanup = () => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   try {
     if (compiled) {
       await writeFile(executablePath, await compiled, { flag: "wx" });

@@ -192,6 +192,7 @@ async function main(){
     paused:worker?.desiredState!=="ACTIVE",
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),
     chrome:readerGaps.chrome,calendars:calendarStatus.calendars,nativeReader,
+    ...(!calendarStatus.healthy ? {calendarActivity:calendarStatus.calendarActivity} : {}),
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),
     removed:read("storage.log").split(/\r?\n/).filter(line=>line.endsWith(" removed") &&

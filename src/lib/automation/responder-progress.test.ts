@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
+import { calendarActivitySummary, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -191,6 +191,38 @@ it("counts restoration dates rather than today's re-verification and retains his
     {kind:"simulator",proof:null,firstRepair:t-1000,healthy:false},
     {kind:"simulator",proof:null,firstRepair:t+1,healthy:false},
   ],t)).toMatchObject({outdoor:1,today:0,week:0,regressions:1});
+});
+it("reports fresh failed reads separately without proving coverage or advancing a pending update",()=>{
+  const prior=nativeTick(previousV6(),t-60000,firstRelease,[oldRelease]);
+  const failure=(key:"berlin"|"concord")=>{
+    const offering={id:key,kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
+      monitoringState:"DEGRADED_RETRYING",automationEligibility:"ALLOWED",verifiedAt:new Date(t-86400000),
+      lastFailureAt:new Date(t-50000),providerFamilyKey:"PUBLIC_BROWSER_SIMULATOR",providerMetadata:{calendar:key},
+      bookingUrl:calendars[key].booking,evidenceUrl:calendars[key].booking,supportedDurationsMinutes:[60],
+      course:{timeZone:venueClock}} as unknown as CourseOffering & {course:{timeZone:string}};
+    const calendar={offeringId:key,observedAt:new Date(t-60000),readerVersion:firstRelease,failure:"CALENDAR",
+      sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering),days:null,nextCheckAt:new Date(t+150000)} as SimulatorCalendar;
+    return {offering,calendar};
+  };
+  const berlin=failure("berlin"), concord=failure("concord");
+  const status=progressCalendarStatus([concord,berlin],t);
+  expect(status).toMatchObject({healthy:false,calendars:0});
+  const nativeReader=nativeReaderProgress({expected:firstRelease,versions:[],checked:t,previous:prior.nativeReader},()=>true);
+  const report=sampleSchema.parse(measure({...tick(),calendars:status.calendars,calendarActivity:status.calendarActivity,nativeReader},prior));
+  expect(report).toMatchObject({since:null,samples:0,interruptions:["Calendar coverage incomplete"],
+    nativeReader:{status:"unavailable",observed:[],pending:prior.nativeReader?.pending}});
+  expect(calendarActivitySummary(report,t)).toEqual({recent:true,failed:["Berlin","Concord"],nextRetry:t+150000});
+  expect(calendarActivitySummary(report,t+300000)).toMatchObject({recent:false,nextRetry:null});
+  expect(calendarActivitySummary(report,t+maxSampleGap+1)).toBeNull();
+  expect(calendarActivitySummary(report,t-1)).toBeNull();
+  expect(calendarActivitySummary(sampleSchema.parse(prior),t)).toBeNull();
+  for (const patch of [{failure:"unknown"},{readerVersion:"unverified"},{offeringId:"different"},
+      {observedAt:new Date(t+1)},{observedAt:new Date(t-300001)},{sourceFingerprint:"stale"},{days:[]}]) {
+    const status=progressCalendarStatus([{...berlin,calendar:{...berlin.calendar,...patch}}],t);
+    expect(status.calendarActivity).toEqual([]);
+  }
+  expect(measure({...tick(),calendars:0,calendarActivity:[]},null).interruptions)
+    .toContain("No recent calendar activity confirmed");
 });
 it("requires each calendar's current source, clock, read result and consumer verification binding",()=>{
   const at=new Date(t-100000);

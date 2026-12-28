@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { AUTOMATION_WORKERS, isAutomationWorkerOverdue } from "@/lib/automation/worker-state";
-import { maxSampleGap, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
+import { calendarActivitySummary, maxSampleGap, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
@@ -125,6 +125,7 @@ function verificationTime(sample: Progress, now: number) {
 function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
   if (!sample) return <p>No verified responder report is available. Check worker health below.</p>;
   const stale=sample.checked>now || now-sample.checked>maxSampleGap;
+  const activity=calendarActivitySummary(sample,now);
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
   const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
     minutes>=60?Math.floor(minutes/60)+"h "+minutes%60+"m":minutes+"m";
@@ -140,8 +141,11 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":
       sample.today+" today · "+sample.week+" in 7 days"}</strong>
       <span>Responder repairs working at last report</span>
-      {!stale && sample.nativeReader?.status==="updating" && sample.nativeReader.pending &&
-        <span>Calendar reader update pending for {Math.max(0,Math.floor((sample.checked-sample.nativeReader.pending.since)/60000))} min</span>}</div>
+      {activity && <span>{activity.recent ? "Recent calendar reader activity" : "Calendar reader activity at last report"}
+        {activity.failed.length>0 && <> · Failed checks at {activity.failed.join(", ")}</>}
+        {activity.nextRetry && <> · Next retry due {formatDateTime(new Date(activity.nextRetry))}</>}</span>}
+      {!stale && sample.nativeReader?.pending &&
+        <span>Calendar reader update pending for {Math.max(0,Math.floor((sample.checked-sample.nativeReader.pending.since)/60000))} min at last report</span>}</div>
     <div><strong>{stale?"Report overdue":sample.evidenceVersion!==6?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{verificationTime(sample,now)}</span>
       {(sample.interruptions.length>0 || sample.restartReason) && <span>{sample.interruptions.join(" · ") || sample.restartReason}</span>}

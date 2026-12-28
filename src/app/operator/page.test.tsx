@@ -55,6 +55,24 @@ function receipt(age:number) {
     calendars:checked,worktrees:6,freeGB:540,removed:0,interruptions:["1 overdue assignment"],
     outdoor:0,simulators:8,today:0,week:8,reviewedOutdoor:27,reviewedSimulators:8,regressions:0}};
 }
+it("shows failed calendars and pending updates without implying a stale reader is active",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(0), expected="b".repeat(40);
+  const snapshot={...row,audit:{...row.audit,calendars:0,interruptions:["Calendar coverage incomplete"],
+    nativeReader:{expected,status:"unavailable",observed:[],pending:{target:expected,since:+now-600000}},
+    calendarActivity:["concord","berlin"].map(key=>({key,observedAt:+now-10000,readerVersion:"a".repeat(40),
+      failure:"CALENDAR",nextCheckAt:+now+200000}))}};
+  for (const age of [0,360000,1020000]) {
+    vi.setSystemTime(+now+age);
+    report.mockResolvedValueOnce(snapshot);
+    await show({});
+    expect(!!screen.queryByText(/Recent calendar reader activity/)).toBe(age===0);
+    expect(!!screen.queryByText(/Next retry due/)).toBe(age===0);
+    expect(!!screen.queryByText(/Failed checks at Berlin, Concord/)).toBe(age<1020000);
+    expect(!!screen.queryByText(/Calendar reader update pending for 10 min at last report/)).toBe(age<1020000);
+    cleanup();
+  }
+});
 it("warns on the overview even when dispatch is current and another interruption is present",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
   report.mockResolvedValueOnce(receipt(22*3600000));

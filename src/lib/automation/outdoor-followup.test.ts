@@ -94,12 +94,26 @@ it("discovers a replacement official county link without fetching it or the obso
   expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).toBe("CHECK_NEW_BOOKING_LINK");
   expect(read).toHaveBeenCalledTimes(2);expect(publicFetch).not.toHaveBeenCalled();
 });
-it.each(["linked","unavailable"])("retains one old-portal reachability check when the source is %s",async mode=>{
+it("checks the portal only while the named official page still links it",async()=>{
   const publicFetch=vi.fn(async()=>new Response("missing",{status:404}));
-  const read=async(finalUrl:string)=>{if(mode==="unavailable")throw Error("unavailable");
-    return {finalUrl,html:`<a href="${portal}">Book Tee Times</a>`};};
+  const read=async(finalUrl:string)=>({finalUrl,html:`<h1>Latah Creek</h1><a href="${portal}">Book Tee Times</a>`});
   expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).toBe("COUNTY_BOOKING_404");
   expect(publicFetch).toHaveBeenCalledTimes(1);expect(publicFetch).toHaveBeenCalledWith(portal,expect.objectContaining({redirect:"manual"}));
+});
+it("does not renew a stale county 404 when the official page failed, moved or advertises multiple choices",async()=>{
+  const publicFetch=vi.fn(async()=>new Response(null,{status:404})), observe=vi.fn();
+  const link=`<a href="${portal}">Book Tee Times</a>`;
+  for(const mode of ["failed","moved","unnamed","competing"]){
+    const read=async(url:string)=>{
+      if(mode==="failed")throw Error("unavailable");
+      return {finalUrl:mode==="moved"?url+"/other":url,html:(mode==="unnamed"?"":"<h1>Latah Creek</h1>")+link+
+        (mode==="competing"?'<a href="https://new.cps.golf/">Check openings</a>':"")};
+    };
+    expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch,observe}))
+      .toBe(mode==="competing"?"NEEDS_RENDERED_REVIEW":"SOURCE_UNAVAILABLE");
+  }
+  expect(publicFetch).not.toHaveBeenCalled();
+  expect(observe).not.toHaveBeenCalled();
 });
 it("does not keep probing a portal removed by the current official course page",async()=>{
   const publicFetch=vi.fn(async()=>{throw Error("Obsolete source must not be read");});
@@ -109,7 +123,7 @@ it("does not keep probing a portal removed by the current official course page",
 });
 it("keeps sign-in changes distinct from a public calendar",async()=>{
   const publicFetch=vi.fn(async()=>{throw Error("Login must not be read");});
-  const read=async(finalUrl:string)=>({finalUrl,html:'<a href="https://provider.example/sign-in">Book Tee Times</a>'});
+  const read=async(finalUrl:string)=>({finalUrl,html:'<h1>Latah Creek</h1><a href="https://provider.example/sign-in">Book Tee Times</a>'});
   expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).toBe("SIGN_IN_LINK");
   expect(publicFetch).not.toHaveBeenCalled();
 });

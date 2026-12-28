@@ -3,6 +3,7 @@ import { matchesObservation, observedSourceLimits, sourceObservation, type Sourc
 import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
+import { OfficialSiteHttpError } from "./search-monitoring-discovery";
 import { inspectDirectories,lateDirectoryNotices,signedCityNotice } from "./outdoor-directory-recovery";
 import { directoryResult } from "../local-reader/outdoor-directory";
 import type { LocalReaderJob } from "@prisma/client";
@@ -13,6 +14,38 @@ const venue={id:"course",name:"Range Golf Course",incidentId:"support",cycle:2,r
 const watch:WatchPlan={courseId:venue.id,incidentId:venue.incidentId,cycle:2,revision:3,checked,next,reason:"PHONE"};
 const evidence:SourceEvidence={kind:"official",reason:"PHONE",url:"https://example.org/"};
 const receipt=sourceObservation(venue,evidence,checked,next,sha)!;
+
+it("keeps the previous portal 404 separate from a refused county page",async()=>{
+  const course={...venue,name:"Latah Creek Golf Course",address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA",
+    website:"https://www.spokanecounty.org/1141/Hangman-Valley"};
+  const page=countyCoursePage(course)!,observe=vi.fn();
+  const read=async()=>{throw new OfficialSiteHttpError(403,page);};
+  const publicFetch=vi.fn(async()=>new Response(null,{status:404}));
+  const reason=await checkOutdoorSource(course,async()=>false,{read,publicFetch,observe});
+  expect(reason).toBe("COUNTY_PAGE_DENIED");
+  const finding=observe.mock.calls[0][0];
+  expect(finding).toEqual({reason,kind:"countyProbe",httpStatus:404,url:"https://spokanecounty.szenconnect.com/",
+    page,pageStatus:403});
+  expect(sourceObservation({...course,name:"Liberty Lake Golf Course"},finding,checked,next,sha)).toBeNull();
+  expect(sourceObservation(course,{...finding,pageStatus:500},checked,next,sha)).toBeNull();
+  const saved=sourceObservation(course,finding,checked,next,sha)!;
+  expect(matchesObservation(saved,{...watch,reason:"COUNTY_PAGE_DENIED"},venue.updatedAt)).toBe(true);
+  expect(matchesObservation(saved,{...watch,reason:"COUNTY_BOOKING_404"},venue.updatedAt)).toBe(false);
+  const old={outcome:reason,fingerprint:"county",checked};
+  expect(outdoorRetryDelay(old)).toBe(21600000);
+  expect(outdoorRetryDelay({...old,unchangedAttempts:6})).toBe(86400000);
+  expect(unchangedOutdoorSource(old,"VERIFY_REOPENED_COUNTY_PORTAL")).toBe(false);
+  expect(unchangedOutdoorSource(old,"CHECK_NEW_BOOKING_LINK")).toBe(false);
+  expect(outdoorFinding(reason)?.latestMessage).toMatch(/current link is unverified/);
+  observe.mockClear();publicFetch.mockClear();
+  for(const error of [new OfficialSiteHttpError(403,page+"/elsewhere"),new OfficialSiteHttpError(503,page),Error("403")]){
+    expect(await checkOutdoorSource(course,async()=>false,{read:async()=>{throw error;},publicFetch,observe})).toBe("SOURCE_UNAVAILABLE");
+  }
+  expect(publicFetch).not.toHaveBeenCalled();expect(observe).not.toHaveBeenCalled();
+  expect(await checkOutdoorSource(course,async()=>false,{read,publicFetch:async()=>new Response(null,{status:200}),observe}))
+    .toBe("VERIFY_REOPENED_COUNTY_PORTAL");
+  expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({kind:"reachablePortal",httpStatus:200}));
+});
 const course={id:venue.id,updatedAt:venue.updatedAt,isPublic:true,monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
   preferences:[],supportIncident:{id:venue.incidentId,cycle:2,revision:3,status:"NEEDS_HUMAN",activeRealSearchCount:0,
     decisionAt:null,resolution:null,resolvedAt:null,activeBatchId:null,nextAttemptAt:null,
@@ -163,7 +196,7 @@ it("uses the current published county course page and distinguishes a missing po
   expect(official).toBe("https://www.spokanecounty.gov/1210/Liberty-Lake");
   expect(countyCoursePage({...c,address:null})).toBeNull();
   const observe=vi.fn();
-  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<a href="https://spokanecounty.szenconnect.com/">Book a Tee Time</a>'}));
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Liberty Lake</h1><a href="https://spokanecounty.szenconnect.com/">Book a Tee Time</a>'}));
   for (const status of [503,404]) await checkOutdoorSource(c,async()=>false,{observe,read,publicFetch:async()=>new Response("",{status})});
   expect(read).toHaveBeenCalledWith(official,official);
   expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({httpStatus:404,reason:"COUNTY_BOOKING_404"}));

@@ -21,6 +21,9 @@ const source = z.discriminatedUnion("kind", [
   z.object({ kind:z.literal("place"), reason:z.enum(["PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"]) }).strict(),
   z.object({ kind:z.literal("portal"), reason:z.literal("COUNTY_BOOKING_404"),
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(404) }).strict(),
+  z.object({ kind:z.literal("countyProbe"), reason:z.literal("COUNTY_PAGE_DENIED"),
+    url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(404),pageStatus:z.literal(403),
+    page:z.enum(["https://www.spokanecounty.gov/1141/Latah-Creek","https://www.spokanecounty.gov/1210/Liberty-Lake"]) }).strict(),
   z.object({ kind:z.literal("reachablePortal"), reason:z.literal("VERIFY_REOPENED_COUNTY_PORTAL"),
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(200) }).strict(),
   z.object({ kind:z.literal("directory"), reason:z.literal("CITY_BOOKING_PAUSED"),
@@ -47,6 +50,8 @@ export function sourceObservation(c:Event, finding:SourceEvidence, checked:numbe
   const row = audit.safeParse({courseId:c.id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
     courseUpdated:+c.updatedAt,checked,expires,source:finding});
   if (!row.success || !release.test(sha) || +c.updatedAt>checked || expires<=checked ||
+      (finding.kind==="countyProbe" && c.name!==(finding.page.endsWith("/Latah-Creek")
+        ?"Latah Creek Golf Course":"Liberty Lake Golf Course")) ||
       expires-checked>7*86400000 || ("observed" in finding &&
         (finding.observed>checked || checked-finding.observed>3600000))) return null;
   return {id:idFor(c.id,checked),promptVersion:sourceEvidenceVersion,status:"COMPLETED" as const,

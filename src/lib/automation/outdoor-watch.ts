@@ -13,7 +13,7 @@ const maxAge = 16 * 60_000;
 const maxDelay = 7 * 86_400_000;
 const reason = z.enum([
   "CITY_BOOKING_PAUSED", "DIRECTORY_READ_DENIED", "DIRECTORY_SERVER_DENIED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
-  "VERIFY_REOPENED_COUNTY_PORTAL",
+  "VERIFY_REOPENED_COUNTY_PORTAL", "COUNTY_PAGE_DENIED",
   "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
   "EMAIL_VERIFICATION_REQUIRED", "READER_ACCESS_CHALLENGE", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
   "PRIVATE_CLUB_NOTICE", "RESIDENT_ASSOCIATION", "PRACTICE_FACILITY", "PACKAGE_DIRECTORY",
@@ -33,6 +33,7 @@ export const identityMessages = {
   DIRECTORY_READ_DENIED: "The city directory refused the background reader’s request (HTTP 403). Online booking status is unverified.",
   DIRECTORY_SERVER_DENIED: "The browser could not verify the city directory. The server received HTTP 403. Online booking status is unknown.",
   VERIFY_REOPENED_COUNTY_PORTAL: "The county portal responded. The calendar for this course still needs verification.",
+  COUNTY_PAGE_DENIED: "The county site denied the server read (403). The previous booking link returned 404. The current link is unverified.",
   EMAIL_VERIFICATION_REQUIRED: "The public tee sheet redirects to email verification.",
   READER_ACCESS_CHALLENGE: "The reader reported an access challenge on the official booking page. The calendar is still unverified.",
   PRIVATE_CLUB_NOTICE: "The club identifies itself as private. Recheck for public play.",

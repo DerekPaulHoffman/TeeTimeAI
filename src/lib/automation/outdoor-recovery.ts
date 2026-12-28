@@ -143,7 +143,8 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
   // directory read, without imposing the week-long course review interval.
   if(previous?.outcome==="DIRECTORY_UNAVAILABLE")
     return Math.min(6,2**Math.min(3,Math.max(0,(previous.unchangedAttempts??1)-1)))*3600000;
-  const directoryDenied=previous?.outcome==="DIRECTORY_READ_DENIED" || previous?.outcome==="DIRECTORY_SERVER_DENIED";
+  const directoryDenied=previous?.outcome==="DIRECTORY_READ_DENIED" || previous?.outcome==="DIRECTORY_SERVER_DENIED" ||
+    previous?.outcome==="COUNTY_PAGE_DENIED";
   const base=directoryDenied || ["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED","READER_ACCESS_CHALLENGE"]
     .includes(previous?.outcome??"")?21600000:86400000;
   const delay=deferredSources.has(previous?.outcome??"")

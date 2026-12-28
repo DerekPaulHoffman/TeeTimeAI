@@ -1,5 +1,5 @@
-import {inspectPage} from "./outdoor-calendar-verification";
-import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {driverSignIn,inspectPage,teeTimeDestinations} from "./outdoor-calendar-verification";
+import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import type {SourceEvidence} from "./outdoor-source-evidence";
 
@@ -81,29 +81,65 @@ export function nextEvidence(text:string,booking:boolean) {
 
 type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>;publicFetch?:typeof fetch;now?:()=>Date;
   observe?:(source:SourceEvidence)=>void};
+
+// A replacement is a research signal only. Reject competing buttons even
+// when one is unrecognized by the provider parser or appears on a child page.
+async function alternateSource(site:string,name:string,finalUrl:string,facts:ReturnType<typeof inspectPage>,
+  read:NonNullable<SourceReaders["read"]>) {
+  const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl};
+  const ambiguous=(page:Parameters<typeof outdoorSourceHints>[0])=>
+    teeTimeDestinations(page.linkCandidates??[]).length>1 || outdoorSourceHints(page).urls.length>1;
+  if(ambiguous(initial))return "NEEDS_RENDERED_REVIEW";
+  let competing=false;
+  const hints=await followOutdoorSourceHints(site,name,initial,read,page=>{
+    if(page!==initial && ambiguous(page))competing=true;
+  });
+  if(competing)return "NEEDS_RENDERED_REVIEW";
+  if(hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1){
+    const candidate=new URL(hints.urls[0]);
+    if(candidate.href===county)return "COUNTY_PORTAL";
+    if(candidate.protocol==="https:" && candidate.origin!==new URL(finalUrl).origin)return "CHECK_NEW_BOOKING_LINK";
+    return "NEEDS_RENDERED_REVIEW";
+  }
+  return hints.reason;
+}
+
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
   if(portal) {
-    // A historic shared portal is only a fallback. First inspect the current
-    // official page; newly advertised links remain research, never bindings.
+    // A shared portal's status only describes this course when the current
+    // named page still advertises it as the sole booking destination.
+    const coursePage=countyCoursePage(c)!;
+    const home=new URL(coursePage);
+    let denied=false;
     try{
-      const home=new URL(countyCoursePage(c)!);
       const page=await read(home.href,home.href),facts=inspectPage(page.html,page.finalUrl,c.name);
-      if(new URL(page.finalUrl).protocol!=="https:"||new URL(page.finalUrl).hostname.replace(/^www\./,"")!==home.hostname.replace(/^www\./,""))
-        throw Error("Official source changed");
-      const hints=await followOutdoorSourceHints(home.href,c.name,{linkCandidates:facts.links,
-        visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl},read);
-      if(hints.urls.length===1&&hints.urls[0]!==portal&&hints.reason==="CHECK_COURSE_IDENTITY")return "CHECK_NEW_BOOKING_LINK";
+      if(![home.href,home.href+"/"].includes(page.finalUrl) || !facts.headings.length)
+        return "SOURCE_UNAVAILABLE";
+      const reason=await alternateSource(home.href,c.name,page.finalUrl,facts,read);
+      if(reason==="CHECK_NEW_BOOKING_LINK")return reason;
       const stillLinked=facts.links.some(link=>link.url===portal&&/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/iu.test(link.label));
-      if(!stillLinked){
-        if(hints.reason==="SIGN_IN_LINK")return "SIGN_IN_LINK";
-        if(hints.reason==="RESERVATIONS_PAUSED")return "RECHECK_REOPENING";
+      if(!stillLinked || reason!=="COUNTY_PORTAL"){
+        if(reason==="SIGN_IN_LINK")return "SIGN_IN_LINK";
+        if(reason==="RESERVATIONS_PAUSED")return "RECHECK_REOPENING";
+        if(teeTimeDestinations(facts.links).length)return "NEEDS_RENDERED_REVIEW";
         return nextEvidence(facts.text,false);
       }
-    }catch{/* Retain the old portal's reachability check, without claiming identity. */}
+    }catch(error){
+      // The legacy portal is independently reviewable. An official page
+      // refusing the read cannot attest that it still links that portal.
+      if(!(error instanceof OfficialSiteHttpError) || error.status!==403 || error.finalUrl!==home.href)
+        return "SOURCE_UNAVAILABLE";
+      denied=true;
+    }
     const response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
     await response.body?.cancel();
+    if(denied && response.status===404) {
+      readers.observe?.({kind:"countyProbe",url:portal,httpStatus:404,page:coursePage,
+        pageStatus:403,reason:"COUNTY_PAGE_DENIED"});
+      return "COUNTY_PAGE_DENIED";
+    }
     if(response.status===404)readers.observe?.({kind:"portal",url:portal,httpStatus:404,reason:"COUNTY_BOOKING_404"});
     // The county shares one portal. A successful HTTP request is a change in
     // reachability only. It cannot identify either course or prove availability.
@@ -135,19 +171,30 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(seasonalSource&&[seasonalSource,seasonalSource+"/"].includes(page.finalUrl)&&
     balloonFiestaSeasonClosed(c,facts.text,(readers.now??(()=>new Date()))()))return official("RECHECK_REOPENING",page.finalUrl,true);
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
+  const login=targets.filter(l=>driverSignIn.test(l.url));
+  if(login.length || driverSignIn.test(c.detectedBookingUrl??"")){
+    // A rates page may expose a signed-out calendar beside an unchanged
+    // login button. Inspect only the same-site public navigation and never
+    // replace a saved booking URL or record the link as availability.
+    const short=c.name.replace(/^(?:[A-Z]\.\s*){2,}/u,"").trim().toLowerCase();
+    const known=login.length>0 && short!==c.name.toLowerCase() && short.length>=8 && facts.text.toLowerCase().includes(short) &&
+      login.every(l=>l.url===c.detectedBookingUrl);
+    if(!sameSite || (!facts.headings.length && !known && !matches))return "NO_CORROBORATED_VENUE";
+    const destinations=teeTimeDestinations(facts.links);
+    const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl};
+    const direct=outdoorSourceHints(initial);
+    if(destinations.length || direct.urls.length){
+      if(!facts.headings.length && !known)return "NO_CORROBORATED_VENUE";
+      const reason=await alternateSource(url.href,c.name,page.finalUrl,facts,read);
+      return reason==="CHECK_NEW_BOOKING_LINK"?reason:"NEEDS_RENDERED_REVIEW";
+    }
+    if(login.length && login.length===targets.length)return official("SIGN_IN_LINK",page.finalUrl,matches || known);
+  }
   // A second public provider can appear next to a phone button or a login.
   // Surface it to the normal identity verifier before renewing an old reason.
   const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl});
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))return "CHECK_NEW_BOOKING_LINK";
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
-  if(targets.length && targets.every(l=>/^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/.test(l.url))) {
-    // Some sites omit initials in the title. Also require the exact existing
-    // destination in that case; the shorter name alone is not a match.
-    const short=c.name.replace(/^(?:[A-Z]\.\s*){2,}/u,"").trim().toLowerCase();
-    const known=short!==c.name.toLowerCase() && short.length>=8 && facts.text.toLowerCase().includes(short) &&
-      targets.every(l=>l.url===c.detectedBookingUrl);
-    return official("SIGN_IN_LINK",page.finalUrl,matches || known);
-  }
   if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return official("PHONE");
   if(targets.length===1 && new URL(targets[0].url).origin===new URL(page.finalUrl).origin &&
       /\/tee%20times\.html$/i.test(new URL(targets[0].url).pathname)) {

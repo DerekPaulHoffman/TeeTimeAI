@@ -229,7 +229,7 @@ async function runWithMonitoringDiscoveryProviderObservation<T>(input: {
   }
 }
 
-class OfficialSiteHttpError extends Error {
+export class OfficialSiteHttpError extends Error {
   constructor(
     readonly status: number,
     readonly finalUrl: string
