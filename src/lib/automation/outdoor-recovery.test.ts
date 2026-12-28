@@ -1,6 +1,6 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
-import {citySheet,movedCityPage,openingCheckFingerprint,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
+import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -116,6 +116,14 @@ it("only rechecks the updated ActivityReg calendar without resetting other coold
     expect(openingCheckFingerprint({...row,url:other},"1.13.48")).toBe(JSON.stringify(old));
     expect(openingCheckFingerprint({...row,url:other,incidentStatus:"NEEDS_HUMAN"},"1.13.48")).toBe(JSON.stringify([...old,"stalled"]));
   }
+});
+
+it("backs off public sheet access blocks without treating them as confirmed openings",()=>{
+  expect(openingCheckRetryDelay("READER_ACCESS_CHALLENGE")).toBe(86400000);
+  expect(openingCheckRetryDelay("awaiting_openings")).toBe(86400000);
+  for(const result of ["WORKER_FAILED","incomplete","READER_UNCONFIRMED"])
+    expect(openingCheckRetryDelay(result)).toBe(3600000);
+  expect(scheduledOutdoorSearch([{type:"public-sheet-blocked",courseId:"course"}],0)).toBeNull();
 });
 
 it("requires the corrected Meadows reader before restarting monitoring",()=>{

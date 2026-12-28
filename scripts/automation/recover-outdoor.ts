@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { openingCheckFingerprint, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, openingCheckRetryDelay, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -106,7 +106,8 @@ async function main() {
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54"].includes(manifest.version)?"1.13.50":manifest.version;
+  // Classifying a block in 1.13.55 does not warrant an earlier retry.
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
@@ -141,8 +142,8 @@ async function main() {
     });
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:openingCheckFingerprint(c,calendarVersion)}))
-    .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=
-      (["READER_UNCONFIRMED","incomplete","WORKER_FAILED"].includes(prior[c.id].outcome)?3600000:86400000));
+    .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint ||
+      Date.now()-prior[c.id].checked>=openingCheckRetryDelay(prior[c.id].outcome));
   // Give failed preflight checks an hour to recover before looking
   // for more links. Do not let a duplicate work item bypass its cooldown.
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
@@ -175,6 +176,7 @@ async function main() {
   }
   const before=new Date();
   const accessChecks=new Map<string,CpsCheck|null>();
+  const blockedSheets=new Set<string>();
   const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
     const verificationEnv={...process.env};
@@ -184,6 +186,12 @@ async function main() {
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
     child.once("error",reject);
     child.on("message",message=>{
+      if(message && typeof message==="object" && "type" in message && message.type==="public-sheet-blocked" &&
+          "courseId" in message && typeof message.courseId==="string" && batch.some(v=>v.id===message.courseId) &&
+          follow.some(v=>v.id===message.courseId && v.family==="PUBLIC_SHEET")) {
+        blockedSheets.add(message.courseId);
+        return;
+      }
       const check=cpsCheck.safeParse(message);
       if(check.success && batch.some(v=>v.id===check.data.courseId)) {
         const id=check.data.courseId;
@@ -278,8 +286,10 @@ async function main() {
     const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||
       courses.some(v=>v.id===c.id && (v.family==="TENFORE" || reviewedPublicCalendar(v)))) &&
       probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
+    // This signal only extends the normal retry interval. It cannot establish
+    // monitoring, approve a source, or change the incident.
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
-      candidateFailed?"WORKER_FAILED":"READER_UNCONFIRMED";
+      candidateFailed?"WORKER_FAILED":blockedSheets.has(c.id)?"READER_ACCESS_CHALLENGE":"READER_UNCONFIRMED";
     if (outcome==="verified" && process.env.SCHEDULED_VERIFICATION==="1") {
       const sha=git("rev-parse","HEAD");
       const incident=await prisma.courseSupportIncident.findUnique({where:{courseId:c.id}});
@@ -317,7 +327,7 @@ async function main() {
     const finding=directory.get(c.id);
     if(finding && !candidateFailed && !probes.length)
       outcome=preferredSourceFinding(finding,outcome);
-    const note = outdoorFinding(outcome);
+    const note = blockedSheets.has(c.id) ? null : outdoorFinding(outcome);
     let noted=0;
     if (note && venue && !candidateFailed && !probes.length && enabled()) {
       const updated=await prisma.courseSupportIncident.updateMany({

@@ -25,8 +25,13 @@
   const meadowsForm=doc=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && meadowsField(doc);
   const matchesFilters=(doc,date)=>meadowsForm(doc)?.value===numeric(date) &&
     doc.querySelector("#checked0")?.checked && doc.body.innerText.includes("Desired Time\nAll\nSearch");
+  function isAccessChallenge(doc) {
+    const text=doc.body?.innerText??"";
+    return /captcha|verify (?:that )?you(?:'re| are) (?:a )?human|just a moment|checking your browser|security verification|turnstile|waiting room|access denied/i.test(text) ||
+      (/you have been blocked|unable to access/i.test(text) && /security service|why have i been blocked|security solution/i.test(text));
+  }
   function requirePublicForm(doc) {
-    if(/captcha|verify (?:that )?you(?:'re| are) (?:a )?human|just a moment|checking your browser|security verification|turnstile|waiting room|access denied|sign out|log out/i.test(doc.body.innerText))
+    if(isAccessChallenge(doc) || /sign out|log out/i.test(doc.body.innerText))
       throw Error("Public calendar unavailable");
   }
   function dated(doc,url,date,job) {
@@ -355,7 +360,7 @@
       // Reveal the main results below the promotional carousel in this worker tab.
       times[times.length-1]?.scrollIntoView?.({block:"center",behavior:"instant"});
     }};
-  root.TeeTimeSpotPublicSheetReader={failureSnapshot,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
+  root.TeeTimeSpotPublicSheetReader={failureSnapshot,isAccessChallenge,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,
     hasEmptyNotice:doc=>doc.body.innerText.includes(emptyTrail)||doc.body.innerText.includes(emptyMeadows)||
       doc.body.innerText.includes(emptyPapillion),

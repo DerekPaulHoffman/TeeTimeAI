@@ -10,7 +10,8 @@ import {
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
 import { loadOperatorSourceWatches } from "./source-watches";
-import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
+import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
+import { currentReaderRechecks } from "./outdoor-sheet-recheck";
 
 import {
   buildCourseInventory,
@@ -139,15 +140,16 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   });
 
   const allCourseIds = allCourses.map((course) => course.id);
-  const reconfirmation = await loadOperatorReaderReconfirmation(prisma,
-    recentRestorationIds(allCourses, now), now);
   const [
+    reconfirmation,
     allLatestProbes,
     selectionCounts,
     activeAlertCounts,
     activeSyntheticAlertCounts,
     watches,
   ] = await Promise.all([
+    currentReaderRechecks(prisma, recentRestorationIds(allCourses, now),
+      allCourses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now),
     allCourseIds.length > 0
       ? prisma.$queryRaw<Pick<CourseProbe, "courseId" | "outcome" | "observedAt" | "message" | "evidenceUrl">[]>`
           SELECT latest.*
@@ -471,10 +473,10 @@ export async function loadOperatorCourseFleetCounts(
   }
 
   const courseIds = courses.map((course) => course.id);
-  const reconfirmation = await loadOperatorReaderReconfirmation(database,
-    recentRestorationIds(courses, now), now);
-  const [latestProbes, activeAlertCounts, activeSyntheticAlertCounts, watches] =
+  const [reconfirmation, latestProbes, activeAlertCounts, activeSyntheticAlertCounts, watches] =
     await Promise.all([
+      currentReaderRechecks(database, recentRestorationIds(courses, now),
+        courses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now),
       courseIds.length > 0
         ? database.courseProbe.findMany({
             where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" } },

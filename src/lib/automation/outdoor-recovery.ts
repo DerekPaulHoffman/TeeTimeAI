@@ -10,6 +10,12 @@ export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatu
     ...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])]);
 }
 
+// An explicit access barrier is a reason to wait for the next daily review.
+// Reserve the hourly recheck for incomplete readings and transient failures.
+export function openingCheckRetryDelay(outcome:string) {
+  return (["READER_UNCONFIRMED", "incomplete", "WORKER_FAILED"].includes(outcome) ? 1 : 24) * 3600000;
+}
+
 export function movedCityPage(c:{website:string|null;name:string}) {
   if(!/^[A-Za-z ]+ Golf Course$/.test(c.name)) return null;
   const slug=c.name.replaceAll(" ","-");

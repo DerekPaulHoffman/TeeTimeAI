@@ -105,6 +105,7 @@ export function Verification({
   const recentRepairs = repairs.filter(r => r.repair === "Restored" && r.repairedAt &&
     r.repairedAt.getTime() >= now.getTime() - 7 * 86400000);
   const waiting = repairs.filter(r => r.repair === "Scheduled" || r.repair === "Queued");
+  const reconfirming = repairs.filter(r => r.readerReconfirmationPending).length;
   const queued = waiting.filter(r => r.repair === "Queued").length;
   const idle = queued > 0 && !repairs.some(r => r.repair === "In progress") &&
     (!data.lastOutdoorAssignment || +now - +data.lastOutdoorAssignment >= 45 * 60_000);
@@ -215,6 +216,10 @@ export function Verification({
       <div className="ops-line">
         <strong>Outdoor repairs</strong>
         <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
+        {reconfirming > 0 && <Link prefetch={false}
+          href={pageLink({tab:"coverage"}, {mode:"OUTDOOR", result:"Awaiting reconfirmation"})}>
+          {reconfirming} awaiting reconfirmation
+        </Link>}
       </div>
       {idle && (
         <div className="ops-status has-problems" role="alert">
@@ -494,6 +499,7 @@ export function Verification({
                   [
                     "Not verified",
                     "Verified",
+                    "Awaiting reconfirmation",
                     "Review",
                     "Waiting for release",
                     "Online reservations paused",

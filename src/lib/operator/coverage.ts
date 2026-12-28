@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { loadOperatorReaderReconfirmation, outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
+import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
+import { currentReaderRechecks } from "./outdoor-sheet-recheck";
 
 export type Evidence = {
   id: string;
@@ -109,8 +110,9 @@ export async function loadCoverage(now: Date) {
         AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
-  const pending = await loadOperatorReaderReconfirmation(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
-    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)).map(row => row.id), now);
+  const pending = await currentReaderRechecks(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
+    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)).map(row => row.id),
+    rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now);
   for (const row of rows) if (pending.has(row.id) && row.mode === "OUTDOOR") {
     row.readerReconfirmationPending = true;
     row.repair = "Awaiting reconfirmation";

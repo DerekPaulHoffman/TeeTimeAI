@@ -6,9 +6,10 @@ import type { Evidence } from "@/lib/operator/coverage";
 import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
-function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now) {
+function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false) {
   const common = {
     mode: "OUTDOOR",
+    provider: "PUBLIC_SHEET",
     state: "CT",
     testing: now,
     last: now,
@@ -17,7 +18,8 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
     active: 0,
   };
   const rows = [
-    { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH" },
+    { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH",
+      ...(reconfirming ? {repair: "Awaiting reconfirmation", readerReconfirmationPending: true} : {}) },
     { ...common, id: "b", name: "Waiting course", outcome: "BOOKING_NOT_OPEN" },
     { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED", repair: "Queued" },
     {
@@ -58,12 +60,21 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       compact={compact}
       data={{ rows, speed: [], trend: [], lastOutdoorAssignment }}
       overview={overview}
-      params={compact ? {} : { group: "requested", result: "Not verified" }}
+      params={compact ? {} : reconfirming ? {mode: "OUTDOOR", result: "Awaiting reconfirmation"} :
+        { group: "requested", result: "Not verified" }}
     />,
   );
 }
 afterEach(cleanup);
 describe("operator summary", () => {
+  it("links directly to pending browser checks without including other failed courses", () => {
+    report(false, 0, now, true);
+    expect(screen.getByRole("link",{name:"1 awaiting reconfirmation"}).getAttribute("href"))
+      .toBe("/operator?tab=coverage&mode=OUTDOOR&result=Awaiting+reconfirmation");
+    expect(screen.getByRole("option",{name:"Awaiting reconfirmation"})).toBeTruthy();
+    expect(screen.getByText("Empty course")).toBeTruthy();
+    expect(screen.queryByText("Failed course")).toBeNull();
+  });
   it("flags idle outdoor dispatch with queued repairs", () => {
     report(true, 0, new Date(+now - 45 * 60_000));
     expect(screen.getByText("Check the outdoor responder")).toBeTruthy();

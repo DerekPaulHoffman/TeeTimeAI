@@ -89,6 +89,19 @@ it.each(["ready","replaced picker","reset date","same input reset","persistent r
     expect(clicks).toBeLessThanOrEqual(2);
   });
 
+it("stops on a public sheet access block before selecting a day",async()=>{
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader");
+  const url="https://moorheadgolf.activityreg.com/teeTimes";
+  const job={courseKey:"meadows",targetDate:"2026-12-29",players:2,bookingUrl:url,courseName:"The Meadows"};
+  const doc={body:{innerText:"Sorry, you have been blocked. You are unable to access ActivityReg. This site uses a security service."}};
+  expect(reader.isAccessChallenge(doc)).toBe(true);
+  await expect(reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("wait")}))
+    .rejects.toThrow("Public calendar unavailable");
+  expect(reader.failureSnapshot(job,url,"ACCESS_CHALLENGE")).toMatchObject({status:"ACCESS_CHALLENGE",slots:[]});
+  for(const innerText of ["Unable to access that tee time","Calendar blocked for an event","Security service contact","No times available."])
+    expect(reader.isAccessChallenge({body:{innerText}})).toBe(false);
+});
+
 it("requires a refreshed Meadows result when desktop filters remain mounted",async()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
   const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
@@ -861,7 +874,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.54");
+    expect(manifest.version).toBe("1.13.55");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

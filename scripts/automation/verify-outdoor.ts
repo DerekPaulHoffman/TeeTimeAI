@@ -346,6 +346,9 @@ async function main() {
           await wait(2500);
           const read=await getLocalReaderCourseVerification(req);
           if(!read || read.status==="PENDING") continue;
+          if(read.status==="TERMINAL" && read.resultStatus==="ACCESS_CHALLENGE" &&
+              c.family==="PUBLIC_SHEET" && rotation && process.send)
+            process.send({type:"public-sheet-blocked",courseId:c.id});
           if(read.status!=="COMPLETED") break;
           dated.set(c.id,{...c,id:job.id,url:job.bookingUrl,since,updatedAt:since});
           return;
