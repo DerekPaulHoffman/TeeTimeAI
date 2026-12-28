@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -105,8 +105,8 @@ async function main() {
   const watches: WatchPlan[] = [];
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
-  // Browser window handling has no bearing on provider strategy or cooldowns.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53"].includes(manifest.version)?"1.13.50":manifest.version;
+  // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
@@ -140,7 +140,7 @@ async function main() {
       }
     });
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
-    fingerprint:JSON.stringify(["openings",c.cycle,c.url,calendarVersion,...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])])}))
+    fingerprint:openingCheckFingerprint(c,calendarVersion)}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint || Date.now()-prior[c.id].checked>=
       (["READER_UNCONFIRMED","incomplete","WORKER_FAILED"].includes(prior[c.id].outcome)?3600000:86400000));
   // Give failed preflight checks an hour to recover before looking

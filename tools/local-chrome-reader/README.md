@@ -1,6 +1,11 @@
 # Local Chrome tee-time reader
 
-Version 1.13.53 never creates a desktop Chrome window. On the Windows host
+Version 1.13.54 handles a date picker that resets while The Meadows loads.
+It allows one more selection within the existing time limit. Search runs
+only on the public form with the requested date and course selected. A
+fresh result is still required even if the page showed no times before.
+
+The reader never creates a desktop Chrome window. On the Windows host
 the paired extension claims and submits signed jobs. A local helper renders
 the public pages in disposable, sandboxed headless Chromium profiles. The
 helper receives only the public observation and a temporary identifier.

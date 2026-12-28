@@ -31,6 +31,64 @@ it("reads only available online times within The Meadows after a dated search",a
   expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
 });
 
+it.each(["ready","replaced picker","reset date","same input reset","persistent reset","wrong course","challenge","disabled day","wrong date"])(
+  "recovers a remounted Meadows date picker without trusting the prior result (%s)",async scenario=>{
+    const url="https://moorheadgolf.activityreg.com/teeTimes";
+    const job={courseKey:"meadows",targetDate:"2026-12-29",players:2,bookingUrl:url,courseName:"The Meadows"};
+    const el={getBoundingClientRect:()=>({width:24}),getAttribute:()=>null};
+    const form="Moorhead Golf Courses\nThe Meadows\nVillage Green\nDate\nDesired Time\nAll\nSearch";
+    const area={innerText:"The Meadows\nThere are no available tee times based on the selected filters."};
+    const title={...el,innerText:"The Meadows",parentElement:area};
+    const body={innerText:form+"\nAvailable Tee Times\n"+area.innerText};
+    let now=10000,opened=false,opens=0,clicks=0,searches=0;
+    let input={...el,value:"12/28/2026"};
+    const picker={...el,click:()=>{
+      opens++;
+      if(scenario==="replaced picker" && opens===1) input={...input};
+      else opened=true;
+    }};
+    const day={...el,disabled:scenario==="disabled day",
+      getAttribute:(attr:string)=>attr!=="aria-label"?null:scenario==="wrong date"?
+        "Choose Sunday, November 29th, 2026":"Choose Tuesday, December 29th, 2026",
+      click:()=>{
+        clicks++;
+        opened=false;
+        if(scenario==="same input reset" && clicks===1) return;
+        if(scenario==="challenge") body.innerText+="\nVerify you are human";
+        if(scenario==="persistent reset" || (scenario==="reset date" && clicks===1)) input={...input};
+        else input.value="12/29/2026";
+      }};
+    const search={...el,innerText:"Search",click:()=>{
+      searches++;
+      expect(input.value).toBe("12/29/2026");
+      title.parentElement={...area};
+    }};
+    const doc={body,querySelector:()=>({checked:scenario!=="wrong course"}),
+      querySelectorAll:(q:string)=>q==="button"?[search]:q===".ui.header"?[title]:
+        q.startsWith("input")?[input]:q.includes("datepicker")?[picker]:
+        q.includes("gridcell") && opened?[day]:[]};
+    class Clock extends Date {static now(){return now;}}
+    const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+
+      "\nTeeTimeSpotPublicSheetReader",{document:doc,Date:Clock,URL});
+    const select=reader.selectCalendarDate(doc,job,()=>url,now+25000,async(ms:number)=>{now+=ms});
+    if(["ready","replaced picker","reset date","same input reset"].includes(scenario)) {
+      await select;
+      expect(searches).toBe(1);
+      expect(opens).toBe(scenario==="ready"?1:2);
+      expect(reader.readSnapshot(doc,url,job).status).toBe("NO_AVAILABILITY");
+    } else {
+      await expect(select).rejects.toThrow();
+      expect(searches).toBe(0);
+      const failure=reader.failureSnapshot(job,url,"READER_ERROR");
+      expect(failure).toMatchObject({status:"READER_ERROR",slots:[]});
+      expect(localReaderResultSchema.parse({...failure,jobId:"test"}).renderFlags).toMatch(/^[01]01[01]{3}0$/);
+      if(scenario==="persistent reset") expect(failure.renderFlags).toBe("0011110");
+      if(scenario==="disabled day" || scenario==="wrong date") expect(clicks).toBe(0);
+    }
+    expect(opens).toBeLessThanOrEqual(2);
+    expect(clicks).toBeLessThanOrEqual(2);
+  });
+
 it("requires a refreshed Meadows result when desktop filters remain mounted",async()=>{
   const url="https://moorheadgolf.activityreg.com/teeTimes";
   const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL});
@@ -803,7 +861,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.53");
+    expect(manifest.version).toBe("1.13.54");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

@@ -18,12 +18,17 @@
   const emptyMeadows="The Meadows\nThere are no available tee times based on the selected filters.";
   const searched=new WeakMap();
   const progress=new WeakMap();
+  const selection=new WeakMap();
   const busySelector=".ui.active.dimmer,.ui.active.loader,.ui.loading,.loading.spinner,[aria-busy=true],[role=progressbar]";
   const busy=node=>node?.matches?.(busySelector)||node?.querySelector?.(busySelector);
   const meadowsField=doc=>[...doc.querySelectorAll('input[type=text]')].find(e=>visible(e)&&/^\d\d\/\d\d\/\d{4}$/.test(e.value));
   const meadowsForm=doc=>doc.body.innerText.includes("Moorhead Golf Courses\nThe Meadows\nVillage Green") && meadowsField(doc);
   const matchesFilters=(doc,date)=>meadowsForm(doc)?.value===numeric(date) &&
     doc.querySelector("#checked0")?.checked && doc.body.innerText.includes("Desired Time\nAll\nSearch");
+  function requirePublicForm(doc) {
+    if(/captcha|verify (?:that )?you(?:'re| are) (?:a )?human|just a moment|checking your browser|security verification|turnstile|waiting room|access denied|sign out|log out/i.test(doc.body.innerText))
+      throw Error("Public calendar unavailable");
+  }
   function dated(doc,url,date,job) {
     if (!allowed(job,url) || date!==job.targetDate) return false;
     const body=doc.body.innerText;
@@ -77,30 +82,54 @@
           !doc.body.innerText.includes("Loading...") && visible(doc.querySelector("#nextday")));
       }
     } else {
-      // ActivityReg can remount both the form and its input after its initial search.
+      // ActivityReg remounts the form when the initial results arrive. Reacquire
+      // the live input and allow one lost selection within the original deadline.
       searched.delete(job);
-      const form=()=>meadowsForm(doc);
-      let lastBack=0,attempts=0;
-      const input=await wait(()=>{
-        const current=form();
-        if(current) return current;
-        const back=doc.body.innerText.includes("\nThe Meadows\n") && button(doc,"Back to find");
-        if(back && attempts<2 && Date.now()-lastBack>1500) {
-          lastBack=Date.now();
-          attempts++;
-          back.click();
+      progress.delete(job);
+      const steps={form:false,opens:0,picks:0};
+      selection.set(job,steps);
+      let lastBack=0,backs=0,lastOpen=null,lastPick=null,retryAt=0;
+      const search=await wait(()=>{
+        requirePublicForm(doc);
+        if(busy(doc.body)) return;
+        const input=meadowsForm(doc);
+        if(!input) {
+          const back=doc.body.innerText.includes("\nThe Meadows\n") && button(doc,"Back to find");
+          if(back && backs<2 && Date.now()-lastBack>1500) {
+            lastBack=Date.now();
+            backs++;
+            back.click();
+            requirePublicForm(doc);
+            if(matchesFilters(doc,date)) return button(doc,"Search");
+          }
+          return;
         }
-        return form();
+        steps.form=true;
+        if(matchesFilters(doc,date)) return button(doc,"Search");
+        if(!doc.querySelector("#checked0")?.checked || input.value===numeric(date) || steps.picks>=2 ||
+            (input===lastPick && Date.now()<retryAt)) return;
+        const days=[...doc.querySelectorAll('[role=gridcell][aria-label^="Choose "]')].filter(visible);
+        if(days.length) {
+          const match=days.filter(e=>e.getAttribute("aria-label").slice(7).replace(/(\d)(st|nd|rd|th),/,"$1,")===full(date));
+          if(match.length!==1) return;
+          lastPick=input;
+          lastOpen=null;
+          retryAt=Date.now()+1500;
+          steps.picks++;
+          match[0].click();
+          return;
+        }
+        if(steps.opens>=2 || (input===lastOpen && Date.now()<retryAt)) return;
+        const picker=[...doc.querySelectorAll(".react-datepicker__input-container button")].filter(visible);
+        if(picker.length!==1) return;
+        lastOpen=input;
+        retryAt=Date.now()+1500;
+        steps.opens++;
+        picker[0].click();
       });
-      if(input.value!==numeric(date)) {
-        const picker=await wait(()=>[...doc.querySelectorAll(".react-datepicker__input-container button")].find(visible));
-        picker.click();
-        const day=await wait(()=>[...doc.querySelectorAll('[role=gridcell][aria-label^="Choose "]')].find(e=>visible(e)&&
-          e.getAttribute("aria-label").slice(7).replace(/(\d)(st|nd|rd|th),/,"$1,")===full(date)));
-        day.click();
-      }
-      await wait(()=>matchesFilters(doc,date));
-      const search=await wait(()=>button(doc,"Search"));
+      requirePublicForm(doc);
+      if(!allowed(job,url()) || !matchesFilters(doc,date) || button(doc,"Search")!==search || busy(doc.body))
+        throw Error("Public calendar changed");
       const previous=section(doc,"meadows");
       // On desktop the filter form stays mounted. Require evidence that
       // Search actually refreshed the results before accepting identical text.
@@ -135,8 +164,11 @@
         if(observer) observer.observe(doc.body,{childList:true,subtree:true,attributes:true,
           attributeFilter:["disabled","aria-busy","class"]});
         search.click();
-        await wait(()=>button(doc,"Back to find") || (refreshed() &&
-          matchesFilters(doc,date) && button(doc,"Search") && section(doc,"meadows")));
+        await wait(()=>{
+          requirePublicForm(doc);
+          return button(doc,"Back to find") || (refreshed() &&
+            matchesFilters(doc,date) && button(doc,"Search") && section(doc,"meadows"));
+        });
       } finally {if(observer) observer.disconnect();}
       searched.set(job,date);
     }
@@ -235,8 +267,11 @@
     if(typeof document!=="undefined" && ["trailhead","meadows"].includes(job.courseKey)) {
       const d=document, date=job.targetDate;
       const state=progress.get(job);
+      const steps=selection.get(job);
+      // Bit two distinguishes date selection diagnostics from refresh evidence.
       const flags=job.courseKey==="meadows" ?
-        [matchesFilters(d,date),state,state?.loading,state?.network,state?.calendar,state?.success,searched.get(job)===date] :
+        (state ? [matchesFilters(d,date),true,state.loading,state.network,state.calendar,state.success,searched.get(job)===date] :
+          [matchesFilters(d,date),false,steps?.form,steps?.opens,steps?.picks,steps?.opens>1 || steps?.picks>1,false]) :
         [d.querySelector("#date"),d.querySelector("#date")?.value===numeric(date),visible(d.querySelector("#nextday")),
           d.body.innerText.includes(full(date)),section(d,"trailhead"),d.body.innerText.includes(emptyPapillion),dated(d,pageUrl,date,job)];
       renderFlags=flags.map(flag=>flag?"1":"0").join("");

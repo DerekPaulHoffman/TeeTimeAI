@@ -2,6 +2,14 @@ import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reade
 import {identityMessages} from "./outdoor-watch";
 import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
+// A new date-selection strategy earns one new verification, scoped to its
+// exact calendar. Repeated failures keep the regular per-course cooldown.
+export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatus:string},calendarVersion:string) {
+  return JSON.stringify(["openings",c.cycle,c.url,calendarVersion,
+    ...(c.url===publicSheets.meadows.url?["activityreg-date-v2"]:[]),
+    ...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])]);
+}
+
 export function movedCityPage(c:{website:string|null;name:string}) {
   if(!/^[A-Za-z ]+ Golf Course$/.test(c.name)) return null;
   const slug=c.name.replaceAll(" ","-");

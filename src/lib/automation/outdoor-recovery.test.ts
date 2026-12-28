@@ -1,6 +1,6 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
-import {citySheet,movedCityPage,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
+import {citySheet,movedCityPage,openingCheckFingerprint,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -103,6 +103,19 @@ it("revisits a missing course link once when signed evidence arrives after timeo
   expect(retry.rank).toBe(-9);
   expect(work(true,retry.fingerprint)).toEqual([]);
   expect(work(false,retry.fingerprint)).toEqual([]);
+});
+
+it("only rechecks the updated ActivityReg calendar without resetting other cooldowns",()=>{
+  const url="https://moorheadgolf.activityreg.com/teeTimes";
+  const row={cycle:26,url,incidentStatus:"RESOLVED"};
+  const key=openingCheckFingerprint(row,"1.13.48");
+  expect(JSON.parse(key)).toEqual(["openings",26,url,"1.13.48","activityreg-date-v2"]);
+  expect(openingCheckFingerprint({...row},"1.13.48")).toBe(key);
+  for(const other of [url+"?demo","https://www.golfrev.com/go/tee_times/?htc=263&courseid=3811&r=1"]) {
+    const old=["openings",26,other,"1.13.48"];
+    expect(openingCheckFingerprint({...row,url:other},"1.13.48")).toBe(JSON.stringify(old));
+    expect(openingCheckFingerprint({...row,url:other,incidentStatus:"NEEDS_HUMAN"},"1.13.48")).toBe(JSON.stringify([...old,"stalled"]));
+  }
 });
 
 it("requires the corrected Meadows reader before restarting monitoring",()=>{
