@@ -38,6 +38,17 @@ it("rejects stale browser observations and never stores customer-specific URLs",
     expect(sourceObservation(venue,{...evidence,url},checked,next,sha)).toBeNull();
   expect(sourceObservation(venue,evidence,checked,checked,sha)).toBeNull();
 });
+it("keeps the last eligible schedule when another worker writes 330 ms after the cutoff",async()=>{
+  const plans=[330,-660000].map(delta=>({startedAt:new Date(+current+delta),
+    completedAt:new Date(+current+delta),audit:{rows:[]}}));
+  const findFirst=vi.fn(async({where}:{where:{startedAt?:{lte:Date}}})=>
+    plans.find(row=>!where.startedAt || row.startedAt<=where.startedAt.lte)??null);
+  const db={automationRun:{findFirst}} as unknown as Parameters<typeof observedSourceLimits>[0];
+  expect(await observedSourceLimits(db,[course],current)).toEqual([]);
+  plans.pop();
+  expect(await observedSourceLimits(db,[course],current)).toBeNull();
+  expect(await observedSourceLimits(db,[course],plans[0].startedAt)).toEqual([]);
+});
 it("requires both a durable observation and a fresh watch without customer or worker ownership",async()=>{
   const report={completedAt:current,audit:{rows:[watch]}};
   const findFirst=vi.fn().mockResolvedValue(report),findMany=vi.fn().mockResolvedValue([receipt]);
