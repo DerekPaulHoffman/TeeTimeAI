@@ -248,6 +248,37 @@ it("distinguishes a signed directory refusal from a missing answer or reservatio
     expect(signedCityNotice({...row,result:denied,...patch} as LocalReaderJob,current)).toBeUndefined();
 });
 
+it("requires an independent direct server refusal after an authenticated browser timeout",async()=>{
+  const missing={...row,result:{...result,paused:false,readFailure:"NO_RESULT"}};
+  const answer=(status=403,finalUrl=url,redirected=false)=>vi.fn(async()=>({
+    status,url:finalUrl,redirected,body:null,
+  } as Response));
+  const request=answer(),evidence=new Map<string,SourceEvidence>();
+  const venues=[city,{...city,id:"second"}];
+  const findings=await inspectDirectories(store(missing),venues,evidence,request);
+  expect(request).toHaveBeenCalledExactlyOnceWith(url,expect.objectContaining({credentials:"omit",redirect:"manual"}));
+  expect([...findings.values()]).toEqual(["DIRECTORY_SERVER_DENIED","DIRECTORY_SERVER_DENIED"]);
+  expect(evidence.get(city.id)).toMatchObject({kind:"directoryProbe",httpStatus:403,readerResult:"NO_RESULT",job:row.id});
+  expect(outdoorFinding(findings.get(city.id)!)?.latestMessage).toContain("unknown");
+  for(const other of [answer(302),answer(403,url+"moved"),answer(403,url,true),answer(200),
+      vi.fn(async()=>{throw Error("network");})]){
+    const map=new Map<string,SourceEvidence>();
+    expect((await inspectDirectories(store(missing),venues,map,other)).get(city.id)).toBe("DIRECTORY_UNAVAILABLE");
+    expect(map.size).toBe(0);
+  }
+  const skip=answer();
+  for(const invalid of [{...missing,deviceId:null},{...missing,teeSearchId:"other"},{...missing,claimedAt:null},row])
+    await inspectDirectories(store(invalid),venues,new Map(),skip);
+  await inspectDirectories(store(missing),[{...city,directoryEligible:false}],new Map(),skip);
+  const prior={[city.id]:{checked:checked+48000,outcome:"DIRECTORY_UNAVAILABLE"}};
+  await lateDirectoryNotices(store(missing),[city],prior,new Date(+current+16*60000),skip);
+  expect(skip).not.toHaveBeenCalled();
+  expect((await lateDirectoryNotices(store(missing),[city],prior,new Date(+current+600000))).size).toBe(0);
+  expect((await lateDirectoryNotices(store(missing),[city],prior,new Date(+current+600000),skip)).get(city.id)?.reason)
+    .toBe("DIRECTORY_SERVER_DENIED");
+  expect(skip).toHaveBeenCalledOnce();
+});
+
 it("never waits twice for an existing directory job and backs off without losing a week",async()=>{
   for(const status of ["PENDING","LEASED"]) {
     const upsert=vi.fn();

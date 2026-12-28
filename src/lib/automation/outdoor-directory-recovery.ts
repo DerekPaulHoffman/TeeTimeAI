@@ -1,7 +1,7 @@
 import {setTimeout as wait} from "node:timers/promises";
 import type {LocalReaderJob,Prisma} from "@prisma/client";
 import {directories,directoryFor,directoryLink,directoryResult,omahaDirectoryHint,type Directory} from "../local-reader/outdoor-directory";
-import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
 import type {SourceEvidence} from "./outdoor-source-evidence";
@@ -11,7 +11,7 @@ type Venue={id:string;cycle:number;website:string|null;address:string|null;name:
   incidentStatus?:string;incidentId?:string;revision?:number;updatedAt?:Date;
   directoryEligible?:boolean;incidentUpdatedAt?:Date};
 
-type CityNotice=Extract<SourceEvidence,{kind:"directory"|"directoryDenied"}>;
+type CityNotice=Extract<SourceEvidence,{kind:"directory"|"directoryDenied"|"directoryProbe"}>;
 const cityHour=3600000;
 
 // The result can arrive after the caller's 48s wait. Only the latest job
@@ -23,7 +23,7 @@ function latestCityJob(db:Prisma.TransactionClient,city:Directory,now:Date) {
     orderBy:[{createdAt:"desc"},{id:"desc"}]});
 }
 
-export function signedCityNotice(job:LocalReaderJob|null,now:Date):CityNotice|undefined {
+function signedCityRead(job:LocalReaderJob|null,now:Date) {
   if (!job || job.status!=="COMPLETED" || !job.deviceId || job.teeSearchId!==null ||
       job.purpose!=="OFFICIAL_SOURCE_DISCOVERY" || job.courseKey!=="directory:omaha" ||
       job.bookingUrl!==directories.omaha || job.requiredCapabilityKey!=="OFFICIAL_SOURCE_RENDERED" ||
@@ -37,29 +37,53 @@ export function signedCityNotice(job:LocalReaderJob|null,now:Date):CityNotice|un
   if(!parsed.success || parsed.data.directory!=="omaha" || parsed.data.jobId!==job.id ||
       Date.parse(parsed.data.observedAt)!==+job.claimedAt || parsed.data.bookingLinks?.length) return;
   const proof={url:"https://parks.omaha.gov/golf-course/",job:job.id,observed:+job.claimedAt} as const;
-  if(parsed.data.readFailure==="HTTP_403")
-    return {...proof,kind:"directoryDenied",reason:"DIRECTORY_READ_DENIED",httpStatus:403};
-  if(parsed.data.paused) return {...proof,kind:"directory",reason:"CITY_BOOKING_PAUSED"};
+  return {proof,reading:parsed.data};
 }
 
-function appliesToVenue(c:Venue,notice:CityNotice) {
+export function signedCityNotice(job:LocalReaderJob|null,now:Date):CityNotice|undefined {
+  const read=signedCityRead(job,now);
+  if(read?.reading.readFailure==="HTTP_403")
+    return {...read.proof,kind:"directoryDenied",reason:"DIRECTORY_READ_DENIED",httpStatus:403};
+  if(read?.reading.paused) return {...read.proof,kind:"directory",reason:"CITY_BOOKING_PAUSED"};
+}
+
+function appliesToVenue(c:Venue,notice:{observed:number}) {
   return c.directoryEligible===true && c.incidentStatus==="NEEDS_HUMAN" && !c.detectedBookingUrl &&
     directoryFor(c)==="omaha" && c.updatedAt && +c.updatedAt<=notice.observed &&
     c.incidentUpdatedAt && +c.incidentUpdatedAt<=notice.observed;
 }
 
+// An unanswered browser read cannot establish a pause, an access refusal
+// or a reopening. Check the exact public endpoint once for the group.
+// An explicit 403 attests only to server access. Never follow a redirect,
+// read a challenge body or use this result as a course disposition.
+async function checkDirectoryResponse(job:LocalReaderJob,now:Date,venues:Venue[],
+    request:typeof fetch):Promise<CityNotice|undefined> {
+  const read=signedCityRead(job,now);
+  if(read?.reading.readFailure!=="NO_RESULT" || !venues.some(c=>appliesToVenue(c,read.proof))) return;
+  const response=await request(directories.omaha,{redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(7500)});
+  await response.body?.cancel();
+  if(response.status===403 && response.url===directories.omaha && !response.redirected)
+    return {...read.proof,kind:"directoryProbe",reason:"DIRECTORY_SERVER_DENIED",httpStatus:403,readerResult:"NO_RESULT"};
+}
+
 export async function lateDirectoryNotices(db:Prisma.TransactionClient,venues:Venue[],
-  prior:Record<string,{checked:number;outcome:string}>,now:Date) {
+  prior:Record<string,{checked:number;outcome:string}>,now:Date,request?:typeof fetch) {
   const pending=venues.filter(c=>c.directoryEligible && directoryFor(c)==="omaha" &&
     prior[c.id]?.outcome==="DIRECTORY_UNAVAILABLE");
   const result=new Map<string,CityNotice>();
   if(!pending.length) return result;
   const job=await latestCityJob(db,"omaha",now);
-  const notice=signedCityNotice(job,now);
-  if(notice && job?.completedAt) for(const c of pending) {
-    if(+job.completedAt>prior[c.id].checked && prior[c.id].checked<=+now && appliesToVenue(c,notice))
-      result.set(c.id,notice);
-  }
+  if(!job?.completedAt) return result;
+  const completed=+job.completedAt;
+  const missed=pending.filter(c=>completed>prior[c.id].checked && prior[c.id].checked<=+now);
+  if(!missed.length) return result;
+  let notice=signedCityNotice(job,now);
+  // Allow a follow-up transport probe only during the first scheduled
+  // interval after a late timeout. Never contact the site on a dry run.
+  if(!notice && request && +now-completed<15*60000)
+    notice=await checkDirectoryResponse(job,now,missed,request).catch(()=>undefined);
+  if(notice) for(const c of missed) if(appliesToVenue(c,notice)) result.set(c.id,notice);
   return result;
 }
 
@@ -182,7 +206,8 @@ export async function linkedRound(c:Venue,read:(url:string,home:string)=>Promise
   return matches.size===1?[...matches][0]:null;
 }
 
-export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venue[],evidence?:Map<string,SourceEvidence>) {
+export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venue[],evidence?:Map<string,SourceEvidence>,
+    request?:typeof fetch) {
   const notes=new Map<string,string>();
   async function record(c:Venue,url:string,directoryJob?:string) {
     const incident=await db.courseSupportIncident.findFirst({where:{courseId:c.id,cycle:c.cycle,status:"NEEDS_HUMAN",
@@ -214,7 +239,9 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
     const parsed=directoryResult.safeParse(job?.result);
     const clock=city==="omaha" && job && parsed.success && (parsed.data.paused || parsed.data.readFailure)
       ? (await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]))[0] : null;
-    const notice=clock?.now && job ? signedCityNotice(job,clock.now) : undefined;
+    let notice=clock?.now && job ? signedCityNotice(job,clock.now) : undefined;
+    if(clock?.now && job && parsed.success && parsed.data.readFailure==="NO_RESULT" && evidence)
+      notice=await checkDirectoryResponse(job,clock.now,group,request??createAddressPinnedPublicFetch()).catch(()=>undefined);
     for(const c of group) {
       if(!job || !parsed.success || parsed.data.directory!==city || parsed.data.jobId!==job.id) {
         notes.set(c.id,"DIRECTORY_UNAVAILABLE");

@@ -143,10 +143,11 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
   // directory read, without imposing the week-long course review interval.
   if(previous?.outcome==="DIRECTORY_UNAVAILABLE")
     return Math.min(6,2**Math.min(3,Math.max(0,(previous.unchangedAttempts??1)-1)))*3600000;
-  const base=["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED","READER_ACCESS_CHALLENGE","DIRECTORY_READ_DENIED"]
+  const directoryDenied=previous?.outcome==="DIRECTORY_READ_DENIED" || previous?.outcome==="DIRECTORY_SERVER_DENIED";
+  const base=directoryDenied || ["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED","READER_ACCESS_CHALLENGE"]
     .includes(previous?.outcome??"")?21600000:86400000;
   const delay=deferredSources.has(previous?.outcome??"")
-    ? Math.min(previous?.outcome==="DIRECTORY_READ_DENIED"?86400000:7*86400000,
+    ? Math.min(directoryDenied?86400000:7*86400000,
       base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
   return previous?.recheckAt!==undefined && Number.isSafeInteger(previous.recheckAt)
     ? Math.max(0,Math.min(delay,previous.recheckAt-previous.checked)) : delay;

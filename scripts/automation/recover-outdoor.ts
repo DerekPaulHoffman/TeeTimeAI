@@ -13,6 +13,7 @@ import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, r
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories,lateDirectoryNotices} from "@/lib/automation/outdoor-directory-recovery";
+import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
@@ -98,7 +99,9 @@ async function main() {
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
   const openings=await dueOpeningChecks(prisma,ids);
   const plannedAt = new Date();
-  const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt).catch(()=>new Map<string,never>());
+  const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt,
+    apply && process.env.SCHEDULED_VERIFICATION==="1" ? createAddressPinnedPublicFetch() : undefined)
+    .catch(()=>new Map<string,never>());
   const watches: WatchPlan[] = [];
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
@@ -108,7 +111,7 @@ async function main() {
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
-      directoryFor(c)==="omaha" ? directoryVersion+"-city-v4" :
+      directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
@@ -212,7 +215,7 @@ async function main() {
       directory.set(c.id,cached.reason);
     }
     const notice=evidence.get(c.id);
-    if(notice?.kind==="directory" || notice?.kind==="directoryDenied") {
+    if(notice?.kind==="directory" || notice?.kind==="directoryDenied" || notice?.kind==="directoryProbe") {
       sources.set(c.id,notice.reason);
       continue;
     }

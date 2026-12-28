@@ -50,14 +50,26 @@ describe("official-source extension worker and content transport", () => {
     const listeners: Array<(message: unknown, sender: unknown) => Promise<unknown>> = [];
     const writes: OfficialSourceResult[] = [];
     const navigations: string[] = [];
+    // Finishing a tab triggers an asynchronous refill. Capture the full
+    // sequence rather than racing the next poll's status write.
+    const statuses: string[] = [];
+    let finishRefill!: () => void;
+    const refilled = new Promise<void>(resolve => { finishRefill = resolve; });
     let pageUrl = "https://parks.cityofomaha.org/golf-course/";
     const local = { get: async (keys: string | string[]) => Object.fromEntries((Array.isArray(keys) ? keys : [keys])
       .map(key => [key, structuredClone(storage[key])])),
-      set: async (data: Record<string, unknown>) => { Object.assign(storage, structuredClone(data)); } };
+      set: async (data: Record<string, unknown>) => {
+        Object.assign(storage, structuredClone(data));
+        if (typeof data.lastStatus === "string") {
+          statuses.push(data.lastStatus);
+          if (data.lastStatus === "WAITING" || data.lastStatus === "POLL_FAILED") finishRefill();
+        }
+      } };
     const noop = () => undefined;
     const chrome = { storage: { local }, runtime: { onInstalled: { addListener: noop }, onStartup: { addListener: noop },
       onMessage: { addListener: (listener: typeof listeners[number]) => listeners.push(listener) }, getManifest: () => ({ version: "1.12.0" }) },
       alarms: { onAlarm: { addListener: noop } },
+      windows: { getAll: vi.fn(async () => []) },
       tabs: { onUpdated: { addListener: noop }, remove: vi.fn(), update: async (_tabId: number, update: { url: string }) => {
         navigations.push(update.url); pageUrl = `${update.url.replace(/\/$/u, "")}/`;
       } } };
@@ -122,6 +134,9 @@ describe("official-source extension worker and content transport", () => {
       expect(vi.getTimerCount()).toBe(0);
     }
     expect(storage.pendingJobs).toEqual({}); expect(chrome.tabs.remove).toHaveBeenCalledWith(1);
-    expect(storage.lastStatus).toBe("COMPLETED");
+    await refilled;
+    expect(chrome.windows.getAll).toHaveBeenCalledOnce();
+    expect(statuses).toEqual(["COMPLETED", "WAITING"]);
+    expect(storage.lastStatus).toBe("WAITING");
   });
 });
