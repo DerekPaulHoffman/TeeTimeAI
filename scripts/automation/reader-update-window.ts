@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarWindow, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
-import manifest from "../../tools/local-chrome-reader/manifest.json";
+import { calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
 // assignments, schedule writes, customer searches or delivery operations.
@@ -26,13 +25,12 @@ async function windowStatus() {
     for(;;) {
       const now=new Date();
       const checks=readerCalendarQueries(now);
-      const [worker,receipt,chrome,repair,batch,discovery,job,offerings,calendarLease]=await p.$transaction([
+      const [worker,receipt,chrome,repair,batch,discovery,job,offerings,calendarLease,clock]=await p.$transaction([
         p.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"},
           select:{desiredState:true,lastStartedAt:true,lastCompletedAt:true,lastOutcome:true,runnerVersion:true}}),
         p.automationRun.findFirst({where:{promptVersion:"responder-dispatch-completed-v1"},orderBy:{startedAt:"desc"},
           select:{id:true,ownerThreadId:true,startedAt:true,completedAt:true,status:true,outcome:true,runtimeVersion:true}}),
-        p.localReaderAgent.findFirst({where:{lastSeenAt:{lte:now,gte:new Date(+now-120000)},
-          buildId:"chrome-extension-"+manifest.version},select:{lastSeenAt:true}}),
+        p.localReaderAgent.findFirst(checks.chrome),
         p.automationRun.findFirst({where:{promptVersion:"course-support-course-dispatch-v1",status:"RUNNING"},select:{id:true}}),
         p.courseSupportBatch.findFirst({where:{status:{in:["CLAIMED","IMPLEMENTING","VERIFYING"]},
           leaseExpiresAt:{gt:now}},select:{id:true}}),
@@ -41,9 +39,10 @@ async function windowStatus() {
         p.localReaderJob.findFirst({where:{status:"LEASED",OR:[{jobExpiresAt:{gt:now}},{leaseExpiresAt:{gt:now}}]},select:{id:true}}),
         p.courseOffering.findMany(checks.offerings),
         p.simulatorCalendar.findFirst(checks.lease),
+        p.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`,
       ],{isolationLevel:"RepeatableRead"});
       if(!enabled() || !ownsReaderWindow(worker,receipt,owner,target,Date.now()))return "DISPATCH_REQUIRED";
-      if(!chrome || Date.now()-+chrome.lastSeenAt>120000)return "CHROME_REQUIRED";
+      if(!freshMaintenanceHeartbeat(chrome,clock[0]?.now))return "CHROME_REQUIRED";
       if(repair || batch || discovery || job)return "WORK_ACTIVE";
       if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
       if(stage==="drained" || Date.now()>=deadline)return "WAIT_FOR_CALENDARS";

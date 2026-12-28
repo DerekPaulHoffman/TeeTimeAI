@@ -1,9 +1,32 @@
 import { expect, it } from "vitest";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
-import { calendarWindow, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import { calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import manifest from "../../../tools/local-chrome-reader/manifest.json";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
 const target="a".repeat(40), old="b".repeat(40), now=Date.parse("2026-12-24T08:00:00Z");
+it("keeps the latest matching Chrome heartbeat when the desktop clock trails production",()=>{
+  const desktop=new Date("2026-12-28T16:06:54.610Z");
+  const heartbeat={lastSeenAt:new Date("2026-12-28T16:06:55.683Z")};
+  const db=new Date("2026-12-28T16:06:55.968Z");
+  expect(readerCalendarQueries(desktop).chrome).toEqual({
+    where:{readerVersion:manifest.version,buildId:"chrome-extension-"+manifest.version},
+    orderBy:{lastSeenAt:"desc"}, select:{lastSeenAt:true},
+  });
+  expect(freshMaintenanceHeartbeat(heartbeat,db)).toBe(true);
+  expect(freshMaintenanceHeartbeat(heartbeat,desktop)).toBe(false);
+});
+
+it("requires a signed heartbeat within the last two minutes of database time",()=>{
+  const db=new Date(now);
+  expect(freshMaintenanceHeartbeat({lastSeenAt:new Date(now-120000)},db)).toBe(true);
+  for(const lastSeenAt of [new Date(now-120001),new Date(now+1),new Date(NaN)]){
+    expect(freshMaintenanceHeartbeat({lastSeenAt},db)).toBe(false);
+  }
+  expect(freshMaintenanceHeartbeat(null,db)).toBe(false);
+  expect(freshMaintenanceHeartbeat({lastSeenAt:db},undefined)).toBe(false);
+});
+
 const at=new Date(now-30000);
 const worker={desiredState:"ACTIVE" as const,lastStartedAt:new Date(+at-2000),lastCompletedAt:at,
   runnerVersion:target,lastOutcome:completedDispatch};

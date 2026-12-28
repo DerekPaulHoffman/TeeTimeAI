@@ -1,6 +1,7 @@
 import type { AutomationRun, AutomationWorkerState, SimulatorCalendar } from "@prisma/client";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
 import { completedDispatch } from "./responder-dispatch-evidence";
+import manifest from "../../../tools/local-chrome-reader/manifest.json";
 
 type Parent = Pick<AutomationWorkerState,"desiredState"|"lastOutcome"|"lastStartedAt"|"lastCompletedAt"|"runnerVersion">;
 type Dispatch = Pick<AutomationRun,"id"|"completedAt"|"startedAt"|"outcome"|"runtimeVersion"|"status"|"ownerThreadId">;
@@ -14,6 +15,11 @@ type CalendarOffering = {
 const candidateLimit = 8;
 export function readerCalendarQueries(now: Date) {
   return {
+    chrome: {
+      where: { readerVersion: manifest.version, buildId: "chrome-extension-"+manifest.version },
+      orderBy: { lastSeenAt: "desc" },
+      select: { lastSeenAt: true },
+    },
     offerings: {
       where: {
         kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC", monitoringMode: "AUTOMATIC",
@@ -28,6 +34,14 @@ export function readerCalendarQueries(now: Date) {
     // A venue may leave the managed set while a browser read is still running.
     lease: { where: { leaseExpiresAt: { gt: now } }, select: { offeringId: true } },
   } as const;
+}
+
+// The desktop clock can trail production even when the reader is healthy.
+// Compare the signed heartbeat with the database clock in the same snapshot.
+export function freshMaintenanceHeartbeat(reader: { lastSeenAt: Date } | null, databaseTime: Date | undefined) {
+  if (!reader || !databaseTime) return false;
+  const age = +databaseTime - +reader.lastSeenAt;
+  return age >= 0 && age <= 120_000;
 }
 
 // Only the same native scheduled parent that finished the latest combined
