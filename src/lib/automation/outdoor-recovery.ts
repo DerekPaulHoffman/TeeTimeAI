@@ -128,7 +128,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[];
   evidenceKey?:string; changedAt?:string|null};
-type Item = Course & {id:string; cycle:number; website:string|null;lateRead?:boolean;priority?:number;strategyVersion?:string};
+type Item = Course & {id:string; cycle:number; website:string|null;ct?:boolean;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
   sourceReview?:1; recheckAt?:number; reviewRetryAt?:number };
 
@@ -290,7 +290,7 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
       calendar || lateRead || c.family==="NOTEEFY" || (c.family==="FOREUP" && c.detectedBookingUrl)?-1:
       readerCandidate(c)?0:["NEEDS_RENDERED_REVIEW","CHECK_COURSE_IDENTITY"].includes(r.reason)?1:2;
     return [{...c,rank:lateRead && c.family==="SOURCE_MISSING"?-9:c.priority??rank,fingerprint,last:old?.checked??0,reason:r.reason}];
-  }).sort((a,b)=>a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
+  }).sort((a,b)=>Number(!!b.ct)-Number(!!a.ct)||a.rank-b.rank||a.last-b.last||a.id.localeCompare(b.id));
 }
 
 // These are observations for the operator, never technical dispositions.

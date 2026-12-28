@@ -61,6 +61,13 @@ it("selects a newly linked reader only from one matching official venue",()=>{
   expect(discoverNamedReader(html+'<a href="/other">Book Tee Times</a>',page,name)).toBeNull();
   expect(discoverNamedReader(html.replace("Tee Times","Members Only"),page,name)).toBeNull();
 });
+it("checks a due Connecticut course ahead of higher ranked nationwide research without bypassing its cooldown",()=>{
+  const items=rows.map(c=>({...c,ct:c.id==="a",priority:c.id==="d"?-8:undefined}));
+  const first=chooseOutdoorWork(items,reports,{},"35",now)[0];
+  expect(first.id).toBe("a");
+  const prior={a:{fingerprint:first.fingerprint,checked:now,outcome:"SIGN_IN_LINK"}};
+  expect(chooseOutdoorWork(items,reports,prior,"35",now)[0].id).toBe("d");
+});
 it("scopes shared county checks and preserves ordinary course rotation after a failed read",()=>{
   const venue={name:"Latah Creek Golf Course",website:"https://www.spokanecounty.org/1141/Hangman-Valley",
     address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA"};

@@ -1,10 +1,12 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
-import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
 import {activeScheduledCalendar} from "./outdoor-directory-authority";
 import {outdoorReadTarget} from "./outdoor-followup";
+import {inspectSignInSite} from "./outdoor-login-calendar";
 import type {Prisma} from "@prisma/client";
 
 type Venue={name:string;address:string|null;website:string|null;detectedBookingUrl:string|null;family:string};
@@ -61,35 +63,44 @@ export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,
 
 async function confirmedFacility(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch) {
   if(!c.address || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl)return null;
+  return matchFacility({...c,address:c.address},url,fetchImpl);
+}
+
+async function matchFacility(c:Venue & {timeZone:string;address:string},url:string,fetchImpl:typeof fetch,strict=false) {
   const sheet=teeItUp(url);
   if(!sheet) return null;
   const match=await publicFacilityIdentity({...c,address:c.address},new URL(url).origin,fetchImpl);
-  return match?.status==="MATCHED" && match.facility.id===sheet.metadata.facilityIds[0]?sheet:null;
+  return match?.status==="MATCHED" && match.facility.id===sheet.metadata.facilityIds[0] &&
+    (!strict || haveCompatibleOfficialPageCourseNames(c.name,match.facility.name)) ? sheet : null;
 }
 
 // A scheduled review can reach the queue before the verification worker.
 // It is still the same repair only when the live review names this exact
 // calendar in this incident cycle and no other actor has superseded it.
 export async function matchesScheduledCalendar(db:Prisma.TransactionClient,
-  c:{id:string;incidentId:string;cycle:number;revision:number;updatedAt?:Date},url:string,stateChangedAt:Date) {
+  c:{id:string;incidentId:string;cycle:number;revision:number;updatedAt?:Date},url:string,stateChangedAt:Date,
+  replacement?:{login:string|null;at:Date}) {
   // Repeat the complete read gate in the binding transaction. A matching
   // event alone cannot override changed metadata, a reservation or live demand.
   if(!c.updatedAt || !Number.isFinite(+c.updatedAt))return false;
-  const current=await activeScheduledCalendar(db,{...c,updatedAt:c.updatedAt});
+  const current=await activeScheduledCalendar(db,{...c,updatedAt:c.updatedAt},replacement);
   return current?.url===url && +current.stateChangedAt===+stateChangedAt;
 }
 
 type Read=(url:string,home:string)=>Promise<{html:string;finalUrl:string}>;
 type Candidate=Venue & {id:string;incidentId:string;cycle:number;revision:number;updatedAt:Date;timeZone:string;
-  incidentStatus:"NEEDS_HUMAN"|"AUTO_INVESTIGATING"};
+  incidentStatus:"NEEDS_HUMAN"|"AUTO_INVESTIGATING";loginReview?:boolean};
 
 // Dispatch may have already advanced a fresh lead into investigation. The
 // event merely scopes the work. Rediscover its exact URL independently before
 // consulting the public provider and keep the signed receipt for write time.
 export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candidate,now:Date,
-  read:Read=readOfficialOutdoorPage,fetchImpl:typeof fetch=fetch) {
+  read:Read=readOfficialOutdoorPage,fetchImpl:typeof fetch=fetch,onSignInReview?:()=>void) {
   const scheduled=c.incidentStatus==="AUTO_INVESTIGATING";
-  const authority=scheduled ? await activeScheduledCalendar(db,c) : null;
+  const retained=c.family==="www.driverpos.io";
+  if(retained && (!c.loginReview || !c.detectedBookingUrl || !driverSignIn.test(c.detectedBookingUrl)))return null;
+  const authority=scheduled ? await activeScheduledCalendar(db,c,
+    retained?{login:c.detectedBookingUrl!,at:now}:undefined) : null;
   if(scheduled && (!authority || authority.website!==c.website || authority.address!==c.address))return null;
   if(directoryFor(c)==="omaha"){
     const city=await currentCityEntry(db,c,now);
@@ -100,6 +111,27 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
   const target=outdoorReadTarget(c);
   const reviewed=authority ? null : reviewedPublicCalendar(target);
   if(reviewed)return {sheet:reviewed,city:null};
+  if(c.loginReview && c.website && c.address && target.website===c.website &&
+      (retained || (c.family==="SOURCE_MISSING" && !c.detectedBookingUrl))) {
+    const home=new URL(c.website);
+    home.protocol="https:";
+    if(home.href===home.origin+"/") {
+      const page=await read(home.href,home.href);
+      const facts=inspectPage(page.html,page.finalUrl,c.name);
+      const result=await inspectSignInSite(c,page.finalUrl,facts,read,onSignInReview);
+      if(result || retained) {
+        if(result?.kind!=="calendar" || (authority && authority.url!==result.url))return null;
+        if(authority && !retained && !await matchesScheduledCalendar(db,c,result.url,
+            authority.stateChangedAt,{login:null,at:now}))return null;
+        const sheet=await matchFacility({...c,address:c.address},result.url,fetchImpl,true);
+        return sheet ? {sheet,city:null,signInReviewAt:now} : null;
+      }
+      // Ordinary missing-source verification can reuse this same public read.
+      const request=read;
+      read=(url,site)=>url===home.href ? Promise.resolve(page) : request(url,site);
+    }
+  }
+  if(retained)return null;
   const sheet=await livePublicCalendar(target,read);
   if(!sheet)return null;
   if((authority && sheet.metadata.bookingBaseUrl!==authority.url) ||

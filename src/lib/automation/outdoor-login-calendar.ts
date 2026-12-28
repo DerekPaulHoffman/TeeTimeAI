@@ -1,0 +1,132 @@
+import { driverSignIn, inspectPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
+import { membersOnlyTeeTimeLabel } from "./browser-discovery";
+import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
+
+type Site = { name:string; address:string|null; website:string|null; detectedBookingUrl?:string|null };
+type Facts = ReturnType<typeof inspectPage>;
+type Read = (url:string, home:string)=>Promise<{html:string; finalUrl:string}>;
+
+type Candidate = Site & { family:string; timeZone:string; updatedAt:Date; loginReview:boolean };
+
+// The rotation queries the current source again inside its write transaction.
+// Never carry a successful read over a changed page, an old day or a new login.
+export function currentSignInRead(original:Candidate, current:Candidate, at:Date|undefined, now:Date) {
+  if(!at)return original.family!=="www.driverpos.io" && current.family!=="www.driverpos.io";
+  return original.loginReview && current.loginReview && original.family===current.family &&
+    original.detectedBookingUrl===current.detectedBookingUrl && original.website===current.website &&
+    original.address===current.address && original.name===current.name && original.timeZone===current.timeZone &&
+    +original.updatedAt===+current.updatedAt && at>=current.updatedAt && at<=now && +now-+at<=300000 &&
+    (original.family==="SOURCE_MISSING" ? original.detectedBookingUrl===null :
+      original.family==="www.driverpos.io" && driverSignIn.test(original.detectedBookingUrl??""));
+}
+
+function words(value:string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+}
+function addressWords(value:string) {
+  return words(value).replace(/\b(road|street|avenue|east|west|north|south)\b/g,
+    part=>({road:"rd",street:"st",avenue:"ave",east:"e",west:"w",north:"n",south:"s"})[part]!);
+}
+
+// Some municipal sites put the course name in a smaller heading or omit
+// initials. Only accept that heading with the same numbered street and city.
+// The public provider must still independently match the full course record.
+function namedPage(c:Site, facts:Facts, detail:boolean) {
+  const [street,city]=c.address?.split(",").map(addressWords)??[];
+  if(!street || !/^\d+ [a-z0-9 ]{4,}$/.test(street) || !city || city.length<3)return false;
+  const full=words(c.name);
+  const short=words(c.name.replace(/^(?:[A-Z]\.\s*){2,}/u,""));
+  const stem=short.replace(/ golf (course|club)$/,"");
+  if(stem.length<5 || stem===short)return false;
+  const titles=facts.titles.map(text=>words(text).replace(/^welcome to (?:to )?(?:the )?/,""));
+  const matches=(title:string)=>title===full || title===short || (detail && title===stem+" course details");
+  if(!titles.some(matches) || titles.some(title=>/ golf (course|club)$/.test(title) && !matches(title) &&
+    !title.endsWith("miniature golf course") && ![full,short].some(name=>title.endsWith("outing at "+name))))return false;
+  if((" "+addressWords(facts.text)+" ").includes(" "+street+" "+city+" "))return "located";
+  // An exact heading with no location can still supply a research hint.
+  // Never treat it as a verified replacement or renew a prior sign-in from it.
+  return !detail && !c.detectedBookingUrl && facts.headings.length && !/\b\d+ [a-z]/i.test(facts.text) ? "hint" : false;
+}
+
+const button=/^(?:(?:book|reserve|find|view|online) )?(?:a |your |public |online )?tee times?$|^check openings$|^golf reservations$/i;
+const review={kind:"review"} as const;
+
+// Never request the sign-in destination. Inspect at most one public details
+// or rates page linked from the course home. A different login, multiple
+// calendars or an unknown competing button prevents automatic replacement.
+export async function inspectSignInSite(c:Site, landing:string, home:Facts, read:Read,
+  onReview?:()=>void, observe?:(page:SourceEvidence)=>void) {
+  if(!c.website || !c.address || !URL.canParse(c.website) || !URL.canParse(landing) ||
+      (c.detectedBookingUrl && !driverSignIn.test(c.detectedBookingUrl)))return null;
+  const site=new URL(c.website), root=new URL(landing);
+  const details=home.links.some(l=>/^course details$/i.test(l.label) && l.url===root.origin+"/course-details/");
+  if(!c.detectedBookingUrl && !details && !home.links.some(l=>driverSignIn.test(l.url) && button.test(l.label)))return null;
+  onReview?.();
+  const identity=namedPage(c,home,false);
+  if(!["https:","http:"].includes(site.protocol) || root.protocol!=="https:" ||
+      [site,root].some(url=>url.port || url.username || url.password || url.search || url.hash || url.pathname!=="/") ||
+      site.hostname.replace(/^www\./,"")!==root.hostname.replace(/^www\./,"") || !identity)return review;
+
+  const accounts=new Set<string>(c.detectedBookingUrl?[c.detectedBookingUrl]:[]);
+  const candidates=new Set<string>();
+  let loginButton=false;
+  let next=details ? root.origin+"/course-details/" : null;
+  function inspect(page:Facts, detail:boolean) {
+    const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
+    observe?.(evidence);
+    const hints=outdoorSourceHints(evidence);
+    if(hints.reason==="RESERVATIONS_PAUSED")return false;
+    const targets=new Set([...teeTimeDestinations(page.links), ...hints.urls]);
+    for(const link of page.links) {
+      if(teeItUpFacilityUrl.test(link.url) && (membersOnlyTeeTimeLabel(link.label) ||
+          /\b(?:members? only|indoor|simulator|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/i.test(link.label)))return false;
+      if(driverSignIn.test(link.url)) {
+        accounts.add(link.url);
+        if(button.test(link.label))loginButton=true;
+      } else if(!link.url.startsWith("tel:") &&
+         (button.test(link.label) || /^(?:book online|reserve online|book now)$/i.test(link.label))) targets.add(link.url);
+    }
+    if(accounts.size>1 || targets.size>1)return false;
+    for(const url of targets) {
+      const u=new URL(url);
+      if(!detail && !next && u.origin===root.origin && !u.search && !u.hash && !u.username && !u.password &&
+          /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname)) {
+        next=url;
+        continue;
+      }
+      if(u.protocol!=="https:" || u.origin===root.origin || !hints.urls.includes(url) ||
+          !page.links.some(l=>l.url===url && button.test(l.label)))return false;
+      candidates.add(url);
+    }
+    return true;
+  }
+  if(!inspect(home,false))return review;
+  if(next) {
+    const child=await read(next,root.href);
+    if(child.finalUrl!==next)return review;
+    const facts=inspectPage(child.html,child.finalUrl,c.name);
+    if(!namedPage(c,facts,true) || !inspect(facts,true))return review;
+  }
+  if(candidates.size===1){
+    const [url]=candidates;
+    return identity==="located" && teeItUpFacilityUrl.test(url) ? {kind:"calendar" as const,url} : {kind:"lead" as const,url};
+  }
+  if(candidates.size===0 && loginButton && identity==="located")return {kind:"login" as const};
+  return review;
+}
+
+// Use the same public navigation for the scheduled handoff as for verification.
+// The report grants no write authority. A worker must rediscover the link.
+export async function signInSourceReport(c:Site, observe:(page:SourceEvidence)=>void, read:Read=readOfficialOutdoorPage) {
+  if(!c.website || !URL.canParse(c.website))return null;
+  const url=new URL(c.website);
+  if(!["https:","http:"].includes(url.protocol) || url.href!==url.origin+"/")return null;
+  url.protocol="https:";
+  const page=await read(url.href,url.href);
+  const facts=inspectPage(page.html,page.finalUrl,c.name);
+  const result=await inspectSignInSite(c,page.finalUrl,facts,read,undefined,observe);
+  if(!result)return null;
+  if(result.kind==="calendar" || result.kind==="lead")return {reason:"CHECK_COURSE_IDENTITY",urls:[result.url]};
+  return {reason:result.kind==="login"?"SIGN_IN_LINK":"NEEDS_RENDERED_REVIEW",urls:[]};
+}

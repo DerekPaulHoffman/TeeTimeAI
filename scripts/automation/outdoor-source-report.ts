@@ -10,6 +10,8 @@ import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import { outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
 import { countyCoursePage } from "@/lib/automation/outdoor-followup";
+import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
+import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 
 type Row = {
   id: string;
@@ -17,12 +19,13 @@ type Row = {
   state: string;
   website: string | null;
   address: string | null;
+  detectedBookingUrl: string | null;
   metadata: unknown;
   timeZone: string;
   cycle: number;
   failure: string;
 };
-type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone"> & {
+type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone" | "detectedBookingUrl"> & {
   version: 4;
   navigationVersion?: number;
   checked: string;
@@ -34,6 +37,7 @@ type Result = Omit<Row, "website" | "address" | "metadata" | "timeZone"> & {
   semanticVersion?:number;
   semanticKey?:string;
   sourceFacts?:OutdoorSourceFacts[];
+  signInReviewVersion?:1;
   refreshTick?:number;
 };
 const dir = join(
@@ -77,7 +81,7 @@ export async function runOutdoorSourceReport() {
   const cursor = detachedSourceCursor(ids, prior);
   const rows = await prisma.$queryRaw<Row[]>`
     SELECT c.id,c.name,coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) state,
-      c.website,c.address,c."timeZone",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
+      c.website,c.address,c."timeZone",c."detectedBookingUrl",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."automationEligibility"='ALLOWED' AND c."automationReason"='NONE'
         AND c."bookingMethod"='PUBLIC_ONLINE' THEN c."bookingMetadata" END metadata,
       i.cycle,i."failureClass"::text failure
@@ -115,7 +119,9 @@ export async function runOutdoorSourceReport() {
   const pending = rows
     .filter(
       (c) =>
-        outdoorSourceReportDue(cache.get(c.id)) && (!process.argv.includes("--initial") || ids.includes(c.id)),
+        (outdoorSourceReportDue(cache.get(c.id)) ||
+          (cache.get(c.id)?.reason==="SIGN_IN_LINK" && cache.get(c.id)?.signInReviewVersion!==1)) &&
+          (!process.argv.includes("--initial") || ids.includes(c.id)),
     )
     .slice(0, process.argv.includes("--initial") ? 100 : 5);
   const pages = new Map(),
@@ -137,25 +143,25 @@ export async function runOutdoorSourceReport() {
   }
   async function worker() {
     while (pending.length) {
-      const { website, address, metadata, timeZone, ...course } = pending.shift()!;
+      const { website, address, detectedBookingUrl, metadata, timeZone, ...course } = pending.shift()!;
       const official=countyCoursePage({website,address,name:course.name})??website;
       let hints: { reason: string; urls: string[] } = {
         reason: "NO_SITE",
         urls: [],
       };
       const facts:OutdoorSourceFacts[]=[];
+      const observe=(page:Parameters<typeof outdoorSourceFacts>[0])=>facts.push(outdoorSourceFacts(page,course.name));
+      const previous=observations.get(course.id);
+      const signInSite=driverSignIn.test(detectedBookingUrl??"") || previous?.reason==="SIGN_IN_LINK" ||
+        previous?.signInReviewVersion===1;
       if (official)
         try {
-          const evidence = await collectOfficialSiteEvidence(
-            official,
-            undefined,
-            course.name,
-            pages,
-            wp,
-            official,
-          );
-          hints = await followOutdoorSourceHints(official, course.name, evidence,undefined,
-            page=>facts.push(outdoorSourceFacts(page,course.name)));
+          const inspected=signInSite ? await signInSourceReport({name:course.name,website,address,detectedBookingUrl},observe) : null;
+          if(inspected) hints=inspected;
+          else {
+            const evidence = await collectOfficialSiteEvidence(official,undefined,course.name,pages,wp,official);
+            hints = await followOutdoorSourceHints(official,course.name,evidence,undefined,observe);
+          }
         } catch (e) {
           const msg = e instanceof Error ? e.message : "";
           hints.reason = /403|429|waiting room|challenge/i.test(msg)
@@ -185,7 +191,7 @@ export async function runOutdoorSourceReport() {
       const counts = ids.includes(course.id) ? stats : detachedStats;
       counts[hints.reason] = (counts[hints.reason] ?? 0) + 1;
       const checked = new Date().toISOString();
-      const previous=observations.get(course.id),observation=outdoorEvidenceObservation(hints,previous,checked);
+      const observation=outdoorEvidenceObservation(hints,previous,checked);
       cache.set(course.id, {
         ...course,
         version: 4,
@@ -195,6 +201,7 @@ export async function runOutdoorSourceReport() {
         ...observation,
         ...outdoorSemanticObservation(facts,previous,checked,observation.changedAt),
         semanticVersion:1,sourceFacts:facts,
+        ...(signInSite?{signInReviewVersion:1}:{}),
         checked,
         ...(!ids.includes(course.id)?{refreshTick}:{}),
       });
@@ -202,7 +209,7 @@ export async function runOutdoorSourceReport() {
     }
   }
   save();
-  await Promise.all([worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]);
   console.log(
     JSON.stringify({ open: rows.filter(r=>ids.includes(r.id)).length,
       reviewed: [...cache.keys()].filter(id=>ids.includes(id)).length, results: stats,

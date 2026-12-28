@@ -91,6 +91,8 @@ export function exactPublicSheet(html: string, course: string, landing: URL) {
 
 export function inspectPage(html: string, base: string, name: string) {
   const headings: string[] = [],
+    titles: string[] = [],
+    frames: string[] = [],
     links: { url: string; label: string }[] = [];
   function visit(node: DefaultTreeAdapterMap["node"]): string {
     if ("value" in node) return node.value;
@@ -106,6 +108,11 @@ export function inspectPage(html: string, base: string, name: string) {
       .replace(/\s+/g, " ")
       .trim();
     if ("tagName" in node) {
+      if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
+      if (node.tagName === "iframe") {
+        const src = node.attrs.find(a => a.name === "src")?.value;
+        if (src && URL.canParse(src, base)) frames.push(new URL(src, base).href);
+      }
       if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
         headings.push(text);
       const href =
@@ -117,7 +124,7 @@ export function inspectPage(html: string, base: string, name: string) {
     return text;
   }
   const text = visit(parse(html));
-  return { headings, links, text };
+  return { headings, links, text, titles, frames };
 }
 
 type Venue = { id: string; name: string; website: string; address: string | null };

@@ -11,7 +11,7 @@ import { isTeeQuestMetadata } from "@/lib/adapters/teequest";
 import { readForeupPublicConfiguration, readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import { fetchCourseTeeSheet } from "@/lib/automation/course-provider-read";
 import { buildBrowserDiscovery } from "@/lib/automation/browser-discovery";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findLinkedClub, proveOutdoorCalendar, publicCatalogLink, namedPublicCalendar, findNamedReader } from "@/lib/automation/outdoor-calendar-verification";
@@ -25,6 +25,7 @@ import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
 import {countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
+import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
@@ -106,6 +107,24 @@ async function reviewCandidates(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
   savedCalendars:string[]=[],
 ) {
+  // Only the scheduled rotation may inspect a retained sign-in. Apply this
+  // predicate again in the serializable write, together with the ordinary
+  // course, incident, assignment, demand and recent-test exclusions below.
+  const loginReview=Prisma.sql`(${rotation && process.env.SCHEDULED_VERIFICATION==="1"}
+    AND c.id=ANY(${selected}::text[]) AND c."monitoringMode"='AUTOMATIC'
+    AND c.website IS NOT NULL AND c.address IS NOT NULL AND c."bookingMetadata" IS NULL
+    AND c."bookingWindowDaysAhead" IS NULL AND c."bookingWindowEvidenceUrl" IS NULL
+    AND c."bookingReleaseTimeLocal" IS NULL AND c."observedInventoryHorizonDaysAhead" IS NULL
+    AND i."decisionActorId" IS NULL AND i."failureClass"='MISSING_SOURCE'
+    AND i."bookingUrlSnapshot"=c.website
+    AND ((c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
+      AND c."bookingMethod"='UNKNOWN' AND c."bookingAccessMode"='UNKNOWN'
+      AND c."automationReason"='NONE' AND c."automationEligibility"='UNKNOWN')
+      OR (c."providerFamilyKey"='www.driverpos.io' AND i."providerFamilyKey"=c."providerFamilyKey"
+        AND c."detectedBookingUrl" ~ '^https://www[.]driverpos[.]io/[a-zA-Z0-9]+/sign-in$'
+        AND c."detectedPlatform"='CUSTOM' AND c."bookingMethod"='PUBLIC_ONLINE'
+        AND c."bookingAccessMode"='ACCOUNT_REQUIRED' AND c."automationReason"='ACCOUNT_REQUIRED'
+        AND c."automationEligibility"='NEEDS_REVIEW')))`;
   return db.$queryRaw<
     {
       id: string;
@@ -118,6 +137,7 @@ async function reviewCandidates(
       detectedBookingUrl: string | null;
       bookingMethod: string;
       automationEligibility: string;
+      loginReview: boolean;
       incidentId: string;
       cycle: number;
       revision: number;
@@ -126,9 +146,11 @@ async function reviewCandidates(
     }[]
   >`
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
-      c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus"
+      c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus",
+      scope."loginReview"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c."isPublic" AND ((c."monitoringMode"='AUTOMATIC'
+    CROSS JOIN LATERAL (SELECT coalesce(${loginReview},false) AS "loginReview") scope
+    WHERE c."isPublic" AND (scope."loginReview" OR (c."monitoringMode"='AUTOMATIC'
       AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
         AND c."automationReason"='OTHER' AND c."bookingAccessMode"='UNKNOWN')
         OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
@@ -141,7 +163,7 @@ async function reviewCandidates(
               AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
               AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
-      AND ((c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
+      AND (scope."loginReview" OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
           AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='NEEDS_REVIEW'
           AND i."humanReviewReason"='SOURCE_UNVERIFIED' AND i.status='NEEDS_HUMAN')
         OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey" IN ('TENFORE','NOTEEFY')
@@ -187,7 +209,7 @@ async function reviewCandidates(
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
               AND (c."providerFamilyKey"='SOURCE_MISSING' OR
                 (c."providerFamilyKey"='GOLF_WITH_ACCESS' AND c.id=ANY(${savedCalendars}::text[])))))
-          AND c."providerFamilyKey" IN ('mountsnow.quick18.com','NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE')))
+          AND (scope."loginReview" OR c."providerFamilyKey" IN ('mountsnow.quick18.com','NOTEEFY','TENFORE','MEMBERSPORTS','CPS','SOURCE_MISSING','GOLF_WITH_ACCESS','TEEQUEST','FOREUP','CLUB_CADDIE'))))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -214,16 +236,20 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & {updatedAt?:Date},
-  createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean}) {
+  createdAt:Date, source:{family:"TEEITUP"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;signIn?:{prior:string|null}}) {
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
   const scheduled=source.family==="TEEITUP" && candidate.incidentStatus==="AUTO_INVESTIGATING";
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
+  if(source.signIn && (!state || state.stateChangedAt>source.observedAt || source.family!=="TEEITUP" ||
+      incident?.courseId!==candidate.id || incident.status!==candidate.incidentStatus ||
+      incident.failureClass!=="MISSING_SOURCE" || incident.decisionActorId))return false;
   if (!state || !incident || (scheduled ?
       state.state!=="AUTO_INVESTIGATING" || incident.status!=="AUTO_INVESTIGATING" ||
         incident.humanReviewReason!==null ||
-        !await matchesScheduledCalendar(tx,candidate,source.url,state.stateChangedAt) :
+        !await matchesScheduledCalendar(tx,candidate,source.url,state.stateChangedAt,
+          source.signIn ? {login:source.signIn.prior,at:source.observedAt} : undefined) :
       repair ?
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
         incident.status!==candidate.incidentStatus || (incident.status==="NEEDS_HUMAN" ?
@@ -232,7 +258,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !((source.family==="QUICK18" || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
+          !((source.family==="QUICK18" || source.signIn || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
             incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
@@ -260,10 +286,12 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
   await tx.courseMonitoringEvent.create({data:{courseId:candidate.id,incidentId:incident.id,
     eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",fromState:state.state,
     toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
-    message:repair?"The updated reader confirmed the calendar. Monitoring proof is pending.":
+    message:source.signIn?"The official site and public provider confirmed the same calendar. Monitoring proof is pending.":
+      repair?"The updated reader confirmed the calendar. Monitoring proof is pending.":
       "A fresh public calendar replaced the missing source. Monitoring proof is pending.",
     audit:{...(source.family==="QUICK18" || source.family==="TEEITUP"?
         {action:"verified_public_calendar",cycle:incident.cycle+1}:{}),priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
+      ...(source.signIn?{priorBookingUrl:source.signIn.prior,officialReadAt:source.observedAt.toISOString()}:{}),
       monitoringProofRecorded:false}}});
   return true;
 }
@@ -288,7 +316,7 @@ async function main() {
   }
   const approved = new Set<string>();
   const publicReads=new Map<string,{candidate:CalendarCandidate;sheet:NonNullable<Awaited<ReturnType<typeof findPublicCalendar>>>;
-    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string}>();
+    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const openingChecks=await dueOpeningChecks(prisma,selected);
@@ -346,20 +374,24 @@ async function main() {
       const m = c.bookingMetadata;
       const readTarget=outdoorReadTarget(c);
       const officialSite=readTarget.website;
-      if(rotation && c.bookingMethod==="UNKNOWN" && !m &&
-          (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")) {
-        const calendar=await readCandidateCalendar(prisma,c,new Date()).catch(()=>null);
+      if(rotation && !m && (c.loginReview || (c.bookingMethod==="UNKNOWN" &&
+          (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")))) {
+        let signInSite=false;
+        const calendar=await readCandidateCalendar(prisma,c,new Date(),undefined,undefined,
+          ()=>{signInSite=true;}).catch(()=>null);
         if(calendar) {
           const {city,sheet}=calendar;
           const result=await fetchCourseTeeSheet({...c,detectedBookingUrl:sheet.metadata.bookingBaseUrl,
             detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,
             bookingMetadata:sheet.metadata},date,2,false).catch(()=>null);
           if(result?.targetDateStatus==="OPEN") {
-            publicReads.set(c.id,{candidate:c,sheet,city,day:date.toISOString()});
+            publicReads.set(c.id,{candidate:c,sheet,city,day:date.toISOString(),signInReviewAt:calendar.signInReviewAt});
             approved.add(c.id);
           }
           continue;
         }
+        // A saved sign-in is never an input to the generic discovery writers.
+        if(signInSite || c.family==="www.driverpos.io")continue;
       }
       const lead=c.family==="SOURCE_MISSING" ? leads.get(c.id+":"+c.cycle) : undefined;
       if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
@@ -794,16 +826,19 @@ async function main() {
           const candidate = ready.get(courses[i].courseId);
           const read=publicReads.get(courses[i].courseId);
           if(read) {
-            const {candidate:original,sheet,city}=read;
+            const {candidate:original,sheet,city,signInReviewAt}=read;
             const url=sheet.metadata.bookingBaseUrl;
             const freshCity=candidate && city ? await currentCityEntry(tx,candidate,createdAt) : null;
             const municipal=!!candidate && sheet.family==="TEEITUP" && (!!countyCoursePage(candidate) || !!city);
             if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
                 candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
                 candidate.incidentStatus!==original.incidentStatus || date.toISOString()!==read.day ||
+                !currentSignInRead(original,candidate,signInReviewAt,createdAt) ||
                 (candidate.incidentStatus!=="NEEDS_HUMAN" && sheet.family!=="TEEITUP") ||
                 (city && (!freshCity || freshCity.jobId!==city.jobId || freshCity.url!==url || +freshCity.observedAt!==+city.observedAt)) ||
-                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,observedAt:city?.observedAt??now,jobId:city?.jobId??null,municipal})) {
+                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,
+                  observedAt:city?.observedAt??signInReviewAt??now,jobId:city?.jobId??null,municipal,
+                  signIn:signInReviewAt?{prior:original.detectedBookingUrl}:undefined})) {
               courses.splice(i,1);
               continue;
             }

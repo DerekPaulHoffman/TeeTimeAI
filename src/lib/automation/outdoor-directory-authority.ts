@@ -1,13 +1,14 @@
 import type { Prisma } from "@prisma/client";
+import { driverSignIn } from "./outdoor-calendar-verification";
 
 type Review = {id:string; incidentId:string; cycle:number};
 
 // A scheduled review is permission to investigate this exact URL. A generic
 // recheck, a sibling's calendar or a superseding state transition cannot grant it.
-export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,stateChangedAt:Date) {
+export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,stateChangedAt:Date, replacementAt?:Date) {
   const event=await db.courseMonitoringEvent.findUnique({
     where:{idempotencyKey:"outdoor-review-"+c.incidentId+"-"+c.cycle},
-    select:{courseId:true,incidentId:true,source:true,eventType:true,toState:true,occurredAt:true,evidenceUrl:true,audit:true},
+    select:{courseId:true,incidentId:true,source:true,eventType:true,fromState:true,toState:true,occurredAt:true,evidenceUrl:true,audit:true},
   });
   const audit=event?.audit;
   if(!event || event.courseId!==c.id || event.incidentId!==c.incidentId ||
@@ -17,24 +18,31 @@ export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,
     audit.cycle!==c.cycle || !["AUTOMATION_STALLED","SOURCE_UNVERIFIED"].includes(String(audit.priorReason)) ||
     !event.evidenceUrl || !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(event.evidenceUrl))
     return null;
+  if(replacementAt && (!Number.isFinite(+replacementAt) || stateChangedAt>replacementAt ||
+    +replacementAt-+stateChangedAt>86400000 || event.fromState!=="ENGINEERING_VERIFICATION_NEEDED" ||
+    audit.priorCycle!==c.cycle-1 || audit.sourceEvidenceKey!==JSON.stringify(["CHECK_COURSE_IDENTITY",[event.evidenceUrl]])))return null;
   return event.evidenceUrl;
 }
 
 // Recheck at each authority boundary, including both sides of a Chrome handoff.
 // Never transfer an assigned worker's rights to the background review.
 export async function activeScheduledCalendar(db:Prisma.TransactionClient,
-  c:Review & {revision:number;updatedAt:Date}) {
+  c:Review & {revision:number;updatedAt:Date}, replacement?:{login:string|null; at:Date}) {
+  if(replacement && replacement.login!==null && !driverSignIn.test(replacement.login))return null;
   const current=await db.course.findFirst({
     where:{id:c.id,updatedAt:c.updatedAt,isPublic:true,activeAccessRecipeId:null,
-      providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:null,bookingMethod:"UNKNOWN",
-      monitoringMode:"AUTOMATIC",automationEligibility:"UNKNOWN",automationReason:"NONE",
+      monitoringMode:"AUTOMATIC",
+      ...(replacement?.login ? {providerFamilyKey:"www.driverpos.io",detectedBookingUrl:replacement.login,
+        bookingMethod:"PUBLIC_ONLINE",bookingAccessMode:"ACCOUNT_REQUIRED",detectedPlatform:"CUSTOM",
+        automationEligibility:"NEEDS_REVIEW",automationReason:"ACCOUNT_REQUIRED"} as const :
+        {providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:null,bookingMethod:"UNKNOWN",
+          automationEligibility:"UNKNOWN",automationReason:"NONE"} as const),
       offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
       preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
       monitoringStatus:{state:"AUTO_INVESTIGATING"},
       supportIncident:{id:c.incidentId,cycle:c.cycle,revision:c.revision,status:"AUTO_INVESTIGATING",
-        // A review preserves the original failure class. Both incomplete
-        // states require the same empty course record and exact review URL.
-        failureClass:{in:["MISSING_SOURCE","MISSING_METADATA"]},humanReviewReason:null,activeBatchId:null,activeRealSearchCount:0,
+        failureClass:replacement?"MISSING_SOURCE":{in:["MISSING_SOURCE","MISSING_METADATA"]},
+        decisionActorId:null,humanReviewReason:null,activeBatchId:null,activeRealSearchCount:0,
         decisionAt:null,resolvedAt:null,resolution:null}},
     select:{website:true,address:true,bookingMetadata:true,monitoringStatus:{select:{stateChangedAt:true}}},
   });
@@ -42,6 +50,6 @@ export async function activeScheduledCalendar(db:Prisma.TransactionClient,
   if(!current?.website || !current.address || !stamp || stamp<c.updatedAt || current.bookingMetadata!==null ||
     await db.automationRun.findFirst({where:{promptVersion:"course-support-course-dispatch-v1",status:"RUNNING",
       audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}))return null;
-  const url=await scheduledCalendarUrl(db,c,stamp);
+  const url=await scheduledCalendarUrl(db,c,stamp,replacement?.at);
   return url ? {url,website:current.website,address:current.address,stateChangedAt:stamp} : null;
 }

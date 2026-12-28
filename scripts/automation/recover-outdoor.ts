@@ -114,7 +114,7 @@ async function main() {
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
-      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-rates-v1" :
+      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-v2" :
       prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",

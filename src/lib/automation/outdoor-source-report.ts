@@ -2,7 +2,6 @@ import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 import { dailyRatesTeeTimes, inspectPage, isFacilityOpeningsLink, teeItUpFacilityUrl, withoutInstructionTab } from "./outdoor-calendar-verification";
-import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -266,16 +265,7 @@ export async function followOutdoorSourceHints(
     if (!safe(page.finalUrl) || (visited.has(page.finalUrl) && page.finalUrl !== navigation[0])) return result;
     visited.add(page.finalUrl);
     const facts = inspectPage(page.html, page.finalUrl, courseName);
-    const frames: string[] = [];
-    const visit = (node: DefaultTreeAdapterMap["node"]) => {
-      if ("tagName" in node && node.tagName === "iframe") {
-        const src = node.attrs.find(attr => attr.name === "src")?.value;
-        if (src && URL.canParse(src, page.finalUrl)) frames.push(new URL(src, page.finalUrl).href);
-      }
-      if ("childNodes" in node) node.childNodes.forEach(visit);
-    };
-    visit(parse(page.html));
-    evidence = { linkCandidates: withoutInstructionTab(facts.links,page.finalUrl), observedUrls: frames, visibleText: facts.text, finalUrl: page.finalUrl };
+    evidence = { linkCandidates: withoutInstructionTab(facts.links,page.finalUrl), observedUrls: facts.frames, visibleText: facts.text, finalUrl: page.finalUrl };
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
     if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };

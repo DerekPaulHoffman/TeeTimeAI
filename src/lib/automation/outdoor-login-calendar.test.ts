@@ -1,0 +1,170 @@
+import { expect, it, vi } from "vitest";
+import { checkOutdoorSource } from "./outdoor-followup";
+import { currentSignInRead, signInSourceReport } from "./outdoor-login-calendar";
+import { outdoorEvidenceObservation, outdoorReviewLeads } from "./outdoor-review-leads";
+import { matchesScheduledCalendar, readCandidateCalendar } from "./outdoor-public-calendar";
+
+type Db=Parameters<typeof readCandidateCalendar>[0];
+const now=new Date("2026-12-28T16:00:00Z");
+const login="https://www.driverpos.io/fixture/sign-in";
+const sheet="https://blank-golf.book.teeitup.com/?course=41";
+const site="https://golfblank.com/";
+const detail=site+"course-details/";
+const c={
+  id:"course",incidentId:"incident",revision:9,cycle:2,updatedAt:new Date(+now-10000),
+  website:"https://www.golfblank.com/",family:"www.driverpos.io",detectedBookingUrl:login,loginReview:true,
+  name:"A.H. Blank Golf Course",address:"808 County Line Rd, Des Moines, IA 50320, USA",
+  timeZone:"America/Chicago",incidentStatus:"NEEDS_HUMAN" as const,
+};
+const facility={id:41,name:c.name,address:c.address,timeZone:c.timeZone};
+const address="808 County Line Road, Des Moines, Iowa";
+const button=(url:string,label="Book a Tee Time")=>'<a href="'+url+'">'+label+'</a>';
+const homepage="<h1>Welcome to The Blank Golf Course</h1>"+address+button(detail,"Course Details");
+const details="<h3>Blank Golf Course</h3>"+address;
+const pages=(home=homepage+button(login),child=details+button(sheet))=>vi.fn(async(url:string)=>{
+  if(url===c.website)return {finalUrl:site,html:home};
+  if(url===detail)return {finalUrl:url,html:child};
+  throw Error("unexpected public read");
+});
+const directory=()=>vi.fn(async()=>Response.json([facility]));
+
+it("reports a details-only change as one exact new lead, never the old account URL",async()=>{
+  const observe=vi.fn();
+  const report=await signInSourceReport(c,observe,pages());
+  expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(observe).toHaveBeenCalledTimes(2);
+  const prior=await signInSourceReport(c,observe,pages(homepage+button(login),details+button(login)));
+  expect(prior).toEqual({reason:"SIGN_IN_LINK",urls:[]});
+  const change=outdoorEvidenceObservation(report!,prior!,now.toISOString());
+  const item={version:4,navigationVersion:2,id:"c"+"a".repeat(21),name:c.name,sourceWebsite:c.website,
+    checked:now.toISOString(),cycle:1,...report,...change};
+  expect(outdoorReviewLeads([item],+now)).toEqual([expect.objectContaining({
+    url:sheet,changedAt:now.toISOString(),evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[sheet]])})]);
+});
+
+it("does not pass a conflicting heading or an address mismatch to a more permissive reader",async()=>{
+  const mixed="<h1>B.H. Blank Golf Course</h1>"+homepage+button(login);
+  const observe=vi.fn();
+  expect(await checkOutdoorSource(c,async()=>false,{read:pages(mixed),observe})).toBe("NEEDS_RENDERED_REVIEW");
+  expect(observe).not.toHaveBeenCalled();
+  const course={...c,website:site,family:"SOURCE_MISSING",detectedBookingUrl:null,name:"Waveland Golf Course"};
+  const target="https://waveland.book.teeitup.com/?course=41";
+  const page=async()=>({finalUrl:site,html:"<h1>"+course.name+"</h1>99 Wrong Road, Des Moines"+button(login)+button(target)});
+  const provider=vi.fn(async()=>Response.json([{...facility,name:course.name}])),handled=vi.fn();
+  expect(await readCandidateCalendar({} as Db,course,now,page,provider,handled)).toBeNull();
+  expect(handled).toHaveBeenCalledOnce();
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it.each([true,false])("replaces only a verified public calendar on the linked details page, login retained %s",async shown=>{
+  const read=pages(homepage+(shown?button(login):"")),provider=directory(),observe=vi.fn();
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(observe).not.toHaveBeenCalled();
+  const found=await readCandidateCalendar({} as Db,c,now,read,provider);
+  expect(found).toMatchObject({signInReviewAt:now,city:null,sheet:{family:"TEEITUP",
+    metadata:{facilityIds:[41],bookingBaseUrl:sheet}}});
+  expect(read.mock.calls.map(([u])=>u)).toEqual([c.website,detail,c.website,detail]);
+  expect(provider).toHaveBeenCalledOnce();
+  expect(c.detectedBookingUrl).toBe(login);
+});
+
+it.each([
+  ["Waveland","4908 University Ave","4908 University Ave. Des Moines, 50311","h5"],
+  ["Bright Grandview","2401 E 29th St","2401 East 29th Street, Des Moines, Iowa 50317","h6"],
+])("checks %s without requiring an existing saved destination", async(name,street,location,tag)=>{
+  const course={...c,family:"SOURCE_MISSING",detectedBookingUrl:null,name:name+" Golf Course",
+    address:street+", Des Moines, IA, USA"};
+  const html="<"+tag+">"+course.name+"</"+tag+">"+location;
+  const read=pages(html+button(login)+button(detail,"Course Details"),html+button(sheet));
+  const provider=async()=>Response.json([{...facility,name:course.name,address:course.address}]);
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({signInReviewAt:now});
+});
+
+it("checks both pages before renewing the sign-in observation and never visits the login",async()=>{
+  const read=pages(homepage+button(login),details+button(login)),provider=directory(),observe=vi.fn();
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("SIGN_IN_LINK");
+  expect(observe).toHaveBeenCalledWith({kind:"official",reason:"SIGN_IN_LINK",url:site});
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+  expect(read.mock.calls.map(([u])=>u)).toEqual([c.website,detail,c.website,detail]);
+});
+
+it("never accepts a different club, ambiguous buttons, a paused source or a changed child page",async()=>{
+  const provider=directory();
+  for(const read of [
+    pages(homepage.replace("Blank","B.H. Blank")),
+    pages("<h1>B.H. Blank Golf Course</h1>"+homepage),
+    pages(homepage+button(sheet,"Members Only")),
+    pages(homepage,details+button(sheet,"Members Only")+button(sheet)),
+    pages(homepage.replace("808","1808")),
+    pages(homepage.replace("Des Moines","Other City")),
+    pages(homepage+button(sheet+"1")),
+    pages(homepage+button(login.replace("fixture","sibling"))),
+    pages(homepage+button(login+"?redirect=book")),
+    pages(homepage+button("https://other.cps.golf/","Book online")),
+    pages(homepage+'<iframe src="https://other.cps.golf/"></iframe>'),
+    pages(homepage+button("https://example.org/unknown","View public tee times")),
+    pages(homepage+"Closed for the season"),
+    pages(homepage,details.replace("Blank","B.H. Blank")+button(sheet)),
+    pages(homepage,details+button(sheet,"Members Only")),
+    pages(homepage,details+button(sheet)+"Online reservations temporarily suspended"),
+    pages().mockResolvedValueOnce({finalUrl:"https://other.example/",html:homepage+button(sheet)}),
+    pages().mockResolvedValueOnce({finalUrl:site,html:homepage}).mockResolvedValueOnce({finalUrl:site,html:details+button(sheet)}),
+  ]) expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("requires one matching provider facility before the dated public read",async()=>{
+  for(const rows of [[],[{...facility,id:42}],[facility,{...facility,id:42}],
+    [{...facility,timeZone:"America/New_York"}],[{...facility,address:"123 Another Street"}],
+    [{...facility,name:"B.H. Blank Golf Course"}],[{...facility,name:"A.H. Blank 9 Hole Golf Course"}]])
+    expect(await readCandidateCalendar({} as Db,c,now,pages(),async()=>Response.json(rows))).toBeNull();
+});
+
+it("rejects stale or transferred authority and never treats a generic saved link as a replaceable sign-in",async()=>{
+  const read=pages();
+  for(const edit of [{loginReview:false},{detectedBookingUrl:login+"?account=1"},{detectedBookingUrl:null},
+    {detectedBookingUrl:"https://other.example/sign-in"}]){
+    expect(await readCandidateCalendar({} as Db,{...c,...edit},now,read,directory())).toBeNull();
+    expect(currentSignInRead(c,{...c,...edit},now,now)).toBe(false);
+  }
+  expect(read).not.toHaveBeenCalled();
+  for(const edit of [{updatedAt:now},{website:site},{timeZone:"UTC"},{address:"another"},{family:"SOURCE_MISSING"}])
+    expect(currentSignInRead(c,{...c,...edit},now,now)).toBe(false);
+  for(const stamp of [undefined,new Date(+now+1),new Date(+now-301000),new Date(NaN)])
+    expect(currentSignInRead(c,c,stamp,now)).toBe(false);
+  expect(currentSignInRead(c,c,now,new Date(+now+300001))).toBe(false);
+  expect(currentSignInRead(c,c,now,new Date(+now+1000))).toBe(true);
+});
+
+it("requires the exact scheduled event before a provider read and again after a handoff",async()=>{
+  const course={...c,incidentStatus:"AUTO_INVESTIGATING" as const};
+  const event={courseId:c.id,incidentId:c.incidentId,eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
+    fromState:"ENGINEERING_VERIFICATION_NEEDED",toState:"AUTO_INVESTIGATING",occurredAt:now,evidenceUrl:sheet,
+    audit:{action:"outdoor_scheduled_review_v1",cycle:2,priorCycle:1,priorReason:"AUTOMATION_STALLED",
+      sourceEvidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[sheet]])}};
+  const find=vi.fn(async()=>({website:c.website,address:c.address,bookingMetadata:null,monitoringStatus:{stateChangedAt:now}}));
+  const reserved=vi.fn(async():Promise<null|{id:string}>=>null);
+  const db={course:{findFirst:find},automationRun:{findFirst:reserved},courseMonitoringEvent:{findUnique:async()=>event}} as unknown as Db;
+  const provider=directory(), read=pages();
+  const bind=()=>matchesScheduledCalendar(db,course,sheet,now,{login,at:now});
+  expect(await readCandidateCalendar(db,course,now,read,provider)).toMatchObject({signInReviewAt:now});
+  expect(await bind()).toBe(true);
+  expect(find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+    providerFamilyKey:c.family,detectedBookingUrl:login,bookingAccessMode:"ACCOUNT_REQUIRED",
+    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
+    supportIncident:expect.objectContaining({revision:9,cycle:2,activeBatchId:null,activeRealSearchCount:0,decisionActorId:null}),
+  })}));
+  reserved.mockResolvedValueOnce({id:"worker"});
+  expect(await bind()).toBe(false);
+  expect(await readCandidateCalendar(db,course,new Date(+now+86400001),read,provider)).toBeNull();
+  event.audit.priorCycle=2;
+  expect(await bind()).toBe(false);
+  event.audit.priorCycle=1;
+  event.evidenceUrl=sheet+"2";
+  expect(await bind()).toBe(false);
+  event.audit.sourceEvidenceKey=JSON.stringify(["CHECK_COURSE_IDENTITY",[event.evidenceUrl]]);
+  expect(await readCandidateCalendar(db,course,now,read,provider)).toBeNull();
+  expect(provider).toHaveBeenCalledOnce();
+});
