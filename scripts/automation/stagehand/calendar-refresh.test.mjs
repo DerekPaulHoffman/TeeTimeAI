@@ -50,6 +50,33 @@ test("reports closed timing stages only after delivery without copying reader da
   await h.sup.stop();
 });
 
+test("the next healthy refresh wakes behind alerts and needs a real server claim",async()=>{
+  let n=0;
+  const h=calendarHarness(()=>++n===1?{job:null,calendarDueInMs:12750}:{job:"reserved"});
+  await h.sup.start();
+  assert.deepEqual([...h.wakes.values()],[12750]);
+  assert.deepEqual(h.seen,["alerts","discovery","calendar"]);
+  await h.wake();
+  assert.deepEqual(h.seen.slice(3),["alerts","calendar","read reserved","saved reserved"]);
+  await h.sup.stop();
+});
+
+test("a due hint cannot interrupt drain or create a fast retry loop",async()=>{
+  const h=calendarHarness(()=>({job:null,calendarDueInMs:1}));
+  await h.sup.start();
+  assert.deepEqual([...h.wakes.values()],[5250]);
+  h.drain();
+  await h.wake();
+  assert.deepEqual(h.seen,["alerts","discovery","calendar"]);
+  await h.sup.stop();
+  for(const calendarDueInMs of [undefined, -1, 0, 45001, "3000", NaN, 1.5]){
+    const old=calendarHarness(()=>({job:null,calendarDueInMs}));
+    await old.sup.start();
+    assert.equal(old.wakes.size,0);
+    await old.sup.stop();
+  }
+});
+
 test("a history collision gets two short retries behind alerts without launching discovery",async()=>{
   const h = calendarHarness(()=>({job:null,retryCalendar:true}));
   await h.sup.start();

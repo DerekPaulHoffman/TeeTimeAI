@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
+import { calendarPreflightDelay, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
 // assignments, schedule writes, customer searches or delivery operations.
@@ -20,7 +20,7 @@ async function windowStatus() {
   if(!url || !/^postgres(ql)?:$/.test(new URL(url).protocol) || !new URL(url).hostname.endsWith(".neon.tech")) return "DATABASE_REQUIRED";
   process.env.DATABASE_URL=url;
   const { prisma:p }=await import("@/lib/prisma");
-  const deadline=Date.now()+120000;
+  const started=Date.now();
   try {
     for(;;) {
       const now=new Date();
@@ -45,9 +45,12 @@ async function windowStatus() {
       if(!freshMaintenanceHeartbeat(chrome,clock[0]?.now))return "CHROME_REQUIRED";
       if(repair || batch || discovery || job)return "WORK_ACTIVE";
       if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
-      const remaining=deadline-Date.now();
-      if(stage==="drained" || remaining<=0 || calendarRetryBeyondWait(offerings,clock[0].now,remaining))return "WAIT_FOR_CALENDARS";
-      await delay(4000);
+      // Waiting is read-only. Never wait here once the supervisor is
+      // drained, and never reuse a successful gate from a previous poll.
+      if(stage==="drained")return "WAIT_FOR_CALENDARS";
+      const wait=calendarPreflightDelay(offerings,started,worker?.lastCompletedAt,Date.now(),clock[0].now,!!calendarLease);
+      if(!wait)return "WAIT_FOR_CALENDARS";
+      await delay(wait);
     }
   } finally {await p.$disconnect();}
 }

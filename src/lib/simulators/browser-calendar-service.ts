@@ -24,7 +24,7 @@ import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVer
 export const calendarFailureVersion = "simulator-calendar-failure-v1";
 const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
 
-export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; retryCalendar?:true }> {
+export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; retryCalendar?:true; calendarDueInMs?:number }> {
   if (!isSimulatorModeEnabled()) return { job: null };
   const candidates = await prisma.courseOffering.findMany({
     where: {
@@ -34,7 +34,8 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
       publicAccessStatus: "PUBLIC",
       bookingUrl: { in: Object.values(calendars).map((v) => v.booking) },
     },
-    select: { id: true, publicCalendar: { select: { nextCheckAt: true } } },
+    select: { id: true, monitoringState:true, monitoringMode:true,
+      publicCalendar: { select: { nextCheckAt: true, failure:true, leaseExpiresAt:true } } },
     take: 8,
   });
   candidates.sort(
@@ -42,7 +43,17 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
   );
   let retryCalendar=false;
   for (const candidate of candidates) {
-    if (candidate.publicCalendar && +candidate.publicCalendar.nextCheckAt > Date.now()) break;
+    const calendar=candidate.publicCalendar;
+    const until=calendar ? +calendar.nextCheckAt-Date.now() : 0;
+    if (calendar && until>0) {
+      // Empty polls normally sleep 30s and may then wait another 15s for
+      // a tick. Give the reader a relative wake hint for the nearest
+      // healthy refresh. A wake must still request a new server lease.
+      if (!retryCalendar && until<=45_000 && candidate.monitoringMode==="AUTOMATIC" &&
+          candidate.monitoringState==="HEALTHY" && calendar.failure===null && !calendar.leaseExpiresAt)
+        return {job:null,calendarDueInMs:until};
+      break;
+    }
     const job = await prisma.$transaction(
       async (tx) => {
         await tx.$queryRaw(Prisma.sql`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`);

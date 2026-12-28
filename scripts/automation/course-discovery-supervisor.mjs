@@ -340,7 +340,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     if (!readCalendar || !runtimeVersion || active.has(key) || now() < nextCalendarPoll || drainRequest()) return;
     nextCalendarPoll = now() + DISCOVERY_POLL_MS;
     const started = now();
-    const { job, retryCalendar } = await client.nextCalendar(signal);
+    const { job, retryCalendar, calendarDueInMs } = await client.nextCalendar(signal);
     if (stopped) return;
     if (!job) {
       if (retryCalendar === true && calendarRetries < 2) {
@@ -349,6 +349,12 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       } else {
         calendarRetries = 0;
         nextCalendarPoll = now() + (retryCalendar === true ? DISCOVERY_POLL_MS : 30_000);
+        // A hint is not a claim. Recheck alerts first and honor any drain
+        // or in-flight read. Never let a hint create a tight retry loop.
+        if (retryCalendar === undefined && Number.isSafeInteger(calendarDueInMs) &&
+            calendarDueInMs > 0 && calendarDueInMs <= 45_000) {
+          wakeCalendars(Math.max(5_250, calendarDueInMs));
+        }
       }
       return;
     }

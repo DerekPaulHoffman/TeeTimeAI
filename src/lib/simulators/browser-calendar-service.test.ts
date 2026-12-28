@@ -60,6 +60,24 @@ it("keeps ordinary idle and ineligible responses unchanged",async()=>{
   expect(await nextPublicCalendar()).toEqual({job:null});
   expect(mocks.claim).not.toHaveBeenCalled();
 });
+it("returns only the time to the nearest healthy refresh without starting an early read",async()=>{
+  const upcoming=(ms:number)=>({id:"not-shared",monitoringMode:"AUTOMATIC",monitoringState:"HEALTHY",
+    publicCalendar:{nextCheckAt:new Date(+now+ms),failure:null,leaseExpiresAt:null}});
+  mocks.findMany.mockResolvedValue([upcoming(35000),upcoming(13750)]);
+  expect(await nextPublicCalendar()).toEqual({job:null,calendarDueInMs:13750});
+  const r=upcoming(1000);
+  for (const future of [upcoming(45001),{...r,monitoringMode:"MANUAL"},{...r,monitoringState:"FAILED"},
+    {...r,publicCalendar:{...r.publicCalendar,failure:"PAGE"}},
+    {...r,publicCalendar:{...r.publicCalendar,leaseExpiresAt:new Date(+now+10000)}}]) {
+    mocks.findMany.mockResolvedValue([future]);
+    expect(await nextPublicCalendar()).toEqual({job:null});
+  }
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(tx.simulatorCalendar.upsert).not.toHaveBeenCalled();
+  mocks.findMany.mockResolvedValue([upcoming(10000),{id:"due"}]);
+  tx.courseOffering.findUnique.mockResolvedValue(row());mocks.claim.mockResolvedValue(null);
+  expect(await nextPublicCalendar()).toEqual({job:null,retryCalendar:true});
+});
 it("preserves a real job response when a later due calendar can acquire capacity",async()=>{
   const offering=row();
   mocks.findMany.mockResolvedValue([{id:"first"},{id:offering.id}]);

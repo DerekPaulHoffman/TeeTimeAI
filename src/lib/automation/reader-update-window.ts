@@ -13,6 +13,7 @@ type CalendarOffering = {
 // Match nextPublicCalendar's approved targets and eligibleCalendar's monitoring
 // mode. Start at the offering so a missing first read cannot look healthy.
 const candidateLimit = 8;
+const dispatchLifetime = 7 * 60_000;
 export function readerCalendarQueries(now: Date) {
   return {
     chrome: {
@@ -48,7 +49,7 @@ export function freshMaintenanceHeartbeat(reader: { lastSeenAt: Date } | null, d
 // dispatch can maintain an idle learner. A newer start invalidates that right.
 export function ownsReaderWindow(worker: Parent|null, receipt: Dispatch|null, owner: string, target: string, now: number) {
   const end=worker?.lastCompletedAt;
-  return !!end && !!worker.lastStartedAt && worker.lastStartedAt<=end && now>=+end && now-+end<=7*60000 &&
+  return !!end && !!worker.lastStartedAt && worker.lastStartedAt<=end && now>=+end && now-+end<=dispatchLifetime &&
     worker.desiredState==="ACTIVE" && worker.runnerVersion===target && worker.lastOutcome===completedDispatch &&
     !!receipt && receipt.id==="responder-dispatch-completed-v1-"+end.getTime() &&
     receipt.ownerThreadId===owner && receipt.runtimeVersion===target && receipt.status==="COMPLETED" &&
@@ -64,6 +65,26 @@ export function calendarRetryBeyondWait(
 ) {
   return rows.some(({publicCalendar:r})=>r?.failure && (!r.leaseExpiresAt || r.leaseExpiresAt<=databaseTime) &&
     +r.nextCheckAt>+databaseTime+remainingMs);
+}
+
+// A healthy refresh is due 180s after its claim. An older installed reader
+// can take another 30s idle interval plus one 15s poll to notice it. Wait at
+// most one such cycle before requesting a drain. Leave the parent 60s for
+// two drain acknowledgements and 30s for the ownership and release checks.
+export function calendarPreflightDelay(
+  rows:readonly {publicCalendar:Pick<SimulatorCalendar,"failure"|"nextCheckAt"|"leaseExpiresAt">|null}[],
+  started:number, parentCompleted:Date|null|undefined, now:number, databaseTime:Date, leased:boolean,
+):number {
+  if (!parentCompleted || !rows.length || rows.length>candidateLimit || !Number.isFinite(+databaseTime)) return 0;
+  const end=Math.min(started+225_000,+parentCompleted+dispatchLifetime-90_000);
+  const remaining=end-now;
+  if (!Number.isFinite(remaining) || remaining<=0 || now<started ||
+      calendarRetryBeyondWait(rows,databaseTime,remaining)) return 0;
+  // Ages only increase until another read. Avoid repeatedly fetching all
+  // the evidence when no calendar is due. During a lease use short polls
+  // to catch a brief safe window after the last read settles.
+  const next=Math.min(...rows.map(r=>r.publicCalendar ? +r.publicCalendar.nextCheckAt-+databaseTime : 0));
+  return Math.min(remaining,leased || !Number.isFinite(next) ? 4_000 : Math.max(4_000,Math.min(15_000,next)));
 }
 
 // Reserve just over two minutes for drain and restart, then one slot per

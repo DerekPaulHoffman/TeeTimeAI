@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
-import { calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import { calendarPreflightDelay, calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
 import manifest from "../../../tools/local-chrome-reader/manifest.json";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
@@ -78,6 +78,36 @@ it("defers maintenance early only for a failed calendar whose next read cannot s
   expect(calendarRetryBeyondWait([{publicCalendar:{...failed,failure:null}}],clock,120000)).toBe(false);
   expect(calendarRetryBeyondWait([{publicCalendar:{...failed,leaseExpiresAt:retry}}],clock,120000)).toBe(false);
   expect(calendarWindow([{monitoringState:"HEALTHY",publicCalendar:failed}],old,now,false,null)).toBe(false);
+});
+
+it("can observe a complete healthy cycle without extending dispatch ownership",()=>{
+  const ready=(ms:number)=>rows.map((row,i)=>({...row,publicCalendar:{...row.publicCalendar,
+    observedAt:new Date(now+ms-i*10000),nextCheckAt:new Date(now+ms+180000-i*10000)}}));
+  const older=ready(-90000);
+  const checkAt=now+135000;
+  expect(calendarWindow(older,old,checkAt,false,null)).toBe(false);
+  expect(calendarPreflightDelay(older,now,at,checkAt,new Date(checkAt),true)).toBe(4000);
+  const refreshed=ready(140000);
+  expect(calendarWindow(refreshed,old,now+150000,false,{offeringId:"leased"})).toBe(false);
+  expect(calendarWindow(refreshed,old,now+150000,false,null)).toBe(true);
+  expect(calendarWindow(refreshed,old,now+175000,true,null)).toBe(true);
+  expect(calendarWindow(refreshed,old,now+330000,true,null)).toBe(false);
+  expect(calendarPreflightDelay(older,now,at,now+225000,new Date(now+225000),true)).toBe(0);
+  expect(calendarPreflightDelay(older,now,new Date(now-320000),now+9000,new Date(now+9000),true)).toBe(1000);
+  expect(calendarPreflightDelay(older,now,new Date(now-320000),now+10000,new Date(now+10000),true)).toBe(0);
+  expect(ownsReaderWindow({...worker,lastStartedAt:new Date(checkAt)},receipt,"parent",target,checkAt)).toBe(false);
+});
+
+it("reduces idle queries and stops waiting if a failed read cannot recover before the deadline",()=>{
+  const upcoming=(ms:number,failure:string|null=null)=>({publicCalendar:{
+    nextCheckAt:new Date(now+ms),failure,leaseExpiresAt:null}});
+  const poll=(list:ReturnType<typeof upcoming>[])=>calendarPreflightDelay(list,now,at,now,new Date(now),false);
+  expect(poll([upcoming(60000),upcoming(28000)])).toBe(15000);
+  expect(poll([upcoming(10000),upcoming(12000)])).toBe(10000);
+  expect(poll([upcoming(1000)])).toBe(4000);
+  expect(poll([upcoming(250000,"TIMEOUT")])).toBe(0);
+  expect(poll([])).toBe(0);
+  expect(poll(Array(9).fill(upcoming(30000)))).toBe(0);
 });
 
 it("budgets for all active calendars and checks again after draining",()=>{
