@@ -1,7 +1,7 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPage, isFacilityOpeningsLink, teeItUpFacilityUrl } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPage, isFacilityOpeningsLink, teeItUpFacilityUrl, withoutInstructionTab } from "./outdoor-calendar-verification";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 export type SourceEvidence = {
@@ -275,7 +275,7 @@ export async function followOutdoorSourceHints(
       if ("childNodes" in node) node.childNodes.forEach(visit);
     };
     visit(parse(page.html));
-    evidence = { linkCandidates: facts.links, observedUrls: frames, visibleText: facts.text, finalUrl: page.finalUrl };
+    evidence = { linkCandidates: withoutInstructionTab(facts.links,page.finalUrl), observedUrls: frames, visibleText: facts.text, finalUrl: page.finalUrl };
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
     if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };

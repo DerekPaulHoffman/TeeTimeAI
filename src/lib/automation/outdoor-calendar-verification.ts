@@ -20,6 +20,18 @@ export function isFacilityOpeningsLink(link: {url:string; label:string}) {
 
 export const driverSignIn = /^https:\/\/www\.driverpos\.io\/[a-zA-Z0-9]+\/sign-in$/;
 
+// Public tee-time instructions can have a permanent navigation tab back to
+// the page itself. Only that exact tab is redundant. A second destination,
+// including another path on this same site, is still competing evidence.
+export function teeTimeInstructions(url:URL) {
+  return url.protocol==="https:" && !url.port && !url.username && !url.password &&
+    !url.search && !url.hash && /^\/tee%20times\.html$/iu.test(url.pathname);
+}
+export function withoutInstructionTab<T extends {url:string;label:string}>(links:T[],page:string) {
+  return teeTimeInstructions(new URL(page))
+    ? links.filter(l=>l.url!==page || !/^tee times$/iu.test(l.label.trim())) : links;
+}
+
 // Count unknown destinations as competitors too. Never discard a previously
 // broken portal just because a new booking button appeared alongside it.
 export function teeTimeDestinations(links:{url:string;label:string}[]) {

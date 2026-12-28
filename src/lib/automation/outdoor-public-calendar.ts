@@ -1,5 +1,5 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
-import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -122,12 +122,13 @@ async function livePublicCalendar(c:Venue,read:Read) {
   let page=home.href;
   for(let depth=0;depth<2;depth++) {
     const result=await read(page,home.href);
-    if(new URL(result.finalUrl).origin!==home.origin) return null;
+    if(new URL(result.finalUrl).origin!==home.origin ||
+        (teeTimeInstructions(new URL(page)) && result.finalUrl!==page)) return null;
     const facts=inspectPage(result.html,result.finalUrl,c.name);
     if(!facts.headings.length) return null;
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
     // every other booking destination in the ambiguity check, even unknown ones.
-    const urls=teeTimeDestinations(facts.links);
+    const urls=teeTimeDestinations(withoutInstructionTab(facts.links,result.finalUrl));
     if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] &&
       (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/i.test(l.label) ||
         dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l)))) return null;
@@ -138,7 +139,8 @@ async function livePublicCalendar(c:Venue,read:Read) {
     }
     const next=new URL(urls[0]);
     if(next.origin!==home.origin || next.search || next.hash || next.username || next.password ||
-        !/\/(?:daily-rates-and-)?tee-times\/?$/.test(next.pathname) || next.href===result.finalUrl) return null;
+        (!/\/(?:daily-rates-and-)?tee-times\/?$/.test(next.pathname) && !teeTimeInstructions(next)) ||
+        next.href===result.finalUrl) return null;
     page=next.href;
   }
   return null;

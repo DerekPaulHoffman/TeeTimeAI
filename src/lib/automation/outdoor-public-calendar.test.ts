@@ -176,6 +176,45 @@ it("allows a scheduled handoff only for the same active review and link",async()
   for(const patch of [{audit:{...event.audit,cycle:2}},{audit:null},{evidenceUrl:calendar+"2"},{courseId:"other"},
     {incidentId:"other"},{occurredAt:new Date(+now-1)},{source:"OPERATOR"}]) expect(await check(patch)).toBe(false);
 });
+it("revisits phone instructions and checks a new public calendar even when the call notice remains",async()=>{
+  const course={...scheduled,...venue,id:"c"+"b".repeat(24),address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const page=venue.website+"Tee%20Times.html";
+  const menu='<h1>Green Valley Golf Club</h1><a href="/Tee Times.html">Tee Times</a>';
+  const phone=menu+"Please call the golf shop to reserve a tee time.";
+  const book='<a href="'+target+'">Book Tee Times</a>';
+  const observe=vi.fn();
+  const lookup=vi.fn(async()=>false);
+  let html=phone;
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===venue.website?menu:html}));
+  expect(await checkOutdoorSource(course,lookup,{read,observe})).toBe("PHONE");
+  expect(observe).toHaveBeenCalledExactlyOnceWith({kind:"official",url:page,reason:"PHONE"});
+  observe.mockClear();
+  html+=book;
+  expect(await checkOutdoorSource(course,lookup,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  const report=await followOutdoorSourceHints(course.website,course.name,{observedUrls:[],
+    linkCandidates:[{label:"Tee Times",url:page}]},read);
+  expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[target]});
+  const {store}=scheduledReview(course,target);
+  const request=vi.fn(async()=>Response.json([{id:41,name:course.name,address:course.address,timeZone:course.timeZone}]));
+  expect(await readCandidateCalendar(store as unknown as Store,course,now,read,request))
+    .toMatchObject({sheet:{metadata:{bookingBaseUrl:target}}});
+  expect(await readCandidateCalendar(store as unknown as Store,course,now,read,async()=>Response.json([
+    {id:42,name:course.name,address:course.address,timeZone:course.timeZone}]))).toBeNull();
+  html+='<a href="https://other.example/times">Book Tee Times</a>';
+  expect(await checkOutdoorSource(course,lookup,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
+  expect(await findPublicCalendar(course,read)).toBeNull();
+  html=phone.replace("Green Valley","Other Course")+book;
+  expect(await checkOutdoorSource(course,lookup,{read,observe})).toBe("NO_CORROBORATED_VENUE");
+  expect(await findPublicCalendar(course,read)).toBeNull();
+  const changed=async(url:string)=>({finalUrl:url===page?venue.website+"other":url,html:url===page?phone+book:menu});
+  expect(await checkOutdoorSource(course,lookup,{read:changed,observe})).toBe("SOURCE_UNAVAILABLE");
+  expect(await findPublicCalendar(course,changed)).toBeNull();
+  expect(observe).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(read.mock.calls.every(([url])=>[page,venue.website].includes(url))).toBe(true);
+});
+
 it.each(["com","golf"])("carries a rates-page opening on .%s through the report, review and fresh facility check",async suffix=>{
   const course={...scheduled,...venue,id:"c"+"a".repeat(24),address:"1 Main St, Dallas, TX 75001, USA"};
   const target="https://green-valley.book.teeitup."+suffix+"/?course=41";

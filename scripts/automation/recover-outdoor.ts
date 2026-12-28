@@ -115,6 +115,7 @@ async function main() {
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
       prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-rates-v1" :
+      prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
         "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",

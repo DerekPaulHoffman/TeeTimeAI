@@ -1,4 +1,4 @@
-import {driverSignIn,inspectPage,teeTimeDestinations} from "./outdoor-calendar-verification";
+import {driverSignIn,inspectPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import type {SourceEvidence} from "./outdoor-source-evidence";
@@ -208,11 +208,22 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))return "CHECK_NEW_BOOKING_LINK";
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
   if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return official("PHONE");
-  if(targets.length===1 && new URL(targets[0].url).origin===new URL(page.finalUrl).origin &&
-      /\/tee%20times\.html$/i.test(new URL(targets[0].url).pathname)) {
+  if(sameSite && targets.length===1 && new URL(targets[0].url).origin===landing.origin &&
+      teeTimeInstructions(new URL(targets[0].url))) {
     const detail=await read(targets[0].url,page.finalUrl);
-    const text=inspectPage(detail.html,detail.finalUrl,c.name).text;
-    if(/please call .{0,30}to reserve/i.test(text)) return official("PHONE",detail.finalUrl);
+    if(detail.finalUrl!==targets[0].url)return "SOURCE_UNAVAILABLE";
+    const info=inspectPage(detail.html,detail.finalUrl,c.name);
+    if(!facts.headings.length || !info.headings.length)return "NO_CORROBORATED_VENUE";
+    const candidates=withoutInstructionTab(info.links,detail.finalUrl);
+    const destinations=teeTimeDestinations(candidates);
+    const hints=outdoorSourceHints({linkCandidates:candidates,visibleText:info.text,observedUrls:[],finalUrl:detail.finalUrl});
+    if(destinations.length || hints.urls.length) {
+      const next=hints.urls.length===1 ? new URL(hints.urls[0]) : null;
+      return next && next.origin!==landing.origin && next.protocol==="https:" &&
+        destinations.length===1 && destinations[0]===next.href ? "CHECK_NEW_BOOKING_LINK" : "NEEDS_RENDERED_REVIEW";
+    }
+    if(hints.reason==="SIGN_IN_LINK")return "NEEDS_RENDERED_REVIEW";
+    if(/please call .{0,30}to reserve/i.test(info.text)) return official("PHONE",detail.finalUrl);
   }
   const booking=facts.links.some(l=>/^(book|reserve|find|view)?\s*(a |your |online )?tee times?$/i.test(l.label) &&
     l.url.startsWith("https://") && l.url!==page.finalUrl);
