@@ -80,6 +80,7 @@ export function nextEvidence(text:string,booking:boolean) {
 }
 
 type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>;publicFetch?:typeof fetch;now?:()=>Date;
+  unavailable?:(stage:"county-identity"|"county-page"|"county-destination"|"county-portal")=>void;
   observe?:(source:SourceEvidence)=>void};
 
 // A replacement is a research signal only. Reject competing buttons even
@@ -115,8 +116,10 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     let denied=false;
     try{
       const page=await read(home.href,home.href),facts=inspectPage(page.html,page.finalUrl,c.name);
-      if(![home.href,home.href+"/"].includes(page.finalUrl) || !facts.headings.length)
+      if(![home.href,home.href+"/"].includes(page.finalUrl) || !facts.headings.length){
+        readers.unavailable?.("county-identity");
         return "SOURCE_UNAVAILABLE";
+      }
       const reason=await alternateSource(home.href,c.name,page.finalUrl,facts,read);
       if(reason==="CHECK_NEW_BOOKING_LINK")return reason;
       const stillLinked=facts.links.some(link=>link.url===portal&&/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/iu.test(link.label));
@@ -129,12 +132,21 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     }catch(error){
       // The legacy portal is independently reviewable. An official page
       // refusing the read cannot attest that it still links that portal.
-      if(!(error instanceof OfficialSiteHttpError) || error.status!==403 || error.finalUrl!==home.href)
+      if(!(error instanceof OfficialSiteHttpError) || error.status!==403 || error.finalUrl!==home.href){
+        readers.unavailable?.(error instanceof OfficialSiteHttpError && error.finalUrl!==home.href
+          ?"county-destination":"county-page");
         return "SOURCE_UNAVAILABLE";
+      }
       denied=true;
     }
-    const response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
-    await response.body?.cancel();
+    let response:Response;
+    try {
+      response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
+      await response.body?.cancel();
+    } catch {
+      readers.unavailable?.("county-portal");
+      return "COUNTY_PORTAL_UNAVAILABLE";
+    }
     if(denied && response.status===404) {
       readers.observe?.({kind:"countyProbe",url:portal,httpStatus:404,page:coursePage,
         pageStatus:403,reason:"COUNTY_PAGE_DENIED"});

@@ -3083,7 +3083,7 @@ function createProviderLeasedDiscoveryFetch(fetchImpl: typeof fetch): typeof fet
 export async function readOfficialOutdoorPage(url: string, website: string) {
   const domain = parseSafePublicUrl(website).hostname.replace(/^www\./,"");
   const page = await fetchPublicHtmlFromUrl(url, addressPinnedPublicFetch,
-    candidate => candidate.hostname.replace(/^www\./,"") === domain);
+    candidate => candidate.hostname.replace(/^www\./,"") === domain, "reject");
   if (page.accessBarrier || page.status !== 200) throw Error("Official page unavailable");
   return page;
 }
@@ -3091,7 +3091,8 @@ export async function readOfficialOutdoorPage(url: string, website: string) {
 async function fetchPublicHtmlFromUrl(
   sourceUrl: string,
   fetchImpl: typeof fetch,
-  urlPolicy?: PublicHtmlUrlPolicy
+  urlPolicy?: PublicHtmlUrlPolicy,
+  challengeHandling: "classify" | "reject" = "classify"
 ) {
   let currentUrl = parseSafePublicUrl(sourceUrl).toString();
   assertPublicHtmlUrlPolicy(new URL(currentUrl), urlPolicy);
@@ -3127,7 +3128,9 @@ async function fetchPublicHtmlFromUrl(
     const managedChallenge =
       response.status === 403 &&
       response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
-    if (!response.ok && !managedChallenge) {
+    // The official page reader never uses a challenge document. Keep the
+    // status and actual destination just as we do for an ordinary refusal.
+    if (!response.ok && (!managedChallenge || challengeHandling === "reject")) {
       throw new OfficialSiteHttpError(response.status, currentUrl);
     }
     const contentType = response.headers.get("content-type")?.toLowerCase();

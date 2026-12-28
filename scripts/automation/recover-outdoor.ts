@@ -112,7 +112,7 @@ async function main() {
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
-      countyPortal(c) ? directoryVersion+"-county-v4" :
+      countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
       prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-rates-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
@@ -208,7 +208,8 @@ async function main() {
   };
   const runnable=[];
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
-    {observe:source=>evidence.set(venue.id,source)}).catch(()=>"SOURCE_UNAVAILABLE");
+    {observe:source=>evidence.set(venue.id,source),
+      unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
     const cached=confirming && late.get(c.id);
