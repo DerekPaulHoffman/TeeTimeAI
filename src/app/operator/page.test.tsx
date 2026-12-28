@@ -8,7 +8,9 @@ vi.mock("@clerk/nextjs/server", () => ({ auth: async () => ({ userId: "operator"
 vi.mock("@/lib/operator/auth", () => ({ getCurrentOperator: async () => ({ email: "test@example.invalid" }) }));
 vi.mock("@/lib/env", () => ({ hasClerkConfig: () => true }));
 vi.mock("@/lib/operator-notifications/config", () => ({ getOperatorNotificationConfig: () => null }));
-vi.mock("@/lib/prisma", () => ({ prisma: { automationRun: { findFirst: async () => null } } }));
+const report=vi.hoisted(()=>vi.fn().mockResolvedValue(null));
+vi.mock("@/lib/prisma", () => ({ prisma: { automationRun: { findFirst: report } } }));
+vi.mock("@/lib/operator/coverage", () => ({loadCoverage:async()=>null}));
 vi.mock("@/lib/operator/overview", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/operator/overview")>(),
   loadOperatorOverview: vi.fn()
@@ -29,7 +31,7 @@ const worker: Worker = {
   overdueSince: null,
   runtimeVersion: null
 };
-async function show(patch: Partial<Worker> | null) {
+async function show(patch: Partial<Worker> | null,tab="responder") {
   vi.mocked(loadOperatorOverview).mockResolvedValueOnce({
     generatedAt: now, range: { days: 7 }, dailyActivity: [], incidents: [], resolvedIncidents: [],
     courseFleet: { courses: [], counts: summarizeCourseInventory([]) },
@@ -39,11 +41,44 @@ async function show(patch: Partial<Worker> | null) {
       activeSearches: { public: 0, test: 0 }, pendingDeliveries: 0
     }
   } as unknown as OperatorOverview);
-  render(await OperatorPage({ searchParams: Promise.resolve({ tab: "responder" }) }));
+  render(await OperatorPage({ searchParams: Promise.resolve({ tab }) }));
+  if (tab==="overview") return;
   return screen.getByRole("link", { name: /^Responder / }).textContent;
 }
 
-afterEach(cleanup);
+afterEach(()=>{ cleanup(); vi.useRealTimers(); });
+
+function receipt(age:number) {
+  const checked=+now-age;
+  return {startedAt:new Date(checked),completedAt:new Date(checked),audit:{
+    checked,cohort:"test",since:null,samples:0,evidenceVersion:6,dispatch:checked,chrome:checked,
+    calendars:checked,worktrees:6,freeGB:540,removed:0,interruptions:["1 overdue assignment"],
+    outdoor:0,simulators:8,today:0,week:8,reviewedOutdoor:27,reviewedSimulators:8,regressions:0}};
+}
+it("warns on the overview even when dispatch is current and another interruption is present",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  report.mockResolvedValueOnce(receipt(22*3600000));
+  await show({lastHeartbeatAt:now},"overview");
+  expect(screen.getByRole("alert").textContent).toMatch(/Verification overdue.*22 h 0 min ago/);
+  cleanup();
+  report.mockResolvedValueOnce(receipt(16*60000));
+  await show({},"overview");
+  expect(screen.queryByRole("alert")).toBeNull();
+  cleanup();
+  report.mockResolvedValueOnce(receipt(16*60000+1));
+  await show({},"overview");
+  expect(screen.getByRole("alert").textContent).toContain("Verification overdue");
+});
+it("rejects absent, future, partial and mismatched verification reports",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  for(const row of [null,receipt(-1),{...receipt(0),completedAt:null},{...receipt(0),startedAt:prior},
+    {...receipt(0),audit:{checked:+now}},{...receipt(0),audit:{...receipt(0).audit,evidenceVersion:5}}]) {
+    report.mockResolvedValueOnce(row);
+    await show({},"overview");
+    expect(screen.getByRole("alert").textContent).toContain("verification report unavailable");
+    cleanup();
+  }
+});
 
 it("shows the latest signal separately from completion and ignores a stale overdue flag", async () => {
   const summary = await show({ lastHeartbeatAt: now, overdueSince: prior });

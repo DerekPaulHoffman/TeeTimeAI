@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
+import { scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -154,15 +155,17 @@ async function main() {
     return;
   }
   const before=new Date();
-  const run = (batch:{id:string;name:string}[]) => new Promise<void>((resolve,reject)=>{
+  const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
+    const receipts:unknown[]=[];
     const verificationEnv={...process.env};
     delete verificationEnv.GOOGLE_PLACES_API_KEY;
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
-      "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:"inherit",
+      "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
     child.once("error",reject);
-    child.once("exit",(code,signal)=>signal?reject(Error("Verification interrupted")):
-      code===0?resolve():reject(Error("Verification did not complete")));
+    child.on("message",message=>{if(receipts.length<2) receipts.push(message);});
+    child.once("close",(code,signal)=>signal?reject(Error("Verification interrupted")):
+      code===0?resolve(scheduledOutdoorSearch(receipts,code)):reject(Error("Verification did not complete")));
   });
   // A shared calendar or a non-golf listing cannot prove course identity.
   const actionable=picks.filter(c=>!(/\bFootGolf\b/i.test(c.name)));
@@ -210,8 +213,9 @@ async function main() {
     if(!confirming)runnable.push(c);
   }
   let failed=false;
+  let verifiedSearch:string|null=null;
   if(runnable.length) {
-    try { await run(runnable); }
+    try { verifiedSearch=await run(runnable); }
     catch {
       if(await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",status:"ACTIVE",
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) throw Error("Check synthetic cleanup");
@@ -221,11 +225,12 @@ async function main() {
   }
   for(const c of picks) {
     const candidateFailed=failed && runnable.some(v=>v.id===c.id);
-    const probes=await prisma.courseProbe.findMany({where:{courseId:c.id,observedAt:{gte:before},
+    const probes=verifiedSearch && runnable.some(v=>v.id===c.id) ?
+      await prisma.courseProbe.findMany({where:{teeSearchId:verifiedSearch,courseId:c.id,observedAt:{gte:before,lte:new Date()},
       teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
         status:"CANCELLED",checkStatus:"STOPPED",emailDeliveries:{none:{}},
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
-      select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}});
+      select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);

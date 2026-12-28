@@ -1,10 +1,19 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
-import {citySheet,movedCityPage,reviewedSheet} from "./outdoor-recovery";
+import {citySheet,movedCityPage,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 
+it("attributes scheduled verification only to one successful child and its exact stopped search",()=>{
+  const receipt={type:"outdoor-check-stopped",searchId:"c"+"a".repeat(24)};
+  expect(scheduledOutdoorSearch([receipt],0)).toBe(receipt.searchId);
+  for (const code of [1,null]) expect(scheduledOutdoorSearch([receipt],code)).toBeNull();
+  for (const reports of [[],[receipt,receipt],[{}],[null],[{...receipt,searchId:"invalid"}],
+    [{...receipt,type:"manual"}],[receipt,{...receipt,searchId:"c"+"b".repeat(24)}]]) {
+    expect(scheduledOutdoorSearch(reports,0)).toBeNull();
+  }
+});
 const now=Date.parse("2026-12-22T12:00Z");
 it("backs off unchanged failures while fresh changed source evidence bypasses the delay once",()=>{
   const item={id:"a",name:"Town",cycle:1,website:"https://town.example/",family:"SOURCE_MISSING",detectedBookingUrl:null};

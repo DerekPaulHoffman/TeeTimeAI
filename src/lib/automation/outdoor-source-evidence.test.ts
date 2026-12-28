@@ -46,8 +46,20 @@ it("requires both a durable observation and a fresh watch without customer or wo
   findMany.mockResolvedValueOnce([]);
   expect(await observedSourceLimits(db,[course],current)).toEqual([]);
   findFirst.mockResolvedValueOnce(null);
+  expect(await observedSourceLimits(db,[course],current)).toBeNull();
+  expect(await observedSourceLimits(db,[course],new Date(+current+16*60000))).toBeNull();
+  for (const rows of [[watch,watch],[{}],[{...watch,checked:+current+1}]]) {
+    findFirst.mockResolvedValueOnce({...report,audit:{rows}});
+    expect(await observedSourceLimits(db,[course],current)).toBeNull();
+  }
+  findFirst.mockResolvedValueOnce({...report,audit:{rows:[]}});
   expect(await observedSourceLimits(db,[course],current)).toEqual([]);
-  expect(await observedSourceLimits(db,[course],new Date(+current+16*60000))).toEqual([]);
+  const reason="VERIFY_REOPENED_COUNTY_PORTAL";
+  findFirst.mockResolvedValueOnce({...report,audit:{rows:[{...watch,reason}]}});
+  findMany.mockResolvedValue([sourceObservation(venue,{kind:"reachablePortal",reason,
+    url:"https://spokanecounty.szenconnect.com/",httpStatus:200},checked,next,sha)]);
+  expect(await observedSourceLimits(db,[course],current)).toEqual([]);
+  findMany.mockResolvedValue([receipt]);
   expect(await observedSourceLimits(db,[{...course,preferences:[{}]}],current)).toEqual([]);
   for(const change of [{decisionAt:current},{activeBatchId:"claimed"},{activeRealSearchCount:1},
     {status:"RESOLVED"},{resolution:"MONITORING_RESTORED"}]){

@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { currentSourceWatch, outdoorWatchVersion, readSourceWatches, type WatchPlan } from "./outdoor-watch";
+import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 
 // A dated observation of the public source. This is never a monitoring proof,
 // a change of access rights or permission to close the underlying incident.
@@ -60,13 +60,14 @@ export function matchesObservation(r:Observation, watch:WatchPlan, updatedAt:Dat
 type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};
 export async function observedSourceLimits(db:Store, courses:Current[], now:Date) {
   const report=await db.automationRun.findFirst({where:{promptVersion:outdoorWatchVersion,
-    status:"COMPLETED",outcome:"source_watch_planned",startedAt:{lte:now}},
-    orderBy:{startedAt:"desc"},select:{completedAt:true,audit:true}});
-  const plan=readSourceWatches(report,now);
+    status:"COMPLETED",outcome:"source_watch_planned"},
+    orderBy:[{startedAt:"desc"},{id:"desc"}],select:{completedAt:true,audit:true}});
+  const plan=checkedSourceWatches(report,now);
+  if (!plan) return null;
   const bound=new Map<string,{watch:WatchPlan;updatedAt:Date}>();
   for (const c of courses) {
     const watch=plan.get(c.id);
-    if (watch && currentSourceWatch(watch,c,c.preferences.length))
+    if (watch && watch.reason!=="VERIFY_REOPENED_COUNTY_PORTAL" && currentSourceWatch(watch,c,c.preferences.length))
       bound.set(idFor(c.id,watch.checked),{watch,updatedAt:c.updatedAt});
   }
   if (!bound.size) return [];

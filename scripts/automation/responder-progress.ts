@@ -113,6 +113,7 @@ async function main(){
   const probes=searchIds.length?await prisma.courseProbe.findMany({where:{courseId:{in:roster.outdoor},
     teeSearchId:{in:searchIds},observedAt:{gte:start,lte:new Date(checked)},
     teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
+      status:"CANCELLED",checkStatus:"STOPPED",emailDeliveries:{none:{}},
       user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},select:{courseId:true,teeSearchId:true,
       observedAt:true,outcome:true,message:true,runtimeVersion:true,rawSummary:true,automationRunId:true,
       automationRun:{select:{status:true,runtimeVersion:true}}}}):[];
@@ -167,7 +168,7 @@ async function main(){
     const rows=z.array(z.object({id:z.string(),checked:z.iso.datetime()})).max(150).parse(JSON.parse(read(name)));
     return ids.filter(id=>rows.some(r=>r.id===id && Date.parse(r.checked)>=+start && Date.parse(r.checked)<=checked)).length;
   };
-  const watchedLimits=await observedSourceLimits(prisma,outdoor,new Date(checked)).catch(()=>[]);
+  const watchedLimits=await observedSourceLimits(prisma,outdoor,new Date(checked)).catch(()=>null);
   const classifiedOutdoor=outdoor.filter(o=>o.supportIncident?.status==="RESOLVED" &&
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
@@ -178,7 +179,8 @@ async function main(){
     readerDeviceDigest:readerGaps.readerDeviceDigest,readerUpgradeId:readerGaps.readerUpgradeId,
     readerTransitionIds:readerGaps.readerTransitionIds,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
-    classifiedOutdoor,watchedLimits,unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length,
+    classifiedOutdoor,...(watchedLimits ? {watchedLimits,
+      unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length} : {}),
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
     revalidatedRentals:recurring.length-pending.size,unconfirmedRentals:pending.size,
     rentalCoverageSince,rentalIntervalCovered:confirmations.every(c=>c.covered),

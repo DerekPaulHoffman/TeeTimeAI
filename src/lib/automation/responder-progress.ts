@@ -97,6 +97,7 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   else if(sample.nativeReader?.status==="overdue") interruptions.push("Native reader update overdue");
   if (worktrees+5>60 || freeGB<120) interruptions.push("Storage guard");
   if (!complete) interruptions.push("Incomplete venue list");
+  if (!sample.watchedLimits) interruptions.push("Outdoor verification schedule unavailable");
   if (intervention) interruptions.push("Manual intervention");
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
@@ -124,9 +125,10 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const reportCovered=previous && checked>previous.checked && checked-previous.checked<=maxSampleGap;
   // The locked heartbeat snapshot only supplies an upgrade id for the exact
   // previous device and build. Never borrow it from a prior observation.
-  const sameReader=previous && (previous.readerBuildId===sample.readerBuildId ||
-    !!sample.readerUpgradeId && !!previous.readerDeviceDigest && previous.readerDeviceDigest===sample.readerDeviceDigest &&
-    previous.readerUpgradeId!==sample.readerUpgradeId);
+  const sameReader=previous && !!previous.readerDeviceDigest &&
+    previous.readerDeviceDigest===sample.readerDeviceDigest && !!previous.readerBuildId && !!sample.readerBuildId &&
+    (previous.readerBuildId===sample.readerBuildId ||
+      !!sample.readerUpgradeId && previous.readerUpgradeId!==sample.readerUpgradeId);
   const continuous=comparable && reportCovered && dispatchCovered && sameReader;
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
     ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" : "Chrome reader build changed"

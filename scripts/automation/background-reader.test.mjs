@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { once } from "node:events";
 import { backgroundOptions, backgroundServer, checkEnrollment } from "./background-reader.mjs";
 
 const directory = "tools/local-chrome-reader";
@@ -71,5 +72,49 @@ test("requires the local extension, rejects stale work and rejoins one read per 
     assert.deepEqual(await request({job}),result);
     assert.equal(await request({job:{...job,players:3}}),403);
     assert.equal(reads,1);
+  } finally { server.close(); }
+});
+
+test("two frozen browsers are stopped at their deadlines and subsequent work can run", async () => {
+  const key = randomBytes(32).toString("hex");
+  let active = 0, started = 0, stopped = 0, max = 0;
+  const busy = Promise.withResolvers();
+  const server = backgroundServer(key, () => "test", async (job, signal) => {
+    max = Math.max(++active, max);
+    try {
+      if (++started > 2) return {status:"NO_AVAILABILITY", slots:[]};
+      if (active === 2) busy.resolve();
+      await once(signal, "abort");
+      stopped++;
+      throw Error("Browser stopped");
+    } finally { active--; }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const request = async job => {
+    const body = JSON.stringify({job, nonce:randomUUID()});
+    const signature = createHmac("sha256", key).update("request\n"+body).digest("hex");
+    const response = await fetch("http://127.0.0.1:"+server.address().port+"/read", {
+      method:"POST", headers:{origin:"chrome-extension://haiifpkpedmfbjdakfaanockdnebbpjn"},
+      body:JSON.stringify({body,signature}),
+    });
+    if (!response.ok) return response.status;
+    return JSON.parse((await response.json()).body);
+  };
+  const soon = new Date(Date.now()+850).toISOString();
+  const later = new Date(Date.now()+60000).toISOString();
+  const job = {id:randomUUID(),expiresAt:later,leaseExpiresAt:later};
+  try {
+    const frozen = Promise.all([
+      request({...job,id:randomUUID(),expiresAt:soon}),
+      request({...job,id:randomUUID(),leaseExpiresAt:soon}),
+    ]);
+    await Promise.race([busy.promise, frozen]);
+    assert.equal(await request(job),403);
+    const results = await frozen;
+    assert.equal(results.filter(r=>r.failed).length,2);
+    assert.equal(stopped,2);
+    assert.equal((await request(job)).result.status,"NO_AVAILABILITY");
+    assert.equal(max,2);
+    assert.equal(active,0);
   } finally { server.close(); }
 });

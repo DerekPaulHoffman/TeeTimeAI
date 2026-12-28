@@ -1079,6 +1079,9 @@ async function main() {
       result.emailDeliveries.length !== 0
     )
       throw Error("Check cleanup and delivery evidence");
+    if (rotation && launched && result.status === "CANCELLED" && process.send) {
+      process.send({type:"outdoor-check-stopped",searchId:current.id});
+    }
     if (
       launched &&
       !courses.every(

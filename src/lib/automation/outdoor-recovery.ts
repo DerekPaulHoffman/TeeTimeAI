@@ -18,6 +18,17 @@ export function citySheet(c:{website:string|null;name:string;address:string|null
     ?links[0][1]:null;
 }
 
+// Only the verifier spawned for this batch can identify its own search.
+// Timestamps and the shared synthetic owner cannot distinguish overlapping runs.
+export function scheduledOutdoorSearch(messages:readonly unknown[],exitCode:number|null) {
+  if(exitCode!==0 || messages.length!==1) return null;
+  const receipt=messages[0];
+  if(!receipt || typeof receipt!=="object" || !("type" in receipt) ||
+      receipt.type!=="outdoor-check-stopped" || !("searchId" in receipt)) return null;
+  return typeof receipt.searchId==="string" && /^c[a-z0-9]{20,32}$/.test(receipt.searchId)
+    ? receipt.searchId : null;
+}
+
 // Only called for the exact synthetic test we just created. A workflow can
 // start before the API finishes attaching its run ID.
 export function outdoorTestStarted(row:{

@@ -62,16 +62,22 @@ export function sourceWatchPlan(candidate: unknown, now: number) {
 // A scheduled watch describes the next opportunity to inspect a source.
 // It never changes incident state, technical eligibility or recovery counts.
 export function readSourceWatches(report: { completedAt: Date | null; audit: unknown } | null, now: Date) {
+  return checkedSourceWatches(report,now) ?? new Map<string, WatchPlan>();
+}
+
+// An empty plan is a valid scheduler signal. Missing or invalid evidence is
+// not an empty plan and must interrupt unattended coverage.
+export function checkedSourceWatches(report: { completedAt: Date | null; audit: unknown } | null, now: Date) {
   const watches = new Map<string, WatchPlan>();
   const stamp = report?.completedAt;
-  if (!stamp || !(+stamp <= +now && +stamp > +now - maxAge)) return watches;
+  if (!stamp || !(+stamp <= +now && +stamp > +now - maxAge)) return null;
   const parsed = z.object({ rows: z.array(plan).max(100) }).strict().safeParse(report.audit);
-  if (!parsed.success) return watches;
+  if (!parsed.success) return null;
   const seen = new Set<string>();
   for (const row of parsed.data.rows) {
-    if (seen.has(row.courseId)) return new Map<string, WatchPlan>();
+    if (seen.has(row.courseId) || !sourceWatchPlan(row, +stamp)) return null;
     seen.add(row.courseId);
-    if (sourceWatchPlan(row, +stamp) && row.next > +now) watches.set(row.courseId, row);
+    if (row.next > +now) watches.set(row.courseId, row);
   }
   return watches;
 }

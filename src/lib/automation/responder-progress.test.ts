@@ -10,9 +10,9 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
   expect(sampleWindow(t+100000)).not.toBe(sampleWindow(t+575000));
 });
 function tick(checked=t) {
-  return {cohort:"original",readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
+  return {cohort:"original",readerDeviceDigest:"d".repeat(64),readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
-    workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:6,
+    workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:6,watchedLimits:[] as string[],
     rentalCoverageSince:t,rentalIntervalCovered:true,ownerGapCheckedAt:checked,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
@@ -22,7 +22,7 @@ it("starts a new clock after adding worker and rental coverage and retains the e
   expect(updated).toMatchObject({samples:1,since:t+600000,evidenceVersion:6,
     priorObservation:{evidenceVersion:4,samples:1,since:t,checked:t}});
   for (const change of [{workerEvidenceAvailable:false},{overdueWorkers:1},{overdueWorkers:undefined},
-      {unconfirmedRentals:2},{revalidatedRentals:undefined}]) {
+      {unconfirmedRentals:2},{revalidatedRentals:undefined},{watchedLimits:undefined}]) {
     const next=measure({...tick(t+1200000),...change},updated);
     expect(next).toMatchObject({samples:0,since:null,priorObservation:updated.priorObservation});
     expect(next.interruptions).toHaveLength(1);
@@ -90,6 +90,13 @@ it("retains v3 as prior observations and starts new live-reader evidence",()=>{
     interruptions:["Chrome reader heartbeat interruption since last report"]});
     expect(measure({...tick(t+600000),readerGap:true,readerTransitionUnverified:true},current)).toMatchObject({since:null,
       interruptions:["Chrome reader continuity unverified during update"]});
+});
+it("does not join coverage from two devices just because they run the same build",()=>{
+  const previous=measure(tick(),null);
+  for (const patch of [{readerDeviceDigest:undefined},{readerDeviceDigest:"b".repeat(64)},{readerBuildId:undefined}]) {
+    expect(measure({...tick(t+600000),...patch},previous)).toMatchObject({samples:1,since:t+600000});
+    expect(measure(tick(t+600000),{...previous,...patch})).toMatchObject({samples:1,since:t+600000});
+  }
 });
 it("only carries a build change across an observed device binding with a fresh transition receipt",()=>{
   const readerDeviceDigest="d".repeat(64),readerUpgradeId="reader-transition-"+"a".repeat(64);

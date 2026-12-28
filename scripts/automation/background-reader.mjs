@@ -2,6 +2,7 @@
 // Chromium owns a separate profile. Never start, attach to or copy desktop Chrome.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { execFile, fork } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -71,7 +72,38 @@ function sign(key, data) {
   return createHmac("sha256", key).update(data).digest("hex");
 }
 
-export function backgroundServer(key, version, render = renderCourse, extensionOrigin = origin) {
+// One disposable process owns one browser. Its IPC message contains only the
+// public observation. A stuck launch, evaluation or close cannot outlive the
+// lease or occupy a second slot while its process tree is draining.
+function renderInChild(job, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const child = fork(fileURLToPath(import.meta.url), ["--render"], {
+      execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: backgroundOptions(process.env).env,
+    });
+    let reply;
+    const stop = () => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      // Only the private child created above and its disposable Chromium.
+      // Never address a browser by name, desktop session or a supplied PID.
+      execFile(join(process.env.SystemRoot, "System32", "taskkill.exe"),
+        ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 },
+        error => { if (error && child.exitCode === null && child.signalCode === null) child.kill(); });
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    child.once("message", message => { reply = message; });
+    child.once("error", () => { if (!child.pid) reject(Error("Reader unavailable")); });
+    child.once("exit", code => {
+      signal.removeEventListener("abort", stop);
+      if (!signal.aborted && code === 0 && reply?.result) resolve(reply.result);
+      else reject(Error("Reader stopped"));
+    });
+    child.send(job);
+  });
+}
+
+export function backgroundServer(key, version, render = renderInChild, extensionOrigin = origin) {
   const reads = new Map();
   const seen = new Map();
   return createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
@@ -98,19 +130,28 @@ export function backgroundServer(key, version, render = renderCourse, extensionO
           "cache-control": "no-store"
         }).end(JSON.stringify({body: result, signature: sign(key, "response\n" + nonce + "\n" + result)}));
       };
-      if (ready === true) return send({version: version()});
+      const active = [...reads.values()].filter(entry => !entry.settled);
+      if (ready === true) {
+        // Let existing observations rejoin while they are valid, but never
+        // claim another job when an expired process still needs cleanup.
+        if (active.some(entry => entry.until <= now)) return reject();
+        return send({version: version()});
+      }
       const until = Math.min(Date.parse(job.leaseExpiresAt), Date.parse(job.expiresAt));
       if (!/^[a-f0-9-]{36}$/.test(job.id) || "leaseToken" in job || "deviceToken" in job ||
           !(until > now && until <= now + 300000)) return reject();
       let read = reads.get(job.id);
       if (!read) {
-        if ([...reads.values()].filter(entry => !entry.settled).length >= 2) return reject();
+        if (active.length >= 2) return reject();
         version(); // Recheck enrolled files before launching each new browser.
         read = { until, json: JSON.stringify(job), settled: false };
         reads.set(job.id, read);
-        read.result = Promise.resolve().then(() => render(job))
-          .then(result => ({id: job.id, result}), () => ({id: job.id, failed: true}))
-          .finally(() => { read.settled = true; });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), Math.max(0, until - Date.now()));
+        read.result = Promise.resolve().then(() => render(job, controller.signal))
+          .then(result => Date.now() < until ? {id: job.id, result} : {id: job.id, failed: true},
+            () => ({id: job.id, failed: true}))
+          .finally(() => { clearTimeout(timer); read.settled = true; });
       }
       if (read.json !== JSON.stringify(job)) return reject();
       // Complete each response well before Chrome suspends the service worker.
@@ -135,4 +176,13 @@ function run() {
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) run();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === "--render" && process.send && process.platform === "win32") {
+    process.once("message", async job => {
+      try {
+        const result = await renderCourse(job);
+        process.send({result}, error => process.exit(error ? 1 : 0));
+      } catch { process.exit(1); }
+    });
+  } else run();
+}

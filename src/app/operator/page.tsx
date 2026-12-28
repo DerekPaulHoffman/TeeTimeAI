@@ -91,9 +91,14 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
   const now = new Date();
   const [overview,coverage,progress] = await Promise.all([loadOperatorOverview({ days,now,tab }),
     tab==="overview" || tab==="coverage" ? loadCoverage(now) : null,
-    tab==="responder" ? prisma.automationRun.findFirst({
-      where:{promptVersion:progressVersion}, orderBy:{startedAt:"desc"}, select:{audit:true}
-    }).then(row=>sampleSchema.safeParse(row?.audit).data??null).catch(()=>null) : null]);
+    tab==="overview" || tab==="responder" ? prisma.automationRun.findFirst({
+      where:{promptVersion:progressVersion,status:"COMPLETED"}, orderBy:{startedAt:"desc"},
+      select:{startedAt:true,completedAt:true,audit:true}
+    }).then(row=>{
+      const sample=sampleSchema.safeParse(row?.audit).data;
+      return row?.completedAt && sample && sample.checked===+row.startedAt &&
+        +row.completedAt>=sample.checked && +row.completedAt<=+now ? sample : null;
+    }).catch(()=>null) : null]);
   const filters = {
     diagnostic: parseCourseDiagnosticFilter(params.issue),
     query: params.q?.trim().slice(0, 80) ?? "",
@@ -111,9 +116,14 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
   );
 }
 
+function verificationTime(sample: Progress, now: number) {
+  const minutes=Math.floor((now-sample.checked)/60000);
+  const age=minutes<60 ? minutes+" min" : Math.floor(minutes/60)+" h "+minutes%60+" min";
+  return "Last verification report "+formatDateTime(new Date(sample.checked))+" · "+age+" ago";
+}
+
 function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
   if (!sample) return <p>No verified responder report is available. Check worker health below.</p>;
-  const age=Math.max(0,Math.floor((now-sample.checked)/60000));
   const stale=sample.checked>now || now-sample.checked>maxSampleGap;
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
   const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
@@ -133,7 +143,9 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       {!stale && sample.nativeReader?.status==="updating" && sample.nativeReader.pending &&
         <span>Calendar reader update pending for {Math.max(0,Math.floor((sample.checked-sample.nativeReader.pending.since)/60000))} min</span>}</div>
     <div><strong>{stale?"Report overdue":sample.evidenceVersion!==6?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
-      <span>{sample.interruptions.join(" · ") || sample.restartReason || "Last report "+age+" min ago"} · {sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
+      <span>{verificationTime(sample,now)}</span>
+      {(sample.interruptions.length>0 || sample.restartReason) && <span>{sample.interruptions.join(" · ") || sample.restartReason}</span>}
+      <span>{sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;
 }
 
@@ -157,6 +169,8 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   phoneNotifications?: boolean;
 }) {
   const isOverview=tab==="overview";
+  const verificationWarning=isOverview && (!progress || progress.evidenceVersion!==6 ||
+    checkedAt-progress.checked>maxSampleGap);
   const maximumPageViews = Math.max(...overview.dailyActivity.map((day) => day.pageViews), 1);
   const filteredCourses = filterCourseInventory(overview.courseFleet.courses, {
     diagnostic: filters.diagnostic,
@@ -185,11 +199,14 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
       <TabBar tab={tab} days={overview.range.days}/>
 
 
-      {overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
+      {verificationWarning || overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
         <aside className="operator-responder-alert" role="alert">
           <AlertTriangle aria-hidden="true" size={22} />
           <div>
             <strong>Course checks need attention</strong>
+            {verificationWarning && <span>{progress?.evidenceVersion===6
+              ? "Verification overdue. "+verificationTime(progress,checkedAt)
+              : "Current verification report unavailable. Check the reader and scheduled verification task."}</span>}
             {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
             {overview.operations.overdueRepairs > 0 ? <span>{overview.operations.overdueRepairs} repair batches have expired leases. Check the original owners before resuming work.</span> : null}
           </div>

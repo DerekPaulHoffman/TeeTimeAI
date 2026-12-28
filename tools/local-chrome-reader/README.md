@@ -6,7 +6,11 @@ the public pages in disposable, sandboxed headless Chromium profiles. The
 helper receives only the public observation and a temporary identifier.
 The device token, real job ID and lease stay in the paired extension.
 The helper checks the installed file hashes before each launch. Repeated
-requests for the same observation share one read.
+requests for the same observation share one read. Each of the two worker
+slots owns a separate process. The helper stops a stuck process and its
+disposable browser at the earlier of job expiry and lease expiry. A slot
+remains occupied until the process exits. Keep the installed helper in sync
+with the released script and restart the task only while idle.
 
 The Windows task **Tee Time Spot Background Reader** starts the installed
 copy of `scripts/automation/background-reader.mjs` at sign-in through
