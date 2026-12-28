@@ -27,6 +27,9 @@ const source = z.discriminatedUnion("kind", [
     url:z.literal("https://parks.omaha.gov/golf-course/"), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("redirect"), reason:z.literal("EMAIL_VERIFICATION_REQUIRED"),
     url, job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("challenge"), reason:z.literal("READER_ACCESS_CHALLENGE"),
+    url:url.refine(value=>/^https:\/\/[a-z0-9-]+\.cps\.golf\/onlineresweb\/search-teetime$/.test(value)),
+    job, observed:timestamp }).strict(),
 ]);
 export type SourceEvidence = z.infer<typeof source>;
 type Event = { id:string; name:string; incidentId:string; cycle:number; revision:number; updatedAt:Date };

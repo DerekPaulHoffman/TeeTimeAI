@@ -421,6 +421,12 @@ async function main() {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
             if (!read || read.status === "PENDING") continue;
+            if (rotation && c.family==="CPS" && c.detectedBookingUrl===bookingUrl &&
+                read.status==="TERMINAL" && ["ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(read.resultStatus)) {
+              process.send?.({type:"cps-access-observation",courseId:c.id,jobId:job.id,
+                targetDate,observed:+read.observedAt,since:+since,incidentId:c.incidentId,
+                cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
+            }
             if (read.status !== "COMPLETED" || (!read.slots.length && c.family==="MEMBERSPORTS")) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });

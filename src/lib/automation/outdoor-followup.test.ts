@@ -1,5 +1,29 @@
 import {expect,it,vi} from "vitest";
-import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice} from "./outdoor-followup";
+import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget} from "./outdoor-followup";
+
+it("follows the exact course's play guide and rechecks for a new public tee sheet",async()=>{
+  const c={name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
+    website:"https://www.pierceparkgreens.com/"};
+  const guide=c.website+"play-a-round";
+  expect(outdoorReadTarget(c).website).toBe(guide);
+  for(const patch of [{address:"wrong"},{name:"Another course"},{website:"https://different.example/"},
+    {detectedBookingUrl:"https://booking.example/"}]){
+    const changed={...c,...patch};
+    expect(outdoorReadTarget(changed).website).toBe(changed.website);
+  }
+  const text="<h1>Pierce Park Greens</h1>Our course is a walk-on facility. No tee time required.";
+  const observe=vi.fn();
+  const test=(html:string,finalUrl=guide)=>checkOutdoorSource(c,async()=>false,{observe,read:async(url,site)=>{
+    expect([url,site]).toEqual([guide,guide]);
+    return {html,finalUrl};
+  }});
+  expect(await test(text)).toBe("WALK_IN");
+  expect(observe).toHaveBeenCalledWith({kind:"official",reason:"WALK_IN",url:guide});
+  expect(await test(text+'<a href="/times">Book a Tee Time</a>')).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await test(text,c.website+"different-course")).toBe("SOURCE_UNAVAILABLE");
+  await test("Other venue. No tee times needed.");
+  expect(observe).toHaveBeenCalledTimes(1);
+});
 
 it("requires a named private-course statement and the right street, without contrary public play",()=>{
   const c={name:"Reflection Ridge Golf Course",address:"7700 W Reflection Rd, Wichita, KS 67205, USA",website:"https://example.org/"};

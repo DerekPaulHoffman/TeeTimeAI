@@ -16,9 +16,9 @@ import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
-import {balloonFiestaSource,checkOutdoorSource,countyPortal} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
-import {isEmailGateReceipt,saveCorroboratedWebsite} from "@/lib/automation/outdoor-source-repair";
+import {cpsCheck,signedCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -100,8 +100,9 @@ async function main() {
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
-    strategyVersion:directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
-      c.family==="CPS" ? strategyRelease+"-calendar-v3" :
+    strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
+      directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
+      c.family==="CPS" ? strategyRelease+"-calendar-v4" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
         "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",
         "RESIDENT_ASSOCIATION","PRACTICE_FACILITY","PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome)) ?
@@ -155,6 +156,7 @@ async function main() {
     return;
   }
   const before=new Date();
+  const accessChecks=new Map<string,CpsCheck|null>();
   const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
     const verificationEnv={...process.env};
@@ -163,7 +165,13 @@ async function main() {
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
     child.once("error",reject);
-    child.on("message",message=>{if(receipts.length<2) receipts.push(message);});
+    child.on("message",message=>{
+      const check=cpsCheck.safeParse(message);
+      if(check.success && batch.some(v=>v.id===check.data.courseId)) {
+        const id=check.data.courseId;
+        accessChecks.set(id,accessChecks.has(id)?null:check.data);
+      } else if(receipts.length<2) receipts.push(message);
+    });
     child.once("close",(code,signal)=>signal?reject(Error("Verification interrupted")):
       code===0?resolve(scheduledOutdoorSearch(receipts,code)):reject(Error("Verification did not complete")));
   });
@@ -200,7 +208,8 @@ async function main() {
     if(venue?.identityReview && !directory.has(c.id) && !directoryFor(venue) && !countyPortal(venue)) {
       const source=await inspectSource(venue);
       sources.set(c.id,source);
-      if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(source))continue;
+      if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(source) ||
+          (publicPlayGuide(venue) && source==="WALK_IN" && evidence.has(c.id)))continue;
     }
     if(venue && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
         !changedOutdoorSource(previous,research.find(r=>r.id===c.id))))) {
@@ -255,11 +264,16 @@ async function main() {
     if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
-          claimedAt:true,completedAt:true,result:true},orderBy:{claimedAt:"desc"}});
-      if(job && isEmailGateReceipt(venue,job,before)){
-        outcome="EMAIL_VERIFICATION_REQUIRED";
-        evidence.set(c.id,{kind:"redirect",reason:"EMAIL_VERIFICATION_REQUIRED",
-          url:job.bookingUrl,job:job.id,observed:+job.claimedAt!});
+          claimedAt:true,completedAt:true,result:true,courseId:true,players:true,targetDate:true,purpose:true,teeSearchId:true,
+          resultExpiresAt:true,verificationKey:true,readerVersion:true,requiredCapabilityKey:true,requiredParserVersion:true},
+        orderBy:[{claimedAt:"desc"},{id:"desc"}]});
+      const check=accessChecks.get(c.id);
+      const barrier=job && check && signedCpsBarrier(venue,job,check,before,new Date());
+      if(job && check && barrier){
+        outcome=barrier;
+        const proof={url:job.bookingUrl,job:job.id,observed:check.observed};
+        evidence.set(c.id,barrier==="READER_ACCESS_CHALLENGE"
+          ? {kind:"challenge",reason:barrier,...proof} : {kind:"redirect",reason:barrier,...proof});
       }
       else if(!job) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";
@@ -276,7 +290,7 @@ async function main() {
         where:{courseId:c.id, cycle:venue.cycle, revision:venue.revision, status:"NEEDS_HUMAN",
           decisionAt:null, decisionActorId:null, resolution:null, resolvedAt:null, activeBatchId:null, activeRealSearchCount:0,
           humanReviewReason:{in:["AUTOMATION_STALLED","SOURCE_UNVERIFIED",
-            ...(["EMAIL_VERIFICATION_REQUIRED","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(outcome)
+            ...(["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(outcome)
               ? ["OTHER_TECHNICAL_LIMITATION" as const]:[])]},
           OR:[{latestMessage:null},{latestMessage:{not:note.latestMessage}}],
           course:{isPublic:true, name:venue.name, website:venue.website, updatedAt:venue.updatedAt, detectedBookingUrl:venue.detectedBookingUrl,

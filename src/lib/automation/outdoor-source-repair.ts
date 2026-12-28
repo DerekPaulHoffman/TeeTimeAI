@@ -2,6 +2,9 @@ import type { PrismaClient } from "@prisma/client";
 import { acquireCourseMonitoringWriteLockInTransaction } from "./course-monitoring";
 import type { OutdoorPlaceIdentity } from "./outdoor-place-identity";
 import { localReaderResultSchema } from "../local-reader/contracts";
+import { getLocalReaderCourseKey, isDynamicCpsCourseKey } from "../local-reader/course-key";
+import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
+import { z } from "zod";
 
 type Candidate = OutdoorPlaceIdentity & {
   id:string; incidentId:string; cycle:number; revision:number; updatedAt:Date;
@@ -58,4 +61,44 @@ export function isEmailGateReceipt(venue:{family:string;detectedBookingUrl:strin
     parsed.data.evidenceAnchor==="SERVER_CLAIM" && Date.parse(parsed.data.observedAt)===+job.claimedAt &&
     parsed.data.jobId===job.id && parsed.data.courseKey===job.courseKey &&
     parsed.data.pageUrl===venue.detectedBookingUrl+"onlineresweb/auth/verify-email";
+}
+
+// Sent only after the child matched the named course's official link and
+// received a terminal answer to its own dated two-player verification.
+export const cpsCheck = z.object({
+  type:z.literal("cps-access-observation"), courseId:z.string().max(64), jobId:z.string().max(128),
+  targetDate:z.iso.date(), observed:z.number().int().positive(), since:z.number().int().positive(),
+  incidentId:z.string().max(64), cycle:z.number().int(), revision:z.number().int(), updated:z.number().int(),
+}).strict();
+export type CpsCheck = z.infer<typeof cpsCheck>;
+
+// A temporary observation about this reader and page only. It never proves
+// course availability or that a person cannot access the tee sheet.
+export function signedCpsBarrier(venue:{id:string;family:string;detectedBookingUrl:string|null;
+    incidentId:string;cycle:number;revision:number;updatedAt:Date},
+  job:Parameters<typeof isEmailGateReceipt>[1] & {
+    courseId:string;players:number;targetDate:string;purpose:string;teeSearchId:string|null;
+    resultExpiresAt:Date|null;verificationKey:string|null;readerVersion:string|null;
+    requiredCapabilityKey:string|null;requiredParserVersion:number|null;
+  }, receipt:CpsCheck, before:Date, now:Date) {
+  const key=venue.detectedBookingUrl && getLocalReaderCourseKey(venue.detectedBookingUrl);
+  if(venue.family!=="CPS" || !key || !isDynamicCpsCourseKey(key) || job.courseKey!==key ||
+      receipt.courseId!==venue.id || receipt.incidentId!==venue.incidentId || receipt.cycle!==venue.cycle ||
+      receipt.revision!==venue.revision || receipt.updated!==+venue.updatedAt || receipt.since<+before ||
+      receipt.since<receipt.updated || job.id!==receipt.jobId || job.courseId!==venue.id ||
+      job.purpose!=="COURSE_VERIFICATION" || job.teeSearchId!==null || job.players!==2 ||
+      job.targetDate!==receipt.targetDate || job.status!=="COMPLETED" || !job.deviceId ||
+      job.verificationKey!==createLocalReaderCourseVerificationKey(venue.id,receipt.targetDate,2) ||
+      job.requiredCapabilityKey!=="CPS_RENDERED" || job.requiredParserVersion!==1 ||
+      job.bookingUrl!==venue.detectedBookingUrl+"onlineresweb/search-teetime" ||
+      !job.claimedAt || +job.claimedAt!==receipt.observed || receipt.observed<receipt.since ||
+      !job.completedAt || job.completedAt<job.claimedAt || job.completedAt>now ||
+      !job.resultExpiresAt || job.resultExpiresAt<=now || +now-receipt.observed>3600000) return;
+  const r=localReaderResultSchema.safeParse(job.result);
+  if(!r.success || r.data.readerVersion!==job.readerVersion || r.data.slots.length ||
+      r.data.jobId!==job.id || r.data.courseKey!==key || r.data.evidenceAnchor!=="SERVER_CLAIM" ||
+      Date.parse(r.data.observedAt)!==receipt.observed) return;
+  if(isEmailGateReceipt(venue,job,before)) return "EMAIL_VERIFICATION_REQUIRED";
+  if(r.data.readerVersion==="cps-rendered-v2" && r.data.pageUrl===job.bookingUrl &&
+      r.data.status==="ACCESS_CHALLENGE") return "READER_ACCESS_CHALLENGE";
 }

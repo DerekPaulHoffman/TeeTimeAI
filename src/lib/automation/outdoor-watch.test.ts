@@ -45,7 +45,7 @@ describe("scheduled source rechecks", () => {
   });
   it("shows observed barriers on their actual schedule without excusing generic technical errors",()=>{
     const technical={...course,supportIncident:{...incident,humanReviewReason:"OTHER_TECHNICAL_LIMITATION"}};
-    for(const reason of ["EMAIL_VERIFICATION_REQUIRED","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"] as const){
+    for(const reason of ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"] as const){
       const row=sourceWatchPlan({...watch,reason},+now)!;
       expect(currentSourceWatch(row,technical,0)?.nextAt).toEqual(new Date(watch.next));
       expect(currentSourceWatch(row,technical,1)).toBeUndefined();

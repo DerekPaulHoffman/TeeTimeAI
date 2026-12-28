@@ -4,6 +4,8 @@ import {citySheet,movedCityPage,reviewedSheet,scheduledOutdoorSearch} from "./ou
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
+import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
+import { cpsCheck, signedCpsBarrier } from "./outdoor-source-repair";
 
 it("attributes scheduled verification only to one successful child and its exact stopped search",()=>{
   const receipt={type:"outdoor-check-stopped",searchId:"c"+"a".repeat(24)};
@@ -299,6 +301,41 @@ it("retains source findings without treating them as a restoration or a decision
   expect(outdoorFinding("WORKER_FAILED")).toBeUndefined();
   expect(outdoorFinding("verified")).toBeUndefined();
 });
+it("binds an observed access challenge to the verifier's own signed course, date and incident",()=>{
+  const venue={id:"venue",family:"CPS",detectedBookingUrl:"https://town.cps.golf/",
+    incidentId:"incident",cycle:2,revision:9,updatedAt:new Date(now-5000)};
+  const claimedAt=new Date(now);
+  const check=cpsCheck.parse({type:"cps-access-observation",courseId:venue.id,jobId:"job",
+    targetDate:"2026-12-23",observed:now,since:now-500,incidentId:"incident",cycle:2,revision:9,updated:now-5000});
+  const courseKey="cps:town.cps.golf",bookingUrl=venue.detectedBookingUrl+"onlineresweb/search-teetime";
+  const result={jobId:"job",courseKey,pageUrl:bookingUrl,pageTitle:"Reader error: The public page displayed an access challenge.",
+    slots:[],readerVersion:"cps-rendered-v2",status:"ACCESS_CHALLENGE",observedAt:claimedAt.toISOString(),evidenceAnchor:"SERVER_CLAIM"};
+  const job={id:"job",courseKey,bookingUrl,courseId:venue.id,players:2,targetDate:check.targetDate,
+    purpose:"COURSE_VERIFICATION",teeSearchId:null,readerVersion:result.readerVersion,
+    verificationKey:createLocalReaderCourseVerificationKey(venue.id,check.targetDate,2),
+    requiredCapabilityKey:"CPS_RENDERED",requiredParserVersion:1,status:"COMPLETED",deviceId:"reader",
+    claimedAt,completedAt:new Date(now+100),resultExpiresAt:new Date(now+10000),result};
+  const before=new Date(now-1000),after=new Date(now+1000);
+  expect(signedCpsBarrier(venue,job,check,before,after)).toBe("READER_ACCESS_CHALLENGE");
+  expect(verifiedSheetIdentity({...venue,name:"Town"},bookingUrl,result)).toBe(false);
+  const gate={...result,status:"PAGE_MISMATCH",readerVersion:"cps-access-v1",pageTitle:"Email verification required",
+    pageUrl:venue.detectedBookingUrl+"onlineresweb/auth/verify-email"};
+  expect(signedCpsBarrier(venue,{...job,readerVersion:gate.readerVersion,result:gate},check,before,after)).toBe("EMAIL_VERIFICATION_REQUIRED");
+  for(const patch of [{cycle:3},{revision:8},{updated:now-1},{incidentId:"other"},{since:+before-1},
+    {jobId:"other"},{courseId:"another"},{targetDate:"2026-12-24"},{observed:now-1}]){
+    expect(signedCpsBarrier(venue,job,{...check,...patch},before,after)).toBeUndefined();
+  }
+  for(const patch of [{status:"LEASED"},{deviceId:null},{resultExpiresAt:after},{teeSearchId:"alert"},
+      {courseId:"other"},{requiredParserVersion:2},{verificationKey:"old"},{bookingUrl:"https://other.cps.golf/"},
+      {purpose:"COURSE_HISTORY"},{players:1},{targetDate:"2026-12-22"},{completedAt:new Date(now-1)}]){
+    expect(signedCpsBarrier(venue,{...job,...patch},check,before,after)).toBeUndefined();
+  }
+  for(const patch of [{pageUrl:"https://other.cps.golf/"},{courseKey:"cps:other.cps.golf"},{status:"NO_AVAILABILITY"},
+    {readerVersion:"older"},{evidenceAnchor:undefined},{observedAt:after.toISOString()},{jobId:"other"},{slots:[{}]}]){
+    expect(signedCpsBarrier(venue,{...job,result:{...result,...patch}},check,before,after)).toBeUndefined();
+  }
+});
+
 it("attributes email verification only to the signed current CPS job for this course",async()=>{
   const {isEmailGateReceipt}=await import("./outdoor-source-repair");
   const venue={family:"CPS",name:"Town",detectedBookingUrl:"https://town.cps.golf/"};

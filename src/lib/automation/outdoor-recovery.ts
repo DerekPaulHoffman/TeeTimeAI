@@ -139,7 +139,7 @@ const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK"
 
 export function outdoorRetryDelay(previous:Attempt|undefined) {
   if(previous?.outcome==="WORKER_FAILED") return 3600000;
-  const base=["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED"]
+  const base=["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE","READER_UNCONFIRMED","READER_ACCESS_CHALLENGE"]
     .includes(previous?.outcome??"")?21600000:86400000;
   const delay=deferredSources.has(previous?.outcome??"")
     ? Math.min(7*86400000,base*2**Math.min(5,Math.max(0,(previous?.unchangedAttempts??1)-1))) : base;
@@ -150,6 +150,7 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
 // Changes between two inaccessible pages are still not calendar proof.
 // A city removing its pause, however, warrants a new investigation.
 export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined) {
+  if(previous?.outcome==="READER_ACCESS_CHALLENGE" || previous?.outcome==="EMAIL_VERIFICATION_REQUIRED") return false;
   if (!previous || !deferredSources.has(previous.outcome)) return false;
   if (observation==="VERIFY_REOPENED_COUNTY_PORTAL" && previous.outcome!==observation) return false;
   if (observation==="CHECK_CITY_REOPENING" && previous.outcome!=="CHECK_CITY_REOPENING") return false;
@@ -182,9 +183,9 @@ export function recordOutdoorAttempt(previous:Attempt|undefined, fingerprint:str
 
 // Progress is sampled before source checks. During idle sweeps renew signed
 // observations before the deadline, leaving time for several five-course groups.
-// The email gate needs a real dated Chrome check in the ordinary verifier.
+// Browser barriers need a real dated Chrome check in the ordinary verifier.
 export function sourceReviewDue(previous:Attempt,next:number,now:number) {
-  if(previous.outcome==="EMAIL_VERIFICATION_REQUIRED" || (previous.reviewRetryAt??0)>now ||
+  if(previous.outcome==="EMAIL_VERIFICATION_REQUIRED" || previous.outcome==="READER_ACCESS_CHALLENGE" || (previous.reviewRetryAt??0)>now ||
       next<=now || previous.checked>now) return false;
   return previous.sourceReview!==1 || (next-now<=45*60000 && now-previous.checked>=3600000);
 }

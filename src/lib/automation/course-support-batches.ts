@@ -6753,18 +6753,19 @@ export async function appendCourseSupportBatchPath(input: {
       now.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS,
     );
     const implementationBusy = await prisma.$transaction(async (transaction) => {
+      // Expiry ends exclusive checkout use, not ownership of unclosed paths.
+      // A recovered worker can still have unpublished changes in its worktree.
       const otherActiveBatches = await transaction.courseSupportBatch.findMany({
         where: {
           id: { not: input.batchId },
           status: { in: ACTIVE_BATCH_STATUSES },
-          leaseExpiresAt: { gte: now },
         },
-        select: { status: true, summary: true },
+        select: { status: true, summary: true, leaseExpiresAt: true },
       });
       const simulatorDispatch = await import("./course-support-course-dispatch");
       if (
         await simulatorDispatch.hasSimulatorSupportImplementationOwnership(transaction) || otherActiveBatches.some((activeBatch) =>
-          courseSupportBatchReservesCheckout(activeBatch),
+          !(activeBatch.leaseExpiresAt < now) && courseSupportBatchReservesCheckout(activeBatch),
         )
       ) {
         return true;
@@ -6775,11 +6776,7 @@ export async function appendCourseSupportBatchPath(input: {
           readBatchPlannedPaths(activeBatch.summary),
         ),
       );
-      if (conflicts.length > 0) {
-        throw new Error(
-          "Responder code scope is already owned by another active provider batch.",
-        );
-      }
+      if (conflicts.length > 0) return true;
       const updated = await transaction.courseSupportBatch.updateMany({
         where: {
           id: input.batchId,
@@ -16094,9 +16091,11 @@ export async function recoverCourseSupportBatch(input: {
         otherBatchIsLive(otherBatch) &&
         courseSupportBatchReservesCheckout(otherBatch),
       );
+    const recoveringPaths = readBatchPlannedPaths(batch.summary);
     const conflictingBatch = otherBatches.find((otherBatch) =>
-      otherBatchIsLive(otherBatch) &&
-      courseSupportRecoveryBatchesConflict(batch, otherBatch),
+      otherBatchIsLive(otherBatch)
+        ? courseSupportRecoveryBatchesConflict(batch, otherBatch)
+        : findConflictingResponderPaths(recoveringPaths, readBatchPlannedPaths(otherBatch.summary)).length > 0,
     );
     if (backgroundSlotConflict || sharedCheckoutConflict || conflictingBatch) {
       return {

@@ -19695,6 +19695,27 @@ describe("course-support recovery", () => {
     });
   });
 
+  it("keeps a recovered owner's unpublished scope protected when another worker recovers", async () => {
+    const batch = {
+      ...expiredRecoveryBatch(["AUTO_INVESTIGATING"]),
+      status: "IMPLEMENTING" as const,
+      summary: { branch: "fix/recover-cps", plannedPaths: ["src/lib/tee-times/adapters/cps/fetch.ts"] },
+    };
+    prismaMocks.batchFindUnique.mockResolvedValue(batch);
+    prismaMocks.batchFindMany.mockResolvedValue([{
+      id:"other", status:"IMPLEMENTING", providerFamilyKey:"OTHER", failureFingerprint:"other",
+      leaseExpiresAt:new Date(+now-1),
+      summary:{ plannedPaths:["src/lib/tee-times/adapters/CPS/normalize.ts"],
+        backgroundRecoveryRunV1:{ownerThreadId:"original-worker"} },
+    }]);
+    await expect(recoverCourseSupportBatch({
+      batchId:batch.id, requestingThreadId:"new-thread", currentBranch:"fix/recover-cps",
+      currentHeadSha:batch.baseSha, dirtyPaths:[], releaseIsPublished:true, now,
+    })).resolves.toMatchObject({ outcome:"deferred_busy", recovered:false,
+      reasons:[expect.stringContaining("overlapping provider or code scope")] });
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("does not recover checkout-owning implementation beside another checkout owner", async () => {
     const batch = {
       ...expiredRecoveryBatch(["AUTO_INVESTIGATING"]),
@@ -22773,6 +22794,27 @@ describe("course-support batch ordinals", () => {
       ownerThreadId: "owner-thread", path: "src/lib/course-discovery/chronogolf-source.ts", now,
     })).resolves.toMatchObject({ outcome: "recovery_required", pathRecorded: false });
     expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("defers an expired owner's path but allows independent work to continue", async () => {
+    prismaMocks.batchFindFirst.mockResolvedValue({
+      status:"CLAIMED",revision:2,releaseSha:null,summary:{plannedPaths:[]},ownerAutomationRunId:null,
+    });
+    prismaMocks.batchFindMany.mockResolvedValue([{
+      status:"IMPLEMENTING",leaseExpiresAt:new Date(+now-1),
+      summary:{plannedPaths:["src/lib/automation/provider-contract-inspection.ts"],
+        backgroundRecoveryRunV1:{ownerThreadId:"original-worker"}},
+    }]);
+    const claim=(path:string)=>appendCourseSupportBatchPath({
+      batchId:"batch-1",leaseToken:"lease-1",ownerThreadId:"new-worker",now,path,
+    });
+    await expect(claim("src/lib/automation/Provider-contract-inspection.ts"))
+      .resolves.toMatchObject({outcome:"deferred_busy",pathRecorded:false});
+    expect(prismaMocks.batchFindMany.mock.calls[0][0].where).not.toHaveProperty("leaseExpiresAt");
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    await expect(claim("src/lib/tee-times/adapters/chronogolf/fetch.ts"))
+      .resolves.toMatchObject({outcome:"ready",pathRecorded:true});
+    expect(prismaMocks.batchUpdateMany).toHaveBeenCalledTimes(1);
   });
 
   it("claims implementation scope only while the shared checkout is otherwise idle", async () => {

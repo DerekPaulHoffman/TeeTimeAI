@@ -54,10 +54,18 @@ export function countyCoursePage(c:Venue) {
     "https://www.spokanecounty.gov/1210/Liberty-Lake";
 }
 
+// The official homepage links to a much smaller public play guide. Always
+// read its current content. A new booking link takes priority over past text.
+export function publicPlayGuide(c:Venue) {
+  return c.website==="https://www.pierceparkgreens.com/" && c.name==="Pierce Park Greens" &&
+    c.address==="5812 N Pierce Park Ln, Boise, ID 83714, USA" && !c.detectedBookingUrl
+    ? "https://www.pierceparkgreens.com/play-a-round" : null;
+}
+
 // Use the reviewed host for reads only. Keep the stored website and revision
 // intact for ownership checks and never follow a generic cross-site redirect.
 export function outdoorReadTarget<T extends Venue>(course:T) {
-  return {...course,website:countyCoursePage(course)??course.website};
+  return {...course,website:countyCoursePage(course)??publicPlayGuide(course)??course.website};
 }
 
 export function nextEvidence(text:string,booking:boolean) {
@@ -104,18 +112,21 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   if(!c.website) return await lookup()?"CHECK_MATCHING_VENUE":"NO_CORROBORATED_VENUE";
   const seasonalSource=balloonFiestaSource(c);
-  let url=new URL(seasonalSource??c.website);
+  const guide=publicPlayGuide(c);
+  let url=new URL(seasonalSource??guide??c.website);
   url.protocol="https:";
   if(c.website==="https://www.tucsonestates.com/") url=new URL("https://engage.goenumerate.com/s/TucsonEstates/");
   if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA")
     url=new URL("about-the-pine/",url);
   const page=await read(url.href,url.href);
+  if(guide && page.finalUrl!==guide) return "SOURCE_UNAVAILABLE";
   const facts=inspectPage(page.html,page.finalUrl,c.name);
   const landing=new URL(page.finalUrl);
   const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&
     landing.hostname.replace(/^www\./,"")===url.hostname.replace(/^www\./,"");
   const named=c.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
   const matches=named.length>=4 && facts.text.toLowerCase().includes(named);
+  if(guide && !matches) return "NO_CORROBORATED_VENUE";
   const official=(reason:Extract<SourceEvidence,{kind:"official"}>["reason"],evidence=page.finalUrl,identity=matches)=>{
     if (sameSite && identity && new URL(evidence).origin===landing.origin)
       readers.observe?.({kind:"official",reason,url:evidence});

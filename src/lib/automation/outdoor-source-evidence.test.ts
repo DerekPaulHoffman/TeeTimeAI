@@ -77,6 +77,19 @@ it("requires both a durable observation and a fresh watch without customer or wo
     expect(await observedSourceLimits(db,[{...course,supportIncident:{...course.supportIncident,...change}}],current)).toEqual([]);
   }
 });
+it("keeps signed challenge observations temporary and requires another dated read",()=>{
+  const reason="READER_ACCESS_CHALLENGE";
+  const source={kind:"challenge",url:"https://town.cps.golf/onlineresweb/search-teetime",reason,job:"job",observed:checked-10} as const;
+  const entry=sourceObservation(venue,source,checked,next,sha)!;
+  expect(matchesObservation(entry,{...watch,reason},venue.updatedAt)).toBe(true);
+  expect(sourceObservation(venue,{...source,url:"https://town.example/"},checked,next,sha)).toBeNull();
+  const attempt=recordSourceReview(undefined,"official",reason,checked,false);
+  expect(outdoorRetryDelay(attempt)).toBe(21600000);
+  expect(sourceReviewDue(attempt,next,next-1)).toBe(false);
+  expect(unchangedOutdoorSource(attempt,"NO_VERIFIED_CALENDAR")).toBe(false);
+  expect(unchangedOutdoorSource({...attempt,outcome:"EMAIL_VERIFICATION_REQUIRED"},"NO_VERIFIED_CALENDAR")).toBe(false);
+});
+
 it("renews only after a fresh observation, without postponing changes, failures or seasonal reopening",()=>{
   const old={fingerprint:"page",outcome:"COUNTY_BOOKING_404",checked,sourceReview:1 as const};
   const due=checked+outdoorRetryDelay(old),early=due-45*60000;
