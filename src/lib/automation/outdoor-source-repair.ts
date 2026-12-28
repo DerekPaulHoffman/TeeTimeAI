@@ -102,3 +102,15 @@ export function signedCpsBarrier(venue:{id:string;family:string;detectedBookingU
   if(r.data.readerVersion==="cps-rendered-v2" && r.data.pageUrl===job.bookingUrl &&
       r.data.status==="ACCESS_CHALLENGE") return "READER_ACCESS_CHALLENGE";
 }
+
+// Read the database clock after loading the signed result. A desktop clock
+// behind the server can otherwise make a newly committed result look future
+// dated. Never extend a lease or relax the expiry check to compensate.
+export async function readCpsBarrier(db:Pick<PrismaClient,"$queryRaw">,
+    venue:Parameters<typeof signedCpsBarrier>[0],job:Parameters<typeof signedCpsBarrier>[1],
+    check:CpsCheck,before:Date) {
+  const [clock]=await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]);
+  if(!(clock?.now instanceof Date) || !Number.isFinite(+clock.now)) return;
+  const reason=signedCpsBarrier(venue,job,check,before,clock.now);
+  if(reason) return {reason,checked:+clock.now} as const;
+}

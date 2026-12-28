@@ -18,7 +18,7 @@ import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
-import {cpsCheck,signedCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
+import {cpsCheck,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -102,7 +102,7 @@ async function main() {
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
       directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
-      c.family==="CPS" ? strategyRelease+"-calendar-v4" :
+      c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
         "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",
         "RESIDENT_ASSOCIATION","PRACTICE_FACILITY","PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome)) ?
@@ -261,6 +261,7 @@ async function main() {
       }
     }
     const venue=courses.find(v=>v.id===c.id);
+    let barrierChecked:number|undefined;
     if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
@@ -268,12 +269,13 @@ async function main() {
           resultExpiresAt:true,verificationKey:true,readerVersion:true,requiredCapabilityKey:true,requiredParserVersion:true},
         orderBy:[{claimedAt:"desc"},{id:"desc"}]});
       const check=accessChecks.get(c.id);
-      const barrier=job && check && signedCpsBarrier(venue,job,check,before,new Date());
+      const barrier=job && check && await readCpsBarrier(prisma,venue,job,check,before);
       if(job && check && barrier){
-        outcome=barrier;
+        outcome=barrier.reason;
+        barrierChecked=barrier.checked;
         const proof={url:job.bookingUrl,job:job.id,observed:check.observed};
-        evidence.set(c.id,barrier==="READER_ACCESS_CHALLENGE"
-          ? {kind:"challenge",reason:barrier,...proof} : {kind:"redirect",reason:barrier,...proof});
+        evidence.set(c.id,barrier.reason==="READER_ACCESS_CHALLENGE"
+          ? {kind:"challenge",reason:barrier.reason,...proof} : {kind:"redirect",reason:barrier.reason,...proof});
       }
       else if(!job) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";
@@ -304,7 +306,7 @@ async function main() {
     console.log(c.name,outcome);
     const reopen=venue && balloonFiestaSource(venue) && outcome==="RECHECK_REOPENING"
       ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
-    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,Date.now(),confirming,reopen);
+    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,barrierChecked??Date.now(),confirming,reopen);
     let saved=false;
     const observed=evidence.get(c.id);
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&

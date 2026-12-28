@@ -5,7 +5,7 @@ import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, r
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
-import { cpsCheck, signedCpsBarrier } from "./outdoor-source-repair";
+import { cpsCheck, readCpsBarrier, signedCpsBarrier } from "./outdoor-source-repair";
 
 it("attributes scheduled verification only to one successful child and its exact stopped search",()=>{
   const receipt={type:"outdoor-check-stopped",searchId:"c"+"a".repeat(24)};
@@ -301,7 +301,7 @@ it("retains source findings without treating them as a restoration or a decision
   expect(outdoorFinding("WORKER_FAILED")).toBeUndefined();
   expect(outdoorFinding("verified")).toBeUndefined();
 });
-it("binds an observed access challenge to the verifier's own signed course, date and incident",()=>{
+it("binds an observed access challenge to the verifier's own signed course, date and incident",async()=>{
   const venue={id:"venue",family:"CPS",detectedBookingUrl:"https://town.cps.golf/",
     incidentId:"incident",cycle:2,revision:9,updatedAt:new Date(now-5000)};
   const claimedAt=new Date(now);
@@ -317,6 +317,16 @@ it("binds an observed access challenge to the verifier's own signed course, date
     claimedAt,completedAt:new Date(now+100),resultExpiresAt:new Date(now+10000),result};
   const before=new Date(now-1000),after=new Date(now+1000);
   expect(signedCpsBarrier(venue,job,check,before,after)).toBe("READER_ACCESS_CHALLENGE");
+  const clock=(time?:Date)=>({$queryRaw:async(strings:TemplateStringsArray)=>{
+    if(!time || !strings[0].includes("clock_timestamp()")) throw Error("Database time unavailable");
+    return [{now:time}];
+  }} as unknown as Parameters<typeof readCpsBarrier>[0]);
+  const desktop=new Date(+job.completedAt-39);
+  expect(signedCpsBarrier(venue,job,check,before,desktop)).toBeUndefined();
+  expect(await readCpsBarrier(clock(after),venue,job,check,before))
+    .toEqual({reason:"READER_ACCESS_CHALLENGE",checked:+after});
+  for(const stamp of [undefined,new Date(NaN),desktop,job.resultExpiresAt])
+    expect(await readCpsBarrier(clock(stamp),venue,job,check,before)).toBeUndefined();
   expect(verifiedSheetIdentity({...venue,name:"Town"},bookingUrl,result)).toBe(false);
   const gate={...result,status:"PAGE_MISMATCH",readerVersion:"cps-access-v1",pageTitle:"Email verification required",
     pageUrl:venue.detectedBookingUrl+"onlineresweb/auth/verify-email"};
