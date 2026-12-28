@@ -1,6 +1,6 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -154,8 +154,16 @@ async function livePublicCalendar(c:Venue,read:Read) {
   let page=home.href;
   for(let depth=0;depth<2;depth++) {
     const result=await read(page,home.href);
-    if(new URL(result.finalUrl).origin!==home.origin ||
-        (teeTimeInstructions(new URL(page)) && result.finalUrl!==page)) return null;
+    const landing=new URL(result.finalUrl);
+    // A public homepage may canonicalize www. Keep the selected child
+    // address exact and verify its heading and facility independently.
+    if(depth===0 && home.origin!==landing.origin &&
+        [home,landing].every(u=>u.protocol==="https:" && u.pathname==="/" && !u.port && !u.username &&
+          !u.password && !u.search && !u.hash) &&
+        home.hostname.replace(/^www\./,"")===landing.hostname.replace(/^www\./,""))
+      home.hostname=landing.hostname;
+    if(landing.origin!==home.origin || landing.username || landing.password ||
+        ((depth>0 || teeTimeInstructions(new URL(page))) && result.finalUrl!==page)) return null;
     const facts=inspectPage(result.html,result.finalUrl,c.name);
     if(!facts.headings.length) return null;
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
@@ -170,8 +178,7 @@ async function livePublicCalendar(c:Venue,read:Read) {
       return slug.length>=5 && target.metadata.aliases[0]===slug?target:null;
     }
     const next=new URL(urls[0]);
-    if(next.origin!==home.origin || next.search || next.hash || next.username || next.password ||
-        (!/\/(?:daily-rates-and-)?tee-times\/?$/.test(next.pathname) && !teeTimeInstructions(next)) ||
+    if(next.origin!==home.origin || (!publicRatesPage(next,landing) && !teeTimeInstructions(next)) ||
         next.href===result.finalUrl) return null;
     page=next.href;
   }

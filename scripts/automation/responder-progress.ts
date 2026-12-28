@@ -13,6 +13,7 @@ import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from
 import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} from "@/lib/automation/responder-progress-recurring";
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
+import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
@@ -84,7 +85,7 @@ async function main(){
     prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
       OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
       include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
-    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,
+    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
       preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
       monitoringStatus:{select:{state:true,lastFailureAt:true}},
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
@@ -135,7 +136,8 @@ async function main(){
   const recurring=rentals.filter(o=>!o.publicCalendar && o.providerFamilyKey!==browserFamily &&
     receipts.some(r=>r.offeringId===o.id) && o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED");
   const rentalCoverageSince=previous?.checked??checked;
-  const [workers,confirmations]=await Promise.all([
+  const [sheets,workers,confirmations]=await Promise.all([
+    sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
       const history=await loadRecurringHistory((cursor,take)=>prisma.automationRun.findMany({where:{promptVersion:revalidationVersion,status:"COMPLETED",
@@ -153,7 +155,8 @@ async function main(){
   const totals=countRecoveries([
     ...outdoor.map(o=>({kind:"outdoor" as const,
       ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
-      healthy:o.monitoringStatus?.state==="HEALTHY" && o.supportIncident?.status==="RESOLVED" &&
+      pendingValidation:sheets.pending.has(o.id),
+      healthy:!sheets.failures.has(o.id) && o.monitoringStatus?.state==="HEALTHY" && o.supportIncident?.status==="RESOLVED" &&
         o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
     ...rentals.map(o=>({kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
       ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),

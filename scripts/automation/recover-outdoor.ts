@@ -118,9 +118,10 @@ async function main() {
       prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-v2" :
       prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
+      c.identityReview && c.website && ["PRIVATE_CLUB_NOTICE","RESIDENT_ASSOCIATION","PRACTICE_FACILITY",
+        "PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome) ? calendarVersion+"-identity-rates-v2" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
-        "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR","PRIVATE_CLUB_NOTICE",
-        "RESIDENT_ASSOCIATION","PRACTICE_FACILITY","PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome)) ?
+        "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR"].includes(prior[c.id]?.outcome)) ?
         calendarVersion+"-identity-v1" : undefined,
     priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",

@@ -1,4 +1,4 @@
-import {driverSignIn,inspectPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite} from "./outdoor-login-calendar";
@@ -106,6 +106,18 @@ async function alternateSource(site:string,name:string,finalUrl:string,facts:Ret
   return hints.reason;
 }
 
+// A new public rates page can coexist with unchanged membership, practice
+// or package information. A directory's generic booking form is insufficient.
+function ratesReview(c:Venue,landing:URL,facts:ReturnType<typeof inspectPage>,read:NonNullable<SourceReaders["read"]>) {
+  const rates=facts.links.filter(l=>dailyRatesTeeTimes.test(l.label.trim()) ||
+    (/^(?:book |reserve |view |online )?(?:your |a )?tee times?$/iu.test(l.label.trim()) &&
+      URL.canParse(l.url) && new URL(l.url).origin===landing.origin &&
+      /\/(?:daily-rates-and-)?tee-times\/?$/iu.test(new URL(l.url).pathname)));
+  if(!rates.length)return;
+  if(rates.some(({url})=>!URL.canParse(url) || !publicRatesPage(new URL(url),landing)))return "NEEDS_RENDERED_REVIEW";
+  return alternateSource(landing.href,c.name,landing.href,facts,read);
+}
+
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
@@ -165,8 +177,16 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   let url=new URL(seasonalSource??guide??c.website);
   url.protocol="https:";
   if(c.website==="https://www.tucsonestates.com/") url=new URL("https://engage.goenumerate.com/s/TucsonEstates/");
-  if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA")
+  if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA") {
+    const home=await read(url.href,url.href);
+    if(home.finalUrl!==url.href)return "SOURCE_UNAVAILABLE";
+    const info=inspectPage(home.html,home.finalUrl,c.name);
+    const review=ratesReview(c,url,info,read);
+    if(review)return review;
+    if(teeTimeDestinations(info.links).length)
+      return alternateSource(url.href,c.name,home.finalUrl,info,read);
     url=new URL("about-the-pine/",url);
+  }
   const page=await read(url.href,url.href);
   if(guide && page.finalUrl!==guide) return "SOURCE_UNAVAILABLE";
   const facts=inspectPage(page.html,page.finalUrl,c.name);
@@ -212,6 +232,10 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   // A second public provider can appear next to a phone button or a login.
   // Surface it to the normal identity verifier before renewing an old reason.
+  if(sameSite) {
+    const review=ratesReview(c,landing,facts,read);
+    if(review)return review;
+  }
   const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl});
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))return "CHECK_NEW_BOOKING_LINK";
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);

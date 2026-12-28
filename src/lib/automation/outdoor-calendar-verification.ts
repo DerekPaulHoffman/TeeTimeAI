@@ -14,6 +14,12 @@ import type { BrowserDiscovery } from "./browser-discovery";
 // link. Its presence alone proves neither course identity nor availability.
 export const teeItUpFacilityUrl = /^https:\/\/([a-z0-9-]+)\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,8})$/;
 export const dailyRatesTeeTimes = /^daily rates (?:and|&) (?:online )?tee times$/i;
+export function publicRatesPage(url:URL, site:URL) {
+  return url.protocol==="https:" && url.origin===site.origin && url.href!==site.href &&
+    !url.username && !url.password && !url.port && !url.search && !url.hash &&
+    /^\/(?:[a-z0-9_-]+\/)*(?:daily-rates-and-)?tee-times\/?$/i.test(url.pathname) &&
+    !/account|sign[-_]?in|log[-_]?in|checkout|cart|payment|purchase|cancel|delete|register|members?|admin/i.test(url.pathname);
+}
 export function isFacilityOpeningsLink(link: {url:string; label:string}) {
   return /^check openings$/i.test(link.label.trim()) && teeItUpFacilityUrl.test(link.url);
 }

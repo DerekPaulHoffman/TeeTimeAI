@@ -246,6 +246,11 @@ it("never follows arbitrary rates destinations or chooses between competing cale
       {label:"Daily Rates and Tee Times",url}]},read);
   }
   expect(read).not.toHaveBeenCalled();
+  for (const path of ["account/tee-times/","member-login/tee-times/","cart/tee-times/","%61ccount/tee-times/"]) {
+    const retry=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>'+venue.name+'</h1><a href="/'+path+'">Daily Rates and Tee Times</a>'}));
+    expect(await findPublicCalendar(venue,retry)).toBeNull();
+    expect(retry).toHaveBeenCalledTimes(1);
+  }
   const competing=[target,target+"2"].map(url=>({url,label:"Check openings"}));
   expect(await followOutdoorSourceHints(venue.website,venue.name,{observedUrls:[],linkCandidates:competing},read))
     .toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
@@ -256,6 +261,21 @@ it("never follows arbitrary rates destinations or chooses between competing cale
     expect(outdoorSourceHints({observedUrls:[bad]}).urls).toEqual([]);
   }
   expect(outdoorSourceHints({observedUrls:[target],linkCandidates:[{label:"Members Only",url:target}]}).urls).toEqual([]);
+});
+it("discovers a calendar after the official homepage drops www without accepting other sites or changed child pages",async()=>{
+  const home="https://green-valley.example.org/", rates=home+"daily-rates-and-tee-times/";
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const c={...venue,website:home.replace("://","://www.")};
+  const site=(landing:string,child:string)=>async(url:string)=>({finalUrl:url===c.website?landing:child,
+    html:"<h1>"+venue.name+"</h1>"+(url===c.website ?
+      'Golf packages, lodging, 67 courses, course guide. <a href="/daily-rates-and-tee-times/">Daily Rates and Tee Times</a>':
+      '<a href="'+target+'">Check openings</a>')});
+  const read=site(home,rates);
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect((await findPublicCalendar(c,read))?.metadata.bookingBaseUrl).toBe(target);
+  for(const landing of [home.replace("https:","http:"),home+"account",home+"?other=1",home.replace("green-valley","other")])
+    expect(await findPublicCalendar(c,site(landing,rates))).toBeNull();
+  expect(await findPublicCalendar(c,site(home,home+"other/"))).toBeNull();
 });
 it("follows official tee time links only to a single matching facility",async()=>{
   const target="https://green-valley.book.teeitup.com/?course=41";

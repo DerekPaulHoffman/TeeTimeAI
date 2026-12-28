@@ -53,9 +53,49 @@ it("rechecks multi-course listings and practice sites when the same address chan
   const c={name:"Golf site",address:null,website:"https://example.org/"};
   const source=(html:string)=>checkOutdoorSource(c,async()=>false,{read:async finalUrl=>({html,finalUrl})});
   expect(await source("Golf packages • Lodging • 67 courses • Course guide")).toBe("PACKAGE_DIRECTORY");
+  expect(await source('Golf packages • Lodging • 67 courses • Course guide <a href="/book-online/">Book tee times</a>'))
+    .toBe("PACKAGE_DIRECTORY");
   expect(await source("Learning center • 18-hole putting course and driving range")).toBe("PRACTICE_FACILITY");
   expect(await source("Property owners association for owner/residents")).toBe("RESIDENT_ASSOCIATION");
   expect(await source('Golf packages <a href="/times">Book Tee Times</a>')).toBe("CHECK_NEW_BOOKING_LINK");
+});
+
+it.each(["Golf packages • Lodging • 67 courses • Course guide",
+  "Learning center • 18-hole putting course and driving range",
+  "Property owners association for owner/residents",
+  "Reflection Ridge Golf Club is a private golf course. 7700 W Reflection Rd."])(
+  "checks a new rates page before renewing an identity finding for %s",async text=>{
+    const c={name:"Reflection Ridge Golf Course",address:"7700 W Reflection Rd, Wichita, KS 67205, USA",website:"https://ridge.example.org/"};
+    const rates=c.website+"daily-rates-and-tee-times/";
+    const observe=vi.fn();
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Reflection Ridge Golf Course</h1>'+
+      (finalUrl===rates?'<a href="https://reflection-ridge.book.teeitup.com/?course=42">Check openings</a>':
+      text+'<a href="'+rates+'">Daily Rates &amp; Online Tee Times</a>')}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+    expect(read.mock.calls.map(x=>x[0])).toEqual([c.website,rates]);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
+it("follows current Pineville home navigation before the saved practice overview",async()=>{
+  const c={name:"The Effortless Golf Center",address:"Pineville, NC 28134, USA",website:"https://firstteegreatercharlotte.org/"};
+  const detail=c.website+"about-the-pine/";
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===detail?
+    'Pineville learning center with a driving range and putting green':'<a href="/about-the-pine/">About The Pine</a>'}));
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("PRACTICE_FACILITY");
+  expect(read.mock.calls.map(x=>x[0])).toEqual([c.website,detail]);
+  read.mockClear().mockResolvedValueOnce({finalUrl:c.website,html:'<a href="https://pine.cps.golf/">Book Tee Times</a>'});
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it.each(["/member-login/tee-times/","/checkout/tee-times/","/tee-times/?token=private",
+  "/tee-times/#pay","https://other.example.org/tee-times/"])("does not pursue unsafe or competing rates links %s",async link=>{
+  const c={name:"Club",address:null,website:"https://ridge.example.org/"};
+  const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:
+    'Golf packages • Lodging • 67 courses • Course guide <a href="'+link+'">Daily Rates and Tee Times</a>'}));
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(observe).not.toHaveBeenCalled();
 });
 
 const venue={name:"Latah Creek Golf Course",website:"https://www.spokanecounty.org/1141/Hangman-Valley",

@@ -611,11 +611,12 @@ export async function loadOperatorCourseFleetCounts(
   return summarizeCourseInventory(inventory);
 }
 
-function recentRestorationIds(courses: readonly { id: string; supportIncident: {
+function recentRestorationIds(courses: readonly { id: string; providerFamilyKey: string; supportIncident: {
   status: string; resolution: string | null; resolvedAt: Date | null; engineeringOnly: boolean; activeRealSearchCount: number;
 } | null }[], now: Date) {
-  return courses.filter(({ supportIncident: i }) => i?.status === "RESOLVED" && i.resolution === "MONITORING_RESTORED" &&
-    i.activeRealSearchCount === 0 && i.resolvedAt && +i.resolvedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart) && i.resolvedAt <= now)
+  return courses.filter(({ supportIncident: i, providerFamilyKey }) => i?.status === "RESOLVED" && i.resolution === "MONITORING_RESTORED" &&
+    i.activeRealSearchCount === 0 && i.resolvedAt && i.resolvedAt <= now &&
+    (providerFamilyKey === "PUBLIC_SHEET" || +i.resolvedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)))
     .map(course => course.id);
 }
 

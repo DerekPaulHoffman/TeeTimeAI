@@ -111,7 +111,8 @@ export async function loadCoverage(now: Date) {
       FROM latest GROUP BY week ORDER BY week DESC`,
   ]);
   const pending = await currentReaderRechecks(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
-    row.repair === "Restored" && row.repairedAt && +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)).map(row => row.id),
+    row.repair === "Restored" && row.repairedAt && row.repairedAt <= now &&
+    (row.provider === "PUBLIC_SHEET" || +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart))).map(row => row.id),
     rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now);
   for (const row of rows) if (pending.has(row.id) && row.mode === "OUTDOOR") {
     row.readerReconfirmationPending = true;

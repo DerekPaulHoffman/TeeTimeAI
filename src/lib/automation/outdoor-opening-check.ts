@@ -1,5 +1,6 @@
 import type {Prisma} from "@prisma/client";
 import {publicSheets} from "../local-reader/course-key";
+import {sheetRechecks} from "./outdoor-sheet-recheck";
 
 // These sites first showed only empty calendars. Keep verifying the
 // ordinary production path until two observations confirm open times.
@@ -56,7 +57,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
                   WHEN j."courseKey"='lakeside' THEN 'public-sheet-v5'
                   WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
-      AND NOT EXISTS (SELECT FROM "CourseProbe" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
+      AND (c."providerFamilyKey"='PUBLIC_SHEET' OR NOT EXISTS (SELECT FROM "CourseProbe" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND t.mode='OUTDOOR' AND t."trafficClass"='TEST'
           AND t."syntheticMultiCycle" AND p.outcome='MATCH_FOUND' AND p."runtimeVersion" IS NOT NULL
           AND (c."monitoringMode"='AUTOMATIC' OR EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."teeSearchId"=t.id AND j."courseId"=c.id
@@ -66,8 +67,15 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
               OR (j."courseKey"='lakeside' AND j.result->>'readerVersion'='public-sheet-v5'
                 AND starts_with(j."bookingUrl",c."detectedBookingUrl"||'#date='))
               OR (j."bookingUrl"=c."detectedBookingUrl" AND j.result->>'readerVersion' IN ('public-sheet-v2','public-sheet-v3','public-sheet-v6','public-sheet-v7')))))
-        GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2)
+        GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2))
     ORDER BY c.id`;
-  return rows.filter(c=>["TENFORE","QUICK18","TEEITUP"].includes(c.family) ||
-    [publicSheets.lakeside,publicSheets.meadows,publicSheets.trailhead,publicSheets.papillion].some(s=>s.name===c.name && s.url===c.url));
+  const allowed=rows.filter(c=>["TENFORE","QUICK18","TEEITUP"].includes(c.family) ||
+    (c.family==="GOLFNOW" ? c.name===publicSheets.lakeside.name && c.url===publicSheets.lakeside.url :
+      c.family==="PUBLIC_SHEET" && [publicSheets.meadows,publicSheets.trailhead,publicSheets.papillion]
+        .some(s=>s.name===c.name && s.url===c.url)));
+  // An older pair cannot retire a newer failed check. The planner and the
+  // pre-write eligibility check both require the same two signed reads.
+  const idsToCheck=allowed.filter(c=>c.family==="PUBLIC_SHEET" && c.incidentStatus==="RESOLVED").map(c=>c.id);
+  const {openings}=await sheetRechecks(db,idsToCheck,new Date());
+  return allowed.filter(c=>!openings.has(c.id));
 }
