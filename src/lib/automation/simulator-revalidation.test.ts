@@ -112,15 +112,61 @@ it("leaves no reservation after the caller's watchdog budget is exhausted",async
   expect(await reserveSimulatorRevalidation([id],runtime,guard)).toBeNull();
   expect(m.create).not.toHaveBeenCalled();
 });
-it("closes an expired abandoned reservation with bounded retry evidence rather than reserving again",async()=>{
-  const f=fixture(),expired={...f.reservation,deadlineAt:new Date(+now-1).toISOString()};
-  m.run.mockResolvedValue({id:expired.reservationId,status:"RUNNING",audit:expired});
+function abandoned(minutesAgo:number, failureCount=0) {
+  const deadline=+now-minutesAgo*60000;
+  const audit={...fixture().reservation,deadlineAt:new Date(deadline).toISOString(),failureCount};
+  return {id:audit.reservationId,status:"RUNNING",audit,startedAt:new Date(deadline-300000),
+    completedAt:null,runtimeVersion:audit.runtime,outcome:"revalidation_reserved"};
+}
+it("waits only for the remaining cooldown after finding an abandoned reservation",async()=>{
+  m.run.mockResolvedValue(abandoned(5));
   expect(await reserveSimulatorRevalidation([id],runtime)).toBeNull();
   expect(m.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
     outcome:revalidationOutcomes.UNCONFIRMED,status:"COMPLETED",audit:expect.objectContaining({reason:"RESERVATION_EXPIRED",observations:[],
-      nextCheckAt:new Date(+now+15*60000).toISOString()}),
+      nextCheckAt:new Date(+now+10*60000).toISOString()}),
   })}));
   expect(m.create).not.toHaveBeenCalled();expect(m.offerUpdate).not.toHaveBeenCalled();
+});
+it("lets a new release start a fresh pair when the cooldown already elapsed before discovery",async()=>{
+  const old=abandoned(25),next="b".repeat(40);
+  m.run.mockResolvedValue(old);
+  const current=await reserveSimulatorRevalidation([id],next);
+  expect(m.update).toHaveBeenCalledWith(expect.objectContaining({
+    where:{id:old.id,status:"RUNNING",outcome:"revalidation_reserved",runtimeVersion:runtime},
+    data:expect.objectContaining({completedAt:now,audit:expect.objectContaining({observations:[],
+      nextCheckAt:now.toISOString(),checkedAt:now.toISOString(),reason:"RESERVATION_EXPIRED",failureCount:1})})}));
+  expect(current?.reservation).toMatchObject({offeringId:id,runtime:next,failureCount:1,
+    deadlineAt:new Date(+now+300000).toISOString()});
+  expect(current?.reservation.reservationId).not.toBe(old.id);
+  expect(m.create).toHaveBeenCalledTimes(1);
+  // The original worker finishes late. It can no longer settle its expired claim.
+  m.run.mockResolvedValue(null);
+  expect(await settleSimulatorRevalidation(old.audit,observations())).toEqual({outcome:"SUPERSEDED"});
+  expect(m.update).toHaveBeenCalledTimes(1);expect(m.offerUpdate).not.toHaveBeenCalled();
+});
+it("keeps the original clock even if the old worker returns after expiry",async()=>{
+  const old=abandoned(12,1);
+  m.run.mockResolvedValue(old);
+  expect(await settleSimulatorRevalidation(old.audit,observations())).toEqual({outcome:"SUPERSEDED"});
+  expect(m.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
+    audit:expect.objectContaining({reason:"RESERVATION_EXPIRED",observations:[],failureCount:2,
+      nextCheckAt:new Date(+now+18*60000).toISOString()})})}));
+  expect(m.offerUpdate).not.toHaveBeenCalled();
+});
+it("preserves an active lease or a mismatched receipt and never steals a claim",async()=>{
+  const old=abandoned(25);
+  for(const row of [abandoned(-1),{...old,id:"other"},{...old,startedAt:now},{...old,runtimeVersion:"b".repeat(40)},
+    {...old,completedAt:now},{...old,outcome:"not_reserved"},{...old,audit:{...old.audit,offeringId:"another"}}]) {
+    m.run.mockResolvedValue(row);
+    expect(await reserveSimulatorRevalidation([id],runtime)).toBeNull();
+  }
+  expect(m.create).not.toHaveBeenCalled();expect(m.update).not.toHaveBeenCalled();
+});
+it("settles an expired job but skips replacement when the worker runs out of time",async()=>{
+  m.run.mockResolvedValue(abandoned(25));
+  const budget=vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);
+  expect(await reserveSimulatorRevalidation([id],runtime,budget)).toBeNull();
+  expect(m.update).toHaveBeenCalledTimes(1);expect(m.create).not.toHaveBeenCalled();
 });
 it("accepts a complete sold-out public read only after current provider identity verification",async()=>{
   const f=fixture();

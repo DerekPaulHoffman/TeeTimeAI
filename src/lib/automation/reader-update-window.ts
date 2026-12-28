@@ -28,7 +28,7 @@ export function readerCalendarQueries(now: Date) {
       take: candidateLimit + 1,
       select: {
         monitoringState: true,
-        publicCalendar: { select: { readerVersion: true, failure: true, observedAt: true, leaseExpiresAt: true } },
+        publicCalendar: { select: { readerVersion: true, failure: true, observedAt: true, leaseExpiresAt: true, nextCheckAt: true } },
       },
     },
     // A venue may leave the managed set while a browser read is still running.
@@ -53,6 +53,17 @@ export function ownsReaderWindow(worker: Parent|null, receipt: Dispatch|null, ow
     !!receipt && receipt.id==="responder-dispatch-completed-v1-"+end.getTime() &&
     receipt.ownerThreadId===owner && receipt.runtimeVersion===target && receipt.status==="COMPLETED" &&
     receipt.outcome===completedDispatch && !!receipt.completedAt && +receipt.completedAt===+end && +receipt.startedAt===+end;
+}
+
+// A failed calendar cannot qualify before its next read. Avoid repeatedly
+// inspecting the whole dispatch when the next read is outside the idle wait.
+// This can only defer maintenance. Only calendarWindow can authorize it.
+export function calendarRetryBeyondWait(
+  rows:readonly {publicCalendar:Pick<SimulatorCalendar,"failure"|"nextCheckAt"|"leaseExpiresAt">|null}[],
+  databaseTime:Date,remainingMs:number,
+) {
+  return rows.some(({publicCalendar:r})=>r?.failure && (!r.leaseExpiresAt || r.leaseExpiresAt<=databaseTime) &&
+    +r.nextCheckAt>+databaseTime+remainingMs);
 }
 
 // Reserve just over two minutes for drain and restart, then one slot per

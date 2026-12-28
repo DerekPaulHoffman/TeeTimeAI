@@ -119,6 +119,15 @@ function scheduledGridDate(current:SimulatorRevalidationTarget,base:string,now:D
       pair.every(p=>p.status==="VERIFIED" && !p.reason)) return alternate;
   return base;
 }
+// A deployment or a stopped worker may leave the next release to settle the
+// lease. Time already spent waiting after expiry counts toward the cooldown.
+function expiredRevalidation(reservation:RevalidationReservation,now:Date) {
+  const failureCount=Math.min(6,reservation.failureCount+1);
+  const due=Date.parse(reservation.deadlineAt)+revalidationBackoff(failureCount);
+  return revalidationReceiptSchema.parse({...reservation,checkedAt:now.toISOString(),
+    nextCheckAt:new Date(Math.max(+now,due)).toISOString(),failureCount,
+    outcome:"UNCONFIRMED",reason:"RESERVATION_EXPIRED",observations:[]});
+}
 export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
@@ -136,19 +145,25 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
       const now=await verificationTime(tx),current=await target(tx,candidate.id,now);
       if (!current) return null;
       const prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],
-        select:{id:true,status:true,audit:true,completedAt:true,runtimeVersion:true,outcome:true}});
-      const old=prior && revalidationReservationSchema.safeParse(prior.audit);
-      const receipt=prior && revalidationReceiptSchema.safeParse(prior.audit);
+        select:{id:true,status:true,audit:true,startedAt:true,completedAt:true,runtimeVersion:true,outcome:true}});
+      let receipt:z.infer<typeof revalidationReceiptSchema>|undefined;
       if (prior?.status==="RUNNING") {
-        if (!old || !old.success) return null;
-        if (Date.parse(old.data.deadlineAt)>+now) return null;
-        const failures=Math.min(6,old.data.failureCount+1),next=new Date(+now+revalidationBackoff(failures));
-        await tx.automationRun.update({where:{id:prior.id,status:"RUNNING"},data:{status:"COMPLETED",completedAt:now,
-          outcome:revalidationOutcomes.UNCONFIRMED,audit:{...old.data,checkedAt:now.toISOString(),nextCheckAt:next.toISOString(),
-            failureCount:failures,outcome:"UNCONFIRMED",reason:"RESERVATION_EXPIRED",observations:[]}}});
-        return null;
+        const old=revalidationReservationSchema.safeParse(prior.audit);
+        if (!old.success || old.data.reservationId!==prior.id || old.data.offeringId!==candidate.id ||
+            prior.runtimeVersion!==old.data.runtime || prior.outcome!==reserved || prior.completedAt!==null ||
+            Date.parse(old.data.deadlineAt)!==+prior.startedAt+revalidationLeaseMs ||
+            Date.parse(old.data.deadlineAt)>+now) return null;
+        receipt=expiredRevalidation(old.data,now);
+        await tx.automationRun.update({where:{id:prior.id,status:"RUNNING",outcome:reserved,runtimeVersion:old.data.runtime},
+          data:{status:"COMPLETED",completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:receipt}});
+        // Only a fully elapsed cooldown can continue under this same row lock.
+        // The replacement always gets a fresh binding, date and observation pair.
+      } else if (prior) {
+        const parsed=revalidationReceiptSchema.safeParse(prior.audit);
+        if(!parsed.success) return null;
+        receipt=parsed.data;
       }
-      if (prior && (!receipt || !receipt.success || Date.parse(receipt.data.nextCheckAt)>+now)) return null;
+      if (receipt && Date.parse(receipt.nextCheckAt)>+now) return null;
       if (!prior && current.offering.monitoringVerifiedAt && +now-+current.offering.monitoringVerifiedAt<revalidationIntervalMs) return null;
       if (!mayStart()) return null;
       const {offering:o,active}=current,window=verificationWindow(o.bookingUrl!,o.course.timeZone,now);
@@ -157,10 +172,10 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         ...(current.restore?{restore:current.restore}:{}),
         reservationId:id,runtime,revision:o.monitoringRevision,sourceFingerprint:fingerprint(o),courseUpdatedAt:o.course.updatedAt.toISOString(),
         recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,
-        date:scheduledGridDate(current,window.date,now,prior,receipt?.success?receipt.data:undefined),
+        date:scheduledGridDate(current,window.date,now,prior,receipt),
         deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
         transport:active?"LOCAL_RECIPE":"DIRECT_PUBLIC",adjacentDays:active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="PLAYBYPOINT",
-        failureCount:receipt?.success?receipt.data.failureCount:0});
+        failureCount:receipt?.failureCount??0});
       await tx.automationRun.create({data:{id,promptVersion:revalidationVersion,runtimeVersion:runtime,auditSchemaVersion:1,
         status:"RUNNING",outcome:reserved,startedAt:now,heartbeatAt:now,audit}});
       return {reservation:audit,...current};
@@ -357,9 +372,10 @@ export async function settleSimulatorRevalidation(reservation:RevalidationReserv
       if (saved.success && isDeepStrictEqual(saved.data,reservation)) {
         const failures=Math.min(6,reservation.failureCount+1);
         await tx.automationRun.update({where:{id:reservation.reservationId,status:"RUNNING",outcome:reserved},data:{status:"COMPLETED",
-          completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:{...reservation,checkedAt:now.toISOString(),outcome:"UNCONFIRMED",
+          completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:Date.parse(reservation.deadlineAt)<=+now?
+            expiredRevalidation(reservation,now):{...reservation,checkedAt:now.toISOString(),outcome:"UNCONFIRMED",
             observations:[],failureCount:failures,nextCheckAt:new Date(+now+revalidationBackoff(failures)).toISOString(),
-            reason:Date.parse(reservation.deadlineAt)<=+now?"RESERVATION_EXPIRED":"SOURCE_SUPERSEDED"}}});
+            reason:"SOURCE_SUPERSEDED"}}});
       }
       return {outcome:"SUPERSEDED" as const};
     }

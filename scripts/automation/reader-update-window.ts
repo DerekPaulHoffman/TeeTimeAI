@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
+import { calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
 // assignments, schedule writes, customer searches or delivery operations.
@@ -45,7 +45,8 @@ async function windowStatus() {
       if(!freshMaintenanceHeartbeat(chrome,clock[0]?.now))return "CHROME_REQUIRED";
       if(repair || batch || discovery || job)return "WORK_ACTIVE";
       if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
-      if(stage==="drained" || Date.now()>=deadline)return "WAIT_FOR_CALENDARS";
+      const remaining=deadline-Date.now();
+      if(stage==="drained" || remaining<=0 || calendarRetryBeyondWait(offerings,clock[0].now,remaining))return "WAIT_FOR_CALENDARS";
       await delay(4000);
     }
   } finally {await p.$disconnect();}

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
-import { calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import { calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
 import manifest from "../../../tools/local-chrome-reader/manifest.json";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
@@ -67,6 +67,17 @@ it("scopes freshness to managed offerings without filtering out missing or faile
     expect(calendarWindow([...rows,{...rows[0],monitoringState:"FAILED"}],old,now,drained,null)).toBe(false);
     expect(calendarWindow(Array(offerings.take).fill(rows[0]),old,now,drained,null)).toBe(false);
   }
+});
+
+it("defers maintenance early only for a failed calendar whose next read cannot start during the wait",()=>{
+  const retry=new Date(now+180000),clock=new Date(now);
+  const failed={...rows[0].publicCalendar,failure:"CALENDAR",nextCheckAt:retry};
+  expect(readerCalendarQueries(clock).offerings.select.publicCalendar.select.nextCheckAt).toBe(true);
+  expect(calendarRetryBeyondWait([{publicCalendar:null},{publicCalendar:failed}],clock,120000)).toBe(true);
+  expect(calendarRetryBeyondWait([{publicCalendar:failed}],clock,180000)).toBe(false);
+  expect(calendarRetryBeyondWait([{publicCalendar:{...failed,failure:null}}],clock,120000)).toBe(false);
+  expect(calendarRetryBeyondWait([{publicCalendar:{...failed,leaseExpiresAt:retry}}],clock,120000)).toBe(false);
+  expect(calendarWindow([{monitoringState:"HEALTHY",publicCalendar:failed}],old,now,false,null)).toBe(false);
 });
 
 it("budgets for all active calendars and checks again after draining",()=>{
