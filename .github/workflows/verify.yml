@@ -73,6 +73,7 @@ jobs:
       - run: npx prisma migrate deploy
       - run: npx vitest run src/lib/automation/simulator-support-ownership.postgres.test.ts
       - run: npx vitest run src/lib/simulators/browser-calendar.postgres.test.ts
+      - run: npx vitest run src/lib/automation/responder-progress-owner-gaps.postgres.test.ts
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25

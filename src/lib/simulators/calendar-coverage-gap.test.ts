@@ -53,11 +53,14 @@ it("uses a single bounded lookup and interrupts a fresh progress sample after an
     status:"COMPLETED",outcome:calendarCoverageGapOutcome,startedAt:{gt:before,lte:after},completedAt:{lte:after}},
     orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true}});
   const tick=(checked:number)=>({cohort:"same",checked,dispatch:checked-1000,chrome:checked-1000,calendars:checked-1000,
+    watchedLimits:[],readerBuildId:"same-build",readerDeviceDigest:"1".repeat(64),readerGapCheckedAt:checked,
     workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:7,
-    ownerGapCheckedAt:checked,rentalIntervalCovered:true,rentalCoverageSince:checked-600000,
+    ownerGapCheckedAt:checked,rentalIntervalCovered:true,rentalCoverageSince:+before,
     freeGB:160,worktrees:2,removed:0,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0});
-  expect(measure({...tick(+after),unhealthyGap:gap},measure(tick(+before),null)))
+  const previous=measure(tick(+before),null);
+  expect(measure(tick(+after),previous)).toMatchObject({since:+before,interruptions:[]});
+  expect(measure({...tick(+after),unhealthyGap:gap},previous))
     .toMatchObject({since:null,interruptions:["Monitoring interruption since last report"]});
   findFirst.mockResolvedValue(null);
   expect(await hasCalendarCoverageGapSince(after,new Date(+after+600000),database)).toBe(false);
