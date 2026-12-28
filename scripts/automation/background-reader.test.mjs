@@ -3,8 +3,43 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { once } from "node:events";
-import { backgroundOptions, backgroundServer, checkEnrollment } from "./background-reader.mjs";
+import { EventEmitter, once } from "node:events";
+import { backgroundOptions, backgroundServer, checkEnrollment, readWithDirectoryDeadline } from "./background-reader.mjs";
+
+const omahaJob = {purpose:"OUTDOOR_DIRECTORY",directory:"omaha",courseKey:"directory:omaha",
+  id:"temporary-id",bookingUrl:"https://parks.omaha.gov/golf-course/"};
+test("only a 403 on the exact top-level city document can report a denied read",async()=>{
+  const context=new EventEmitter();
+  const doc={method:()=>"GET",isNavigationRequest:()=>true,redirectedFrom:()=>null,
+    resourceType:()=>"document",frame:()=>({parentFrame:()=>null})};
+  const response={status:()=>403,url:()=>omahaJob.bookingUrl,request:()=>doc};
+  const send=patch=>context.emit("response",{...response,...patch});
+  const missed=await readWithDirectoryDeadline(context,omahaJob,()=>{
+    for(const patch of [{url:()=>omahaJob.bookingUrl+"?token=bad"},{status:()=>200},
+      {request:()=>({...doc,redirectedFrom:()=>({})})},{request:()=>({...doc,frame:()=>({parentFrame:()=>({})})})},
+      {request:()=>({...doc,isNavigationRequest:()=>false})},{request:()=>{throw Error("detached");}}]) send(patch);
+    return new Promise(()=>{});
+  },10);
+  assert.equal(missed.readFailure,"NO_RESULT");
+  const result=await readWithDirectoryDeadline(context,omahaJob,()=>{
+    send({}); return new Promise(()=>{});
+  });
+  assert.deepEqual(result,{purpose:"OUTDOOR_DIRECTORY",directory:"omaha",jobId:"temporary-id",
+    observedAt:result.observedAt,readerVersion:"directory-v1",paused:false,entries:[],readFailure:"HTTP_403"});
+  assert.equal(context.listenerCount("response"),0);
+});
+
+test("successful reads and unrelated jobs retain their own results and deadlines",async()=>{
+  const context=new EventEmitter();
+  const result={paused:true};
+  assert.equal(await readWithDirectoryDeadline(context,omahaJob,async()=>result),result);
+  for(const patch of [{directory:"other"},{courseKey:"other"},{purpose:"ALERT_CHECK"},{bookingUrl:"https://example.org/"}])
+    assert.equal(await readWithDirectoryDeadline(context,{...omahaJob,...patch},async()=>{
+      assert.equal(context.listenerCount("response"),0); return result;
+    }),result);
+  await assert.rejects(readWithDirectoryDeadline(context,omahaJob,()=>{throw Error("no browser");}));
+  assert.equal(context.listenerCount("response"),0);
+});
 
 const directory = "tools/local-chrome-reader";
 const installed = Object.fromEntries(readdirSync(directory)

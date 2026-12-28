@@ -12,7 +12,7 @@ import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
-import {inspectDirectories} from "@/lib/automation/outdoor-directory-recovery";
+import {inspectDirectories,lateDirectoryNotices} from "@/lib/automation/outdoor-directory-recovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
@@ -56,9 +56,15 @@ async function main() {
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
+    incidentUpdatedAt:Date;directoryEligible:boolean;
     googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
       c."providerFamilyKey" family,c."detectedBookingUrl",
+      i."updatedAt" AS "incidentUpdatedAt",
+      (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
+        AND c."activeAccessRecipeId" IS NULL AND i."decisionActorId" IS NULL AND i."resolvedAt" IS NULL
+        AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
+        AND i."humanReviewReason" IN ('SOURCE_UNVERIFIED','AUTOMATION_STALLED')) AS "directoryEligible",
       c."googlePlaceId",c."updatedAt",c.latitude,c.longitude,coalesce(c."stateCode"='CT',c.address like '%, CT %',false) as ct,
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
         AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
@@ -92,6 +98,7 @@ async function main() {
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
   const openings=await dueOpeningChecks(prisma,ids);
   const plannedAt = new Date();
+  const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt).catch(()=>new Map<string,never>());
   const watches: WatchPlan[] = [];
   const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
@@ -101,6 +108,7 @@ async function main() {
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
+      directoryFor(c)==="omaha" ? directoryVersion+"-city-v4" :
       directoryFor(c) || countyPortal(c) ? directoryVersion+"-calendar-v3" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
@@ -112,6 +120,10 @@ async function main() {
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarVersion+"-calendar-v3",+plannedAt,(id,attempt,next)=>{
       const c=courses.find(row=>row.id===id);
       if(!c) return;
+      if(late.has(id) && !c.lateRead && process.env.SCHEDULED_VERIFICATION==="1") {
+        confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:attempt.checked});
+        return;
+      }
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
       if(row) {
@@ -178,7 +190,10 @@ async function main() {
   // A shared calendar or a non-golf listing cannot prove course identity.
   const actionable=picks.filter(c=>!(/\bFootGolf\b/i.test(c.name)));
   const evidence=new Map<string,SourceEvidence>();
-  const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id)),evidence);
+  // Reconcile late signed findings during idle sweeps only. This path must
+  // never enqueue a second directory job or launch a test search.
+  const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id) &&
+    !(confirming && late.has(c.id))),evidence);
   const sources=new Map<string,string>();
   const lookupVenue=async(venue:(typeof courses)[number])=> {
     if(!venue.address) return false;
@@ -191,6 +206,16 @@ async function main() {
     {observe:source=>evidence.set(venue.id,source)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
+    const cached=confirming && late.get(c.id);
+    if(cached) {
+      evidence.set(c.id,cached);
+      directory.set(c.id,cached.reason);
+    }
+    const notice=evidence.get(c.id);
+    if(notice?.kind==="directory" || notice?.kind==="directoryDenied") {
+      sources.set(c.id,notice.reason);
+      continue;
+    }
     if(venue?.identityReview && !venue.website) {
       const result=await inspectOutdoorPlaceIdentity(venue).catch(()=>({kind:"SOURCE_UNAVAILABLE" as const}));
       let source:string=result.kind;
@@ -306,9 +331,10 @@ async function main() {
     console.log(c.name,outcome);
     const reopen=venue && balloonFiestaSource(venue) && outcome==="RECHECK_REOPENING"
       ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
-    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,barrierChecked??Date.now(),confirming,reopen);
-    let saved=false;
     const observed=evidence.get(c.id);
+    const directoryStamp=observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
+    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
+    let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&
         process.env.SCHEDULED_VERIFICATION==="1" && enabled() && runtime===git("rev-parse","HEAD")) {
       const record=sourceObservation({...venue,revision:venue.revision+noted},observed,

@@ -16091,11 +16091,10 @@ export async function recoverCourseSupportBatch(input: {
         otherBatchIsLive(otherBatch) &&
         courseSupportBatchReservesCheckout(otherBatch),
       );
-    const recoveringPaths = readBatchPlannedPaths(batch.summary);
     const conflictingBatch = otherBatches.find((otherBatch) =>
       otherBatchIsLive(otherBatch)
         ? courseSupportRecoveryBatchesConflict(batch, otherBatch)
-        : findConflictingResponderPaths(recoveringPaths, readBatchPlannedPaths(otherBatch.summary)).length > 0,
+        : courseSupportRecoveryPathsConflict(batch, otherBatch),
     );
     if (backgroundSlotConflict || sharedCheckoutConflict || conflictingBatch) {
       return {
@@ -21219,6 +21218,17 @@ export function findConflictingResponderPaths(
   );
 }
 
+// Expiry ends exclusive checkout use, but unclosed assignments retain their code scope.
+export function courseSupportRecoveryPathsConflict(
+  recovering: { summary: Prisma.JsonValue | null },
+  other: { summary: Prisma.JsonValue | null },
+) {
+  return findConflictingResponderPaths(
+    readBatchPlannedPaths(recovering.summary),
+    readBatchPlannedPaths(other.summary),
+  ).length > 0;
+}
+
 export function courseSupportRecoveryBatchesConflict(
   recovering: {
     providerFamilyKey: string;
@@ -21235,10 +21245,7 @@ export function courseSupportRecoveryBatchesConflict(
   const activeAssignedCourse = readAssignedCourseDigest(active.summary);
   if (recoveringAssignedCourse && activeAssignedCourse &&
       recoveringAssignedCourse !== activeAssignedCourse) {
-    return findConflictingResponderPaths(
-      readBatchPlannedPaths(recovering.summary),
-      readBatchPlannedPaths(active.summary),
-    ).length > 0;
+    return courseSupportRecoveryPathsConflict(recovering, active);
   }
   if (
     recovering.providerFamilyKey === active.providerFamilyKey ||
@@ -21246,12 +21253,7 @@ export function courseSupportRecoveryBatchesConflict(
   ) {
     return true;
   }
-  return (
-    findConflictingResponderPaths(
-      readBatchPlannedPaths(recovering.summary),
-      readBatchPlannedPaths(active.summary),
-    ).length > 0
-  );
+  return courseSupportRecoveryPathsConflict(recovering, active);
 }
 
 function getResponderCodeScope(path: string) {

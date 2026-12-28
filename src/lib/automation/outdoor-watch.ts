@@ -12,7 +12,7 @@ export function sourceWatchRunId(time: number, pending: boolean) {
 const maxAge = 16 * 60_000;
 const maxDelay = 7 * 86_400_000;
 const reason = z.enum([
-  "CITY_BOOKING_PAUSED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
+  "CITY_BOOKING_PAUSED", "DIRECTORY_READ_DENIED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
   "VERIFY_REOPENED_COUNTY_PORTAL",
   "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
   "EMAIL_VERIFICATION_REQUIRED", "READER_ACCESS_CHALLENGE", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
@@ -30,6 +30,7 @@ const plan = z.object({
 
 export type WatchPlan = z.infer<typeof plan>;
 export const identityMessages = {
+  DIRECTORY_READ_DENIED: "The city directory refused the background reader’s request (HTTP 403). Online booking status is unverified.",
   VERIFY_REOPENED_COUNTY_PORTAL: "The county portal responded. The calendar for this course still needs verification.",
   EMAIL_VERIFICATION_REQUIRED: "The public tee sheet redirects to email verification.",
   READER_ACCESS_CHALLENGE: "The reader reported an access challenge on the official booking page. The calendar is still unverified.",

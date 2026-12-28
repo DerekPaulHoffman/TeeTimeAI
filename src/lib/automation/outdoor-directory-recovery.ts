@@ -1,5 +1,5 @@
 import {setTimeout as wait} from "node:timers/promises";
-import type {Prisma} from "@prisma/client";
+import type {LocalReaderJob,Prisma} from "@prisma/client";
 import {directories,directoryFor,directoryLink,directoryResult,omahaDirectoryHint,type Directory} from "../local-reader/outdoor-directory";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
@@ -8,7 +8,60 @@ import type {SourceEvidence} from "./outdoor-source-evidence";
 import {activeScheduledCalendar} from "./outdoor-directory-authority";
 
 type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null;
-  incidentStatus?:string;incidentId?:string;revision?:number;updatedAt?:Date};
+  incidentStatus?:string;incidentId?:string;revision?:number;updatedAt?:Date;
+  directoryEligible?:boolean;incidentUpdatedAt?:Date};
+
+type CityNotice=Extract<SourceEvidence,{kind:"directory"|"directoryDenied"}>;
+const cityHour=3600000;
+
+// The result can arrive after the caller's 48s wait. Only the latest job
+// may supply an observation, even when a newer attempt failed. The one-hour
+// reuse window is for research only, never for availability.
+function latestCityJob(db:Prisma.TransactionClient,city:Directory,now:Date) {
+  return db.localReaderJob.findFirst({where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:"+city,
+    bookingUrl:directories[city],teeSearchId:null,createdAt:{gt:new Date(+now-cityHour)}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}]});
+}
+
+export function signedCityNotice(job:LocalReaderJob|null,now:Date):CityNotice|undefined {
+  if (!job || job.status!=="COMPLETED" || !job.deviceId || job.teeSearchId!==null ||
+      job.purpose!=="OFFICIAL_SOURCE_DISCOVERY" || job.courseKey!=="directory:omaha" ||
+      job.bookingUrl!==directories.omaha || job.requiredCapabilityKey!=="OFFICIAL_SOURCE_RENDERED" ||
+      job.requiredParserVersion!==3 || job.readerVersion!=="directory-v1" || job.players!==1 ||
+      job.verificationKey!=="directory:omaha:v2:"+Math.floor(+job.createdAt/cityHour) ||
+      !job.claimedAt || !job.completedAt || !job.resultExpiresAt ||
+      !(+job.createdAt>+now-cityHour && job.createdAt<=job.claimedAt && job.claimedAt<=job.completedAt &&
+        job.completedAt<=now && job.completedAt<job.jobExpiresAt && +job.resultExpiresAt===+job.jobExpiresAt &&
+        +job.jobExpiresAt-+job.createdAt<=300000)) return;
+  const parsed=directoryResult.safeParse(job.result);
+  if(!parsed.success || parsed.data.directory!=="omaha" || parsed.data.jobId!==job.id ||
+      Date.parse(parsed.data.observedAt)!==+job.claimedAt || parsed.data.bookingLinks?.length) return;
+  const proof={url:"https://parks.omaha.gov/golf-course/",job:job.id,observed:+job.claimedAt} as const;
+  if(parsed.data.readFailure==="HTTP_403")
+    return {...proof,kind:"directoryDenied",reason:"DIRECTORY_READ_DENIED",httpStatus:403};
+  if(parsed.data.paused) return {...proof,kind:"directory",reason:"CITY_BOOKING_PAUSED"};
+}
+
+function appliesToVenue(c:Venue,notice:CityNotice) {
+  return c.directoryEligible===true && c.incidentStatus==="NEEDS_HUMAN" && !c.detectedBookingUrl &&
+    directoryFor(c)==="omaha" && c.updatedAt && +c.updatedAt<=notice.observed &&
+    c.incidentUpdatedAt && +c.incidentUpdatedAt<=notice.observed;
+}
+
+export async function lateDirectoryNotices(db:Prisma.TransactionClient,venues:Venue[],
+  prior:Record<string,{checked:number;outcome:string}>,now:Date) {
+  const pending=venues.filter(c=>c.directoryEligible && directoryFor(c)==="omaha" &&
+    prior[c.id]?.outcome==="DIRECTORY_UNAVAILABLE");
+  const result=new Map<string,CityNotice>();
+  if(!pending.length) return result;
+  const job=await latestCityJob(db,"omaha",now);
+  const notice=signedCityNotice(job,now);
+  if(notice && job?.completedAt) for(const c of pending) {
+    if(+job.completedAt>prior[c.id].checked && prior[c.id].checked<=+now && appliesToVenue(c,notice))
+      result.set(c.id,notice);
+  }
+  return result;
+}
 
 // A signed city result supplies an investigation lead only. The ordinary
 // admission transaction still checks current incident ownership and demand.
@@ -60,10 +113,11 @@ async function directoryContext(db:Prisma.TransactionClient,city:Directory,c:Ven
 
 async function readCity(db:Prisma.TransactionClient,city:Directory,group:Venue[]) {
   const key="directory:"+city;
-  const recent=await db.localReaderJob.findFirst({where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:key,
-    bookingUrl:directories[city],createdAt:{gt:new Date(Date.now()-3600000)},status:"COMPLETED",
-    deviceId:{not:null}},orderBy:{createdAt:"desc"}});
-  if(recent) return recent;
+  const recent=await latestCityJob(db,city,new Date());
+  if(recent?.status==="COMPLETED" && recent.deviceId) return recent;
+  // A sibling or the previous hour already requested this page. Do not
+  // wait again or enqueue a duplicate while the original lease is live.
+  if(recent && recent.jobExpiresAt>new Date() && ["PENDING","LEASED"].includes(recent.status)) return null;
   if(city==="albuquerque") {
     const home="https://www.cabq.gov/parksandrecreation/recreation/golf";
     const page=await readOfficialOutdoorPage(home,home);
@@ -158,6 +212,9 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
     if(!group.length) continue;
     const job=await readCity(db,city,group).catch(()=>null);
     const parsed=directoryResult.safeParse(job?.result);
+    const clock=city==="omaha" && job && parsed.success && (parsed.data.paused || parsed.data.readFailure)
+      ? (await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]))[0] : null;
+    const notice=clock?.now && job ? signedCityNotice(job,clock.now) : undefined;
     for(const c of group) {
       if(!job || !parsed.success || parsed.data.directory!==city || parsed.data.jobId!==job.id) {
         notes.set(c.id,"DIRECTORY_UNAVAILABLE");
@@ -169,12 +226,11 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
           notes.set(c.id,"CHECK_NEW_BOOKING_LINK");
           continue;
         }
-        if (city==="omaha" && parsed.data.paused && !parsed.data.bookingLinks?.length && job.deviceId &&
-            job.teeSearchId===null && job.claimedAt && job.completedAt && job.completedAt>=job.claimedAt &&
-            Date.parse(parsed.data.observedAt)===+job.claimedAt && job.bookingUrl===directories.omaha)
-          evidence?.set(c.id,{kind:"directory",url:"https://parks.omaha.gov/golf-course/",reason:"CITY_BOOKING_PAUSED",
-            job:job.id,observed:+job.claimedAt});
-        notes.set(c.id,parsed.data.paused?"CITY_BOOKING_PAUSED":city==="omaha"?"CHECK_CITY_REOPENING":"NO_DIRECTORY_MATCH");
+        if(notice && appliesToVenue(c,notice)) {
+          evidence?.set(c.id,notice);
+          notes.set(c.id,notice.reason);
+        } else if(parsed.data.readFailure || parsed.data.paused) notes.set(c.id,"DIRECTORY_UNAVAILABLE");
+        else notes.set(c.id,city==="omaha"?"CHECK_CITY_REOPENING":"NO_DIRECTORY_MATCH");
         continue;
       }
       await record(c,url,job.id);

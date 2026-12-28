@@ -44,6 +44,7 @@ import {
   readCourseSupportRemediationClaimAttempt,
   courseSupportBatchReservesCheckout,
   courseSupportRecoveryBatchesConflict,
+  courseSupportRecoveryPathsConflict,
 } from "./course-support-batches";
 import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, hasStoppedFullRepairVerification, interruptedClaimedFullRepairPaths, interruptedRegisteredFullRepairPaths, isPendingOwnedImplementation, retainedContractImplementationPaths } from "./course-support-full-repair";
 import { readCourseSupportLineage } from "./course-support-lineage";
@@ -917,7 +918,7 @@ export function isOwnedFullRepairContinuationReady(batch: RecoveryContinuationBa
   return !activeBatches.some(other => {
     if (other.id === batch.id || !["CLAIMED", "IMPLEMENTING", "VERIFYING"].includes(other.status)) return false;
     const expiresAt = other.leaseExpiresAt.getTime();
-    if (Number.isFinite(expiresAt) && expiresAt <= now.getTime()) return false;
+    if (Number.isFinite(expiresAt) && expiresAt <= now.getTime()) return courseSupportRecoveryPathsConflict(batch, other);
     return courseSupportBatchReservesCheckout(batch) && courseSupportBatchReservesCheckout(other) ||
       courseSupportRecoveryBatchesConflict(batch, other);
   });

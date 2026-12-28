@@ -3,7 +3,9 @@ import { matchesObservation, observedSourceLimits, sourceObservation, type Sourc
 import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
-import { inspectDirectories } from "./outdoor-directory-recovery";
+import { inspectDirectories,lateDirectoryNotices,signedCityNotice } from "./outdoor-directory-recovery";
+import { directoryResult } from "../local-reader/outdoor-directory";
+import type { LocalReaderJob } from "@prisma/client";
 
 const sha="a".repeat(40), checked=Date.parse("2026-12-24T08:00:00Z"), next=checked+21600000;
 const current=new Date(checked+60000);
@@ -186,17 +188,76 @@ it("uses the current published county course page and distinguishes a missing po
   expect(recordSourceReview(first,"page",reason,checked+60000,true).fingerprint).toBe("page");
   expect(outdoorFinding(reason)?.latestMessage).toContain("still needs verification");
 });
+const url="https://parks.omaha.gov/golf-course/";
+const city={...venue,website:url,address:"123 Parks Dr, Omaha, NE 68000, USA",detectedBookingUrl:null,
+  incidentStatus:"NEEDS_HUMAN",directoryEligible:true,incidentUpdatedAt:new Date(checked-500)};
+const result={purpose:"OUTDOOR_DIRECTORY",jobId:"signed",directory:"omaha",entries:[],paused:true,
+  observedAt:new Date(checked+10000).toISOString(),readerVersion:"directory-v1"};
+const row={id:"signed",deviceId:"reader",claimedAt:new Date(result.observedAt),completedAt:current,
+  bookingUrl:url,teeSearchId:null,result,status:"COMPLETED",purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:omaha",
+  readerVersion:"directory-v1",requiredParserVersion:3,requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",players:1,
+  verificationKey:"directory:omaha:v2:"+Math.floor(checked/3600000),createdAt:new Date(checked),
+  jobExpiresAt:new Date(checked+240000),resultExpiresAt:new Date(checked+240000)};
+const store=(job:unknown)=>({localReaderJob:{findFirst:async()=>job},
+  $queryRaw:async()=>[{now:current}]} as unknown as Parameters<typeof inspectDirectories>[0]);
 it("requires a signed, dated city notice with no competing booking link",async()=>{
-  const url="https://parks.omaha.gov/golf-course/";
-  const city={...venue,website:url,address:"123 Parks Dr, Omaha, NE 68000, USA",detectedBookingUrl:null};
-  const result={purpose:"OUTDOOR_DIRECTORY",jobId:"signed",directory:"omaha",entries:[],paused:true,
-    observedAt:current.toISOString(),readerVersion:"directory-v1"};
-  const row={id:"signed",deviceId:"reader",claimedAt:current,completedAt:current,bookingUrl:url,teeSearchId:null,result};
   for (const patch of [{deviceId:null},{claimedAt:null},{result:{...result,jobId:"other"}},
     {result:{...result,bookingLinks:[{name:"Another Course",url:"https://other.cps.golf/"}]}},{}]) {
-    const db={localReaderJob:{findFirst:async()=>({...row,...patch})}} as unknown as Parameters<typeof inspectDirectories>[0];
+    const db=store({...row,...patch});
     const evidence=new Map<string,SourceEvidence>();
     await inspectDirectories(db,[city],evidence);
     expect(evidence.size).toBe(Object.keys(patch).length?0:1);
   }
+});
+
+it("shares a late signed city result across eligible groups without issuing a new read",async()=>{
+  const courses=Array.from({length:7},(_,i)=>({...city,id:"city"+i}));
+  const prior=Object.fromEntries(courses.map((c,i)=>[c.id,{checked:checked+(i<5?48000:-600000),outcome:"DIRECTORY_UNAVAILABLE"}]));
+  const tick=new Date(checked+600000);
+  for(const seconds of [49,239]) {
+    const replies=await lateDirectoryNotices(store({...row,completedAt:new Date(checked+seconds*1000)}),courses,prior,tick);
+    expect(replies.size).toBe(7);
+    for(const proof of replies.values()) expect(proof).toMatchObject({job:row.id,observed:+row.claimedAt,reason:"CITY_BOOKING_PAUSED"});
+  }
+  const changed=courses.map((v,i)=>({...v,...[{directoryEligible:false},{incidentUpdatedAt:current},
+    {updatedAt:current},{incidentStatus:"AUTO_INVESTIGATING"},{website:"https://example.org/"},{detectedBookingUrl:url},{}][i]}));
+  expect([...(await lateDirectoryNotices(store(row),changed,prior,tick)).keys()]).toEqual(["city6"]);
+  const duplicate={...prior,city6:{checked:+current,outcome:"DIRECTORY_UNAVAILABLE"}};
+  expect((await lateDirectoryNotices(store(row),changed,duplicate,tick)).size).toBe(0);
+  expect((await lateDirectoryNotices(store(row),courses,prior,new Date(checked+3600000))).size).toBe(0);
+  expect((await lateDirectoryNotices(store({...row,status:"EXPIRED"}),courses,prior,tick)).size).toBe(0);
+  const link={name:"Benson",url:"https://town.cps.golf/"};
+  expect((await lateDirectoryNotices(store({...row,result:{...result,bookingLinks:[link]}}),courses,prior,tick)).size).toBe(0);
+});
+
+it("distinguishes a signed directory refusal from a missing answer or reservation pause",async()=>{
+  const denied={...result,paused:false,readFailure:"HTTP_403"};
+  const proof=signedCityNotice({...row,result:denied} as LocalReaderJob,current);
+  expect(proof).toMatchObject({kind:"directoryDenied",httpStatus:403,reason:"DIRECTORY_READ_DENIED"});
+  expect(sourceObservation(city,proof!,+row.claimedAt,next,sha)?.audit.source).toEqual(proof);
+  expect(outdoorFinding(proof!.reason)?.latestMessage).toContain("unverified");
+  const evidence=new Map<string,SourceEvidence>();
+  expect((await inspectDirectories(store({...row,result:denied}),[city],evidence)).get(city.id)).toBe("DIRECTORY_READ_DENIED");
+  expect(evidence.get(city.id)).toEqual(proof);
+  for(const patch of [{paused:true},{readFailure:"HTTP_200"},{bookingLinks:[]},{directory:"albuquerque"}])
+    expect(directoryResult.safeParse({...denied,...patch}).success).toBe(false);
+  for(const patch of [{deviceId:null},{status:"LEASED"},{teeSearchId:"alert"},{verificationKey:"stale"},
+    {jobExpiresAt:current},{claimedAt:new Date(checked-1)},{completedAt:new Date(+current+1)},
+    {bookingUrl:url+"other"},{purpose:"COURSE_VERIFICATION"},{requiredParserVersion:1},
+    {courseKey:"directory:other"},{result:{...denied,readFailure:"NO_RESULT"}}])
+    expect(signedCityNotice({...row,result:denied,...patch} as LocalReaderJob,current)).toBeUndefined();
+});
+
+it("never waits twice for an existing directory job and backs off without losing a week",async()=>{
+  for(const status of ["PENDING","LEASED"]) {
+    const upsert=vi.fn();
+    const db=store({...row,status,jobExpiresAt:new Date(Date.now()+150000)});
+    db.localReaderJob.upsert=upsert;
+    expect((await inspectDirectories(db,[city])).get(city.id)).toBe("DIRECTORY_UNAVAILABLE");
+    expect(upsert).not.toHaveBeenCalled();
+  }
+  const failed={fingerprint:"city",outcome:"DIRECTORY_UNAVAILABLE",checked};
+  expect(outdoorRetryDelay(failed)).toBe(3600000);
+  expect(outdoorRetryDelay({...failed,unchangedAttempts:10})).toBe(6*3600000);
+  expect(outdoorRetryDelay({...failed,outcome:"DIRECTORY_READ_DENIED",unchangedAttempts:10})).toBe(86400000);
 });

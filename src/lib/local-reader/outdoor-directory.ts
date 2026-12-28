@@ -18,6 +18,7 @@ export const directoryResult=z.object({
   purpose:z.literal("OUTDOOR_DIRECTORY"),jobId:z.string().min(1).max(128),
   observedAt:z.string().datetime(),readerVersion:z.literal("directory-v1"),
   directory:z.enum(["albuquerque","omaha"]),paused:z.boolean(),
+  readFailure:z.enum(["HTTP_403","NO_RESULT"]).optional(),
   bookingLinks:z.array(z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{4,100}$/),
     url:z.string().max(250).regex(/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/),
@@ -26,7 +27,9 @@ export const directoryResult=z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{2,100}$/),
     code:z.string().regex(/^[1-9]\d{0,8}$/),holes:z.union([z.literal(9),z.literal(18)])
   }).strict()).max(60)
-}).strict().refine(r=>r.directory==="omaha"?r.entries.length===0:!r.bookingLinks && !r.paused && r.entries.length>0);
+}).strict().refine(r=>r.readFailure
+  ? r.directory==="omaha" && !r.paused && !r.bookingLinks && r.entries.length===0
+  : r.directory==="omaha"?r.entries.length===0:!r.bookingLinks && !r.paused && r.entries.length>0);
 export type DirectoryResult=z.infer<typeof directoryResult>;
 
 // Research only. Never a WebTrac binding or a successful availability read.

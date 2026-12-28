@@ -1744,8 +1744,10 @@ async function completeOfficialSourceJob(input: {
     await releaseCourseProviderObservationInTransaction(transaction, observationLease);
     return now;
   });
-  await recordReaderSuccess({ deviceId: current.deviceId,
-    capability: OFFICIAL_SOURCE_CAPABILITY, now: completedAt });
+  if (input.result.purpose !== "OUTDOOR_DIRECTORY" || !input.result.readFailure) {
+    await recordReaderSuccess({ deviceId: current.deviceId,
+      capability: OFFICIAL_SOURCE_CAPABILITY, now: completedAt });
+  }
   // Source discovery never queues a customer search or reconciles availability.
   // The exact owner-bound verifier consumes the result and owns the next stage.
   return { searchId: null, completedAt, resumeScheduleVersion: null };

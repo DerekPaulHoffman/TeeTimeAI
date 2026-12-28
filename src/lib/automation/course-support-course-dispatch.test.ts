@@ -142,6 +142,21 @@ describe("same-owner continuation waits for recovery capacity", () => {
     expect(occupied.leaseExpiresAt.toISOString()).toBe("2030-01-01T12:15:00.000Z");
   });
 
+  it.each([
+    ["src/lib/repair.ts", "src/lib/repair.ts"],
+    ["src/lib/repair.ts", "src/lib/Repair.ts"],
+    ["src/lib/tee-times/adapters/cps/read.ts", "src/lib/tee-times/providers/cps/config.ts"],
+  ])("saves the one-use continuation for %s while an expired owner retains %s", (path, retained) => {
+    const waiting = { ...batch("waiting", path), leaseExpiresAt: now };
+    const occupied = { ...batch("occupied", retained), status: "IMPLEMENTING" as const, leaseExpiresAt: now };
+    expect(isOwnedFullRepairContinuationReady(waiting, [waiting, occupied], now)).toBe(false);
+    const later = new Date(+now + 600_000);
+    expect(isOwnedFullRepairContinuationReady(waiting, [waiting, occupied], later)).toBe(false);
+    for (const status of ["PARTIAL", "COMPLETED"] as const) {
+      expect(isOwnedFullRepairContinuationReady(waiting, [waiting, { ...occupied, status }], later)).toBe(true);
+    }
+  });
+
   it("keeps unrelated data-only workers eligible and does not mistake its own lease for competition", () => {
     const waiting = batch("waiting", null);
     const occupied = batch("occupied", "src/lib/another-provider.ts");

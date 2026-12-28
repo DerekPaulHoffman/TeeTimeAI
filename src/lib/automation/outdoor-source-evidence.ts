@@ -25,6 +25,8 @@ const source = z.discriminatedUnion("kind", [
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(200) }).strict(),
   z.object({ kind:z.literal("directory"), reason:z.literal("CITY_BOOKING_PAUSED"),
     url:z.literal("https://parks.omaha.gov/golf-course/"), job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("directoryDenied"), reason:z.literal("DIRECTORY_READ_DENIED"),
+    url:z.literal("https://parks.omaha.gov/golf-course/"), httpStatus:z.literal(403), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("redirect"), reason:z.literal("EMAIL_VERIFICATION_REQUIRED"),
     url, job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("challenge"), reason:z.literal("READER_ACCESS_CHALLENGE"),

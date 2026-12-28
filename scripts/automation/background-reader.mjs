@@ -53,6 +53,37 @@ export function backgroundOptions(env, directory = reader) {
   };
 }
 
+// This one public directory feeds several courses. HTTP errors can leave
+// Chrome without a content script. Report only the main document status,
+// never the response body, headers, redirect target or any browsing data.
+export async function readWithDirectoryDeadline(context, job, read, timeout = 32000) {
+  const url = "https://parks.omaha.gov/golf-course/";
+  if (job.purpose !== "OUTDOOR_DIRECTORY" || job.directory !== "omaha" ||
+      job.courseKey !== "directory:omaha" || job.bookingUrl !== url) return read();
+  let timer, listener;
+  const failure = new Promise(resolve => {
+    const finish = readFailure => resolve({
+      purpose: "OUTDOOR_DIRECTORY", directory: "omaha", jobId: job.id, readerVersion: "directory-v1",
+      observedAt: new Date().toISOString(), paused: false, entries: [], readFailure
+    });
+    listener = response => {
+      try {
+        if (response.status() !== 403 || response.url() !== url) return;
+        const req = response.request();
+        if (req.method() === "GET" && req.isNavigationRequest() && !req.redirectedFrom() &&
+            req.resourceType() === "document" && req.frame().parentFrame() === null) finish("HTTP_403");
+      } catch { /* A detached document cannot attest to the directory. */ }
+    };
+    context.on("response", listener);
+    timer = setTimeout(() => finish("NO_RESULT"), timeout);
+  });
+  try { return await Promise.race([failure, read()]); }
+  finally {
+    clearTimeout(timer);
+    context.off("response", listener);
+  }
+}
+
 // The browser is disposable and unpaired. Its packaged content scripts can
 // render public courses, but it has no credentials for any production API.
 export async function renderCourse(job, directory = reader, expectedOrigin = origin) {
@@ -62,7 +93,8 @@ export async function renderCourse(job, directory = reader, expectedOrigin = ori
     const worker = context.serviceWorkers()[0] ??
       await context.waitForEvent("serviceworker", {timeout: 8000});
     if (worker.url() !== expectedOrigin + "/background.js") throw Error("Unexpected extension");
-    return await worker.evaluate(input => globalThis.readIsolatedCourse(input), job);
+    return await readWithDirectoryDeadline(context, job, () =>
+      worker.evaluate(input => globalThis.readIsolatedCourse(input), job));
   } finally {
     await context.close();
   }
