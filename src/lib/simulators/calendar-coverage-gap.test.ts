@@ -52,12 +52,19 @@ it("uses a single bounded lookup and interrupts a fresh progress sample after an
   expect(findFirst).toHaveBeenCalledExactlyOnceWith({where:{promptVersion:calendarCoverageGapVersion,
     status:"COMPLETED",outcome:calendarCoverageGapOutcome,startedAt:{gt:before,lte:after},completedAt:{lte:after}},
     orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true}});
+  // Isolate a brief interruption between two otherwise complete samples.
+  const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));
   const tick=(checked:number)=>({cohort:"same",checked,dispatch:checked-1000,chrome:checked-1000,calendars:checked-1000,
+    unverifiedOutdoor:0,classifiedOutdoor:0,
+    venueCoverage:{outdoor:ids.slice(0,27),simulators:ids.slice(27),calendarReads:[{
+      offeringId:ids[27],source:"b".repeat(64),revision:1,observedAt:checked-1000,
+      readerVersion:version,dates:["2026-12-31"],
+    }]},
     watchedLimits:[],readerBuildId:"same-build",readerDeviceDigest:"1".repeat(64),readerGapCheckedAt:checked,
     workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:7,
     ownerGapCheckedAt:checked,rentalIntervalCovered:true,rentalCoverageSince:+before,
     freeGB:160,worktrees:2,removed:0,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
-    reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0});
+    reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:27,simulators:8,today:0,week:0});
   const previous=measure(tick(+before),null);
   expect(measure(tick(+after),previous)).toMatchObject({since:+before,interruptions:[]});
   expect(measure({...tick(+after),unhealthyGap:gap},previous))
