@@ -26,6 +26,17 @@ it.each(["home","guide","current walk-in"])("checks the canonical homepage befor
   expect(sheet?.metadata.bookingBaseUrl??null).toBe(mode==="current walk-in"?null:pierceCalendar);
   expect(read.mock.calls.map(([url])=>url)).toEqual(mode==="home"?[pierce.website]:[pierce.website,pierceGuide]);
 });
+it.each(["home","guide"])("accepts a new link on a corroborated Pierce %s only for this venue",async target=>{
+  const verify=(address:string,calendar:string)=>findPublicCalendar(pierce,async finalUrl=>{
+    const home=finalUrl===pierce.website;
+    const label=home?"Pierce Park Greens:":"Play a Round at Pierce Park Greens";
+    const link=(home===(target==="home"))?`<a href="${calendar}">Book Tee Times</a>`:"";
+    return {finalUrl,html:`<title>Pierce Park Greens | Boise</title><h1>${label}</h1>${link}<p>${address}</p>`};
+  });
+  expect((await verify(pierce.address,pierceCalendar))?.metadata.bookingBaseUrl).toBe(pierceCalendar);
+  expect(await verify(pierce.address.replace("5812","5813"),pierceCalendar)).toBeNull();
+  expect(await verify(pierce.address,pierceCalendar.replace("pierce-park-greens","different-course"))).toBeNull();
+});
 it("never falls back past conflicting or unsafe homepage calendars to renew walk-in",async()=>{
   for(const links of [
     `<a href="${pierceCalendar}">Book Tee Times</a><a href="https://other.cps.golf/">Book Tee Times</a>`,

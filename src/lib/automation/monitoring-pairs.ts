@@ -60,7 +60,7 @@ export function currentPair(pair: MonitoringPair | undefined, now: Date, days = 
     pair.last <= now && +pair.first >= +now - days * 86400000;
 }
 
-// Rank only narrow keys first. Fetch full evidence for at most two rows per
+// Rank only narrow keys first. Fetch proof for at most two rows per
 // course, mode and period, never the whole probe history or customer fields.
 export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$queryRaw">, now: Date,
   simulatorSources?: ReadonlyMap<string, SimSource> | Promise<ReadonlyMap<string, SimSource>>) {
@@ -75,7 +75,16 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
       WHERE p."observedAt" BETWEEN ${since} AND ${now} ${simulatorSources ? Prisma.empty : Prisma.sql`AND s.mode='OUTDOOR'`}
     )
     SELECT k.week,k.mode::text AS mode,p."courseId",p."teeSearchId",p."offeringId",p."runtimeVersion",p."observedAt",
-      p.outcome::text AS outcome,p.message,p."rawSummary",p."automationRunId",r.status::text AS "runStatus",r."runtimeVersion" AS "runVersion"
+      p.outcome::text AS outcome,p.message,
+      -- Keep every start for validation, including missing or malformed times.
+      -- The operator needs no slot prices, booking URLs or party-size details.
+      CASE WHEN k.mode='OUTDOOR' AND jsonb_typeof(p."rawSummary"#>'{publicAvailability,times}')='array'
+        THEN jsonb_set(p."rawSummary", '{publicAvailability,times}', COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('startsAt',slot->'startsAt'))
+          FROM jsonb_array_elements(p."rawSummary"#>'{publicAvailability,times}') AS slot
+        ),'[]'::jsonb))
+        ELSE p."rawSummary" END AS "rawSummary",
+      p."automationRunId",r.status::text AS "runStatus",r."runtimeVersion" AS "runVersion"
     FROM ranked k JOIN "CourseProbe" p ON p.id=k.id LEFT JOIN "AutomationRun" r ON r.id=p."automationRunId"
     WHERE k.n<=2 ORDER BY p."observedAt" DESC,p.id DESC`]);
   const outdoor = new Map<string,MonitoringPair>(), indoor = new Map<string,MonitoringPair>();

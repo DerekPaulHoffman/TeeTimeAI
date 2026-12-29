@@ -35,7 +35,7 @@ it("gives only the exact previous play-guide strategy one early reconsideration"
     website:"https://www.pierceparkgreens.com/",cycle:1,family:"SOURCE_MISSING",detectedBookingUrl:null};
   const other={...item,id:"other",name:"Other Course",website:"https://other.example/"};
   const reports=[item,other].map(c=>({id:c.id,cycle:1,version:4,reason:"CHECK_WALK_IN",urls:[],checked:new Date(at).toISOString()}));
-  const before=[{...item,strategyVersion:"public-play-guide-v1"},other];
+  const before=[{...item,strategyVersion:"public-play-home-v2"},other];
   const prior=Object.fromEntries(chooseOutdoorWork(before,reports,{},"stable",at).map(c=>
     [c.id,recordOutdoorAttempt(undefined,c.fingerprint,"WALK_IN",at)]));
   const after=[item,other].map(c=>({...c,strategyVersion:publicPlayGuide(c)?publicPlayGuideStrategy:undefined}));
@@ -43,6 +43,43 @@ it("gives only the exact previous play-guide strategy one early reconsideration"
   expect(picked.map(c=>c.id)).toEqual([item.id]);
   prior[item.id]=recordOutdoorAttempt(prior[item.id],picked[0].fingerprint,"WALK_IN",at+1);
   expect(chooseOutdoorWork(after,reports,prior,"stable",at+2)).toEqual([]);
+});
+
+it("corroborates the current branded Pierce homepage and play-guide headings with their full visible address",async()=>{
+  const c={name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
+    website:"https://www.pierceparkgreens.com/"};
+  const guide=c.website+"play-a-round";
+  const home='<title>Pierce Park Greens | Home of First Tee - Idaho</title><h1>Pierce Park Greens:</h1>'+
+    '<h2>Boise’s Par 3 Golf Course and Driving Range</h2><a href="/play-a-round">Play a Round</a>'+
+    '<a href="/lessons">Book a lesson</a><p>Walk on any day with no tee time needed.</p>';
+  const detail='<title>Walk-On Golf in Boise, No Tee Times | Pierce Park Greens | Pierce Park Greens home of First Tee - Idaho</title>'+
+    '<h1>Play a Round at Pierce Park Greens</h1><h2>Pierce Park Greens is a walk-on facility.</h2>'+
+    '<p>Our course is a walk-on facility — no tee time required.</p>';
+  const footer='<h3>Pierce Park Greens</h3><p>5812 N Pierce Park Ln. Boise, Idaho 83714</p>'+
+    '<p>Holiday Closure: Thanksgiving Day &amp; December 24th-January 1st</p>';
+  const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:(finalUrl===c.website?home:detail)+footer}));
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("WALK_IN");
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,guide]);
+  expect(observe).toHaveBeenCalledExactlyOnceWith({kind:"official",reason:"WALK_IN",url:guide});
+  read.mockClear();observe.mockClear();
+  read.mockResolvedValueOnce({finalUrl:c.website,html:home+footer+'<a href="https://new.cps.golf/">Book Tee Times</a>'});
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read).toHaveBeenCalledTimes(1);expect(observe).not.toHaveBeenCalled();
+  for(const html of [home+footer.replace("5812","5813"),home+footer.replace("Boise","Nampa"),
+    home+footer.replace("83714","83715"),home+footer.replace("<p>5812 N Pierce Park Ln. Boise, Idaho 83714</p>",""),
+    home.replace("Pierce Park Greens |","Other Course |")+footer,
+    home.replace("<h1>Pierce Park Greens:</h1>","<h1>Other Course</h1>")+footer]) {
+    read.mockClear();observe.mockClear();read.mockResolvedValueOnce({finalUrl:c.website,html});
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NO_CORROBORATED_VENUE");
+    expect(read).toHaveBeenCalledTimes(1);expect(observe).not.toHaveBeenCalled();
+  }
+  for(const html of [detail+footer.replace("5812","5813"),detail.replace("| Pierce Park Greens |","| Other Course |")+footer]) {
+    read.mockClear();observe.mockClear();
+    read.mockResolvedValueOnce({finalUrl:c.website,html:home+footer}).mockResolvedValueOnce({finalUrl:guide,html});
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NO_CORROBORATED_VENUE");
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,guide]);
+    expect(observe).not.toHaveBeenCalled();
+  }
 });
 
 it("requires a named private-course statement and the right street, without contrary public play",()=>{

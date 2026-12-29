@@ -128,6 +128,8 @@ function historyDb(rows: Observation[]) {
     expect(sql.text).toContain('PARTITION BY p."courseId",s.mode');
     expect(sql.text).toContain('ORDER BY p."observedAt" DESC,p.id DESC');
     expect(sql.text).toContain("k.n<=2");
+    expect(sql.text).toContain("jsonb_array_elements");
+    expect(sql.text).toContain("jsonb_agg(jsonb_build_object('startsAt',slot->'startsAt'))");
     expect(sql.text).not.toMatch(/WHERE[^)]*p\.outcome\s+(?:IN|=)/i);
     return rows.map(({ automationRun, ...row }) => ({ ...row,
       runStatus: automationRun?.status ?? null, runVersion: automationRun?.runtimeVersion ?? null }));

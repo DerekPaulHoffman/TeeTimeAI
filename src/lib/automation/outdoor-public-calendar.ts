@@ -168,7 +168,9 @@ async function livePublicCalendar(c:Venue,read:Read) {
     if(landing.origin!==home.origin || landing.username || landing.password ||
         ((depth>0 || teeTimeInstructions(new URL(page))) && result.finalUrl!==page)) return null;
     let facts=inspectPage(result.html,result.finalUrl,c.name);
-    if(!facts.headings.length) return null;
+    // readPublicPlayStart already checked the exact public page, brand and
+    // venue. That proof is never inherited by a linked page.
+    if(!facts.headings.length && !(depth===0 && result===initial)) return null;
     const overview=depth===0 && !teeTimeDestinations(facts.links).length
       ? await readMembershipCalendar(landing,facts,c.name,read) : null;
     if(overview) facts=inspectPage(overview.html,overview.finalUrl,c.name);

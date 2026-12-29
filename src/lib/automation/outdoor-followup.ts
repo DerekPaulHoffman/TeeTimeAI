@@ -69,7 +69,22 @@ export function outdoorReadTarget<T extends Venue>(course:T) {
   return {...course,website:countyCoursePage(course)??course.website};
 }
 
-export const publicPlayGuideStrategy="public-play-home-v2";
+export const publicPlayGuideStrategy="public-play-home-v3";
+
+function namedPublicPlayPage(c:Venue,page:{html:string;finalUrl:string},facts=inspectPage(page.html,page.finalUrl,c.name)) {
+  if(facts.headings.length)return true;
+  if(!publicPlayGuide(c))return false;
+  // The reviewed site's visible headings include punctuation or a play-guide
+  // prefix. Require the exact brand in its document title and the complete
+  // visible physical address before accepting this narrower identity fallback.
+  const title=/<title\b[^>]*>([^<>]*)<\/title>/iu.exec(page.html)?.[1];
+  const heading=facts.titles[0];
+  const location=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/\bidaho\b/gu,"id")
+    .replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  return !!title?.split("|").some(part=>part.trim()===c.name) &&
+    [c.name+":","Play a Round at "+c.name].includes(heading) &&
+    (" "+location(facts.text)+" ").includes(" "+location(c.address!.replace(/, USA$/u,""))+" ");
+}
 
 // Reuse the selected page in each caller. Never fall back past an unknown,
 // competing or login tee-time button and accidentally renew an old notice.
@@ -80,7 +95,7 @@ export async function readPublicPlayStart(c:Venue,read:NonNullable<SourceReaders
   const home=await read(c.website!,c.website!);
   if(home.finalUrl!==c.website)return {reason:"SOURCE_UNAVAILABLE" as const};
   const facts=inspectPage(home.html,home.finalUrl,c.name);
-  if(!facts.headings.length)return {reason:"NO_CORROBORATED_VENUE" as const};
+  if(!namedPublicPlayPage(c,home,facts))return {reason:"NO_CORROBORATED_VENUE" as const};
   const hints=outdoorSourceHints({linkCandidates:facts.links,observedUrls:facts.frames,
     visibleText:facts.text,finalUrl:home.finalUrl});
   const booking=teeTimeDestinations(facts.links).length || hints.urls.length ||
@@ -88,7 +103,7 @@ export async function readPublicPlayStart(c:Venue,read:NonNullable<SourceReaders
   if(booking)return {page:home};
   const detail=await read(guide,home.finalUrl);
   if(detail.finalUrl!==guide)return {reason:"SOURCE_UNAVAILABLE" as const};
-  if(!inspectPage(detail.html,detail.finalUrl,c.name).headings.length)
+  if(!namedPublicPlayPage(c,detail))
     return {reason:"NO_CORROBORATED_VENUE" as const};
   return {page:detail};
 }
