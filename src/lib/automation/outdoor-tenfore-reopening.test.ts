@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createLocalReaderCourseVerificationKey } from "@/lib/local-reader/course-verification-key";
 import { outdoorVerificationEmail, outdoorVerificationOwner } from "./outdoor-verification-owner";
 import type { ActiveAutomationSearch } from "./db-service";
+import { tenForeNotice,scheduledTenForeNotices } from "./outdoor-tenfore-notice";
 
 const { db, tx, queue, read, home, id, name }=vi.hoisted(()=>{
   const tx={
@@ -45,6 +46,30 @@ const job={id:"new",courseId:id,bookingUrl:url,targetDate:day,verificationKey:cr
     observedAt:now.toISOString(),evidenceAnchor:"SERVER_CLAIM",jobId:"new",courseKey:"tenfore:raceway",
     slots:[{startsAtLocal:day+"T09:00:00",timeLabel:"9:00 AM",minimumPlayers:1,availableSpots:4,holes:[18],priceCents:4904,cartIncluded:false}]}};
 const argv=process.argv;
+it("keeps a challenge on its original deadline after restart and never treats a pause as recovery",async()=>{
+  const course={...original,notice:job.id,incidentUpdatedAt:original.updatedAt};
+  const barrier={...job,result:{...job.result,status:"ACCESS_CHALLENGE",slots:[]}};
+  const sha="a".repeat(40);
+  const check=(changes:object={},at=+now+60000)=>tenForeNotice(course,
+    {...barrier,...changes} as unknown as Parameters<typeof tenForeNotice>[1],new Date(at),sha);
+  const first=check();
+  expect(first?.watch).toMatchObject({courseId:id,reason:"READER_ACCESS_CHALLENGE",checked:+now,next:+now+86400000});
+  expect(check({},+now+86399999)).toEqual(first);
+  expect(check({},+now+86400000)).toBeNull();
+  for(const change of [{courseId:"other-course"},{id:"other-job"},{sourceContext:{}},{verificationKey:null},{targetDate:"2026-12-31"},
+      {deviceId:null},{players:3},{purpose:"ALERT_CHECK"},{requiredParserVersion:1},{claimedAt:new Date(+now+1)},
+      {result:{...barrier.result,jobId:"wrong"}},{result:job.result}])expect(check(change),Object.keys(change)[0]).toBeNull();
+  expect(check({result:{...barrier.result,status:"BOOKING_PAUSED"}})?.watch.reason).toBe("RESERVATIONS_PAUSED");
+  const store={localReaderJob:{findMany:vi.fn().mockResolvedValue([barrier])},
+    automationRun:{findMany:vi.fn().mockResolvedValue([]),createMany:vi.fn()}};
+  const run=(active:boolean)=>scheduledTenForeNotices(store as unknown as Parameters<typeof scheduledTenForeNotices>[0],
+    [course],new Date(+now+60000),sha,()=>active);
+  expect(await run(false)).toEqual([]);
+  expect(await run(true)).toEqual([first?.watch]);
+  store.automationRun.findMany.mockResolvedValue([{id:first?.record.id}]);
+  expect(await run(true)).toEqual([first?.watch]);
+  expect(store.automationRun.createMany).toHaveBeenCalledTimes(1);
+});
 beforeEach(()=>{
   vi.clearAllMocks();
   vi.useFakeTimers({toFake:["Date"]});

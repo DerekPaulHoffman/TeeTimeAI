@@ -5,6 +5,7 @@ import { runSimulatorSearchCheck } from "@/lib/automation/simulator-search-check
 import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
 import { isOutdoorVerification } from "./outdoor-verification-owner";
+import { confirmsReopenedCalendar } from "./outdoor-tenfore-proof";
 import { hasVerifiedPublicAccess } from "@/lib/course-discovery/public-access";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
@@ -2269,6 +2270,14 @@ async function checkSearch(
                 courseId: course.id,
                 ...(search.alertGroupId ? { alertDate: searchWindow.date } : {}),
                 outcome,
+                ...(localReaderSuccessSource && isOutdoorVerification(search) && localReaderOnly &&
+                    course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
+                    course.detectedBookingUrl?.startsWith("https://fox.tenfore.golf/") ?
+                  {confirmIndependentRead:(tx:Prisma.TransactionClient,last:Date|null)=>
+                    confirmsReopenedCalendar(tx,last,{courseId:course.id,searchId:search.id,
+                      createdAt:search.createdAt,run:automationRunId,sha:runtimeVersion,
+                      url:course.detectedBookingUrl!,day:searchWindow.date,jobId:localReaderSuccessSource.jobId,
+                      at:providerExecutionObservedAt!,outcome})}:{}),
                 message:
                   currentMatches.length > 0
                     ? "Fresh public monitoring found matching availability."

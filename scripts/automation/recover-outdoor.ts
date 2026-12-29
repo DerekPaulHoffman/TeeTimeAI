@@ -3,6 +3,7 @@ import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { tenForeReopening } from "@/lib/automation/outdoor-tenfore-reopening";
+import { scheduledTenForeNotices } from "@/lib/automation/outdoor-tenfore-notice";
 import { tenForeOutdoorPair } from "@/lib/automation/outdoor-tenfore-proof";
 import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
@@ -60,10 +61,10 @@ async function main() {
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
-    incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;
+    incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;notice:string|null;
     googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
-      c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,
+      c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,reopening.notice,
       i."updatedAt" AS "incidentUpdatedAt",
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
         AND c."activeAccessRecipeId" IS NULL AND i."decisionActorId" IS NULL AND i."resolvedAt" IS NULL
@@ -81,7 +82,7 @@ async function main() {
         AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1")}
+    ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1",true)}
     WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL)
     AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
@@ -109,6 +110,11 @@ async function main() {
     apply && process.env.SCHEDULED_VERIFICATION==="1" ? createAddressPinnedPublicFetch() : undefined)
     .catch(()=>new Map<string,never>());
   const proposed: WatchPlan[] = [];
+  if(apply && process.env.SCHEDULED_VERIFICATION==="1") {
+    proposed.push(...await scheduledTenForeNotices(prisma,courses,plannedAt,runtime,
+      ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+      .catch(()=>{console.warn("Outdoor reader notice unavailable. Keeping the existing cooldown.");return [];}));
+  }
   const deferred:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
@@ -117,7 +123,7 @@ async function main() {
   const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
-  const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
+  const work=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :

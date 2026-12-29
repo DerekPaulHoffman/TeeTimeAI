@@ -7532,6 +7532,36 @@ describe("course monitoring write serialization", () => {
     );
   });
 
+  it("keeps a reopened outdoor incident pending across an interruption after just one reader result",async()=>{
+    prismaMocks.$transaction.mockReset().mockImplementation(async worker=>worker(transactionMocks));
+    const at=new Date("2026-07-27T15:46:00.000Z");
+    const current={courseId:"course-1",revision:7,state:"AUTO_INVESTIGATING",lastSuccessfulAt:null};
+    transactionMocks.courseMonitoringStatus.upsert.mockResolvedValue(current);
+    transactionMocks.courseMonitoringStatus.update.mockResolvedValue({...current,revision:8,lastSuccessfulAt:at});
+    transactionMocks.courseSupportIncident.findUnique.mockResolvedValue({
+      id:"incident",status:"AUTO_INVESTIGATING",activeBatchId:null,revision:9,cycle:3});
+    const confirm=vi.fn().mockResolvedValue(false);
+    const input={courseId:"course-1",outcome:"MATCH_FOUND" as const,providerObservedAt:at,now:at,
+      confirmIndependentRead:confirm,localReaderSource:{jobId:"first",searchId:"test",scheduleVersion:1,resultStatus:"AVAILABLE" as const}};
+    const pending=await recordCourseMonitoringSuccess(input);
+    expect(confirm).toHaveBeenCalledWith(transactionMocks,null);
+    expect(pending).toMatchObject({sourceEvidenceAccepted:true,state:"AUTO_INVESTIGATING"});
+    expect(transactionMocks.courseMonitoringStatus.update.mock.calls.at(-1)?.[0].data)
+      .toEqual({lastSuccessfulAt:at,revision:{increment:1}});
+    expect(transactionMocks.courseSupportIncident.updateMany).not.toHaveBeenCalled();
+    expect(transactionMocks.courseMonitoringEvent.create.mock.calls.at(-1)?.[0].data)
+      .toMatchObject({eventType:"CHECK_SUCCEEDED",toState:"AUTO_INVESTIGATING",audit:{awaitingIndependentRead:true}});
+    transactionMocks.courseMonitoringStatus.upsert.mockResolvedValue(pending);
+    transactionMocks.courseMonitoringStatus.update.mockResolvedValue({...current,state:"HEALTHY",revision:9});
+    confirm.mockResolvedValue(true);
+    const next=new Date(+at+120000);
+    await recordCourseMonitoringSuccess({...input,now:next,providerObservedAt:next,
+      localReaderSource:{...input.localReaderSource,jobId:"second",scheduleVersion:2}});
+    expect(confirm).toHaveBeenLastCalledWith(transactionMocks,at);
+    expect(transactionMocks.courseSupportIncident.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data:expect.objectContaining({status:"RESOLVED",resolution:"MONITORING_RESTORED"})}));
+  });
+
   it("closes an unclaimed parked human incident when fresh monitoring succeeds", async () => {
     prismaMocks.$transaction.mockReset();
     prismaMocks.$transaction.mockImplementation(async (worker) =>

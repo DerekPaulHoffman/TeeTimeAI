@@ -8,9 +8,10 @@ import type { ActiveAutomationSearch } from "./db-service";
 // scheduled pass can recheck an established outdoor tenant whose signed
 // reader reported a pause. The sibling bay calendar is never a fallback.
 // Both the scheduler and the serializable handoff use this same scope.
-export function tenForeReopening(scheduled: boolean) {
+export function tenForeReopening(scheduled: boolean, includeWaiting=false) {
   return Prisma.sql`LEFT JOIN LATERAL (
     SELECT o.id AS outdoor, p."verificationKey" AS previous, j.id AS latest,
+      CASE WHEN wait.cooling THEN j.id END AS notice,
       jsonb_build_array(o.id,o."updatedAt",o."monitoringRevision",s.id,s."updatedAt",s."monitoringRevision",
         si.id,si."updatedAt",m.revision,m."stateChangedAt",c."updatedAt",i.id,i.revision,i.cycle)::text AS binding
     FROM "CourseOffering" o
@@ -39,6 +40,8 @@ export function tenForeReopening(scheduled: boolean) {
         AND NOT (a.status='EXPIRED' AND a.result IS NULL AND a."jobExpiresAt"<=now())
       ORDER BY a."createdAt" DESC,a.id DESC LIMIT 1
     ) j ON true
+    CROSS JOIN LATERAL (SELECT j.result->>'status' IN ('ACCESS_CHALLENGE','BOOKING_PAUSED')
+      AND j."completedAt">now()-interval '24 hours' AS cooling) wait
     WHERE ${scheduled} AND c."providerFamilyKey"='TENFORE' AND c."isPublic"
       AND c."monitoringMode"='LOCAL_READER_ONLY' AND c."detectedPlatform"='CUSTOM'
       AND c."automationReason"='CAPTCHA_OR_QUEUE' AND c."bookingAccessMode"='CAPTCHA_OR_QUEUE'
@@ -69,7 +72,14 @@ export function tenForeReopening(scheduled: boolean) {
       AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j."completedAt"<=now()
       AND j."courseKey"='tenfore:'||split_part(o."bookingUrl",'/',4)
       AND j."bookingUrl"=o."bookingUrl"||'?date='||j."targetDate" AND j.result->>'pageUrl'=j."bookingUrl"
-      AND j.result->>'status' IN ('BOOKING_PAUSED','AVAILABLE','NO_AVAILABILITY')
+      AND (${includeWaiting} OR NOT wait.cooling)
+      AND (j.result->>'status' IN ('BOOKING_PAUSED','AVAILABLE','NO_AVAILABILITY')
+        OR (j.result->>'status'='ACCESS_CHALLENGE' AND j.purpose='COURSE_VERIFICATION'
+          AND j."teeSearchId" IS NULL AND j.players=2 AND j."sourceContext" IS NULL
+          AND j."requiredCapabilityKey"='TENFORE_RENDERED' AND j."requiredParserVersion"=2
+          AND j."readerVersion"='tenfore-rendered-v5' AND j.result->>'evidenceAnchor'='SERVER_CLAIM'
+          AND j.result->>'jobId'=j.id AND j.result->>'courseKey'=j."courseKey"
+          AND j."claimedAt"<=j."completedAt" AND j."completedAt"<j."jobExpiresAt"))
       AND NOT EXISTS (SELECT FROM "SimulatorCalendar" sc WHERE sc."offeringId"=s.id AND sc."leaseToken" IS NOT NULL)
       AND NOT EXISTS (SELECT FROM "CourseSupportVerificationRequest" v WHERE v."courseId"=c.id AND v.status IN ('QUEUED','CHECKING'))
       AND NOT EXISTS (SELECT FROM "CourseDiscoveryJob" d WHERE d."courseId"=c.id AND d.status IN ('QUEUED','RUNNING'))

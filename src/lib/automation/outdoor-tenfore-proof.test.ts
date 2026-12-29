@@ -1,6 +1,6 @@
 import type { LocalReaderJob } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { tenForeOutdoorPair, validTenForeReading } from "./outdoor-tenfore-proof";
+import { confirmsReopenedCalendar, tenForeOutdoorPair, validTenForeReading } from "./outdoor-tenfore-proof";
 import { outdoorVerificationWhere } from "./outdoor-verification-owner";
 
 const root = "https://fox.tenfore.golf/raceway";
@@ -42,6 +42,23 @@ function fixture() {
 }
 
 describe("TenFore outdoor proof", () => {
+  it("requires a separate completed opening before the current signed check can recover monitoring",async()=>{
+    const {probes,jobs,db}=fixture();
+    const read={courseProbe:{findFirst:vi.fn().mockResolvedValue(probes[1])},localReaderJob:db.localReaderJob};
+    const input={courseId:"course",searchId:"search",run:"run20",sha,day:targetDate,jobId:"20",url:root,
+      createdAt:at(1),at:at(21),outcome:"MATCH_FOUND"};
+    const run=(last:Date|null,changes:Partial<typeof input>={})=>confirmsReopenedCalendar(
+      read as unknown as Parameters<typeof confirmsReopenedCalendar>[0],last,{...input,...changes});
+    expect(await run(null)).toBe(false);
+    expect(await run(at(11))).toBe(true);
+    for(const changes of [{run:"run10"},{jobId:"10"},{day:"2026-01-03"},{searchId:"another"},
+        {sha:"b".repeat(40)},{outcome:"NO_MATCH"}])expect(await run(at(11),changes)).toBe(false);
+    probes[1].automationRun.status="RUNNING";
+    expect(await run(at(11))).toBe(false);
+    probes[1].automationRun.status="COMPLETED";
+    jobs[0].result.status="ACCESS_CHALLENGE";
+    expect(await run(at(11))).toBe(false);
+  });
   it("accepts a detached verification and two consumed alert jobs bound to the new test", async () => {
     const { jobs, db, pair } = fixture();
     const detached = { ...jobs[0], purpose: "COURSE_VERIFICATION", scheduleVersion: null, teeSearchId: null };

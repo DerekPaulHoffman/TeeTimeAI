@@ -41,11 +41,46 @@ export function validTenForeReading(job: LocalReaderJob, bookingUrl: string, pla
   return reading(job, bookingUrl, players) !== null;
 }
 
+// Called inside the monitoring write, before the current probe can exist.
+// Require a completed earlier run and two different signed jobs. The final
+// responder receipt still requires both completed runs and persisted probes.
+export async function confirmsReopenedCalendar(
+  db:Pick<Prisma.TransactionClient,"courseProbe"|"localReaderJob">,last:Date|null,
+  input:{courseId:string;searchId:string;createdAt:Date;run:string;sha:string|null;url:string;day:string;
+    jobId:string;at:Date;outcome:string},
+) {
+  if(!last || last<input.createdAt || last>=input.at || input.outcome!=="MATCH_FOUND" ||
+      !input.sha || !/^[a-f0-9]{40}$/u.test(input.sha))return false;
+  const prior=await db.courseProbe.findFirst({
+    where:{courseId:input.courseId,teeSearch:{mode:"OUTDOOR"},observedAt:{gte:input.createdAt}},
+    orderBy:[{observedAt:"desc"},{id:"desc"}],
+    select:{...outdoorProofFields,observedAt:true,offeringId:true,outcome:true,runtimeVersion:true},
+  });
+  if(!prior || !prior.automationRunId || prior.automationRunId===input.run || prior.teeSearchId!==input.searchId ||
+      (prior.offeringId!==null && prior.offeringId!=="outdoor-"+input.courseId) ||
+      prior.outcome!=="MATCH_FOUND" || prior.runtimeVersion!==input.sha || prior.automationRun?.status!=="COMPLETED" ||
+      prior.automationRun.runtimeVersion!==input.sha || prior.observedAt>=input.at)return false;
+  const proof=browserProof.safeParse(prior.rawSummary);
+  if(!proof.success || proof.data.providerObservedAt!==last.toISOString() ||
+      proof.data.publicAvailability.confirmedAt!==last.toISOString() ||
+      proof.data.publicAvailability.date!==input.day)return false;
+  const jobs=await db.localReaderJob.findMany({
+    where:{courseId:input.courseId,createdAt:{gte:input.createdAt},purpose:{in:["ALERT_CHECK","COURSE_VERIFICATION"]}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],take:2,
+  });
+  return jobs.length===2 && jobs[0].id===input.jobId && jobs[1].id!==input.jobId &&
+    jobs[0].claimedAt?.getTime()===+input.at && jobs[1].claimedAt?.getTime()===+last &&
+    !!jobs[1].completedAt && jobs[1].completedAt<=prior.observedAt &&
+    jobs.every(j=>j.courseId===input.courseId && j.purpose==="ALERT_CHECK" && j.teeSearchId===input.searchId &&
+      j.targetDate===input.day && validTenForeReading(j,input.url,2));
+}
+
 const browserProof = z.object({
   providerExecution: z.literal("LOCAL_BROWSER_READER"),
   providerObservedAt: z.iso.datetime(),
   publicAvailability: z.object({
     date: z.iso.date(),
+    confirmedAt:z.iso.datetime(),
     times: z.array(z.object({
       startsAt: z.iso.datetime(), bookingUrl: z.string(), availableSpots: z.number(),
       holes: z.number(), priceCents: z.number().nullable(),

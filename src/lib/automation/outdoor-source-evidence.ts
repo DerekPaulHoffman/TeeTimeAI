@@ -39,6 +39,9 @@ const source = z.discriminatedUnion("kind", [
   z.object({ kind:z.literal("challenge"), reason:z.literal("READER_ACCESS_CHALLENGE"),
     url:url.refine(value=>/^https:\/\/[a-z0-9-]+\.cps\.golf\/onlineresweb\/search-teetime$/.test(value)),
     job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("tenForeNotice"),reason:z.enum(["READER_ACCESS_CHALLENGE","RESERVATIONS_PAUSED"]),
+    url:url.refine(value=>/^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(value)),
+    targetDate:z.iso.date(), job, observed:timestamp }).strict(),
 ]);
 export type SourceEvidence = z.infer<typeof source>;
 type Event = { id:string; name:string; incidentId:string; cycle:number; revision:number; updatedAt:Date };

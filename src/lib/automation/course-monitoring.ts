@@ -961,6 +961,9 @@ export async function recordCourseMonitoringFailure(input: {
 
 export async function recordCourseMonitoringSuccess(input: {
   courseId: string;
+  // A scheduled no-send repair may require an independent prior result.
+  // Retain each accepted source for the normal commit and replay fences.
+  confirmIndependentRead?: (tx:Prisma.TransactionClient, lastSuccessfulAt:Date|null)=>Promise<boolean>;
   alertDate?: string;
   outcome: Extract<ProbeOutcome, "MATCH_FOUND" | "NO_MATCH">;
   source?: CourseMonitoringEventSource;
@@ -1106,6 +1109,24 @@ export async function recordCourseMonitoringSuccess(input: {
         });
         await input.onSourceAccepted?.(transaction);
         return { ...status, sourceEvidenceAccepted: true as const };
+      }
+      if(input.confirmIndependentRead && input.localReaderSource && current.state==="AUTO_INVESTIGATING" &&
+          incident?.status==="AUTO_INVESTIGATING" && !incident.activeBatchId &&
+          !await input.confirmIndependentRead(transaction,current.lastSuccessfulAt)) {
+        const pending=await transaction.courseMonitoringStatus.update({
+          where:{courseId:input.courseId,revision:current.revision},
+          data:{lastSuccessfulAt:providerObservedAt,revision:{increment:1}},
+        });
+        await appendMonitoringEvent(transaction,{
+          courseId:input.courseId,incidentId:incident.id,eventType:"CHECK_SUCCEEDED",source,
+          fromState:current.state,toState:current.state,outcome:input.outcome,
+          message:"The reader completed a check. Independent confirmation is still pending.",
+          runtimeVersion:input.runtimeVersion,occurredAt:providerObservedAt,
+          audit:{localReaderCanonicalSource:{...input.localReaderSource,providerObservedAt:providerObservedAt.toISOString()},
+            awaitingIndependentRead:true,customerDataIncluded:false},
+        });
+        await input.onSourceAccepted?.(transaction);
+        return {...pending,sourceEvidenceAccepted:true as const};
       }
       let status = await transaction.courseMonitoringStatus.update({
         where: {
