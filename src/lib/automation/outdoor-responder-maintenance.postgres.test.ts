@@ -329,8 +329,37 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
         engineeringOnly:true,activeRealSearchCount:0}}},include:{supportIncident:true}});
     const scoped={id:missing.id,name:missing.name,cycle:missing.supportIncident!.cycle,url:sheetUrl,
       sourceWebsite:missing.website!,changedAt:new Date().toISOString(),evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[sheetUrl]])};
+    // A new official link can arrive before a technical review is due.
+    // Neither the old link nor an access decision is a replacement calendar.
+    const technical={humanReviewReason:"OTHER_TECHNICAL_LIMITATION" as const,nextAttemptAt:new Date(Date.now()+86400000)};
+    const schedule=async (signal=scoped)=>(await scheduleOutdoorReviews(false,[signal])).find(r=>r.courseId===missing.id);
+    for(const humanReviewReason of ["ACCOUNT_REQUIRED","CAPTCHA_OR_QUEUE"] as const) {
+      await client.courseSupportIncident.update({where:{courseId:missing.id},data:{...technical,humanReviewReason}});
+      expect(await schedule()).toBeUndefined();
+    }
+    await client.courseSupportIncident.update({where:{courseId:missing.id},data:technical});
+    const movedAt=new Date(Date.parse(scoped.changedAt)+1);
+    await client.courseMonitoringStatus.update({where:{courseId:missing.id},data:{stateChangedAt:movedAt}});
+    expect(await schedule()).toBeUndefined();
+    await client.courseMonitoringStatus.update({where:{courseId:missing.id},data:{stateChangedAt:missing.updatedAt}});
+    for(const restricted of [{automationReason:"ACCOUNT_REQUIRED" as const},{bookingAccessMode:"CAPTCHA_OR_QUEUE" as const},
+        {automationEligibility:"BLOCKED" as const}]) {
+      await client.course.update({where:{id:missing.id},data:{...restricted,updatedAt:missing.updatedAt}});
+      expect(await schedule()).toBeUndefined();
+      await client.course.update({where:{id:missing.id},data:{automationReason:"NONE",bookingAccessMode:"UNKNOWN",
+        automationEligibility:"UNKNOWN",updatedAt:missing.updatedAt}});
+    }
+    expect(await schedule({...scoped,changedAt:new Date(+missing.updatedAt-1).toISOString()})).toBeUndefined();
+    expect(await schedule({...scoped,sourceWebsite:"https://another.example/"})).toBeUndefined();
+    await client.course.update({where:{id:missing.id},data:{detectedBookingUrl:sheetUrl,updatedAt:missing.updatedAt}});
+    expect(await schedule()).toBeUndefined();
+    await client.course.update({where:{id:missing.id},data:{detectedBookingUrl:null,updatedAt:missing.updatedAt}});
+    expect(await schedule()).toMatchObject({lead:sheetUrl,newSourceSignal:true});
+    await client.courseSupportIncident.update({where:{courseId:missing.id},data:{nextAttemptAt:null}});
+    expect(await schedule()).toMatchObject({lead:sheetUrl,newSourceSignal:true});
     const admission=await scheduleOutdoorReviews(true,[scoped]);
-    expect(admission.some(r=>r.courseId===missing.id)).toBe(true);
+    expect(admission.find(r=>r.courseId===missing.id)).toMatchObject({lead:sheetUrl,newSourceSignal:true});
+    expect(await client.courseMonitoringEvent.count({where:{courseId:missing.id,eventType:"REVALIDATION_REQUESTED"}})).toBe(1);
     const scheduledIncident=await client.courseSupportIncident.findUniqueOrThrow({where:{courseId:missing.id}});
     expect(scheduledIncident).toMatchObject({status:"AUTO_INVESTIGATING",failureClass:"MISSING_METADATA",cycle:scoped.cycle+1});
     const row={...missing,family:missing.providerFamilyKey,incidentId:scheduledIncident.id,revision:scheduledIncident.revision,

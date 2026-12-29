@@ -72,6 +72,14 @@ export const cpsCheck = z.object({
 }).strict();
 export type CpsCheck = z.infer<typeof cpsCheck>;
 
+// A polling timeout is not a result. Keep only the identity of the job
+// launched after the named, official site was checked. A verification row
+// can be reused for another run, so the id alone is insufficient.
+export const cpsTimeout=cpsCheck.omit({observed:true}).extend({
+  type:z.literal("cps-access-timeout"),created:z.number().int().positive(),
+}).strict();
+export type CpsTimeout=z.infer<typeof cpsTimeout>;
+
 // A temporary observation about this reader and page only. It never proves
 // course availability or that a person cannot access the tee sheet.
 export function signedCpsBarrier(venue:{id:string;family:string;detectedBookingUrl:string|null;
@@ -113,4 +121,34 @@ export async function readCpsBarrier(db:Pick<PrismaClient,"$queryRaw">,
   if(!(clock?.now instanceof Date) || !Number.isFinite(+clock.now)) return;
   const reason=signedCpsBarrier(venue,job,check,before,clock.now);
   if(reason) return {reason,checked:+clock.now} as const;
+}
+
+export async function reconcileCpsTimeout(db:Pick<PrismaClient,"$queryRaw"|"localReaderJob">,
+    venue:Parameters<typeof signedCpsBarrier>[0], receipt:CpsTimeout, before:Date) {
+  const key=venue.detectedBookingUrl && getLocalReaderCourseKey(venue.detectedBookingUrl);
+  if(venue.family!=="CPS" || !key || !isDynamicCpsCourseKey(key) ||
+      receipt.incidentId!==venue.incidentId || receipt.revision!==venue.revision ||
+      receipt.cycle!==venue.cycle || receipt.courseId!==venue.id || receipt.updated!==+venue.updatedAt ||
+      receipt.since<+before || receipt.since<receipt.updated || receipt.created<receipt.since) return;
+  // Select the newest assignment regardless of outcome. A pending, replaced
+  // or failed assignment must supersede an older successful read.
+  const job=await db.localReaderJob.findFirst({
+    where:{courseId:venue.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
+      createdAt:{gte:new Date(receipt.since)}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],
+  });
+  if(!job || job.id!==receipt.jobId || +job.createdAt!==receipt.created || job.courseKey!==key ||
+      job.targetDate!==receipt.targetDate || job.sourceContext!==null ||
+      job.verificationKey!==createLocalReaderCourseVerificationKey(venue.id,receipt.targetDate,2) ||
+      job.requiredCapabilityKey!=="CPS_RENDERED" || job.requiredParserVersion!==1 ||
+      job.bookingUrl!==venue.detectedBookingUrl+"onlineresweb/search-teetime")return;
+  // A reset verification row can still carry the old JSON. Ignore it until
+  // the current generation has its own completion and expiry.
+  if((job.status==="PENDING" || job.status==="LEASED") && !job.completedAt && !job.resultExpiresAt &&
+      !job.readerVersion)
+    return {state:"pending"} as const;
+  if(!job.claimedAt || job.claimedAt<job.createdAt || !job.completedAt || job.completedAt>=job.jobExpiresAt)return;
+  const check:CpsCheck={...receipt,type:"cps-access-observation",observed:+job.claimedAt};
+  const barrier=await readCpsBarrier(db,venue,job,check,before);
+  if(barrier)return {state:"observed",...barrier,job:job.id,observed:+job.claimedAt,url:job.bookingUrl} as const;
 }

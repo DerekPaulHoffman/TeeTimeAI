@@ -5,7 +5,8 @@ import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, r
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
-import { cpsCheck, readCpsBarrier, signedCpsBarrier } from "./outdoor-source-repair";
+import { cpsCheck, cpsTimeout, reconcileCpsTimeout, readCpsBarrier, signedCpsBarrier } from "./outdoor-source-repair";
+import { outdoorVerificationGroups, pendingCpsAttempt } from "./outdoor-recovery";
 
 it("attributes scheduled verification only to one successful child and its exact stopped search",()=>{
   const receipt={type:"outdoor-check-stopped",searchId:"c"+"a".repeat(24)};
@@ -329,6 +330,31 @@ it("retains source findings without treating them as a restoration or a decision
   expect(outdoorFinding("WORKER_FAILED")).toBeUndefined();
   expect(outdoorFinding("verified")).toBeUndefined();
 });
+it("keeps independent calendars moving while two CPS courses wait for the same reader",()=>{
+  const group=(ids:string[])=>outdoorVerificationGroups(ids.map(courseId=>({courseId})),new Set(["a","b","c"]))
+    .map(items=>items.map(row=>row.courseId));
+  expect(group(["a","b","other","c","independent"])).toEqual([["a","other"],["b","independent"],["c"]]);
+  expect(group(["a","b"])).toEqual([["a"],["b"]]);
+  expect(group(["other","independent"])).toEqual([["other","independent"]]);
+  expect(group([])).toEqual([]);
+});
+
+it.each(["READER_ACCESS_CHALLENGE","EMAIL_VERIFICATION_REQUIRED"])("keeps %s only to its original deadline on timeout",outcome=>{
+  const fingerprint="original";
+  const old={fingerprint,outcome,checked:now,sourceReview:1 as const};
+  const deadline=now+outdoorRetryDelay(old);
+  const pending=cpsTimeout.parse({type:"cps-access-timeout",courseId:"venue",jobId:"job",targetDate:"2026-12-23",
+    since:deadline-100000,created:deadline-99999,incidentId:"incident",cycle:2,revision:9,updated:now-5000});
+  const kept=pendingCpsAttempt(fingerprint,deadline-1,pending,old);
+  expect(kept).toEqual({...old,reviewRetryAt:deadline,pendingCps:pending});
+  expect(kept.checked+outdoorRetryDelay(kept)).toBe(deadline);
+  for(const result of [pendingCpsAttempt(fingerprint,deadline,pending,old),
+      pendingCpsAttempt("changed",deadline-1,pending,old),pendingCpsAttempt(fingerprint,deadline-1,pending)]) {
+    expect(result.sourceReview).toBeUndefined();
+    expect(result.outcome).toBe("READER_UNCONFIRMED");
+  }
+});
+
 it("binds an observed access challenge to the verifier's own signed course, date and incident",async()=>{
   const venue={id:"venue",family:"CPS",detectedBookingUrl:"https://town.cps.golf/",
     incidentId:"incident",cycle:2,revision:9,updatedAt:new Date(now-5000)};
@@ -353,6 +379,26 @@ it("binds an observed access challenge to the verifier's own signed course, date
   expect(signedCpsBarrier(venue,job,check,before,desktop)).toBeUndefined();
   expect(await readCpsBarrier(clock(after),venue,job,check,before))
     .toEqual({reason:"READER_ACCESS_CHALLENGE",checked:+after});
+  const created=now-95000;
+  const timeout=cpsTimeout.parse({type:"cps-access-timeout",courseId:venue.id,jobId:job.id,
+    targetDate:check.targetDate,created,since:created-10,incidentId:venue.incidentId,cycle:2,revision:9,updated:created-1000});
+  const lateVenue={...venue,updatedAt:new Date(timeout.updated)};
+  const lateJob={...job,createdAt:new Date(created),sourceContext:null,jobExpiresAt:new Date(created+300000),
+    resultExpiresAt:new Date(now+600000)};
+  const lookup=(patch:Record<string,unknown>={},at=now+520000,request=timeout)=>
+    reconcileCpsTimeout({...clock(new Date(at)),localReaderJob:{findFirst:async()=>({...lateJob,...patch})}} as
+      unknown as Parameters<typeof reconcileCpsTimeout>[0],lateVenue,request,new Date(created-500));
+  const waiting={status:"LEASED",completedAt:null,resultExpiresAt:null,readerVersion:null};
+  expect(await lookup({...waiting,result:null},now-1)).toEqual({state:"pending"});
+  expect(await lookup({...waiting,status:"PENDING",claimedAt:null,deviceId:null},now-1)).toEqual({state:"pending"});
+  expect(await lookup({...waiting,resultExpiresAt:lateJob.resultExpiresAt},now-1)).toBeUndefined();
+  expect(await lookup()).toEqual({state:"observed",job:job.id,url:bookingUrl,observed:now,
+    reason:"READER_ACCESS_CHALLENGE",checked:now+520000});
+  expect(await lookup({},now+600000)).toBeUndefined();
+  expect(await lookup({},now+1000,{...timeout,revision:8})).toBeUndefined();
+  for(const change of [{createdAt:new Date(created+1)},{targetDate:"2026-12-24"},{id:"new"},
+    {jobExpiresAt:job.completedAt},{sourceContext:{}},{deviceId:null},{result:{...result,status:"NO_AVAILABILITY"}}])
+    expect(await lookup(change)).toBeUndefined();
   for(const stamp of [undefined,new Date(NaN),desktop,job.resultExpiresAt])
     expect(await readCpsBarrier(clock(stamp),venue,job,check,before)).toBeUndefined();
   expect(verifiedSheetIdentity({...venue,name:"Town"},bookingUrl,result)).toBe(false);

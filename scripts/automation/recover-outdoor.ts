@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { openingCheckFingerprint, openingCheckRetryDelay, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -23,7 +23,7 @@ import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
-import {cpsCheck,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
+import {cpsCheck,cpsTimeout,reconcileCpsTimeout,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -152,14 +152,28 @@ async function main() {
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
       if(row) proposed.push(row);
-      if(!c.lateRead && c.incidentStatus==="NEEDS_HUMAN" && (late.has(id) || row))
+      if(!c.lateRead && c.incidentStatus==="NEEDS_HUMAN" && (late.has(id) || row || attempt.pendingCps))
         deferred.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:late.has(id)?attempt.checked:next});
     });
   const {review,work}=process.env.SCHEDULED_VERIFICATION==="1"
     ? await planScheduledSources(prisma,candidates,proposed,courses,report,prior,calendarBuild,+plannedAt)
     : {review:null,work:candidates};
   const watches=review ? [...review.verified.values()] : [];
-  const confirmations=review ? deferred.filter(c=>late.has(c.id) || review.due.has(c.id)) : [];
+  // Only unchanged, deferred courses can reconcile a late signed reply.
+  // A new lead, assignment or successful read keeps its ordinary priority.
+  const arrived=new Map<string,Extract<Awaited<ReturnType<typeof reconcileCpsTimeout>>,{state:"observed"}>>();
+  if(review) for(const c of deferred) {
+    const previous=review.attempts[c.id];
+    if(!previous?.pendingCps)continue;
+    const pending=cpsTimeout.safeParse(previous?.pendingCps);
+    if(!pending.success || pending.data.since>+plannedAt || +plannedAt-pending.data.since>15*60000 ||
+        (previous.outcome!=="READER_UNCONFIRMED" && !review.verified.has(c.id))) continue;
+    const venue=courses.find(row=>row.id===c.id);
+    const result=venue && await reconcileCpsTimeout(prisma,venue,pending.data,new Date(pending.data.since))
+      .catch(()=>undefined);
+    if(result?.state==="observed" && result.checked>previous.checked) arrived.set(c.id,result);
+  }
+  const confirmations=review ? deferred.filter(c=>late.has(c.id) || arrived.has(c.id) || review.due.has(c.id)) : [];
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:openingCheckFingerprint(c,calendarVersion)}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint ||
@@ -169,11 +183,14 @@ async function main() {
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
   const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
-  const refreshes=!group.length && process.env.SCHEDULED_VERIFICATION==="1"
+  // Consume short-lived replies before another browser launch can outlast
+  // them. This database-only pass returns immediately to the rotation.
+  const refreshes=!arrived.size && !group.length && process.env.SCHEDULED_VERIFICATION==="1"
     ? await dueReaderRefreshes(prisma,watches,courses,review?.attempts??prior,+plannedAt)
       .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
-  const confirming=!group.length && !refreshes.length && confirmations.length>0;
-  const picks=confirming ? sourceConfirmationGroup(confirmations,courses)
+  const confirming=arrived.size>0 || (!group.length && !refreshes.length && confirmations.length>0);
+  const picks=arrived.size ? confirmations.filter(c=>arrived.has(c.id)) :
+    confirming ? sourceConfirmationGroup(confirmations,courses)
     : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
   console.log({apply,eligible:work.length+follow.length+confirmations.length+refreshes.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
@@ -194,7 +211,7 @@ async function main() {
     return;
   }
   const before=new Date();
-  const accessChecks=new Map<string,CpsCheck|null>();
+  const accessChecks=new Map<string,CpsCheck|CpsTimeout|null>();
   const blockedSheets=new Set<string>();
   const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
@@ -211,7 +228,7 @@ async function main() {
         blockedSheets.add(message.courseId);
         return;
       }
-      const check=cpsCheck.safeParse(message);
+      const check=cpsCheck.or(cpsTimeout).safeParse(message);
       if(check.success && batch.some(v=>v.id===check.data.courseId)) {
         const id=check.data.courseId;
         accessChecks.set(id,accessChecks.has(id)?null:check.data);
@@ -226,7 +243,7 @@ async function main() {
   // Reconcile late signed findings during idle sweeps only. This path must
   // never enqueue a second directory job or launch a test search.
   const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id) &&
-    !(confirming && late.has(c.id))),evidence);
+    !(confirming && (late.has(c.id) || arrived.has(c.id)))),evidence);
   // Date one server observation once. The signed reader claim has its own
   // timestamp and remains mandatory for each eligible course in this group.
   const directoryCheckedAt=Date.now();
@@ -243,6 +260,7 @@ async function main() {
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
+    if(confirming && arrived.has(c.id))continue;
     if(venue?.outdoor) {
       if(!confirming) runnable.push(c);
       continue;
@@ -338,16 +356,32 @@ async function main() {
       }
     }
     let barrierChecked:number|undefined;
-    if(confirming && sources.has(c.id)) outcome=sources.get(c.id)!;
+    const check=accessChecks.get(c.id);
+    const previous=review?.attempts[c.id]??prior[c.id];
+    const delayed=confirming ? arrived.get(c.id) :
+      !probes.length && !candidateFailed && venue && check?.type==="cps-access-timeout"
+        ? await reconcileCpsTimeout(prisma,venue,check,before).catch(()=>undefined) : undefined;
+    if(delayed?.state==="pending" && check?.type==="cps-access-timeout") {
+      prior[c.id]=pendingCpsAttempt(c.fingerprint,Date.now(),check,refreshes.length?previous:undefined);
+      console.log(c.name,"Awaiting the original browser result");
+      continue;
+    }
+    if(delayed?.state==="observed") {
+      const {reason,observed,url,job}=delayed;
+      outcome=reason;
+      barrierChecked=delayed.checked;
+      evidence.set(c.id,reason==="READER_ACCESS_CHALLENGE" ? {kind:"challenge",reason,observed,url,job}
+        : {kind:"redirect",reason,observed,url,job});
+    }
+    else if(confirming && sources.has(c.id)) outcome=sources.get(c.id)!;
     else if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
           claimedAt:true,completedAt:true,result:true,courseId:true,players:true,targetDate:true,purpose:true,teeSearchId:true,
           resultExpiresAt:true,verificationKey:true,readerVersion:true,requiredCapabilityKey:true,requiredParserVersion:true},
         orderBy:[{claimedAt:"desc"},{id:"desc"}]});
-      const check=accessChecks.get(c.id);
-      const barrier=job && check && await readCpsBarrier(prisma,venue,job,check,before);
-      if(job && check && barrier){
+      const barrier=job && check?.type==="cps-access-observation" && await readCpsBarrier(prisma,venue,job,check,before);
+      if(job && check?.type==="cps-access-observation" && barrier){
         outcome=barrier.reason;
         barrierChecked=barrier.checked;
         const proof={url:job.bookingUrl,job:job.id,observed:check.observed};
@@ -386,7 +420,6 @@ async function main() {
     const observed=evidence.get(c.id);
     const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
       observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
-    const previous=review?.attempts[c.id]??prior[c.id];
     const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
     let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&
@@ -398,6 +431,9 @@ async function main() {
       if (!saved) console.warn("Source evidence unavailable. Keep this course unconfirmed.");
     }
     prior[c.id]=sourceReviewResult(attempt,saved,confirming || refreshes.length ? previous:undefined);
+    // A failed write must not keep selecting the same reply ahead of
+    // unrelated work on every pass through this tick.
+    if(arrived.has(c.id))delete prior[c.id].pendingCps;
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

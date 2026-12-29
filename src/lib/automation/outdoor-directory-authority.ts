@@ -18,12 +18,22 @@ export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,
     event.eventType!=="REVALIDATION_REQUESTED" || event.source!=="COURSE_SUPPORT_RESPONDER" ||
     event.toState!=="AUTO_INVESTIGATING" || +event.occurredAt!==+stateChangedAt ||
     !audit || typeof audit!=="object" || Array.isArray(audit) || audit.action!=="outdoor_scheduled_review_v1" ||
-    audit.cycle!==c.cycle || !["AUTOMATION_STALLED","SOURCE_UNVERIFIED"].includes(String(audit.priorReason)) ||
+    audit.cycle!==c.cycle ||
     !event.evidenceUrl || (countyUrl!==undefined ?
       !replacementAt || event.evidenceUrl!==countyUrl ||
       !/^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/.test(countyUrl) :
       !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(event.evidenceUrl)))
     return null;
+  // A prior technical limitation only admits the exact newly discovered
+  // sheet. Ordinary reviews, stale observations and access decisions cannot
+  // authorize an alternate calendar through this path.
+  if(audit.priorReason==="OTHER_TECHNICAL_LIMITATION") {
+    const changed=typeof audit.sourceChangedAt==="string" ? Date.parse(audit.sourceChangedAt) : NaN;
+    if((replacementAt && !countyUrl) || audit.newSourceSignal!==true || !Number.isFinite(changed) || !(changed<=+stateChangedAt &&
+        +stateChangedAt-changed<=86400000) || event.fromState!=="ENGINEERING_VERIFICATION_NEEDED" ||
+        audit.priorCycle!==c.cycle-1 ||
+        audit.sourceEvidenceKey!==JSON.stringify(["CHECK_COURSE_IDENTITY",[event.evidenceUrl]]))return null;
+  } else if(!["AUTOMATION_STALLED","SOURCE_UNVERIFIED"].includes(String(audit.priorReason))) return null;
   if(replacementAt && (!Number.isFinite(+replacementAt) || stateChangedAt>replacementAt ||
     +replacementAt-+stateChangedAt>86400000 || event.fromState!=="ENGINEERING_VERIFICATION_NEEDED" ||
     audit.priorCycle!==c.cycle-1 || audit.sourceEvidenceKey!==JSON.stringify(["CHECK_COURSE_IDENTITY",[event.evidenceUrl]])))return null;

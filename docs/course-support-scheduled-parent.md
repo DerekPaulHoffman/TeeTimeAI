@@ -53,6 +53,20 @@ An unavailable evidence store cannot publish an empty schedule. The previous
 schedule still ages out after 16 minutes. None of these checks earns
 monitoring credit.
 
+When more courses rotate through the daily scan than fit in its 100 rows,
+the responder keeps up to 720 comparison hashes for seven days in one
+local file. These contain no booking links. Only a new official scan can
+produce a replacement link. An unresolved technical issue can receive an
+early review for a changed link observed after the issue began. Account
+restrictions, CAPTCHA and human decisions keep their existing protections.
+
+The Chrome reader handles one CPS course at a time. Other calendars can
+still run alongside it. After a polling timeout, the responder can check
+the original job for a late signed reply before starting another group.
+The job creation time, course, date and incident must still match. A
+pending refresh keeps the previous observation only until its existing
+deadline. A reader challenge or verification prompt never proves availability.
+
 The narrower `--outdoor-background` option still excludes active searches and
 learner handoffs. No scoped schedule falls through to legacy inspection.
 

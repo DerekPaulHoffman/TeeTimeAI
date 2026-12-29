@@ -1,14 +1,15 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prisma } from "@/lib/prisma";
 import { collectOfficialSiteEvidence, readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
+import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, validOutdoorSemanticKey, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
-import { outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
+import { calendarKey, outdoorEvidenceKey, outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
 import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget } from "@/lib/automation/outdoor-followup";
 import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
@@ -47,6 +48,47 @@ const dir = join(
   "tee-time-spot-course-support-responder",
 );
 const output = join(dir, "outdoor-sources.json");
+
+// A rotating report must stay within the consumer's 100-row limit. When
+// the window moves, keep only comparison hashes for displaced sites. They
+// cannot supply a URL or a watch. Only a new site read can generate a lead.
+type Comparison={site:string;facts:string;checked:number};
+const digest=(values:unknown[])=>createHash("sha256").update(JSON.stringify(values)).digest("hex");
+const siteKey=(c:Pick<Row,"id"|"name"|"cycle"|"failure">,website:string|null)=>
+  digest([c.id,c.name,c.cycle,c.failure,website]);
+const factsKey=(r:Pick<Result,"reason"|"urls"|"semanticKey">)=>
+  digest([outdoorEvidenceKey({reason:r.reason,urls:r.urls.map(calendarKey)}),r.semanticKey]);
+function displacedSources(rows:Row[],ids:string[],prior:Result[],now:number) {
+  const path=join(dir,"outdoor-source-comparisons.json");
+  const saved=new Map<string,Comparison>();
+  try {
+    const data=JSON.parse(readFileSync(path,"utf8"));
+    if(Array.isArray(data) && data.length<=720) for(const row of data) {
+      if(row && /^[0-9a-f]{64}$/.test(row.site) && /^[0-9a-f]{64}$/.test(row.facts) &&
+          Number.isSafeInteger(row.checked) && row.checked<=now && now-row.checked<=7*86400000)
+        saved.set(row.site,{site:row.site,facts:row.facts,checked:row.checked});
+    }
+  } catch { /* First rotation or unavailable comparison. Never infer a change. */ }
+  let displaced=false;
+  if(rows.length===100) for(const r of prior) {
+    if(!r || r.version!==4 || !r.sourceWebsite || ids.includes(r.id) || rows.some(c=>c.id===r.id) ||
+        !Array.isArray(r.urls) || !r.urls.every(u=>typeof u==="string") || typeof r.reason!=="string" ||
+        r.navigationVersion!==2 || r.semanticVersion!==1 || !validOutdoorSemanticKey(r.semanticKey) ||
+        !Number.isFinite(Date.parse(r.checked)) || Date.parse(r.checked)>now ||
+        now-Date.parse(r.checked)>7*86400000)continue;
+    const site=siteKey(r,r.sourceWebsite);
+    saved.set(site,{site,checked:Date.parse(r.checked),facts:factsKey(r)});
+    displaced=true;
+  }
+  if(displaced) {
+    const latest=[...saved.values()].sort((a,b)=>b.checked-a.checked).slice(0,720);
+    try {
+      writeFileSync(path+".tmp",JSON.stringify(latest),{mode:0o600});
+      renameSync(path+".tmp",path);
+    } catch { console.warn("Source comparisons unavailable. Continuing current website checks."); }
+  }
+  return saved;
+}
 
 // Twenty-seven original reports take six ten-minute passes at five per pass.
 // Leave three more passes for delays without extending the validity of a read.
@@ -137,10 +179,15 @@ export async function runOutdoorSourceReport() {
   }
   const initial = process.argv.includes("--initial");
   const refreshTick = Date.now();
+  const comparisons=displacedSources(rows,ids,prior,refreshTick);
   const pending = rows.flatMap(({ restricted, ...course }) => {
     const original = ids.includes(course.id);
     if (initial && !original) return [];
     const cached = cache.get(course.id);
+    if(!original && !cached) {
+      const displaced=comparisons.get(siteKey(course,course.website));
+      if(displaced && refreshTick-displaced.checked<86400000)return [];
+    }
     const due = outdoorSourceReportDue(cached, refreshTick) ||
       (cached?.reason === "SIGN_IN_LINK" && cached.signInReviewVersion !== 1);
     const deadline = due || !cached ? 0 : Date.parse(cached.checked) + 86400000;
@@ -230,6 +277,11 @@ export async function runOutdoorSourceReport() {
       counts[hints.reason] = (counts[hints.reason] ?? 0) + 1;
       const checked = new Date().toISOString();
       const observation=outdoorEvidenceObservation(hints,previous,checked);
+      const semantic=outdoorSemanticObservation(facts,previous,checked,observation.changedAt);
+      if(!previous && !ids.includes(course.id)) {
+        const displaced=comparisons.get(siteKey(course,website));
+        if(displaced && displaced.facts!==factsKey({...hints,...semantic}))semantic.changedAt=checked;
+      }
       cache.set(course.id, {
         ...course,
         version: 4,
@@ -237,7 +289,7 @@ export async function runOutdoorSourceReport() {
         sourceWebsite: website,
         ...hints,
         ...observation,
-        ...outdoorSemanticObservation(facts,previous,checked,observation.changedAt),
+        ...semantic,
         semanticVersion:1,sourceFacts:facts,
         ...(signInSite?{signInReviewVersion:1}:{}),
         checked,

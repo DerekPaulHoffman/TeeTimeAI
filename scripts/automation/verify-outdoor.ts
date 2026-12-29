@@ -20,7 +20,7 @@ import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } 
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
+import { calendarLead, outdoorTestStarted, outdoorVerificationGroups, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
 import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
@@ -341,6 +341,7 @@ export async function verifyOutdoor() {
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
   const calendarWrites=new Set<string>();
+  const cpsReaders=new Set<string>();
   const cityPages=new Map<string,{url:string;website:string}>();
   const namedPages=new Map<string,{url:string;family:"TENFORE"|"CPS"}>();
   const reopened=new Map<string,CalendarCandidate>();
@@ -459,6 +460,7 @@ export async function verifyOutdoor() {
         if (!key) continue;
         const targetDate = date.toISOString().slice(0,10);
         const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
+        if(key.startsWith("cps:")) cpsReaders.add(c.id);
         updates.set(c.id, async () => {
           if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
             const home=new URL(officialSite!);
@@ -506,6 +508,12 @@ export async function verifyOutdoor() {
           for (let n=0;n<36;n++) {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
+            if (n===35 && read?.status==="PENDING" && rotation && c.family==="CPS" &&
+                c.detectedBookingUrl===bookingUrl && job.createdAt>=since) {
+              process.send?.({type:"cps-access-timeout",courseId:c.id,jobId:job.id,
+                targetDate,created:+job.createdAt,since:+since,incidentId:c.incidentId,
+                cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
+            }
             if (!read || read.status === "PENDING") continue;
             if (rotation && c.family==="CPS" && c.detectedBookingUrl===bookingUrl &&
                 read.status==="TERMINAL" && ["ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(read.resultStatus)) {
@@ -851,8 +859,8 @@ export async function verifyOutdoor() {
     // Finish browser work before that write so dispatch cannot race a slow tab.
     for (const phase of [false,true]) {
       const batch=offerings.filter(o=>calendarWrites.has(o.courseId)===phase);
-      for (let index=0;index<batch.length;index+=2)
-        await Promise.all(batch.slice(index,index+2).map(verifyOffering));
+      for (const group of outdoorVerificationGroups(batch,cpsReaders))
+        await Promise.all(group.map(verifyOffering));
     }
   } else for (const offering of offerings) await verifyOffering(offering);
   if (!courses.length && rotation) return;

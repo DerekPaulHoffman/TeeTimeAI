@@ -215,6 +215,39 @@ it("rotates beyond a full bounded page without starving higher detached IDs",asy
   expect(mocks.collect).toHaveBeenCalledTimes(140);
 });
 
+it("remembers a displaced course without replaying its old link or reading twice in one day",async()=>{
+  const ids=Array.from({length:101},(_,i)=>i+1);
+  const old="https://www.chronogolf.com/club/old-name",url="https://www.chronogolf.com/club/new-name";
+  let cache:unknown=ids.slice(0,100).map(n=>n===2?
+    {...prior(n),urls:[old],reason:"CHECK_COURSE_IDENTITY"}:prior(n));
+  let hashes="[]";
+  mocks.read.mockImplementation((path:string)=>path.endsWith("outdoor-ids.json")?JSON.stringify([id(1)]):
+    path.endsWith("outdoor-source-comparisons.json")?hashes:JSON.stringify(cache));
+  mocks.write.mockImplementation((path:string,value:string)=>{
+    if(path.endsWith("outdoor-source-comparisons.json.tmp"))hashes=value;
+    else cache=JSON.parse(value);
+  });
+  mocks.query.mockResolvedValue(ids.filter(n=>n!==2).map(row));
+  await runOutdoorSourceReport();
+  expect(JSON.parse(hashes)).toHaveLength(1);
+  expect(hashes).not.toContain("https");
+  expect(output().find(r=>r.id===id(2))).toBeUndefined();
+  expect(mocks.collect).toHaveBeenCalledTimes(1);
+  mocks.collect.mockClear();
+  mocks.query.mockResolvedValue(ids.slice(0,100).map(row));
+  vi.setSystemTime(+now+600000);
+  await runOutdoorSourceReport();
+  expect(mocks.collect).not.toHaveBeenCalled();
+  expect(outdoorReviewLeads(cache,Date.now())).toEqual([]);
+  mocks.collect.mockResolvedValue({observedUrls:[],visibleText:"Public golf course",
+    linkCandidates:[{url,label:"Book Tee Times"}]});
+  vi.setSystemTime(+now+86400000);
+  await runOutdoorSourceReport();
+  expect(outdoorReviewLeads(cache,Date.now()).find(r=>r.id===id(2))).toMatchObject({
+    url,changedAt:new Date().toISOString(),sourceWebsite:row(2).website});
+  expect(output().length).toBeLessThanOrEqual(100);
+});
+
 it("retains the existing evidence shape accepted by the guarded lead consumer",async()=>{
   mocks.collect.mockResolvedValue({observedUrls:[],visibleText:"Public Course 2 public golf course",
     linkCandidates:[{url:"https://www.chronogolf.com/club/public-course-2",label:"Book Tee Times"}]});

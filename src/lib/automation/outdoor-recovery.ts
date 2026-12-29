@@ -144,6 +144,7 @@ export type Review = {id:string; reason:string; cycle:number; checked:string; ve
   evidenceKey?:string; changedAt?:string|null; sourceWebsite?:string|null};
 type Item = Course & {id:string; cycle:number; website:string|null;ct?:boolean;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
+  pendingCps?:import("./outdoor-source-repair").CpsTimeout;
   sourceReview?:1; recheckAt?:number; reviewRetryAt?:number; awaitingDirectoryAt?:number };
 
 const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
@@ -227,6 +228,18 @@ export function recordSourceReview(previous:Attempt|undefined, fingerprint:strin
   }
   if(reopenAt && reopenAt>checked)result.recheckAt=Math.min(reopenAt,result.recheckAt??Infinity);
   return result;
+}
+
+export function pendingCpsAttempt(fingerprint:string, checked:number,
+    pendingCps:NonNullable<Attempt["pendingCps"]>, refresh?:Attempt):Attempt {
+  if(refresh?.sourceReview===1 && refresh.fingerprint===fingerprint && refresh.checked<pendingCps.since &&
+      (refresh.outcome==="READER_ACCESS_CHALLENGE" || refresh.outcome==="EMAIL_VERIFICATION_REQUIRED")) {
+    const deadline=refresh.checked+outdoorRetryDelay(refresh);
+    if(checked<deadline)return {...refresh,reviewRetryAt:deadline,pendingCps};
+  }
+  // This marker permits a lookup of the original job only. It cannot
+  // create a watch or advance the previous observation's expiry.
+  return {fingerprint,checked,outcome:"READER_UNCONFIRMED",pendingCps};
 }
 
 export function sourceReviewResult(attempt:Attempt,saved:boolean,refresh?:Attempt):Attempt {
@@ -363,4 +376,16 @@ export function outdoorFinding(outcome:string) {
 export function isolateOutdoorFailures<T extends {id:string}>(items:T[], prior:Record<string,Attempt>) {
   const failed=(c:T)=>prior[c.id]?.outcome==="WORKER_FAILED";
   return items.length && failed(items[0]) ? items.slice(0,1) : items.filter(c=>!failed(c));
+}
+
+// Chrome leases one CPS calendar at a time. Preserve the two-worker limit
+// without spending a second CPS course's polling window behind the first.
+export function outdoorVerificationGroups<T extends {courseId:string}>(items:T[],cps:ReadonlySet<string>) {
+  const queue=[...items], groups:T[][]=[];
+  while(queue.length) {
+    const first=queue.shift()!;
+    const index=queue.findIndex(item=>!cps.has(first.courseId) || !cps.has(item.courseId));
+    groups.push(index<0 ? [first] : [first,...queue.splice(index,1)]);
+  }
+  return groups;
 }

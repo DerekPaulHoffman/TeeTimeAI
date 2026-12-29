@@ -277,7 +277,16 @@ export async function scheduleOutdoorReviews(apply = false,
           on hint.id=c.id and hint.name=c.name and hint.cycle=i.cycle
           and c.website is not null
           and (hint."sourceWebsite" is null or c.website=hint."sourceWebsite")
-          and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
+          and (i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED')
+            or (i."humanReviewReason"='OTHER_TECHNICAL_LIMITATION' and hint.unprocessed
+              and i."failureClass" in ('MISSING_SOURCE','MISSING_METADATA')
+              and hint."changedAt">=greatest(c."updatedAt",m."stateChangedAt") and i."decisionActorId" is null
+              and c."activeAccessRecipeId" is null
+              and c."automationEligibility"<>'BLOCKED'
+              and c."automationReason" not in ('ACCOUNT_REQUIRED','CAPTCHA_OR_QUEUE')
+              and c."bookingAccessMode" not in ('ACCOUNT_REQUIRED','ACCOUNT_SELF_SERVICE','ACCOUNT_STAFF_PROVISIONED','CAPTCHA_OR_QUEUE')
+              and c."detectedBookingUrl" is distinct from hint.url
+              and c."detectedBookingUrl" is distinct from coalesce(hint."alternateUrl",hint.url)))
       where i.status='NEEDS_HUMAN' and i."activeBatchId" is null and i."activeRealSearchCount"=0
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
