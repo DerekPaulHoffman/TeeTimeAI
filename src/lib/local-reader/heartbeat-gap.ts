@@ -53,7 +53,7 @@ export async function acknowledgeReaderActivity<T>(input:{deviceId?:string;reade
   const expired=input.previous?.lastSeenAt && stale(input.previous.lastSeenAt,input.now);
   // After a deploy, an old build may still poll while the installer drains.
   // Never let it erase a gap or a rollback by replacing the device row.
-  const watch=runtimeSha.test(runtime) && input.deviceId && (changed || !live && expired);
+  const watch=runtimeSha.test(runtime) && input.deviceId && (changed || expired);
   if (!Number.isFinite(+input.now) || !watch && (!live || !changed && input.previous?.lastSeenAt && !expired))
     return write(database);
   const latest=()=>({where:{readerVersion:liveReaderVersion,buildId:liveReaderBuildId},
@@ -73,7 +73,10 @@ export async function acknowledgeReaderActivity<T>(input:{deviceId?:string;reade
     const result=await write(tx);
     const acceptedAt=options.acceptedAt?options.acceptedAt():await databaseClock(tx);
     if (!Number.isFinite(+acceptedAt)) throw Error("Reader heartbeat acceptance clock unavailable");
-    if(device && input.deviceId && (change || !live && stale(device.lastSeenAt,input.now))) {
+    const aggregateGap=previous && stale(previous.lastSeenAt,input.now);
+    // A second reader may have kept the build alive during this device's
+    // absence. Preserve the break only for reports bound to this device.
+    if(device && input.deviceId && (change || !aggregateGap && stale(device.lastSeenAt,input.now))) {
       const eligible=!!change && live && device.buildId==="chrome-extension-"+device.readerVersion &&
         forwardUpgrade(device.buildId) && !await tx.localReaderJob.findFirst({where:{deviceId:input.deviceId,status:"LEASED",
           jobExpiresAt:{gt:acceptedAt},leaseExpiresAt:{gt:acceptedAt}},select:{id:true}});
@@ -83,7 +86,7 @@ export async function acknowledgeReaderActivity<T>(input:{deviceId?:string;reade
         runtimeVersion:runtime,auditSchemaVersion:1,status:"COMPLETED",outcome:transitionOutcome,
         startedAt:acceptedAt,completedAt:acceptedAt,audit:event}]});
     }
-    if (!previous || !stale(previous.lastSeenAt,input.now)) return result;
+    if (!previous || !aggregateGap) return result;
     const expiredAt=new Date(+previous.lastSeenAt+readerHeartbeatMaxAge);
     const id="reader-heartbeat-gap-"+createHash("sha256").update(JSON.stringify([
       liveReaderBuildId,previous.lastSeenAt.toISOString(),input.now.toISOString(),
@@ -132,6 +135,9 @@ export async function readReaderProgress(anchor:ReaderAnchor|null,database:Pick<
     const gaps=await lockedGaps(tx,since,anchor?.readerGapLastId,anchor?.readerBuildId);
     const agent=await tx.localReaderAgent.findFirst({where:{buildId:liveReaderBuildId,readerVersion:liveReaderVersion},
       orderBy:[{lastSeenAt:"desc"},{deviceId:"asc"}],select:{lastSeenAt:true,deviceId:true}});
+    // A normal poll may commit after the locked gap scan. Timestamp the
+    // observation separately without moving the cursor past unseen gaps.
+    const observedAt=+await databaseClock(tx);
     const device=agent && deviceDigest(agent.deviceId);
     const chrome=+(agent?.lastSeenAt??0);
     const devices=[...new Set([device,anchor?.readerDeviceDigest].filter((d):d is string=>!!d))];
@@ -151,8 +157,9 @@ export async function readReaderProgress(anchor:ReaderAnchor|null,database:Pick<
       anchor.chrome>0 && anchor.chrome<=event.before && event.before<event.after && event.after<=chrome &&
       event.after-event.before<=readerHeartbeatMaxAge && event.accepted-event.before<=readerHeartbeatMaxAge &&
       event.after<=event.accepted+5000;
-    const unverifiedTransition=!gaps.gap && rows.length>0 && !valid;
-    return {...gaps,chrome,unverifiedTransition,gap:gaps.gap || unverifiedTransition,
+    const deviceGap=event && event.from===event.to && event.after-event.before>readerHeartbeatMaxAge;
+    const unverifiedTransition=!gaps.gap && !deviceGap && rows.length>0 && !valid;
+    return {...gaps,chrome,observedAt,unverifiedTransition,gap:gaps.gap || !!deviceGap || unverifiedTransition,
       readerDeviceDigest:device??undefined,readerUpgradeId:valid?row.id:undefined,
       readerTransitionIds:rows.filter(r=>+r.startedAt===gaps.checkedAt).map(r=>r.id)};
   },{timeout:10000,isolationLevel:"ReadCommitted"});

@@ -178,7 +178,7 @@ async function main(){
   const sample=measure({cohort,checked,...totals,complete:outdoor.length===27 && rentals.length===8,
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerTransitionUnverified:readerGaps.unverifiedTransition,
-    readerGapCheckedAt:readerGaps.checkedAt,
+    readerGapCheckedAt:readerGaps.checkedAt,readerObservedAt:readerGaps.observedAt,
     readerDeviceDigest:readerGaps.readerDeviceDigest,readerUpgradeId:readerGaps.readerUpgradeId,
     readerTransitionIds:readerGaps.readerTransitionIds,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),

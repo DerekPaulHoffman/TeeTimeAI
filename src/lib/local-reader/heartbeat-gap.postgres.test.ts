@@ -45,6 +45,38 @@ it.skipIf(!url)("serializes live-build outages and rolls back acknowledgements w
   }
 },30000);
 
+it.skipIf(!url)("isolates returning devices and preserves the anchored heartbeat gap under a fresh build",async()=>{
+  const target=new URL(url!);
+  if (target.hostname!=="127.0.0.1" || target.pathname!=="/simulator_preview" || url!==process.env.DATABASE_URL)
+    throw Error("Use an isolated local simulator database");
+  const build={readerVersion:liveReaderVersion,buildId:liveReaderBuildId};
+  const devices=["anchor-","other-","idle-"].map(prefix=>prefix+randomUUID());
+  const digests=devices.map(id=>createHash("sha256").update("signed-reader-device:"+id).digest("hex"));
+  const where={promptVersion:"signed-reader-transition-v1",OR:digests.map(device=>({audit:{path:["device"],equals:device}}))};
+  const now=Date.now(),before=new Date(now-360000);
+  const resume=(deviceId:string,at:number)=>acknowledgeReaderActivity({
+    ...build,deviceId,now:new Date(at),previous:{...build,lastSeenAt:before}},
+    db=>db.localReaderAgent.update({where:{deviceId},data:{lastSeenAt:new Date(at)}}),{runtime:"a".repeat(40)});
+  try {
+    await prisma.localReaderAgent.createMany({data:devices.map((deviceId,i)=>({
+      ...build,deviceId,capabilities:[],lastSeenAt:i===1?new Date(now-30000):before}))});
+    const anchor={readerDeviceDigest:digests[0],chrome:+before,readerBuildId:liveReaderBuildId,readerGapCheckedAt:+before};
+    await resume(devices[2],+before+300001);
+    const other=await readReaderProgress({...anchor,readerDeviceDigest:digests[1]});
+    expect(other).toMatchObject({readerDeviceDigest:digests[1],gap:false,readerTransitionIds:[]});
+    await resume(devices[0],now);
+    const result=await readReaderProgress(anchor);
+    expect(result).toMatchObject({readerDeviceDigest:digests[0],gap:true,gapId:null,unverifiedTransition:false,chrome:now});
+    expect(result.observedAt).toBeGreaterThanOrEqual(result.checkedAt);
+    expect(await prisma.automationRun.count({where})).toBe(2);
+    expect(await readReaderProgress({...anchor,chrome:now,readerGapCheckedAt:result.checkedAt,
+      readerTransitionIds:result.readerTransitionIds})).toMatchObject({gap:false});
+  } finally {
+    await prisma.automationRun.deleteMany({where});
+    await prisma.localReaderAgent.deleteMany({where:{deviceId:{in:devices}}});
+  }
+},30000);
+
 it.skipIf(!url)("joins the signed upgrade to one device and cannot reuse the proof on a later tick",async()=>{
   const target=new URL(url!);
   if (target.hostname!=="127.0.0.1" || target.pathname!=="/simulator_preview" || url!==process.env.DATABASE_URL)

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
+import { LOCAL_READER_MAX_CLOCK_SKEW_MS } from "@/lib/local-reader/contracts";
 import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
 import { calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -55,6 +56,7 @@ export const sampleSchema = z.object({
   nativeReader:nativeReaderSchema.optional(),
   calendarActivity:z.array(calendarAttempt).max(8).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
+  readerObservedAt:z.number().int().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
@@ -113,7 +115,15 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   const interruptions:string[] = [];
   const fresh = (t:number,age:number) => t <= checked && checked - t <= age && t>0;
   if (paused || !fresh(dispatch,maxSampleGap)) interruptions.push("Responder dispatch overdue");
-  if (!fresh(chrome,5*minute)) interruptions.push("Chrome reader overdue");
+  // Signed polls are timestamped remotely. Only their age uses the database
+  // observation clock. Ordinary dispatch and calendar checks stay local.
+  const observed=sample.readerObservedAt??checked;
+  if (sample.readerObservedAt!==undefined && (!sample.readerGapCheckedAt ||
+      observed<sample.readerGapCheckedAt || observed-sample.readerGapCheckedAt>10_000 ||
+      Math.abs(observed-checked)>LOCAL_READER_MAX_CLOCK_SKEW_MS))
+    interruptions.push("Chrome reader clock inconsistent");
+  else if (!(chrome>0 && chrome<=observed)) interruptions.push("Chrome reader heartbeat unverified");
+  else if (observed-chrome>5*minute) interruptions.push("Chrome reader overdue");
   if (!fresh(calendars,5*minute)) {
     const recent=sample.calendarActivity?.filter(a=>fresh(a.observedAt,calendarMaxAge));
     interruptions.push(recent?.length ? "Calendar coverage incomplete" :

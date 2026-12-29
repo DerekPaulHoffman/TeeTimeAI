@@ -134,6 +134,34 @@ function upgradeFixture(age=30000) {
   return {tx,db,events,old,live,poll,anchor,deviceId};
 }
 
+it("samples the database clock after an ordinary poll without advancing the locked gap cursor",async()=>{
+  const f=upgradeFixture();
+  const before=new Date(+now-25),after=new Date(+now+25);
+  f.tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{currentTime:before}])
+    .mockResolvedValueOnce([{currentTime:after}]);
+  f.tx.localReaderAgent.findFirst.mockResolvedValueOnce({deviceId:f.deviceId,lastSeenAt:now});
+  expect(await readReaderProgress(null,f.db)).toMatchObject({checkedAt:+before,observedAt:+after,chrome:+now});
+  const order=f.tx.$queryRaw.mock.invocationCallOrder;
+  expect(f.tx.localReaderAgent.findFirst.mock.invocationCallOrder[0]).toBeGreaterThan(order[1]);
+  expect(f.tx.localReaderAgent.findFirst.mock.invocationCallOrder[0]).toBeLessThan(order[2]);
+});
+it("detects an anchored device returning after six minutes while a second device kept polling",async()=>{
+  const f=upgradeFixture(420000);
+  const earlier=new Date(+now-360000);
+  await f.poll({...f.live,lastSeenAt:earlier});
+  f.events.length=0;
+  const anchor={...await f.anchor(),chrome:+earlier,readerBuildId:liveReaderBuildId};
+  f.tx.localReaderAgent.findFirst.mockResolvedValueOnce({lastSeenAt:new Date(+now-30000)});
+  await f.poll();
+  expect(f.events).toHaveLength(1);
+  expect(f.events[0].audit).toMatchObject({device:anchor.readerDeviceDigest,eligible:false,
+    from:liveReaderBuildId,to:liveReaderBuildId,before:+earlier,after:+now});
+  expect(JSON.stringify(f.events)).not.toContain(f.deviceId);
+  const result=await readReaderProgress(anchor,f.db);
+  expect(result).toMatchObject({gap:true,gapId:null,unverifiedTransition:false,readerUpgradeId:undefined});
+  expect(await readReaderProgress({...anchor,readerGapCheckedAt:+now,readerTransitionIds:result.readerTransitionIds,
+    chrome:+now},f.db)).toMatchObject({gap:false});
+});
 it("proves a single forward signed update with the same idle device and an atomic clock cursor",async()=>{
   const f=upgradeFixture(readerHeartbeatMaxAge),anchor=await f.anchor();
   await f.poll();

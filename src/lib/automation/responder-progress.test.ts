@@ -16,6 +16,33 @@ function tick(checked=t) {
     rentalCoverageSince:t,rentalIntervalCovered:true,ownerGapCheckedAt:checked,
     reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
 }
+it.each([[3,1470],[190,1630],[37,1684],[1700,1650]])(
+  "uses the database observation for a signed poll %i ms ahead of the worker", (ahead,watermark)=>{
+    const first=measure(tick(),null);
+    const checked=t+600000;
+    const input={...tick(checked),chrome:checked+ahead,readerGapCheckedAt:checked+watermark,readerObservedAt:checked+1800};
+    expect(sampleSchema.parse(measure(input,first))).toMatchObject({interruptions:[],since:t,samples:2,
+      checked,chrome:input.chrome,readerGapCheckedAt:input.readerGapCheckedAt,readerObservedAt:input.readerObservedAt});
+    expect(measure({...input,readerGap:true},first)).toMatchObject({since:null,
+      interruptions:["Chrome reader heartbeat interruption since last report"]});
+    expect(measure({...input,calendars:checked+1,dispatch:checked+1},first).interruptions)
+      .toEqual(["Responder dispatch overdue","Calendar reader overdue"]);
+  });
+it("keeps the five-minute limit and rejects missing, future or inconsistent heartbeat evidence",()=>{
+  const readerObservedAt=t+1800;
+  const input={...tick(),readerObservedAt,readerGapCheckedAt:t+1684};
+  expect(measure({...input,chrome:readerObservedAt-300000},null).interruptions).toEqual([]);
+  expect(measure({...input,chrome:readerObservedAt-300001},null).interruptions).toEqual(["Chrome reader overdue"]);
+  for(const chrome of [0,readerObservedAt+1]) expect(measure({...input,chrome},null))
+    .toMatchObject({since:null,interruptions:["Chrome reader heartbeat unverified"]});
+  expect(measure({...input,readerGapCheckedAt:t+59990,readerObservedAt:t+60000,chrome:t+59995},null)
+    .interruptions).toEqual([]);
+  for(const patch of [{readerGapCheckedAt:undefined},{readerGapCheckedAt:readerObservedAt+1},
+    {readerGapCheckedAt:readerObservedAt-10001},{readerObservedAt:t+60001,readerGapCheckedAt:t+60000},
+    {readerObservedAt:t-60001,readerGapCheckedAt:t-60100}])
+    expect(measure({...input,...patch},null)).toMatchObject({since:null,interruptions:["Chrome reader clock inconsistent"]});
+  expect(measure({...tick(),chrome:t+1},null).since).toBeNull();
+});
 it("starts a new clock after adding worker and rental coverage and retains the earlier window",()=>{
   const old={...measure(tick(),null),evidenceVersion:4 as const};
   const updated=measure(tick(t+600000),old);
