@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { dueReaderRefreshes, matchesObservation, observedSourceLimits, reconcileSourceWatches, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
-import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
-import type { WatchPlan } from "./outdoor-watch";
+import { dueReaderRefreshes, matchesObservation, observedSourceLimits, planScheduledSources, reconcileSourceWatches, sourceObservation, sourceWatchSnapshot, type SourceEvidence } from "./outdoor-source-evidence";
+import { chooseOutdoorWork, outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
+import { checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
 import { OfficialSiteHttpError } from "./search-monitoring-discovery";
 import { inspectDirectories,lateDirectoryNotices,signedCityNotice,sourceConfirmationGroup } from "./outdoor-directory-recovery";
@@ -14,6 +14,94 @@ const venue={id:"course",name:"Range Golf Course",incidentId:"support",cycle:2,r
 const watch:WatchPlan={courseId:venue.id,incidentId:venue.incidentId,cycle:2,revision:3,checked,next,reason:"PHONE"};
 const evidence:SourceEvidence={kind:"official",reason:"PHONE",url:"https://example.org/"};
 const receipt=sourceObservation(venue,evidence,checked,next,sha)!;
+
+function delayedScan() {
+  const expired=Date.parse("2026-12-29T15:29:00Z");
+  const rows=["Benson Championship","Elmwood 18 Hole","Spring Lake 9 Hole"].map((name,i)=>({
+    ...venue,name:name+" Golf Course",id:"city-"+i,incidentId:"incident-"+i,
+    incidentStatus:"NEEDS_HUMAN",family:"SOURCE_MISSING",detectedBookingUrl:null,
+    website:"https://parks.omaha.gov/golf-course/",strategyVersion:"directory",outdoor:null,lateRead:false,
+  }));
+  const reports=rows.map(c=>({id:c.id,cycle:c.cycle,version:4,sourceWebsite:c.website,
+    checked:new Date(expired-86400000).toISOString(),reason:"ACCESS_LIMIT",urls:[],evidenceKey:"same",changedAt:null}));
+  const stamp=expired-4*3600000;
+  const picked=chooseOutdoorWork(rows,reports,{},"calendar",stamp);
+  const prior=Object.fromEntries(picked.map(c=>[c.id,{checked:stamp,outcome:"DIRECTORY_SERVER_DENIED",
+    fingerprint:c.fingerprint,sourceReview:1 as const}]));
+  const receipts=rows.map(c=>sourceObservation(c,{kind:"directoryProbe",reason:"DIRECTORY_SERVER_DENIED",
+    url:"https://parks.omaha.gov/golf-course/",httpStatus:403,readerResult:"NO_RESULT",job:"reader",observed:stamp-2000},
+    stamp,stamp+21600000,sha)!);
+  const findMany=vi.fn().mockResolvedValue(receipts);
+  const db={automationRun:{findMany}} as unknown as Parameters<typeof planScheduledSources>[0];
+  const workAt=(time:number)=>chooseOutdoorWork(rows,rows.map(c=>({id:c.id,cycle:c.cycle,reason:"RESEARCH_REQUIRED",
+    version:4,checked:new Date(time).toISOString(),urls:[]})),prior,"calendar",time);
+  return {expired,rows,reports,stamp,prior,receipts,findMany,db,workAt};
+}
+
+it("keeps three current city observations through a late daily scan without reusing a discovery link",async()=>{
+  const {expired,rows,reports,stamp,prior,db,workAt}=delayedScan();
+  for(const minutes of [0,10,20,59]) {
+    const time=expired+minutes*60000;
+    const candidates=workAt(time);
+    expect(candidates).toHaveLength(3);
+    const {work,review}=await planScheduledSources(db,candidates,[],rows,reports,prior,"calendar",time);
+    expect(work).toEqual([]);
+    const plan=sourceWatchSnapshot(review,new Date(time),false,sha)!;
+    expect(plan.audit.rows).toHaveLength(3);
+    expect(plan.audit.rows.every(r=>r.checked===stamp && r.next===stamp+21600000)).toBe(true);
+    expect(JSON.stringify(plan.audit)).not.toContain("https:");
+  }
+  const time=expired+3600000;
+  const late=await planScheduledSources(db,workAt(time),[],rows,reports,prior,"calendar",time);
+  expect(late.work).toHaveLength(3);
+  expect(late.review?.verified.size).toBe(0);
+  const fresh=reports.map(r=>({...r,checked:new Date(time).toISOString()}));
+  expect(chooseOutdoorWork(rows,fresh,prior,"calendar",time)).toEqual([]);
+  fresh[0].reason="CHECK_COURSE_IDENTITY";
+  expect(chooseOutdoorWork(rows,fresh,prior,"calendar",time).map(r=>r.id)).toEqual([rows[0].id]);
+});
+
+it.each(["missing","revision","source","cycle","strategy","late","lead","receipt","expired","changed hint","no cache"])(
+  "does not defer a %s case because of another valid city observation",async change=>{
+    const {expired,rows,reports,stamp,prior,receipts,findMany,db,workAt}=delayedScan();
+    const work=workAt(expired);
+    const c=work[0];
+    const index=rows.findIndex(row=>row.id===c.id);
+    if(change==="missing")findMany.mockResolvedValue(receipts.filter((_,i)=>i!==index));
+    if(change==="revision")c.revision++;
+    if(change==="source")rows[index].updatedAt=new Date(stamp+1);
+    if(change==="cycle")c.cycle++;
+    if(change==="strategy")c.strategyVersion="v2";
+    if(change==="late")c.lateRead=true;
+    if(change==="lead")c.reason="CHECK_COURSE_IDENTITY";
+    if(change==="receipt")prior[c.id].checked++;
+    if(change==="expired")prior[c.id].checked=expired-21600000;
+    if(change==="changed hint")reports[index].evidenceKey="new";
+    if(change==="no cache")reports.splice(index,1);
+    const result=await planScheduledSources(db,work,[],rows,reports,prior,"calendar",expired);
+    expect(result.work).toEqual([c]);
+    expect(result.review?.verified.size).toBe(2);
+  });
+
+it("publishes no snapshot on store failure and still publishes a proven empty schedule",async()=>{
+  const {expired,rows,reports,prior,findMany,db,workAt}=delayedScan();
+  const at=new Date(expired);
+  const valid=await planScheduledSources(db,workAt(expired),[],rows,reports,prior,"calendar",expired);
+  const latest=sourceWatchSnapshot(valid.review,at,false,sha);
+  findMany.mockRejectedValueOnce(Error("unavailable"));
+  const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    const candidates=workAt(expired);
+    candidates[2].reason="NEW_LEAD";
+    const failed=await planScheduledSources(db,candidates,[],rows,reports,prior,"calendar",expired);
+    expect(failed.work).toEqual([candidates[2]]);
+    expect(sourceWatchSnapshot(failed.review,at,true,sha)).toBeNull();
+    expect(checkedSourceWatches(latest,new Date(expired+600000))?.size).toBe(3);
+    expect(checkedSourceWatches(latest,new Date(expired+16*60000))).toBeNull();
+    const empty=await planScheduledSources(db,[],[],[],[],{},"calendar",expired);
+    expect(sourceWatchSnapshot(empty.review,at,false,sha)?.audit.rows).toEqual([]);
+  } finally {warn.mockRestore();}
+});
 
 it("immediately rechecks a stale local cooldown without hiding the course or resetting its neighbors",async()=>{
   const attempt={fingerprint:"same-homepage",checked,outcome:"PHONE",sourceReview:1 as const,unchangedAttempts:5};

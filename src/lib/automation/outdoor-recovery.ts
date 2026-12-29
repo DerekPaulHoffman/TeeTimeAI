@@ -1,5 +1,5 @@
 import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
-import {identityMessages} from "./outdoor-watch";
+import {identityMessages, sourceWatchPlan} from "./outdoor-watch";
 import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
 // A new date-selection strategy earns one new verification, scoped to its
@@ -141,7 +141,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
 }
 
 export type Review = {id:string; reason:string; cycle:number; checked:string; version:number; urls:string[];
-  evidenceKey?:string; changedAt?:string|null};
+  evidenceKey?:string; changedAt?:string|null; sourceWebsite?:string|null};
 type Item = Course & {id:string; cycle:number; website:string|null;ct?:boolean;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
   sourceReview?:1; recheckAt?:number; reviewRetryAt?:number; awaitingDirectoryAt?:number };
@@ -270,7 +270,29 @@ export function sameCalendarWrite(before:Snapshot & {url:string},after:Snapshot 
        after.revision===before.revision+1));
 }
 
-export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record<string,Attempt>,
+function sourceFingerprint(c:Item,r:Review,build:string,signed:boolean) {
+  return JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,[...new Set(r.urls)].sort(),
+    c.strategyVersion??build,...(r.evidenceKey?[r.evidenceKey,r.changedAt??null]:[]),
+    ...(signed?[c.family==="SOURCE_MISSING"?"signed-available-pair":"signed"]:[])]);
+}
+
+// The daily link scan and the dated source observation have separate clocks.
+// A late scan is not evidence of a changed source. Compare its exact previous
+// fingerprint only. Never return expired links, extend a watch or skip the
+// independent database check of the observation and the incident revision.
+export function watchDuringSourceRefresh(c:Item & {reason:string;incidentId:string;revision:number;
+    incidentStatus:string;outdoor:string|null},report:Review|undefined,old:Attempt|undefined,build:string,now:number) {
+  if(c.reason!=="RESEARCH_REQUIRED" || c.incidentStatus!=="NEEDS_HUMAN" || c.outdoor || c.lateRead ||
+      old?.sourceReview!==1 || !report || report.id!==c.id || report.version!==4 || report.cycle!==c.cycle ||
+      report.sourceWebsite!==c.website || !Array.isArray(report.urls))return null;
+  const age=now-Date.parse(report.checked);
+  // At most six scheduled refresh opportunities after the 24-hour cutoff.
+  if(!(age>=24*3600000 && age<25*3600000) || old.fingerprint!==sourceFingerprint(c,report,build,false))return null;
+  return sourceWatchPlan({courseId:c.id,incidentId:c.incidentId,revision:c.revision,cycle:c.cycle,
+    checked:old.checked,reason:old.outcome,next:old.checked+outdoorRetryDelay(old)},now);
+}
+
+export function chooseOutdoorWork<T extends Item>(courses:T[], reports:Review[], prior:Record<string,Attempt>,
   build:string, now=Date.now(),
   onCooldown?:(id:string,attempt:Attempt,next:number)=>void) {
   return courses.flatMap(c=>{
@@ -280,14 +302,9 @@ export function chooseOutdoorWork(courses:Item[], reports:Review[], prior:Record
     // Late signed reads only change priority. Fresh proof is still required.
     const lateRead=c.lateRead && (readerCandidate(c) ||
       (c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !!reviewedSheet(c,r.urls)));
-    const signal=c.family==="SOURCE_MISSING"?"signed-available-pair":"signed";
-    const sourceSignal=r.evidenceKey?[r.evidenceKey,r.changedAt??null]:[];
-    const urls=[...new Set(r.urls)].sort();
-    const version=c.strategyVersion??build;
-    const fingerprint=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,version,...sourceSignal,
-      ...(lateRead?[signal]:[])]);
+    const fingerprint=sourceFingerprint(c,r,build,!!lateRead);
     const old=prior[c.id];
-    const previousSigned=JSON.stringify([c.cycle,c.website,c.detectedBookingUrl,c.family,r.reason,urls,version,...sourceSignal,signal]);
+    const previousSigned=sourceFingerprint(c,r,build,true);
     const retry=outdoorRetryDelay(old);
     if ((old?.fingerprint===fingerprint || old?.fingerprint===previousSigned) &&
         old.checked<=now && now-old.checked<retry) {

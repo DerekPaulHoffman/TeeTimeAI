@@ -48,6 +48,22 @@ const dir = join(
 );
 const output = join(dir, "outdoor-sources.json");
 
+// Twenty-seven original reports take six ten-minute passes at five per pass.
+// Leave three more passes for delays without extending the validity of a read.
+const refreshLeadMs = 90 * 60_000;
+const publicFindings = new Set([
+  "CHECK_COURSE_IDENTITY", "CHECK_PHONE", "CHECK_WALK_IN", "NEEDS_RENDERED_REVIEW",
+  "NO_PUBLIC_BOOKING_LINK", "RESERVATIONS_PAUSED",
+]);
+
+function canRefreshEarly(course: Row, report: Result) {
+  return !!course.website && publicFindings.has(report.reason) && Array.isArray(report.urls) &&
+    !["AUTH", "RATE_LIMIT", "CHALLENGE"].includes(course.failure) &&
+    !driverSignIn.test(course.detectedBookingUrl ?? "") && !report.signInReviewVersion &&
+    (!report.sourceFacts || (Array.isArray(report.sourceFacts) &&
+      report.sourceFacts.every(f => f && !f.signInLink && !f.privateMention)));
+}
+
 export function detachedSourceCursor(ids: readonly string[], prior: readonly Result[], now = Date.now()) {
   const extra=prior.filter(r => r?.version === 4 && !ids.includes(r.id) && /^c[a-z0-9]{20,32}$/.test(r.id) &&
     Number.isFinite(Date.parse(r.checked)) && Date.parse(r.checked) <= now);
@@ -79,12 +95,15 @@ export async function runOutdoorSourceReport() {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
   const cursor = detachedSourceCursor(ids, prior);
-  const rows = await prisma.$queryRaw<Row[]>`
+  const rows = await prisma.$queryRaw<(Row & { restricted: boolean })[]>`
     SELECT c.id,c.name,coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) state,
       c.website,c.address,c."timeZone",c."detectedBookingUrl",CASE WHEN c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."automationEligibility"='ALLOWED' AND c."automationReason"='NONE'
         AND c."bookingMethod"='PUBLIC_ONLINE' THEN c."bookingMetadata" END metadata,
-      i.cycle,i."failureClass"::text failure
+      i.cycle,i."failureClass"::text failure,
+      (c."automationEligibility"='BLOCKED' OR c."automationReason" IN ('ACCOUNT_REQUIRED','CAPTCHA_OR_QUEUE')
+        OR c."bookingAccessMode" IN ('ACCOUNT_REQUIRED','ACCOUNT_SELF_SERVICE','ACCOUNT_STAFF_PROVISIONED','CAPTCHA_OR_QUEUE')
+        OR coalesce(i."humanReviewReason" IN ('ACCOUNT_REQUIRED','CAPTCHA_OR_QUEUE','OTHER_TECHNICAL_LIMITATION'),false)) AS "restricted"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
       AND i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') AND i."activeRealSearchCount"=0
@@ -116,19 +135,25 @@ export async function runOutdoorSourceReport() {
       )
         cache.set(r.id, r);
   }
-  const pending = rows
-    .filter(
-      (c) =>
-        (outdoorSourceReportDue(cache.get(c.id)) ||
-          (cache.get(c.id)?.reason==="SIGN_IN_LINK" && cache.get(c.id)?.signInReviewVersion!==1)) &&
-          (!process.argv.includes("--initial") || ids.includes(c.id)),
-    )
-    .slice(0, process.argv.includes("--initial") ? 100 : 5);
+  const initial = process.argv.includes("--initial");
+  const refreshTick = Date.now();
+  const pending = rows.flatMap(({ restricted, ...course }) => {
+    const original = ids.includes(course.id);
+    if (initial && !original) return [];
+    const cached = cache.get(course.id);
+    const due = outdoorSourceReportDue(cached, refreshTick) ||
+      (cached?.reason === "SIGN_IN_LINK" && cached.signInReviewVersion !== 1);
+    const deadline = due || !cached ? 0 : Date.parse(cached.checked) + 86400000;
+    if (!due && (initial || !original || restricted || !cached ||
+        deadline > refreshTick + refreshLeadMs || !canRefreshEarly(course, cached))) return [];
+    // Retain query order for due work, tied deadlines and the detached cursor.
+    return [{ course, priority: original ? (course.state === "CT" ? 0 : 1) : 2, deadline }];
+  }).sort((a, b) => a.priority - b.priority || a.deadline - b.deadline)
+    .slice(0, initial ? 100 : 5).map(item => item.course);
   const pages = new Map(),
     wp = new Map();
   const stats: Record<string, number> = {};
   const detachedStats: Record<string, number> = {};
-  const refreshTick=Date.now();
   function save() {
     writeFileSync(
       output + ".tmp",

@@ -11,6 +11,7 @@ vi.mock("@/lib/automation/search-monitoring-discovery",async importOriginal=>({
   readOfficialOutdoorPage:mocks.official}));
 
 const now=new Date("2026-12-24T15:00:00Z");
+const checkedBeforeExpiry=(minutes:number)=>new Date(+now-86400000+minutes*60000).toISOString();
 const id=(n:number)=>"c"+String(n).padStart(24,"0");
 const row=(n:number)=>({id:id(n),name:"Public Course "+n,state:"CT",website:"https://course"+n+".example/",
   address:"10 Main St, Town CT",metadata:null,timeZone:"America/New_York",cycle:1,failure:"UNSUPPORTED_FAMILY"});
@@ -76,6 +77,78 @@ it("keeps all five scheduled original reads ahead of extras",async()=>{
   await runOutdoorSourceReport();
   expect(mocks.collect).toHaveBeenCalledTimes(5);
   expect(mocks.collect.mock.calls.map(call=>call[0])).toEqual([1,2,3,4,5].map(n=>row(n).website));
+});
+
+it("renews all 27 synchronized reports before expiry despite three missed ten-minute ticks",async()=>{
+  const originals=Array.from({length:27},(_,n)=>n+1);
+  let cache=originals.map(n=>prior(n,checkedBeforeExpiry(90)));
+  const reads:number[]=[];
+  for(const minute of [0,10,30,50,60,80]){
+    vi.setSystemTime(+now+minute*60000);
+    setup(originals,originals.map(row),cache);
+    const before=mocks.collect.mock.calls.length;
+    await runOutdoorSourceReport();
+    reads.push(mocks.collect.mock.calls.length-before);
+    cache=output();
+  }
+  expect(reads).toEqual([5,5,5,5,5,2]);
+  expect(new Set(mocks.collect.mock.calls.map(call=>call[0])).size).toBe(27);
+  expect(cache).toHaveLength(27);
+  expect(cache.every(r=>Date.parse(r.checked)>=+now && Date.parse(r.checked)<+now+90*60000)).toBe(true);
+});
+
+it("keeps CT first, renews the earliest deadlines within each state priority and leaves extras in cursor order",async()=>{
+  const rows=[row(1),row(2),{...row(3),state:"NE"},{...row(4),state:"WA"},row(7),row(6),row(5)];
+  setup([1,2,3,4],rows,[[1,80],[2,50],[3,30],[4,20],[7,10]].map(([n,minutes])=>prior(n,checkedBeforeExpiry(minutes))));
+  await runOutdoorSourceReport();
+  expect(mocks.collect.mock.calls.map(call=>call[0])).toEqual([2,1,4,3,6].map(n=>row(n).website));
+  expect(output().find(r=>r.id===id(7))?.checked).toBe(checkedBeforeExpiry(10));
+  expect(detachedSourceCursor([1,2,3,4].map(id),output())).toBe(id(6));
+});
+
+it("discovers a newly published lead during early renewal without touching fresher or initial reports",async()=>{
+  const url="https://www.chronogolf.com/club/public-course-1";
+  mocks.collect.mockResolvedValue({observedUrls:[],visibleText:"Public Course 1 public golf course",
+    linkCandidates:[{url,label:"Book Tee Times"}]});
+  const rows=[{...row(1),restricted:false},row(2)];
+  setup([1,2],rows,[prior(1,checkedBeforeExpiry(90)),prior(2,checkedBeforeExpiry(91))]);
+  process.argv.push("--initial");
+  await runOutdoorSourceReport();
+  expect(mocks.collect).not.toHaveBeenCalled();
+  process.argv.pop();
+  await runOutdoorSourceReport();
+  expect(mocks.collect).toHaveBeenCalledTimes(1);
+  expect(output()[0]).not.toHaveProperty("restricted");
+  expect(output()[0].checked).toBe(now.toISOString());
+  expect(outdoorReviewLeads(output(),+now)).toEqual([expect.objectContaining({
+    id:id(1),url,changedAt:now.toISOString()
+  })]);
+});
+
+it.each(["ACCESS_LIMIT","READ_FAILED","SITE_NOT_FOUND","SIGN_IN_LINK","AUTH","CHALLENGE","RATE_LIMIT",
+  "restricted","signInLink","privateMention"])("keeps the full daily interval for %s",async restriction=>{
+  const failure=["AUTH","CHALLENGE","RATE_LIMIT"].includes(restriction)?restriction:row(1).failure;
+  const course={...row(1),failure,restricted:restriction==="restricted"};
+  const facts={...outdoorSourceFacts({observedUrls:[]}),signInLink:restriction==="signInLink",
+    privateMention:restriction==="privateMention"};
+  const cached={...prior(1,checkedBeforeExpiry(1)),failure,sourceFacts:[facts],semanticKey:JSON.stringify([JSON.stringify(facts)]),
+    ...(["ACCESS_LIMIT","READ_FAILED","SITE_NOT_FOUND","SIGN_IN_LINK"].includes(restriction)?{reason:restriction}:{}),
+    ...(restriction==="SIGN_IN_LINK"?{signInReviewVersion:1}:{})};
+  setup([1],[course],[cached]);
+  await runOutdoorSourceReport();
+  expect(mocks.collect).not.toHaveBeenCalled();
+  expect(mocks.official).not.toHaveBeenCalled();
+  expect(output()[0]).toEqual(cached);
+  vi.setSystemTime(+now+60000);
+  await runOutdoorSourceReport();
+  expect(output()[0].checked).toBe(new Date(+now+60000).toISOString());
+});
+
+it("prioritizes invalid, missing and expired original reports over early renewals",async()=>{
+  setup([1,2,3,4,5,6],[1,2,3,4,5,6].map(row),[prior(1,checkedBeforeExpiry(1)),prior(2,"invalid"),
+    prior(3,checkedBeforeExpiry(0)),{...prior(4),semanticKey:"damaged"},prior(5,new Date(+now+1).toISOString())]);
+  await runOutdoorSourceReport();
+  expect(mocks.collect.mock.calls.map(call=>call[0])).toEqual([2,3,4,5,6].map(n=>row(n).website));
 });
 
 it("preserves --initial capacity for the original roster without initial detached reads",async()=>{

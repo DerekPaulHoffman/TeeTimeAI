@@ -42,6 +42,17 @@ course identity. They keep the incident open and carry no monitoring credit.
 Any active or paused search, owner, source update or incident revision
 invalidates the deferral. The planner checks this again before assigning work.
 
+The daily website scan refreshes eligible public sources up to 90 minutes
+before their links expire, with five sites per scheduled pass. The limit
+remains 24 hours for using a discovery link. A delayed scan can leave an
+independently confirmed source watch in place for up to one hour after the
+scan expires, only within the original watch deadline. This requires the
+same source, strategy, incident revision and stored observation. A fresh
+lead, a changed source or missing proof sends the course back to review.
+An unavailable evidence store cannot publish an empty schedule. The previous
+schedule still ages out after 16 minutes. None of these checks earns
+monitoring credit.
+
 The narrower `--outdoor-background` option still excludes active searches and
 learner handoffs. No scoped schedule falls through to legacy inspection.
 

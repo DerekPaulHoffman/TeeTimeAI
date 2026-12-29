@@ -8,12 +8,12 @@ import { tenForeOutdoorPair } from "@/lib/automation/outdoor-tenfore-proof";
 import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan } from "@/lib/automation/outdoor-watch";
+import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { openingCheckFingerprint, openingCheckRetryDelay, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
-import {dueReaderRefreshes,reconcileSourceWatches,sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
+import {dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
@@ -99,13 +99,13 @@ async function main() {
     AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
       AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
   `;
+  const openings=await dueOpeningChecks(prisma,ids);
+  const plannedAt = new Date();
   // Missing/stale discovery cannot supply a link. Still run independent
   // discovery against the current course, without reusing the expired URLs.
   const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
-    Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000) ??
-    {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:new Date().toISOString()});
-  const openings=await dueOpeningChecks(prisma,ids);
-  const plannedAt = new Date();
+    Date.parse(r.checked)<=+plannedAt && Date.parse(r.checked)>+plannedAt-86400000) ??
+    {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:plannedAt.toISOString()});
   const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt,
     apply && process.env.SCHEDULED_VERIFICATION==="1" ? createAddressPinnedPublicFetch() : undefined)
     .catch(()=>new Map<string,never>());
@@ -123,7 +123,8 @@ async function main() {
   const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
-  const work=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
+  const calendarBuild=calendarVersion+"-calendar-v3";
+  const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
@@ -145,7 +146,7 @@ async function main() {
         calendarVersion+"-identity-v1" : undefined,
     priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
-      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarVersion+"-calendar-v3",+plannedAt,(id,attempt,next)=>{
+      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarBuild,+plannedAt,(id,attempt,next)=>{
       const c=courses.find(row=>row.id===id);
       if(!c || c.outdoor) return;
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
@@ -154,11 +155,9 @@ async function main() {
       if(!c.lateRead && c.incidentStatus==="NEEDS_HUMAN" && (late.has(id) || row))
         deferred.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:late.has(id)?attempt.checked:next});
     });
-  const review=process.env.SCHEDULED_VERIFICATION==="1"
-    ? await reconcileSourceWatches(prisma,proposed,courses,prior,+plannedAt).catch(()=>{
-      console.warn("Source history unavailable. Deferring confirmations without extending deadlines.");
-      return null;
-    }) : null;
+  const {review,work}=process.env.SCHEDULED_VERIFICATION==="1"
+    ? await planScheduledSources(prisma,candidates,proposed,courses,report,prior,calendarBuild,+plannedAt)
+    : {review:null,work:candidates};
   const watches=review ? [...review.verified.values()] : [];
   const confirmations=review ? deferred.filter(c=>late.has(c.id) || review.due.has(c.id)) : [];
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
@@ -181,12 +180,9 @@ async function main() {
   if(process.env.SCHEDULED_VERIFICATION==="1") {
     // Save only the actual scheduler's deferred work. A missing/stale snapshot
     // puts responsibility back in the incident queue, without hiding failures.
-    await prisma.automationRun.createMany({skipDuplicates:true,data:[{
-      id:sourceWatchRunId(+plannedAt,picks.length>0),
-      promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
-      status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",
-      audit:{rows:watches}
-    }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
+    const snapshot=sourceWatchSnapshot(review,plannedAt,picks.length>0,runtime);
+    if(snapshot)await prisma.automationRun.createMany({skipDuplicates:true,data:[snapshot]})
+      .catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
   if(!picks.length) {
     if(process.env.SCHEDULED_VERIFICATION==="1") {

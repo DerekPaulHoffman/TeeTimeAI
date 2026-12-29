@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
-import { sourceReviewDue, type Attempt } from "./outdoor-recovery";
+import { sourceReviewDue, watchDuringSourceRefresh, type Attempt, type Review } from "./outdoor-recovery";
 import { z } from "zod";
-import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
+import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
 
 // A dated observation of the public source. This is never a monitoring proof,
 // a change of access rights or permission to close the underlying incident.
@@ -145,6 +145,34 @@ export async function reconcileSourceWatches(db:Store, watches:WatchPlan[],
     if(sourceReviewDue(attempt,watch.next,now))due.add(watch.courseId);
   }
   return {verified,due,attempts};
+}
+
+export async function planScheduledSources<T extends Parameters<typeof watchDuringSourceRefresh>[0]>(
+  db:Store, candidates:T[], watches:WatchPlan[], courses:readonly {id:string;updatedAt:Date}[],
+  reports:Review[], prior:Record<string,Attempt>, build:string, now:number) {
+  const renewing=new Set<string>();
+  const proposed=[...watches];
+  for(const c of candidates) {
+    const row=watchDuringSourceRefresh(c,reports.find(r=>r.id===c.id),prior[c.id],build,now);
+    if(row) { renewing.add(c.id); proposed.push(row); }
+  }
+  const review=await reconcileSourceWatches(db,proposed,courses,prior,now).catch(()=>{
+    console.warn("Source history unavailable. Deferring confirmations without extending deadlines.");
+    return null;
+  });
+  // A changed or missing receipt needs independent research. A store outage
+  // defers only those uncertain renewals until the next scheduled tick.
+  const work=candidates.filter(c=>!renewing.has(c.id) || (review && !review.verified.has(c.id)));
+  return {review,work};
+}
+
+// A failed evidence read cannot publish a successful empty plan. The last
+// published snapshot still expires under the usual age and source checks.
+export function sourceWatchSnapshot(review:{verified:ReadonlyMap<string,WatchPlan>}|null,at:Date,pending:boolean,runtime:string) {
+  if(!review)return null;
+  return {id:sourceWatchRunId(+at,pending),promptVersion:outdoorWatchVersion,runtimeVersion:runtime,
+    startedAt:at,status:"COMPLETED" as const,completedAt:at,outcome:"source_watch_planned",
+    audit:{rows:[...review.verified.values()]}};
 }
 
 type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};
