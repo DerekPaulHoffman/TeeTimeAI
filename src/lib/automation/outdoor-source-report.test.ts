@@ -374,6 +374,20 @@ describe("outdoor source recovery", () => {
       }).urls,
     ).toEqual([]);
   });
+  it("recognizes a walk-on facility with an explicit instruction and still reads a new booking link",()=>{
+    const visibleText="Pierce Park Greens is a walk-on facility. There’s no need for tee\ntimes.";
+    const guide={observedUrls:[],visibleText};
+    expect(outdoorSourceFacts(guide).walkIn).toBe(true);
+    expect(outdoorSourceHints(guide)).toEqual({reason:"CHECK_WALK_IN",urls:[]});
+    const url="https://public.book.teeitup.com/?course=1234";
+    expect(outdoorSourceHints({...guide,linkCandidates:[{label:"Book Tee Times",url}]}))
+      .toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[url]});
+    for(const text of ["No tee time required for practice","Walk-on facility near public golf",
+      "No longer a walk-on facility. No tee time required for lessons."]) {
+      expect(outdoorSourceFacts({...guide,visibleText:text}).walkIn).toBe(false);
+      expect(outdoorSourceHints({...guide,visibleText:text}).reason).not.toBe("CHECK_WALK_IN");
+    }
+  });
   it("keeps phone and walk-in clues separate from calendar proof", () => {
     expect(
       outdoorSourceHints({

@@ -76,7 +76,7 @@ it.each(["home","guide"])("routes a new Pierce %s calendar from a previous walk-
   let opened=false;
   mocks.official.mockImplementation(async(finalUrl:string)=>({finalUrl,html:
     (finalUrl===guide?detail:home)+(opened && (mode==="home")===(finalUrl===pierce.website)
-      ?button:"<p>First come, first served. No tee time required.</p>")}));
+      ?button:"<p>Pierce Park Greens is a walk-on facility. No tee time required.</p>")}));
   setup([1],[pierce]);
   await runOutdoorSourceReport();
   expect(output()[0]).toMatchObject({reason:"CHECK_WALK_IN",sourceWebsite:pierce.website,urls:[],changedAt:null});

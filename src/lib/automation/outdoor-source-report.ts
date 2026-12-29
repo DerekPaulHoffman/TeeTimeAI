@@ -11,13 +11,20 @@ export type SourceEvidence = {
 };
 
 const pausedSource = (text:string) => /online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)|closed for (?:the |this )?(?:\d{4} )?(?:season|winter)/i.test(text);
+// A walk-on facility can still offer reservations. Require the explicit
+// no-tee-time instruction too. A public calendar link keeps priority.
+function walkOnInstructions(text:string) {
+  return /\bwalk[- ]on facility\b/iu.test(text) &&
+    /\b(?:no tee times? (?:needed|required)|no need for tee times?)\b/iu.test(text) &&
+    !/\b(?:not|no longer) (?:a )?walk[- ]on facility\b/iu.test(text);
+}
 export function outdoorSourceFacts(evidence:SourceEvidence,courseName="") {
   const text=(evidence.visibleText??"").replace(/\s+/gu," ").trim().toLowerCase();
   return {paused:pausedSource(text),publicPlay:/\b(?:public golf (?:course|club)|open to (?:the )?public|public play|visitors? welcome)\b/iu.test(text),
     privateMention:/\b(?:members? only|private golf (?:course|club)|owner\/residents)\b/iu.test(text),
     trainingMention:/\b(?:learning center|youth development|golf academy|practice facility)\b/iu.test(text),
     nineHoles:/\b9[- ]hole\b/u.test(text),eighteenHoles:/\b18[- ]hole\b/u.test(text),
-    walkIn:/(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/iu.test(text),
+    walkIn:walkOnInstructions(text) || /(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/iu.test(text),
     phone:/call.{0,35}tee times?|contact us for tee times/iu.test(text),
     signInLink:(evidence.linkCandidates??[]).some(link=>/\btee times?\b/iu.test(link.label)&&URL.canParse(link.url)&&
       /(?:^|\/)(?:sign[-_]?in|log[-_]?in|account)(?:\/|$)/iu.test(new URL(link.url).pathname)),
@@ -190,9 +197,8 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     ? "CHECK_COURSE_IDENTITY"
     : account
       ? "SIGN_IN_LINK"
-      : /(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served/i.test(
-            text,
-          )
+      : walkOnInstructions(text.replace(/\s+/gu," ")) ||
+        /(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served/i.test(text)
         ? "CHECK_WALK_IN"
         : /call.{0,35}tee times?|contact us for tee times/i.test(text)
           ? "CHECK_PHONE"
