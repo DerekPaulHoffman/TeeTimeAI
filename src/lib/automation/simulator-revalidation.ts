@@ -22,7 +22,7 @@ import {executeAccessRecipe} from "@/lib/course-discovery/executor";
 import {accessExecutionResultSchema} from "@/lib/course-discovery/recipe";
 import {readNativeOfficialIdentityPage} from "@/lib/course-discovery/native-official-page-reader";
 import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-appointment-grid";
-import {revalidationVersion,revalidationIntervalMs,revalidationMaxAgeMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
+import {canStartSimulatorRevalidation,revalidationVersion,revalidationIntervalMs,revalidationMaxAgeMs,revalidationLeaseMs,revalidationReservationSchema,restoredRevalidation,
   revalidationObservationSchema,revalidationReceiptSchema,revalidationOutcomes,revalidationBackoff,validRevalidationPair,capacityOnlyRevalidation,
   type RevalidationReservation,type RevalidationObservation} from "./simulator-revalidation-observation";
 export * from "./simulator-revalidation-observation";
@@ -128,7 +128,8 @@ function expiredRevalidation(reservation:RevalidationReservation,now:Date) {
     nextCheckAt:new Date(Math.max(+now,due)).toISOString(),failureCount,
     outcome:"UNCONFIRMED",reason:"RESERVATION_EXPIRED",observations:[]});
 }
-export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true) {
+export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true,
+  upcoming?:(delayMs:number)=>void) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
     select:{id:true,course:{select:{stateCode:true}}},take:8});
@@ -163,7 +164,10 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         if(!parsed.success) return null;
         receipt=parsed.data;
       }
-      if (receipt && Date.parse(receipt.nextCheckAt)>+now) return null;
+      if (receipt && Date.parse(receipt.nextCheckAt)>+now) {
+        return upcoming && same(current,receipt) && receipt.reservationId===prior?.id &&
+          receipt.runtime===prior.runtimeVersion ? {delayMs:Date.parse(receipt.nextCheckAt)-(+now)} : null;
+      }
       if (!prior && current.offering.monitoringVerifiedAt && +now-+current.offering.monitoringVerifiedAt<revalidationIntervalMs) return null;
       if (!mayStart()) return null;
       const {offering:o,active}=current,window=verificationWindow(o.bookingUrl!,o.course.timeZone,now);
@@ -180,9 +184,28 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         status:"RUNNING",outcome:reserved,startedAt:now,heartbeatAt:now,audit}});
       return {reservation:audit,...current};
     },{timeout:10000,isolationLevel:"Serializable"});
-    if (claimed) return claimed;
+    if (claimed?.delayMs!==undefined) upcoming?.(claimed.delayMs);
+    else if (claimed) return claimed;
   }
   return null;
+}
+
+// A ten-minute tick may land just before a cooldown ends. Only wait after
+// checking every other candidate, with no transaction, browser or lease held.
+// Treat the timer as a hint. The second scan rechecks the database clock,
+// source, customer demand and ownership, and may issue only a fresh claim.
+export async function reserveScheduledSimulatorRevalidation(ids:readonly string[],runtime:string,release:()=>Promise<string>,
+  elapsed=()=>process.uptime()*1000,wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))) {
+  const mayStart=()=>canStartSimulatorRevalidation(elapsed());
+  let earliest=Infinity;
+  const current=await reserveSimulatorRevalidation(ids,runtime,mayStart,delay=>{
+    earliest=Math.min(earliest,elapsed()+delay);
+  });
+  if(current || !canStartSimulatorRevalidation(earliest) || !mayStart()) return current;
+  const delay=Math.ceil(earliest-elapsed());
+  if(delay>0) await wait(delay);
+  if(!mayStart() || await release()!==runtime || !mayStart()) return null;
+  return reserveSimulatorRevalidation(ids,runtime,mayStart);
 }
 
 /** Exact current reservation only. No body-supplied URL, catalog or identity. */

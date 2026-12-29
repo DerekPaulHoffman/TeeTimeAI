@@ -24,7 +24,7 @@ import {parseMindbodyAppointmentSource} from "@/lib/course-discovery/mindbody-ap
 import {isXGolfSource,verifyXGolfSource} from "@/lib/automation/xgolf-source";
 import {rentalEvidence,poolSource,poolEvidence,unverifiedRental} from "@/lib/automation/simulator-public-rental";
 import {rosterSchema} from "@/lib/automation/responder-progress";
-import {reserveSimulatorRevalidation,currentSimulatorRevalidationTarget,observeSimulatorRevalidationRecipe,
+import {reserveScheduledSimulatorRevalidation,currentSimulatorRevalidationTarget,observeSimulatorRevalidationRecipe,
   revalidationObservationSchema,settleSimulatorRevalidation,unconfirmedRevalidation,type RevalidationObservation} from "@/lib/automation/simulator-revalidation";
 import {canStartSimulatorRevalidation,revalidationReadStopMs} from "@/lib/automation/simulator-revalidation-observation";
 
@@ -135,7 +135,7 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
     if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
     if(await release()!==runtime) throw Error("Revalidation release changed");
     if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
-    const current=await reserveSimulatorRevalidation(ids,runtime,()=>canStartSimulatorRevalidation(process.uptime()*1000));
+    const current=await reserveScheduledSimulatorRevalidation(ids,runtime,release);
     if(!current) break;
     const r=current.reservation,observations:RevalidationObservation[]=[];
     for(let n=0;n<2;n++) {

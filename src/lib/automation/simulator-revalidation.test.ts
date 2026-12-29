@@ -20,7 +20,7 @@ import {SimulatorAvailabilityError} from "@/lib/simulators/providers";
 import {currentSimulatorRevalidation,validRevalidationPair,revalidationReceiptSchema,revalidationOutcomes,revalidationIntervalMs,
   revalidationMaxAgeMs,revalidationBackoff} from "./simulator-revalidation-observation";
 import {canStartSimulatorRevalidation,revalidationReadStopMs,recentSimulatorChecks} from "./simulator-revalidation-observation";
-import {orderSimulatorRevalidations,reserveSimulatorRevalidation,settleSimulatorRevalidation,simulatorRevalidationScope,verifySimulatorRevalidationProvider,
+import {orderSimulatorRevalidations,reserveScheduledSimulatorRevalidation,reserveSimulatorRevalidation,settleSimulatorRevalidation,simulatorRevalidationScope,verifySimulatorRevalidationProvider,
   observeSimulatorRevalidationRecipe,unconfirmedRevalidation,type SimulatorRevalidationTarget} from "./simulator-revalidation";
 
 const now=new Date("2026-12-30T17:00:00Z"),runtime="a".repeat(40),id="c"+"1".repeat(24);
@@ -126,6 +126,61 @@ it("waits only for the remaining cooldown after finding an abandoned reservation
       nextCheckAt:new Date(+now+10*60000).toISOString()}),
   })}));
   expect(m.create).not.toHaveBeenCalled();expect(m.offerUpdate).not.toHaveBeenCalled();
+});
+it("wakes for a cooldown missed by 22 seconds and requires a fresh claim on the new release",async()=>{
+  const old=abandoned(15-22/60),next="b".repeat(40),release=vi.fn(async()=>next);
+  const hash="c".repeat(64),offering={...fixture().offering,activeAccessRecipeId:"method",providerFamilyKey:null};
+  m.offer.mockResolvedValue(offering);
+  m.recipe.mockResolvedValue({record:{id:"method",hash},recipe:{engine:"EXISTING_ADAPTER",adapter:{family:"PLAYBYPOINT"}}});
+  m.run.mockResolvedValue({...old,audit:{...old.audit,recipeId:"method",recipeHash:hash,transport:"LOCAL_RECIPE",
+    adjacentDays:true,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering)}});
+  let elapsed=5000;
+  const wait=vi.fn(async(ms:number)=>{
+    expect(m.create).not.toHaveBeenCalled();
+    const data=m.update.mock.calls[0][0].data;
+    expect(data.audit).toMatchObject({reason:"RESERVATION_EXPIRED",observations:[],nextCheckAt:new Date(+now+22000).toISOString()});
+    elapsed+=ms;
+    m.run.mockResolvedValue({...old,...data});
+    m.raw.mockResolvedValue([{now:new Date(+now+ms)}]);
+  });
+  const fresh=await reserveScheduledSimulatorRevalidation([id],next,release,()=>elapsed,wait);
+  expect(wait).toHaveBeenCalledExactlyOnceWith(22000);
+  expect(release).toHaveBeenCalledOnce();
+  expect(fresh?.reservation).toMatchObject({runtime:next,failureCount:1,transport:"LOCAL_RECIPE",adjacentDays:true,
+    recipeId:"method",recipeHash:hash,deadlineAt:new Date(+now+22000+300000).toISOString()});
+  expect(fresh?.reservation.reservationId).not.toBe(old.id);
+  expect(m.create).toHaveBeenCalledOnce();expect(m.offerUpdate).not.toHaveBeenCalled();
+});
+it("takes another eligible venue before waiting and leaves its check budget intact",async()=>{
+  const second="c"+"2".repeat(24),wait=vi.fn(async()=>{});
+  m.offerList.mockResolvedValueOnce([{id,course:{stateCode:"CT"}},{id:second,course:{stateCode:"MA"}}]);
+  m.raw.mockResolvedValueOnce([]);
+  m.run.mockResolvedValueOnce(abandoned(15-22/60));
+  m.offer.mockResolvedValueOnce(fixture().offering).mockResolvedValueOnce({...fixture().offering,id:second});
+  const fresh=await reserveScheduledSimulatorRevalidation([id,second],runtime,async()=>runtime,()=>5000,wait);
+  expect(fresh?.reservation.offeringId).toBe(second);
+  expect(wait).not.toHaveBeenCalled();
+  expect(m.create).toHaveBeenCalledOnce();
+});
+it.each(["too late","overslept","release changed","new owner","early timer","budget spent checking release"])("does not start a second check when %s",async reason=>{
+  const old=abandoned(15-22/60);
+  m.run.mockResolvedValue(old);
+  let elapsed=reason==="too late"?24000:5000;
+  const wait=vi.fn(async()=>{
+    const data=m.update.mock.calls[0][0].data;
+    m.run.mockResolvedValue({...old,...data});
+    if(reason==="new owner") m.owned.mockResolvedValue(true);
+    elapsed=reason==="overslept"?46000:27000;
+    if(reason!=="early timer") m.raw.mockResolvedValue([{now:new Date(+now+22000)}]);
+  });
+  const release=vi.fn(async()=>{
+    if(reason==="budget spent checking release") elapsed=45001;
+    return reason==="release changed"?"b".repeat(40):runtime;
+  });
+  expect(await reserveScheduledSimulatorRevalidation([id],runtime,release,()=>elapsed,wait)).toBeNull();
+  expect(wait).toHaveBeenCalledTimes(reason==="too late"?0:1);
+  expect(m.create).not.toHaveBeenCalled();
+  expect(m.offerUpdate).not.toHaveBeenCalled();
 });
 it("lets a new release start a fresh pair when the cooldown already elapsed before discovery",async()=>{
   const old=abandoned(25),next="b".repeat(40);
