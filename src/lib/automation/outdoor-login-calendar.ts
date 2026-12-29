@@ -44,9 +44,11 @@ function namedPage(c:Site, facts:Facts, detail:boolean) {
   if(!titles.some(matches) || titles.some(title=>/ golf (course|club)$/.test(title) && !matches(title) &&
     !title.endsWith("miniature golf course") && ![full,short].some(name=>title.endsWith("outing at "+name))))return false;
   if((" "+addressWords(facts.text)+" ").includes(" "+street+" "+city+" "))return "located";
-  // An exact heading with no location can still supply a research hint.
-  // Never treat it as a verified replacement or renew a prior sign-in from it.
-  return !detail && !c.detectedBookingUrl && facts.headings.length && !/\b\d+ [a-z]/i.test(facts.text) ? "hint" : false;
+  // Missing location differs from a contradictory numbered address. Only a
+  // linked, independently located details page may complete this identity.
+  if(!detail && !/\b\d+ [a-z]/i.test(facts.text))
+    return !c.detectedBookingUrl && facts.headings.length ? "hint" : "unlocated";
+  return false;
 }
 
 const button=/^(?:(?:book|reserve|find|view|online) )?(?:a |your |public |online )?tee times?$|^check openings$|^golf reservations$/i;
@@ -60,23 +62,27 @@ export async function inspectSignInSite(c:Site, landing:string, home:Facts, read
   if(!c.website || !c.address || !URL.canParse(c.website) || !URL.canParse(landing) ||
       (c.detectedBookingUrl && !driverSignIn.test(c.detectedBookingUrl)))return null;
   const site=new URL(c.website), root=new URL(landing);
-  const details=home.links.some(l=>/^course details$/i.test(l.label) && l.url===root.origin+"/course-details/");
-  if(!c.detectedBookingUrl && !details && !home.links.some(l=>driverSignIn.test(l.url) && button.test(l.label)))return null;
+  const detailLinks=new Set(home.links.filter(l=>/^course details$/i.test(l.label)).map(l=>l.url));
+  const details=detailLinks.size===1 && detailLinks.has(root.origin+"/course-details/");
+  const driver=driverSignIn.test(c.detectedBookingUrl??"") || home.links.some(l=>driverSignIn.test(l.url) && button.test(l.label));
+  if(!c.detectedBookingUrl && !details && !driver)return null;
   onReview?.();
   const identity=namedPage(c,home,false);
   if(!["https:","http:"].includes(site.protocol) || root.protocol!=="https:" ||
       [site,root].some(url=>url.port || url.username || url.password || url.search || url.hash || url.pathname!=="/") ||
       site.hostname.replace(/^www\./,"")!==root.hostname.replace(/^www\./,"") || !identity)return review;
+  if(identity==="unlocated" && !(details && driver))return review;
 
   const accounts=new Set<string>(c.detectedBookingUrl?[c.detectedBookingUrl]:[]);
   const candidates=new Set<string>();
+  let located=identity==="located";
   let loginButton=false;
   let next=details ? root.origin+"/course-details/" : null;
   function inspect(page:Facts, detail:boolean) {
     const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
     observe?.(evidence);
     const hints=outdoorSourceHints(evidence);
-    if(hints.reason==="RESERVATIONS_PAUSED")return false;
+    if(hints.reason==="RESERVATIONS_PAUSED" || /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(page.text))return false;
     const targets=new Set([...teeTimeDestinations(page.links), ...hints.urls]);
     for(const link of page.links) {
       if(teeItUpFacilityUrl.test(link.url) && (membersOnlyTeeTimeLabel(link.label) ||
@@ -106,13 +112,14 @@ export async function inspectSignInSite(c:Site, landing:string, home:Facts, read
     const child=await read(next,root.href);
     if(child.finalUrl!==next)return review;
     const facts=inspectPage(child.html,child.finalUrl,c.name);
-    if(!namedPage(c,facts,true) || !inspect(facts,true))return review;
+    if(namedPage(c,facts,true)!=="located" || !inspect(facts,true))return review;
+    if(details && driver)located=true;
   }
   if(candidates.size===1){
     const [url]=candidates;
-    return identity==="located" && teeItUpFacilityUrl.test(url) ? {kind:"calendar" as const,url} : {kind:"lead" as const,url};
+    return located && teeItUpFacilityUrl.test(url) ? {kind:"calendar" as const,url} : {kind:"lead" as const,url};
   }
-  if(candidates.size===0 && loginButton && identity==="located")return {kind:"login" as const};
+  if(candidates.size===0 && loginButton && located)return {kind:"login" as const};
   return review;
 }
 

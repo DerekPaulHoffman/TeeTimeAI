@@ -18,6 +18,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
+import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {cpsCheck,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
 
@@ -115,7 +116,9 @@ async function main() {
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
-      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-v2" :
+      prior[c.id]?.outcome==="SIGN_IN_LINK" ||
+        (prior[c.id]?.outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
+        ? calendarVersion+"-public-details-v3" :
       prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       // Revisit only the findings whose identity checks changed. Keep city,

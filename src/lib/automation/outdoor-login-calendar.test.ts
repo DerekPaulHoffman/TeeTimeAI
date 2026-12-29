@@ -28,6 +28,78 @@ const pages=(home=homepage+button(login),child=details+button(sheet))=>vi.fn(asy
 });
 const directory=()=>vi.fn(async()=>Response.json([facility]));
 
+it.each([true,false])("corroborates an unlocated named DriverPOS homepage on its exact public details page (saved login %s)",async saved=>{
+  const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const read=pages(homepage.replace(address,"")+button(login)),provider=directory(),observe=vi.fn();
+  expect(await signInSourceReport(course,observe,read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  read.mockClear();observe.mockClear();
+  expect(await checkOutdoorSource(course,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(observe).not.toHaveBeenCalled();
+  read.mockClear();
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({
+    signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  expect(provider).toHaveBeenCalledOnce();
+  expect(course.detectedBookingUrl).toBe(saved?login:null);
+  provider.mockResolvedValueOnce(Response.json([{...facility,address:"123 Another Street"}]));
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toBeNull();
+});
+
+it("renews an unchanged sign-in only after the public details page proves the missing location",async()=>{
+  const read=pages(homepage.replace(address,"")+button(login),details+button(login)),observe=vi.fn(),provider=directory();
+  expect(await signInSourceReport(c,observe,read)).toEqual({reason:"SIGN_IN_LINK",urls:[]});
+  read.mockClear();
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("does not use public details to repair contradictory homepage identity or unsafe navigation",async()=>{
+  const unlocated=homepage.replace(address,"");
+  const provider=directory();
+  for(const home of [
+    unlocated.replace("Blank","B.H. Blank"),
+    '<h1>Other Golf Course</h1>'+unlocated,
+    unlocated+'1808 County Line Road, Des Moines, Iowa',
+    unlocated+'808 County Line Road, Other City, Iowa',
+    unlocated+'Checking your browser',unlocated+'Verify you are human',
+    unlocated.replace(detail,site+"account/course-details/"),
+    unlocated.replace(detail,detail+"?token=secret"),
+    unlocated.replace(detail,detail+"#login"),
+    unlocated.replace(detail,"https://other.example/course-details/"),
+    unlocated.replace(button(detail,"Course Details"),""),
+    unlocated+button("https://other.example/course-details/","Course Details"),
+    unlocated+button(login.replace("fixture","sibling")),
+  ]) {
+    const read=pages(home+button(login));
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website]);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("requires full, unambiguous identity and safe public evidence on the details page",async()=>{
+  const provider=directory();
+  for(const child of [
+    details.replace(address,"")+button(sheet),details.replace("808","1808")+button(sheet),
+    details.replace("Des Moines","Other City")+button(sheet),details.replace("Blank","B.H. Blank")+button(sheet),
+    details+button(sheet)+button(sheet+"2"),details+button(sheet,"Members Only"),
+    details+button(sheet)+"Online reservations temporarily suspended",
+    details+button(sheet)+"Access denied",details+button(sheet)+"Waiting room",
+    details+button("https://other.example/calendar","Book Tee Times"),
+  ]) {
+    const read=pages(homepage.replace(address,"")+button(login),child);
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  }
+  const read=pages(homepage.replace(address,"")+button(login)).mockResolvedValueOnce({finalUrl:site,html:homepage.replace(address,"")+button(login)})
+    .mockResolvedValueOnce({finalUrl:site+"account/",html:details+button(sheet)});
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it("reports a details-only change as one exact new lead, never the old account URL",async()=>{
   const observe=vi.fn();
   const report=await signInSourceReport(c,observe,pages());

@@ -38,6 +38,8 @@ const simulatorDispatchMocks = vi.hoisted(() => ({
   list: vi.fn(async () => []),
   reconcile: vi.fn(async () => 0),
 }));
+const reconcileHandoffs = vi.hoisted(() => vi.fn(async () => ({ examined: 0, queued: 0 })));
+vi.mock("@/lib/course-discovery/engineering-repair", () => ({ reconcileDiscoveryEngineeringHandoffs: reconcileHandoffs }));
 
 const store = vi.hoisted(() => {
   const runs: StoredRun[] = [];
@@ -267,6 +269,53 @@ describe("durable course dispatch state and transaction boundaries", () => {
   beforeEach(() => {
     store.runs.length = 0; store.candidates.length = 0; store.sources.clear(); store.courseTimeZones.clear(); store.batches.length = 0;
     store.reset(); vi.clearAllMocks(); vi.useFakeTimers(); vi.setSystemTime(now);
+  });
+
+  it("retries only writer admission with a single preflight, plan and reservation", async () => {
+    populate(1);
+    store.denyTransitions(2);
+    const pending = planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, allCourses: true });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await pending;
+    expect(reconcileHandoffs).toHaveBeenCalledTimes(1);
+    expect(store.lease).toHaveBeenCalledTimes(3);
+    expect(store.transaction).toHaveBeenCalledTimes(1);
+    expect(store.runs).toHaveLength(1);
+    expect(result).toMatchObject({ acquired: true, value: { scope: "ALL_COURSES",
+      launchItems: [{ assignmentRef: store.runs[0].audit.assignmentRef, state: "RESERVED" }] } });
+  });
+
+  it("returns the exact busy result after bounded refusals without opening a plan transaction", async () => {
+    store.denyTransitions(100);
+    const pending = planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, allCourses: true });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await pending).toEqual({ acquired: false });
+    expect(reconcileHandoffs).toHaveBeenCalledTimes(1);
+    expect(store.lease.mock.calls.length).toBeGreaterThan(1);
+    expect(store.lease.mock.calls.length).toBeLessThanOrEqual(32);
+    expect(store.transaction).not.toHaveBeenCalled();
+    expect(store.runs).toHaveLength(0);
+  });
+
+  it("does not retry a failed protected plan, an ambiguous lock response, or a lost acknowledgement", async () => {
+    const plan = () => planCourseSupportCourseDispatch({ ownerThreadId: "parent-a", baseSha, now, allCourses: true });
+    store.transaction.mockRejectedValueOnce(new Error("connection lost"));
+    await expect(plan()).rejects.toThrow("connection lost");
+    expect(store.lease).toHaveBeenCalledTimes(1);
+    store.lease.mockResolvedValueOnce({ acquired: false, unexpected: true });
+    await expect(plan()).rejects.toThrow("ambiguous");
+    expect(store.lease).toHaveBeenCalledTimes(2);
+    expect(store.transaction).toHaveBeenCalledTimes(1);
+    populate(1);
+    store.lease.mockImplementationOnce(async operation => {
+      await operation({ deadlineAt: new Date(+now + 60_000), timeoutMs: 60_000 });
+      return { acquired: false };
+    });
+    await expect(plan()).rejects.toThrow("ambiguous");
+    expect(store.lease).toHaveBeenCalledTimes(3);
+    expect(store.transaction).toHaveBeenCalledTimes(2);
+    expect(store.runs).toHaveLength(1);
+    expect(reconcileHandoffs).toHaveBeenCalledTimes(3);
   });
 
   it("serializes overlapping plans and never reserves a sixteenth course or a fourth alert", async () => {

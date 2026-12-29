@@ -344,7 +344,8 @@ export function selectCourseDispatchTargets<T extends {
   return { selected, eligibleCount, admittedSearchCount: admitted.size };
 }
 
-async function transaction<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>, writerLease?: PostgresAdvisoryLeaseContext) {
+async function transaction<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>, writerLease?: PostgresAdvisoryLeaseContext,
+  maxAttempts?: number) {
   return withCourseSupportWriteConflictRetry(() =>
     prisma.$transaction(async tx => {
       if (writerLease) assertCourseSupportWriterTransactionStart(writerLease);
@@ -355,6 +356,7 @@ async function transaction<T>(operation: (tx: Prisma.TransactionClient) => Promi
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
       ...(writerLease ? courseSupportWriterTransactionOptions(writerLease) : { timeout: 15_000 }),
     }),
+    { maxAttempts },
   );
 }
 
@@ -556,7 +558,7 @@ export async function planCourseSupportCourseDispatch(input: {
   if (scheduledScope && input.controlledRetryOf) throw new Error("Outdoor dispatch cannot retry simulator work.");
   const handoffs = input.controlledRetryOf || input.outdoorBackground ? undefined :
     await reconcileDiscoveryEngineeringHandoffs(input.now, input.outdoorAlerts ? "OUTDOOR" : "ALL");
-  return runWithCourseSupportWriterTransitionLease(async () => transaction(async (tx) => {
+  const buildPlan = async (tx: Prisma.TransactionClient) => {
     const now = input.now ?? await getCourseDispatchDatabaseNow(tx);
     const runs = await readRuns(tx, new Date(Math.floor(now.getTime() / TICK_MS) * TICK_MS));
     // Count every occupied slot, but only maintain assignments within this schedule's scope.
@@ -874,7 +876,21 @@ export async function planCourseSupportCourseDispatch(input: {
           ...(run.parsed!.state === "RESERVED" ? { baseSha: run.parsed!.baseSha } : {}),
           ...(run.parsed!.target.mode === "SIMULATOR" ? { mode: "SIMULATOR" as const } : {}) })),
     };
-  }));
+  };
+  if (!input.allCourses) return runWithCourseSupportWriterTransitionLease(() => transaction(buildPlan));
+
+  // Reconcile handoffs once. Only a definite refusal before entering the
+  // protected plan can be retried. Never replay a possible reservation.
+  let entered = false;
+  return retryCourseSupportWriterAdmission(async timeout => {
+    const result = await runWithCourseSupportWriterTransitionLease(async writerLease => {
+      if (entered) throw new Error("Course dispatch already entered the writer.");
+      entered = true;
+      return transaction(buildPlan, writerLease, 1);
+    }, { timeout });
+    if (entered !== result?.acquired) throw new Error("Course dispatch writer admission was ambiguous.");
+    return result;
+  });
 }
 
 /** Read-only control projection. It never claims, extends or transfers a lease.

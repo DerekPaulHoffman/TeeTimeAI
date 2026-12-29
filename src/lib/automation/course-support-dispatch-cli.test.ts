@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const db = vi.hoisted(() => ({
+  automationWorkerState: { update: vi.fn(), updateMany: vi.fn() },
+  automationRun: { createMany: vi.fn() },
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/automation/course-support-batches", () => ({ inspectCourseSupportQueue: vi.fn() }));
 vi.mock("@/lib/automation/course-support-customer-recovery", () => ({ refreshPendingCustomerRecoveries: vi.fn() }));
 vi.mock("@/lib/automation/course-support-course-dispatch", () => ({
@@ -13,6 +17,7 @@ vi.mock("@/lib/automation/course-support-course-dispatch", () => ({
 
 import {
   courseDispatchMayInspectLegacy,
+  finishScheduledDispatch,
   formatCourseDispatchFailure,
   planCourseDispatchCycle,
   readDispatchArguments,
@@ -27,6 +32,80 @@ const emptyPlan = {
     attention: { startingCount: 0, boundCount: 0, expiredBatchCount: 0 },
   },
 } as AcquiredPlan;
+
+describe("scheduled dispatch completion evidence", () => {
+  const input = { baseSha: "a".repeat(40), ownerThreadId: "parent-a", allCourses: true };
+  const start = { lastStartedAt: new Date("2026-12-28T10:00:05Z"),
+    lastCompletedAt: new Date("2026-12-28T09:50:15Z"), lastOutcome: "all_courses_dispatch_complete", runnerVersion: input.baseSha };
+  const completed = { workerKey: "course-support-responder", desiredState: "ACTIVE",
+    lastOutcome: "all_courses_dispatch_complete", lastCompletedAt: new Date("2026-12-28T10:00:15Z") };
+  const acquired = { ...emptyPlan, value: { ...emptyPlan.value, scope: "ALL_COURSES" } } as AcquiredPlan;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    db.automationWorkerState.update.mockResolvedValue(completed);
+    db.automationWorkerState.updateMany.mockResolvedValue({ count: 1 });
+    db.automationRun.createMany.mockResolvedValue({ count: 1 });
+  });
+
+  it("records a busy writer as a failed attempt without a launch or completion receipt", async () => {
+    const refusal = { acquired: false as const };
+    await finishScheduledDispatch(refusal, start, input);
+    expect(refusal).toEqual({ acquired: false });
+    expect(db.automationWorkerState.updateMany).toHaveBeenCalledWith({
+      where: { workerKey: completed.workerKey, desiredState: "ACTIVE", ...start },
+      data: expect.objectContaining({ lastOutcome: "course_dispatch_writer_busy_failed" }),
+    });
+    expect(db.automationWorkerState.update).not.toHaveBeenCalled();
+    expect(db.automationRun.createMany).not.toHaveBeenCalled();
+  });
+
+  it("preserves another parent's same-tick success before or during the wait", async () => {
+    const refusal = { acquired: false as const };
+    await finishScheduledDispatch(refusal, { ...start, lastCompletedAt: new Date("2026-12-28T10:00:03Z") }, input);
+    expect(db.automationWorkerState.updateMany).not.toHaveBeenCalled();
+    db.automationWorkerState.updateMany.mockResolvedValueOnce({ count: 0 });
+    await finishScheduledDispatch(refusal, start, input);
+    expect(db.automationWorkerState.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.automationWorkerState.update).not.toHaveBeenCalled();
+    expect(db.automationRun.createMany).not.toHaveBeenCalled();
+  });
+
+  it("credits one acquired all-course plan even when no new assignment was needed", async () => {
+    await finishScheduledDispatch(acquired, start, input);
+    expect(db.automationWorkerState.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ lastOutcome: completed.lastOutcome }),
+    }));
+    expect(db.automationRun.createMany).toHaveBeenCalledTimes(1);
+    expect(db.automationRun.createMany).toHaveBeenCalledWith({ skipDuplicates: true, data: [expect.objectContaining({
+      runtimeVersion: input.baseSha, ownerThreadId: input.ownerThreadId,
+      outcome: completed.lastOutcome, completedAt: completed.lastCompletedAt,
+    })] });
+  });
+
+  it("never credits a malformed refusal, an inner refusal, or an unrelated plan", async () => {
+    for (const invalid of [{ acquired: false, value: {} }, { acquired: true, value: { acquired: false } }, emptyPlan])
+      await expect(finishScheduledDispatch(invalid as AcquiredPlan, start, input)).rejects.toThrow("ambiguous plan");
+    expect(db.automationWorkerState.updateMany).not.toHaveBeenCalled();
+    expect(db.automationWorkerState.update).not.toHaveBeenCalled();
+    expect(db.automationRun.createMany).not.toHaveBeenCalled();
+  });
+
+  it("preserves a committed launch if worker completion or receipt persistence fails", async () => {
+    const plan = { ...acquired, value: { ...acquired.value, launchItems: [
+      { assignmentRef: "reserved", state: "RESERVED", baseSha: input.baseSha },
+    ] } } as AcquiredPlan;
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      db.automationWorkerState.update.mockRejectedValueOnce(new Error("write lost"));
+      await finishScheduledDispatch(plan, start, input);
+      expect(db.automationRun.createMany).not.toHaveBeenCalled();
+      db.automationRun.createMany.mockRejectedValueOnce(new Error("receipt lost"));
+      await finishScheduledDispatch(plan, start, input);
+      expect(warning).toHaveBeenCalledTimes(2);
+      expect(plan.value.launchItems).toEqual([{ assignmentRef: "reserved", state: "RESERVED", baseSha: input.baseSha }]);
+    } finally { warning.mockRestore(); }
+  });
+});
 
 function legacyInspection(overrides: Record<string, unknown>) {
   return {

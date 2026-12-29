@@ -28,6 +28,7 @@ import { refreshPendingCustomerRecoveries } from "@/lib/automation/course-suppor
 import {
   AUTOMATION_WORKERS,
   completeAutomationWorker,
+  getNextExpectedWorkerRun,
   startAutomationWorker,
 } from "@/lib/automation/worker-state";
 import { prisma } from "@/lib/prisma";
@@ -225,6 +226,47 @@ export async function planCourseDispatchCycle(
   };
 }
 
+type DispatchStart = Pick<Awaited<ReturnType<typeof startAutomationWorker>>["worker"],
+  "lastStartedAt" | "lastCompletedAt" | "lastOutcome" | "runnerVersion">;
+
+async function recordFailedDispatch(start: DispatchStart, outcome: "course_dispatch_failed" | "course_dispatch_writer_busy_failed") {
+  const config = AUTOMATION_WORKERS.COURSE_SUPPORT;
+  const tick = config.cadenceSeconds * 1000;
+  // A second parent may have finished either before our start or while we
+  // waited. A losing writer owns neither that receipt nor the newer run.
+  if (!start.lastStartedAt || (start.lastOutcome === completedDispatch && start.lastCompletedAt &&
+      Math.floor(+start.lastCompletedAt / tick) >= Math.floor(+start.lastStartedAt / tick))) return;
+  const now = new Date();
+  await prisma.automationWorkerState.updateMany({
+    where: { workerKey: config.workerKey, desiredState: "ACTIVE", runnerVersion: start.runnerVersion,
+      lastStartedAt: start.lastStartedAt, lastCompletedAt: start.lastCompletedAt, lastOutcome: start.lastOutcome },
+    data: { lastOutcome: outcome, lastHeartbeatAt: now, lastCompletedAt: now, nextExpectedAt: getNextExpectedWorkerRun(now, config) },
+  }).catch(() => console.warn("Could not record the unsuccessful dispatch."));
+}
+
+export async function finishScheduledDispatch(plan: DispatchPlan, start: DispatchStart,
+  input: { allCourses?: boolean; outdoorAlerts?: boolean; baseSha: string; ownerThreadId: string }) {
+  if (plan.acquired === false && Object.keys(plan).length === 1) {
+    await recordFailedDispatch(start, "course_dispatch_writer_busy_failed");
+    return;
+  }
+  if (plan.acquired !== true || !Array.isArray(plan.value?.launchItems) ||
+      (input.allCourses && plan.value.scope !== "ALL_COURSES")) {
+    throw new Error("Course dispatch returned an ambiguous plan.");
+  }
+  // A committed plan still needs its launcher if recording the completion
+  // fails. Do not repeat reservations or suppress the scheduled JSON result.
+  const worker = await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
+    input.allCourses ? completedDispatch : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete")
+    .catch(() => null);
+  if (!worker) {
+    console.warn("Dispatch completion unavailable. Preserving the completed plan.");
+    return;
+  }
+  if (input.allCourses) await saveDispatchCompletion(prisma, worker, input.baseSha, input.ownerThreadId)
+    .catch(() => console.warn("Dispatch history unavailable. Preserving the completed plan."));
+}
+
 async function main() {
   const input = readDispatchArguments(process.argv.slice(2));
   if (!process.env.DATABASE_URL?.trim() || !/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL.trim())) {
@@ -234,7 +276,7 @@ async function main() {
   // Binding an already-created child must survive another worker's legitimate
   // main advance. The durable assignment still supplies its own exact fences.
   const { baseSha, branch } = readDispatchGitState(["plan", "start", "continue"].includes(input.command));
-  let scheduled = false;
+  let scheduled: DispatchStart | undefined;
   try {
     if (input.scheduledCycle) {
       const worker = await startAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, { runnerVersion: baseSha });
@@ -242,7 +284,7 @@ async function main() {
         process.stdout.write(`${JSON.stringify({ outcome: "paused_by_control_plane", launchItems: [] })}\n`);
         return;
       }
-      scheduled = true;
+      scheduled = worker.worker;
     }
     let result: unknown;
     if (input.command === "plan") {
@@ -283,12 +325,14 @@ async function main() {
           console.warn("Outdoor review admission deferred. Existing work keeps priority.");
         }
       }
-      result = await planCourseDispatchCycle({
+      const plan = await planCourseDispatchCycle({
         ownerThreadId, baseSha, maxStarts: input.maxStarts, controlledRetryOf: input.controlledRetryOf, scheduledCycle: input.scheduledCycle,
         outdoorBackground: input.outdoorBackground,
         outdoorAlerts: input.outdoorAlerts,
         allCourses: input.allCourses,
       });
+      result = plan;
+      if (scheduled) await finishScheduledDispatch(plan, scheduled, { ...input, baseSha, ownerThreadId });
     } else if (input.command === "start") {
       result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef!, baseSha });
     } else if (input.command === "bind") {
@@ -305,17 +349,9 @@ async function main() {
     } else {
       result = await getCourseSupportCourseDispatchAssignment({ assignmentRef: input.assignmentRef!, childThreadId: ownerThreadId });
     }
-    if (scheduled) {
-      const worker = await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT,
-        input.allCourses ? completedDispatch : input.outdoorAlerts ? "outdoor_alert_dispatch_complete" : "course_dispatch_complete");
-      // Missing evidence may reset the observation period. It must never drop
-      // the launch plan or cause the dispatcher to claim the same work again.
-      if (input.allCourses) await saveDispatchCompletion(prisma, worker, baseSha, ownerThreadId)
-        .catch(() => console.warn("Dispatch history unavailable. Preserving the completed plan."));
-    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
-    if (scheduled) await completeAutomationWorker(AUTOMATION_WORKERS.COURSE_SUPPORT, "course_dispatch_failed").catch(() => {});
+    if (scheduled) await recordFailedDispatch(scheduled, "course_dispatch_failed");
     throw error;
   } finally {
     await prisma.$disconnect();
