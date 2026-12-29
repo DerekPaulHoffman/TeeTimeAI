@@ -51,7 +51,7 @@ it("uses one city history read for all verified refusals and discards superseded
   };
   const notice=completed("past",previous,true);
   const later=completed("recent",checked-1000,false);
-  const failed={...later,result:{...later.result,readFailure:"NO_RESULT"}};
+  const failed={...later,result:{...later.result,readFailure:"NO_RESULT",readDiagnostic:"STILL_LOADING"}};
   const history=vi.fn().mockResolvedValue([failed,notice]);
   const db={automationRun:{findFirst:async()=>({completedAt:now,audit:{rows}}),findMany:async()=>receipts.slice(0,3)},
     localReaderJob:{findMany:history}} as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
@@ -59,9 +59,14 @@ it("uses one city history read for all verified refusals and discards superseded
   const display=await load();
   expect(history).toHaveBeenCalledTimes(1);
   expect(history.mock.calls[0][0].where.verificationKey.in).toHaveLength(169);
-  for(const id of ["a","b"])expect(display.get(id)).toMatchObject({previousPauseAt:previous,checked,next});
+  for(const id of ["a","b"])expect(display.get(id)).toMatchObject({previousPauseAt:previous,checked,next,
+    readDiagnostic:"STILL_LOADING"});
   expect(display.get("edited")).not.toHaveProperty("previousPauseAt");
   expect(display.has("missing")).toBe(false);
+  for(const other of [completed("different",checked-1000,false),completed("recent",checked-1001,false)]) {
+    history.mockResolvedValueOnce([{...other,result:{...other.result,readFailure:"NO_RESULT",readDiagnostic:"NO_CALLBACK"}},notice]);
+    expect((await load()).get("a")).not.toHaveProperty("readDiagnostic");
+  }
   for(const jobs of [[later,notice],[{...later,deviceId:null},notice],[completed("old",+now-7*86400000,true)]]) {
     history.mockResolvedValueOnce(jobs);
     expect((await load()).get("a")).toEqual(rows[0]);

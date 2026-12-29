@@ -1,7 +1,7 @@
-import {parse,type DefaultTreeAdapterMap} from "parse5";
+import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
 import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
-import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
+import {followOutdoorSourceHints,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
 
@@ -48,26 +48,32 @@ export function balloonFiestaReview(c:Venue,page:{html:string;finalUrl:string},n
   const official=balloonFiestaSource(c);
   if(!official || c.detectedBookingUrl || !Number.isFinite(+now) ||
       ![official,official+"/"].includes(page.finalUrl))return null;
-  const facts=inspectPage(page.html,page.finalUrl,c.name);
-  if(balloonFiestaSeasonClosed(c,facts.text,now) || nextEvidence(facts.text,false)==="RECHECK_REOPENING")
-    return {kind:"closed" as const};
   // The reviewed city heading omits "& Event". This exception belongs
   // only to this page. The provider must still match the stored venue.
+  const document=parse(page.html);
   const headings:string[]=[];
+  // Keep the same visible page for the notice and all subsequent hints.
+  // A hidden winter panel can contain both a closure and alternate courses.
+  function visible(node:DefaultTreeAdapterMap["childNode"]) {
+    return !("tagName" in node) || (!["head","script","style","template","noscript"].includes(node.tagName) &&
+      !node.attrs.some(a=>a.name==="hidden" || a.name==="inert" ||
+        (a.name==="aria-hidden" && a.value.trim().toLowerCase()==="true") ||
+        (a.name==="class" && /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(a.value)) ||
+        (a.name==="style" && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\.0*)?\s*(?:!important\s*)?(?:;|$))/iu.test(a.value))));
+  }
   function visit(node:DefaultTreeAdapterMap["node"]):string {
     if("value" in node)return node.value;
     if(!("childNodes" in node))return "";
-    if("tagName" in node && (["script","style","template","noscript"].includes(node.tagName) ||
-      node.attrs.some(a=>a.name==="hidden" || a.name==="inert" ||
-        (a.name==="aria-hidden" && a.value==="true") ||
-        (a.name==="style" && /display\s*:\s*none|visibility\s*:\s*hidden/iu.test(a.value)))))return "";
+    node.childNodes=node.childNodes.filter(visible);
     const text=node.childNodes.map(visit).join(" ").replace(/\s+/gu," ").trim();
     if("tagName" in node && node.tagName==="h1")headings.push(text);
     return text;
   }
-  visit(parse(page.html));
+  const text=visit(document);
   if(headings.length!==1 || ![c.name,"Golf Center at Balloon Fiesta Park"].includes(headings[0]))return null;
-  return {kind:"review" as const,facts};
+  if(balloonFiestaSeasonClosed(c,text,now) || outdoorSourceFacts({visibleText:text,observedUrls:[]}).paused)
+    return {kind:"closed" as const};
+  return {kind:"review" as const,facts:inspectPage(serialize(document),page.finalUrl,c.name)};
 }
 // Both county pages linked this shared portal in signed-out Chrome. It is
 // a reachability check only, never a course-specific booking assignment.
@@ -259,7 +265,14 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   const start=guide?await readPublicPlayStart(c,read):null;
   if(start && "reason" in start)return start.reason;
   const page=start?.page??await read(url.href,url.href);
-  const facts=inspectPage(page.html,page.finalUrl,c.name);
+  const seasonal=seasonalSource ? balloonFiestaReview(c,page,readers.now?.()??new Date()) : null;
+  if(seasonalSource && !seasonal)
+    return [seasonalSource,seasonalSource+"/"].includes(page.finalUrl)?"NO_CORROBORATED_VENUE":"SOURCE_UNAVAILABLE";
+  if(seasonal?.kind==="closed") {
+    readers.observe?.({kind:"official",reason:"RECHECK_REOPENING",url:page.finalUrl});
+    return "RECHECK_REOPENING";
+  }
+  const facts=seasonal?.facts??inspectPage(page.html,page.finalUrl,c.name);
   const landing=new URL(page.finalUrl);
   const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&
     landing.hostname.replace(/^www\./,"")===url.hostname.replace(/^www\./,"");
@@ -271,10 +284,6 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       readers.observe?.({kind:"official",reason,url:evidence});
     return reason;
   };
-  if(seasonalSource) {
-    if(![seasonalSource,seasonalSource+"/"].includes(page.finalUrl))return "SOURCE_UNAVAILABLE";
-    if(balloonFiestaSeasonClosed(c,facts.text,(readers.now??(()=>new Date()))()))return official("RECHECK_REOPENING",page.finalUrl,true);
-  }
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
   const login=targets.filter(l=>driverSignIn.test(l.url));
   if(sameSite && (driverSignIn.test(c.detectedBookingUrl??"") || signInNavigation(facts.links,landing.origin))) {

@@ -14,11 +14,15 @@ export function directoryFor(c:{website:string|null;address:string|null}) {
   return null;
 }
 
+const diagnostic=z.enum(["TAB_UNAVAILABLE","STILL_LOADING","ROUTE_CHANGED","NO_CALLBACK",
+  "ACCESS_NOTICE","MISSING_HEADING","AMBIGUOUS_NOTICE","EMPTY_DIRECTORY"]);
+export type DirectoryDiagnostic=z.infer<typeof diagnostic>;
 export const directoryResult=z.object({
   purpose:z.literal("OUTDOOR_DIRECTORY"),jobId:z.string().min(1).max(128),
   observedAt:z.string().datetime(),readerVersion:z.literal("directory-v1"),
   directory:z.enum(["albuquerque","omaha"]),paused:z.boolean(),
   readFailure:z.enum(["HTTP_403","NO_RESULT"]).optional(),
+  readDiagnostic:diagnostic.optional(),
   bookingLinks:z.array(z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{4,100}$/),
     url:z.string().max(250).regex(/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/),
@@ -27,7 +31,7 @@ export const directoryResult=z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{2,100}$/),
     code:z.string().regex(/^[1-9]\d{0,8}$/),holes:z.union([z.literal(9),z.literal(18)])
   }).strict()).max(60)
-}).strict().refine(r=>r.readFailure
+}).strict().refine(r=>!r.readDiagnostic || r.readFailure==="NO_RESULT").refine(r=>r.readFailure
   ? r.directory==="omaha" && !r.paused && !r.bookingLinks && r.entries.length===0
   : r.directory==="omaha"?r.entries.length===0:!r.bookingLinks && !r.paused && r.entries.length>0);
 export type DirectoryResult=z.infer<typeof directoryResult>;
@@ -73,7 +77,7 @@ export async function latestOmahaDirectoryRead(db:Prisma.TransactionClient,now:D
 
 // Display history only. The unique hourly assignment keys keep this bounded
 // even on a fleet-wide page. Never give an old notice to the scheduler.
-export async function previousOmahaPause(db:Pick<Prisma.TransactionClient,"localReaderJob">,now:Date) {
+export async function omahaReaderHistory(db:Pick<Prisma.TransactionClient,"localReaderJob">,now:Date) {
   const hour=Math.floor(+now/cityHour);
   const cutoff=new Date(+now-7*24*cityHour);
   const rows=await db.localReaderJob.findMany({
@@ -81,14 +85,20 @@ export async function previousOmahaPause(db:Pick<Prisma.TransactionClient,"local
       status:"COMPLETED",createdAt:{gt:cutoff},completedAt:{lte:now}},
     orderBy:[{createdAt:"desc"},{id:"desc"}],select:omahaJobFields,
   });
+  const failures=new Map<string,{observed:number;diagnostic:DirectoryDiagnostic}>();
   for(const row of rows) {
-    if(!row.completedAt || row.completedAt>now || row.createdAt<=cutoff)return;
+    if(!row.completedAt || row.completedAt>now || row.createdAt<=cutoff)break;
     const record=signedOmahaDirectory(row,row.completedAt);
-    if(!record)return;
-    if(record.reading.readFailure)continue;
+    if(!record)break;
+    if(record.reading.readFailure) {
+      if(record.reading.readDiagnostic)failures.set(record.proof.job,
+        {observed:record.proof.observed,diagnostic:record.reading.readDiagnostic});
+      continue;
+    }
     // A later readable directory supersedes every earlier notice.
-    return record.reading.paused ? record.proof.observed : undefined;
+    return {failures,previous:record.reading.paused ? record.proof.observed : undefined};
   }
+  return {failures,previous:undefined};
 }
 
 // Research only. Never a WebTrac binding or a successful availability read.

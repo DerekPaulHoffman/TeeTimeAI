@@ -35,11 +35,20 @@
     if (finished || retryTimer || Date.now() - startedAt >= 20_000) return;
     retryTimer = setTimeout(() => { retryTimer = undefined; void read(); }, 500);
   }
+  async function failedDirectory(job,readDiagnostic) {
+    await chrome.runtime.sendMessage({type:"LOCAL_READER_RESULT",result:{
+      purpose:"OUTDOOR_DIRECTORY",directory:"omaha",jobId:job.id,observedAt:new Date().toISOString(),
+      readerVersion:"directory-v1",paused:false,entries:[],readFailure:"NO_RESULT",readDiagnostic
+    }});
+    finished=true;
+    clearTimeout(retryTimer);
+  }
   async function read() {
     if (running || finished) return;
     running = true;
     try {
-      const { tabId } = await chrome.runtime.sendMessage({ type: "LOCAL_READER_IDENTIFY_TAB" });
+      const tabId = (await chrome.runtime.sendMessage({ type: "LOCAL_READER_IDENTIFY_TAB" }))?.tabId;
+      if(!Number.isInteger(tabId) || tabId<=0) { retry(); return; }
       const { pendingJobs = {} } = await chrome.storage.local.get("pendingJobs");
       const job = pendingJobs[String(tabId)]?.job;
       if (!job) { retry(); return; }
@@ -47,8 +56,13 @@
         const city=job.directory==="albuquerque";
         const here=location.href.replace(/\/$/,"");
         const text=document.body.innerText.replace(/\s+/gu," ").trim();
-        if(here!==job.bookingUrl.replace(/\/$/,"") || Date.parse(job.expiresAt)<=Date.now() ||
-            /captcha|security verification|verify you are human/i.test(text)) return;
+        if(here!==job.bookingUrl.replace(/\/$/,"") || !(Date.parse(job.expiresAt)>Date.now()))return;
+        const omaha=job.directory==="omaha" && location.href==="https://parks.omaha.gov/golf-course/";
+        if(!omaha && !city)return;
+        if(/captcha|security verification|verify you are human/i.test(text)) {
+          if(omaha)await failedDirectory(job,"ACCESS_NOTICE");
+          return;
+        }
         const entries=[];
         if(city) {
           for(const a of document.querySelectorAll("a[href]")) {
@@ -64,10 +78,14 @@
             entries.push({name,code,holes});
           }
         }
-        if(city ? !entries.length : !omahaDirectory(text)) {retry();return;}
+        if(city ? !entries.length : !omahaDirectory(text)) {
+          if(omaha && Date.now()-startedAt>=19_500)await failedDirectory(job,"MISSING_HEADING");
+          else retry();
+          return;
+        }
         let paused=city ? false : omahaPause(text);
         const bookingLinks=[];
-        if(!city && job.directory==="omaha" && here==="https://parks.omaha.gov/golf-course") {
+        if(omaha) {
           // Only public booking links explicitly labeled with a course.
           // Never send page text, session parameters, or an unscoped button.
           for(const a of document.querySelectorAll("a[href]")) {
@@ -90,19 +108,19 @@
           // Recheck this document only. An empty page never proves reopening.
           if(paused===true)pauseSeenAt??=Date.now();
           if(pauseSeenAt!==undefined && !paused)paused=null;
-          if(paused!==null && !bookingLinks.length) {
+          if(paused===null) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
+          if(!bookingLinks.length) {
             if(Date.now()-startedAt<19_500 && Date.parse(job.expiresAt)-Date.now()>1_000 &&
                 (!paused || Date.now()-pauseSeenAt<2_000)) {
               retry();return;
             }
-            if(!paused)paused=null;
+            if(!paused) {await failedDirectory(job,"EMPTY_DIRECTORY");return;}
           }
         }
         if(entries.length>60) return;
         await chrome.runtime.sendMessage({type:"LOCAL_READER_RESULT",result:{
           purpose:"OUTDOOR_DIRECTORY",directory:job.directory,jobId:job.id,observedAt:new Date().toISOString(),
-          readerVersion:"directory-v1",entries,...(paused===null ? {paused:false,readFailure:"NO_RESULT"} :
-            {paused,...(bookingLinks.length?{bookingLinks}:{})})
+          readerVersion:"directory-v1",entries,paused,...(bookingLinks.length?{bookingLinks}:{})
         }});
         finished=true;
         return;
@@ -118,6 +136,10 @@
       await chrome.runtime.sendMessage({ type: "LOCAL_READER_SOURCE_PAGE", jobId: job.id, page });
       finished = true;
       clearTimeout(retryTimer);
+    } catch {
+      // The service worker may be waking up or the tab mapping not yet
+      // committed. Retry this document only, within the original window.
+      retry();
     } finally { running = false; }
   }
   chrome.runtime.onMessage.addListener(message => {

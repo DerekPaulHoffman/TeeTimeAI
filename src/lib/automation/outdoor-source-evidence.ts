@@ -108,7 +108,7 @@ export async function dueReaderRefreshes(db:Store, watches:WatchPlan[],
 // A plan records work and its deadline. Prove the result separately against
 // the course version the caller actually loaded, using one indexed lookup.
 export async function observedWatchPlans(db:Store, watches:ReadonlyMap<string,WatchPlan>,
-    courses:readonly {id:string;updatedAt:Date}[]) {
+    courses:readonly {id:string;updatedAt:Date}[], evidence?:Map<string,SourceEvidence>) {
   const bound=new Map<string,{watch:WatchPlan;updatedAt:Date}>();
   const verified=new Map<string,WatchPlan>();
   for(const course of courses) {
@@ -121,7 +121,10 @@ export async function observedWatchPlans(db:Store, watches:ReadonlyMap<string,Wa
     status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
   for(const row of rows) {
     const b=bound.get(row.id);
-    if(b && matchesObservation(row,b.watch,b.updatedAt)) verified.set(b.watch.courseId,b.watch);
+    if(b && matchesObservation(row,b.watch,b.updatedAt)) {
+      verified.set(b.watch.courseId,b.watch);
+      evidence?.set(b.watch.courseId,audit.parse(row.audit).source);
+    }
   }
   return verified;
 }

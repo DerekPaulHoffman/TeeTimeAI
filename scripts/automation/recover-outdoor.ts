@@ -120,7 +120,7 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sampleWindow } from "./responder-progress";
+import type { DirectoryDiagnostic } from "../local-reader/outdoor-directory";
 
 export const outdoorWatchVersion = "outdoor-source-watch-v1";
 // One in-progress and one final plan per scheduled window. A sweep may
@@ -29,7 +30,17 @@ const plan = z.object({
 }).strict();
 
 export type WatchPlan = z.infer<typeof plan>;
-export type DisplayWatch = WatchPlan & { previousPauseAt?: number };
+export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic };
+const directoryDetails: Record<DirectoryDiagnostic,string> = {
+  ACCESS_NOTICE: "The browser encountered a verification prompt.",
+  STILL_LOADING: "The city page was still loading at the reader deadline.",
+  ROUTE_CHANGED: "The browser left the approved city directory.",
+  TAB_UNAVAILABLE: "The reader lost access to its browser tab.",
+  NO_CALLBACK: "The city page loaded but returned no result to the reader.",
+  MISSING_HEADING: "The page did not identify the city golf directory.",
+  AMBIGUOUS_NOTICE: "The city reservation notice was unclear.",
+  EMPTY_DIRECTORY: "The city directory showed no booking notice or named calendar.",
+};
 export const identityMessages = {
   DIRECTORY_READ_DENIED: "The city directory refused the background reader’s request (HTTP 403). Online booking status is unverified.",
   DIRECTORY_SERVER_DENIED: "The browser could not verify the city directory. The server received HTTP 403. Online booking status is unknown.",
@@ -107,6 +118,8 @@ export function currentSourceWatch(
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
   let message = messages[row.reason];
+  if (row.reason === "DIRECTORY_SERVER_DENIED" && row.readDiagnostic)
+    message = directoryDetails[row.readDiagnostic] + " The server received HTTP 403. Online booking status is unknown.";
   if ((row.reason === "DIRECTORY_SERVER_DENIED" || row.reason === "DIRECTORY_READ_DENIED") &&
       row.previousPauseAt && row.previousPauseAt > 0 && row.previousPauseAt < row.checked) {
     const date = new Date(row.previousPauseAt).toLocaleDateString("en-US", {

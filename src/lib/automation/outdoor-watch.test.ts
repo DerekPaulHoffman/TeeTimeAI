@@ -42,6 +42,12 @@ describe("scheduled source rechecks", () => {
     expect(result.message).toContain("unknown. On Dec 21, 2026, the city reported a pause");
     expect(result.checkedAt).toEqual(new Date(watch.checked));
     expect(result.nextAt).toEqual(new Date(watch.next));
+    const detail=currentSourceWatch({...denied,readDiagnostic:"ACCESS_NOTICE"},course,0)!;
+    expect(detail.message).toContain("verification prompt");
+    expect(detail.message).toContain("status is unknown");
+    expect(detail.nextAt).toEqual(result.nextAt);
+    expect(currentSourceWatch({...denied,reason:"PHONE",readDiagnostic:"ACCESS_NOTICE"},course,0)?.message)
+      .not.toContain("verification prompt");
     expect(sourceWatchPlan(denied,+now)).toBeNull();
     expect(currentSourceWatch({...denied,previousPauseAt:+now},course,0)?.message).not.toContain("reported");
     expect(currentSourceWatch({...denied,reason:"PHONE"},course,0)?.message).not.toContain("reported");

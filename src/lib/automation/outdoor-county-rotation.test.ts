@@ -100,13 +100,16 @@ function scheduledReview() {
   return event;
 }
 
-it("allows the exact county link scheduled first and rechecks authorization inside the transaction",async()=>{
+it.each(["iframe","button"])("allows the exact scheduled county %s and rechecks authorization in the transaction",async source=>{
   const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
   scheduledReview();
+  if(source==="button")reader.mockImplementation(async (finalUrl:string)=>({finalUrl,
+    html:'<h1>Latah Creek Golf Course</h1><a href="'+portal+'">Book a Tee Time</a>'}));
   await expect(verifyOutdoor()).rejects.toThrow("Stopped at test boundary");
   for(const owner of [db,tx])expect(owner.courseMonitoringEvent.findUnique).toHaveBeenCalledWith(
     expect.objectContaining({where:{idempotencyKey:"outdoor-review-incident-3"}}));
   expect(tx.course.update).toHaveBeenCalledTimes(1);
+  expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data.audit.monitoringProofRecorded).toBe(false);
   expect(saved).toHaveBeenCalledTimes(1);
 });
 
@@ -118,7 +121,11 @@ it.each(["generic review","another facility","another owner","expired","wrong cy
     if(change==="generic review")tx.courseMonitoringEvent.findUnique.mockResolvedValue(null);
     if(change==="another facility")tx.courseMonitoringEvent.findUnique.mockResolvedValue({...event,evidenceUrl:other,
       audit:{...event.audit,sourceEvidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[other]])}});
-    if(change==="another owner")tx.automationRun.findFirst.mockResolvedValue({id:"active"});
+    if(change==="another owner"){
+      reader.mockImplementation(async (finalUrl:string)=>({finalUrl,
+        html:'<h1>Latah Creek Golf Course</h1><a href="'+portal+'">Book a Tee Time</a>'}));
+      tx.automationRun.findFirst.mockResolvedValue({id:"active"});
+    }
     if(change==="expired"){
       const stateChangedAt=new Date(+at-86400001);
       tx.course.findFirst.mockResolvedValue({...candidate,monitoringStatus:{stateChangedAt}});

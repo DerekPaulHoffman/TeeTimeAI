@@ -875,7 +875,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.58");
+    expect(manifest.version).toBe("1.13.59");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
@@ -932,7 +932,7 @@ describe("local Chrome reader contract", () => {
     );
     expect(backgroundSource).toContain("pending.job?.leaseExpiresAt");
     expect(backgroundSource).toContain("findReusableEzLinksTab(payload.job)");
-    expect(backgroundSource).toContain("return finishJob(sender.tab.id, message.result)");
+    expect(backgroundSource).toContain("return finishJob(sender.tab.id, message.result, undefined, sender)");
     expect(backgroundSource).toContain("pending.closeTabOnFinish !== false");
     expect(backgroundSource).toContain("expired reader job");
     expect(backgroundSource).toContain("requesting fresh signed work");

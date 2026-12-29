@@ -144,6 +144,7 @@ describe("county TeeQuest calendars", () => {
   const button = '<a href="/tee-times">Book Tee Times</a>';
   const url = "https://bookateetime.teequest.com/course/42";
   const frame = '<iframe src="' + url + '"></iframe>';
+  const direct = '<a href="' + url + '">Book Tee Times</a>';
   const page = heading + frame + '<iframe src="https://assets.example/tee-times/script"></iframe>';
   const search = "https://bookateetime.teequest.com/search/42-1/2026-12-19?selectedPlayers=2&selectedHoles=18&resetMember=true";
   const provider = '<input name="selectedCourse" id="course" checked value="42-1"><label for="course">Latah Creek</label>' +
@@ -163,8 +164,9 @@ describe("county TeeQuest calendars", () => {
   }
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it.each([false, true])("proves the exact named, signed-out sheet on the current or linked page (child %s)", async linked => {
-    const transport = stub(linked ? heading + button : page);
+  it.each([[false,page],[true,page],[false,heading+direct],[true,heading+direct]] as const)(
+    "proves the exact named, signed-out sheet on the current or linked page %#", async (linked,landing) => {
+    const transport = stub(linked ? heading + button : landing,landing);
     const source = linked ? child : course.website;
     expect(await proveOutdoorCalendar(course,date)).toMatchObject({
       courseId: course.id, status: "LEARNED", detectedPlatform: "CUSTOM", bookingMethod: "PUBLIC_ONLINE",
@@ -178,13 +180,13 @@ describe("county TeeQuest calendars", () => {
     expect(transport.mock.calls.map(([request]) => request)).toEqual([url,search]);
   });
 
-  it("accepts Liberty Lake only with its own named page and provider address", async () => {
+  it.each([page,heading+direct])("accepts Liberty Lake only with its own named page and provider address %#", async source => {
     const liberty = {
       id: "liberty", name: "Liberty Lake Golf Course",
       address: "24403 E Sprague Ave, Liberty Lake, WA 99019, USA",
       website: "https://www.spokanecounty.gov/1210/Liberty-Lake",
     };
-    const landing = page.replace("Latah Creek","Liberty Lake");
+    const landing = source.replace("Latah Creek","Liberty Lake");
     const identity = provider.replace("Latah Creek","Liberty Lake")
       .replace("2210 E Hangman Valley Road, Spokane, WA 99223","24403 E Sprague Ave, Liberty Lake, WA 99019");
     const mismatch = stub(landing,page,liberty.website);
@@ -194,6 +196,27 @@ describe("county TeeQuest calendars", () => {
     expect(await proveOutdoorCalendar(liberty,date)).toMatchObject({
       courseId:liberty.id, sourceUrl:liberty.website, apiMetadata:{label:"Liberty Lake"},
     });
+  });
+
+  it.each([
+    '<div hidden>'+direct+'</div>', '<div class="d-none">'+direct+'</div>',
+    '<div aria-disabled="true">'+direct+'</div>', '<div style="display:none">'+direct+'</div>',
+    ...['disabled','class="disabled"','aria-hidden="true"','style="pointer-events:none"',
+      'aria-label="Members Only"','aria-label="Book Liberty Lake"','title="Simulator"','onclick="return false"','download']
+      .map(attr=>direct.replace("<a ","<a "+attr+" ")),
+    direct.replace("</a>","<span hidden>Members only</span></a>"),
+    direct.replace("Book Tee Times","Members Only"), direct.replace("https:",""),
+    direct.replace("/42","/42?token=secret"), direct.replace("/42","/42#login"),
+    direct+frame, direct+button, direct+direct.replace("/42","/43"),
+    direct+'<a href="https://spokanecounty.szenconnect.com/">Book Tee Times</a>',
+    direct+'<a href="/other">Book Now</a>', direct+'<div hidden>'+direct.replace("/42","/43")+'</div>',
+    direct+'<a href="https://other.example/tee-times" disabled>Book Tee Times</a>',
+  ])("rejects hidden, disabled, unsafe or competing direct links on either county page %#", async control=>{
+    for(const linked of [false,true]) {
+      const transport=stub(linked?heading+button:heading+control,heading+control);
+      expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+      expect(transport).not.toHaveBeenCalled();
+    }
   });
 
   it.each([

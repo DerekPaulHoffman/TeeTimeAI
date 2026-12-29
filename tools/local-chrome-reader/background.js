@@ -600,6 +600,27 @@ async function backgroundRequest(key, payload) {
   return JSON.parse(reply.body);
 }
 
+function omahaJob(job) {
+  return job?.purpose==="OUTDOOR_DIRECTORY" && job.directory==="omaha" &&
+    job.courseKey==="directory:omaha" && job.bookingUrl==="https://parks.omaha.gov/golf-course/";
+}
+
+// Only classify the disposable tab opened by this worker. No navigation
+// target, title or page content may leave Chrome in a failure report.
+async function unfinishedDirectory(tabId, job) {
+  const tab=await chrome.tabs.get(tabId).catch(()=>null);
+  const readDiagnostic=!tab || tab.id!==tabId ? "TAB_UNAVAILABLE" :
+    tab.status==="loading" ? "STILL_LOADING" :
+    tab.url!==job.bookingUrl ? "ROUTE_CHANGED" : "NO_CALLBACK";
+  const current=(await readPendingJobsSnapshot())[tabId];
+  if(!current?.isolated || current.job.id!==job.id ||
+      !(Math.min(Date.parse(job.leaseExpiresAt),Date.parse(job.expiresAt))>Date.now()))
+    throw Error("Directory assignment changed.");
+  return current.result ?? {purpose:"OUTDOOR_DIRECTORY",directory:"omaha",jobId:job.id,
+    readerVersion:"directory-v1",observedAt:new Date().toISOString(),paused:false,entries:[],
+    readFailure:"NO_RESULT",readDiagnostic};
+}
+
 // This entry point is called only inside a fresh unpaired, headless browser.
 // Content scripts and the allowlist are the same as the installed reader.
 globalThis.readIsolatedCourse = async function readIsolatedCourse(job) {
@@ -608,6 +629,8 @@ globalThis.readIsolatedCourse = async function readIsolatedCourse(job) {
       !(Date.parse(job.leaseExpiresAt) > Date.now()) || !(Date.parse(job.expiresAt) > Date.now())) {
     throw Error("Invalid isolated read.");
   }
+  // Leave time to report a diagnostic before the helper's 32-second cutoff.
+  const diagnoseAt=omahaJob(job) ? Date.now()+30_500 : Infinity;
   const tab = await chrome.tabs.create({ url: job.bookingUrl, active: false });
   await mutatePendingJobs(jobs => {
     jobs[tab.id] = { job, isolated: true, openedAt: new Date().toISOString(), closeTabOnFinish: true };
@@ -617,6 +640,7 @@ globalThis.readIsolatedCourse = async function readIsolatedCourse(job) {
   while (Date.now() < Math.min(Date.parse(job.leaseExpiresAt), Date.parse(job.expiresAt))) {
     const pending = (await readPendingJobsSnapshot())[tab.id];
     if (pending?.result) return pending.result;
+    if(Date.now()>=diagnoseAt)return unfinishedDirectory(tab.id,job);
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   throw Error("Isolated read expired.");
@@ -644,6 +668,8 @@ async function readInBackground(slot, pending, key) {
         throw Error("Background read unavailable.");
       }
       const result = { ...reply.result };
+      if(omahaJob(job) && (result.jobId!==backgroundId || result.purpose!==job.purpose ||
+          result.directory!==job.directory))throw Error("Directory reply mismatch.");
       if ("jobId" in result) result.jobId = job.id;
       await finishJob(slot, result, job);
       return;
@@ -763,10 +789,16 @@ async function submitPendingResult(tabId, pending) {
   }
 }
 
-async function finishJob(tabId, result, expectedJob) {
+async function finishJob(tabId, result, expectedJob, sender) {
   const pending = await mutatePendingJobs((jobs) => {
     const current = jobs[String(tabId)];
     if (!current) return { changed: false, value: null };
+    if(!expectedJob && (omahaJob(current.job) || result?.directory==="omaha") &&
+        (!omahaJob(current.job) || !chrome.runtime.id || sender?.id!==chrome.runtime.id ||
+         sender?.frameId!==0 || sender?.url!==current.job.bookingUrl || sender?.tab?.id!==tabId ||
+         result?.jobId!==current.job.id || result?.directory!=="omaha" || result?.purpose!==current.job.purpose ||
+         !(Math.min(Date.parse(current.job.leaseExpiresAt),Date.parse(current.job.expiresAt))>Date.now())))
+      return {changed:false,value:null};
     if (expectedJob && (current.result || current.job.id !== expectedJob.id ||
         current.job.leaseToken !== expectedJob.leaseToken ||
         !(Date.parse(current.job.leaseExpiresAt || current.job.expiresAt) > Date.now()))) {
@@ -1070,12 +1102,17 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "LOCAL_READER_IDENTIFY_TAB") {
-    return Promise.resolve({ tabId: sender.tab?.id || null });
+    const tabId=sender.tab?.id;
+    const reply={tabId:Number.isInteger(tabId) && tabId>0 ? tabId : null};
+    // Respond synchronously, including on Chrome builds where listener
+    // promises cannot carry a reply to the content script.
+    if(typeof sendResponse==="function") {sendResponse(reply);return;}
+    return Promise.resolve(reply);
   }
   if (message?.type === "LOCAL_READER_RESULT" && sender.tab?.id) {
-    return finishJob(sender.tab.id, message.result);
+    return finishJob(sender.tab.id, message.result, undefined, sender);
   }
   if (message?.type === "LOCAL_READER_SOURCE_PAGE" && sender.tab?.id && sender.url) {
     return observeOfficialSourcePage(sender.tab.id, sender.url, message);

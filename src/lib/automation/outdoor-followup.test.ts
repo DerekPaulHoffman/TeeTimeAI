@@ -1,5 +1,5 @@
 import {expect,it,vi} from "vitest";
-import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget,publicPlayGuide,publicPlayGuideStrategy} from "./outdoor-followup";
+import {balloonFiestaReview,balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget,publicPlayGuide,publicPlayGuideStrategy} from "./outdoor-followup";
 import {chooseOutdoorWork,recordOutdoorAttempt} from "./outdoor-recovery";
 
 it("follows the exact course's play guide and rechecks for a new public tee sheet",async()=>{
@@ -216,6 +216,45 @@ const portal="https://spokanecounty.szenconnect.com/";
 const balloon={name:"Golf & Event Center at Balloon Fiesta Park",address:"9401 Balloon Museum Dr NE, Albuquerque, NM 87113, USA",
   website:"http://www.cabq.gov/golf/golf-training-center"};
 const closure="Fall/Winter 2026-2027 | November 1 to March 31 CLOSED For our golf customers seeking alternatives";
+const cityHeading='<h1 class="documentFirstHeading">Golf Center at Balloon Fiesta Park</h1>';
+const cityCalendar="https://golf-event-center-at-balloon-fiesta-park.book.teeitup.com/?course=41";
+const cityButton='<a href="'+cityCalendar+'">Book a Tee Time</a>';
+const winter=new Date("2026-12-24T12:00Z");
+function seasonalCheck(html:string) {
+  const page={html,finalUrl:balloonFiestaSource(balloon)!};
+  const observe=vi.fn(),read=vi.fn(async()=>page);
+  return {review:balloonFiestaReview(balloon,page,winter),observe,read,
+    check:()=>checkOutdoorSource(balloon,async()=>false,{read,observe,now:()=>winter})};
+}
+it.each([closure,"Closed for the season","Online reservations are temporarily unavailable","Tee times are paused"])(
+  "attributes the visible city notice before considering other booking links (%s)",async notice=>{
+    for(const button of ["",cityButton]) {
+      const {review,observe,check,read}=seasonalCheck(cityHeading+"<p>"+notice+"</p>"+button);
+      expect(review).toEqual({kind:"closed"});
+      expect(await check()).toBe("RECHECK_REOPENING");
+      expect(observe).toHaveBeenCalledExactlyOnceWith({kind:"official",reason:"RECHECK_REOPENING",url:balloonFiestaSource(balloon)});
+      expect(read).toHaveBeenCalledOnce();
+    }
+  });
+it.each(["","<h1>Other Course</h1>",cityHeading+"<h1>Other Course</h1>",'<div hidden>'+cityHeading+'</div>',
+  '<div class="d-none">'+cityHeading+'</div>'])("requires the visible reviewed city heading for a closure (%s)",async heading=>{
+  const {review,observe,check}=seasonalCheck(heading+"<p>"+closure+"</p>"+cityButton);
+  expect(review).toBeNull();
+  expect(await check()).toBe("NO_CORROBORATED_VENUE");
+  expect(observe).not.toHaveBeenCalled();
+});
+it.each(["hidden","inert",'aria-hidden="TRUE"','class="panel d-none"','style="display: none"',
+  'style="visibility:hidden"','style="opacity:0 !important"'])("ignores a hidden seasonal panel on reopening (%s)",async hidden=>{
+  const html=cityHeading+"<aside "+hidden+"><p>"+closure+"</p><p>Closed for the season</p>"+
+    cityButton.replace("course=41","course=99")+"</aside><p>Visitors welcome.</p>";
+  const {review,observe,check}=seasonalCheck(html+cityButton);
+  expect(review).toMatchObject({kind:"review",facts:{links:[{url:cityCalendar}],text:expect.not.stringMatching(/closed|winter/iu)}});
+  expect(await check()).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(observe).not.toHaveBeenCalled();
+  const noLink=seasonalCheck(html);
+  expect(await noLink.check()).toBe("NO_VERIFIED_CALENDAR");
+  expect(noLink.observe).not.toHaveBeenCalled();
+});
 it("reads the exact verified Balloon Fiesta source and prioritizes its current dated closure over generic booking links",async()=>{
   const official=balloonFiestaSource(balloon)!;
   expect(outdoorReadTarget(balloon).website).toBe(official);
@@ -242,7 +281,7 @@ it("does not apply the closure to a different venue, source, address, season or 
     expect(balloonFiestaSeasonClosed({...balloon,...change},closure,new Date("2026-12-24T12:00Z"))).toBe(false);
   }
   expect(balloonFiestaSeasonClosed(balloon,closure.replace("2026-2027","2025-2026"),new Date("2026-12-24T12:00Z"))).toBe(false);
-  const read=async(finalUrl:string)=>({finalUrl,html:'<a href="https://calendar.example/">Book Tee Times</a>'});
+  const read=async(finalUrl:string)=>({finalUrl,html:cityHeading+'<a href="https://calendar.example/">Book Tee Times</a>'});
   expect(await checkOutdoorSource(balloon,async()=>false,{read,now:()=>new Date("2026-12-24T12:00Z")})).toBe("CHECK_NEW_BOOKING_LINK");
 });
 it("discovers a replacement official county link without fetching it or the obsolete portal",async()=>{

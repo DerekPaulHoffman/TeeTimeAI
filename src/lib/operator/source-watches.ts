@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
-import { observedWatchPlans } from "@/lib/automation/outdoor-source-evidence";
+import { observedWatchPlans, type SourceEvidence } from "@/lib/automation/outdoor-source-evidence";
 import { outdoorWatchVersion, readSourceWatches, type DisplayWatch } from "@/lib/automation/outdoor-watch";
-import { previousOmahaPause } from "@/lib/local-reader/outdoor-directory";
+import { omahaReaderHistory } from "@/lib/local-reader/outdoor-directory";
 
 // Use the same scheduler evidence in the inventory, aggregate reports and detail.
 // A caller using a snapshot must supply that snapshot's client.
@@ -26,15 +26,26 @@ export async function loadOperatorSourceWatches(
     return watch && +course.updatedAt <= watch.checked &&
       (watch.reason === "DIRECTORY_READ_DENIED" || watch.reason === "DIRECTORY_SERVER_DENIED");
   });
-  const [verified, previous] = await Promise.all([
-    observedWatchPlans(database, plan, courses),
-    denied.length ? previousOmahaPause(database, now).catch(() => undefined) : undefined,
+  const evidence = new Map<string, SourceEvidence>();
+  const [verified, history] = await Promise.all([
+    observedWatchPlans(database, plan, courses, denied.length ? evidence : undefined),
+    denied.length ? omahaReaderHistory(database, now).catch(() => undefined) : undefined,
   ]);
   const display = new Map<string, DisplayWatch>(verified);
-  if (previous) for (const course of denied) {
+  if (history) for (const course of denied) {
     const watch = verified.get(course.id);
-    if (watch && previous >= +course.updatedAt && previous < watch.checked)
-      display.set(course.id, { ...watch, previousPauseAt: previous });
+    if (!watch) continue;
+    const { previous, failures } = history;
+    const row: DisplayWatch = { ...watch };
+    if (previous && previous >= +course.updatedAt && previous < watch.checked) row.previousPauseAt = previous;
+    // A different attempt (even on the same directory) cannot explain this check.
+    const source = evidence.get(course.id);
+    if (source?.kind === "directoryProbe") {
+      const failure = failures.get(source.job);
+      if (failure && failure.observed === source.observed && failure.observed >= +course.updatedAt)
+        row.readDiagnostic = failure.diagnostic;
+    }
+    display.set(course.id, row);
   }
   return display;
 }

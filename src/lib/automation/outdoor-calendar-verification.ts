@@ -145,19 +145,19 @@ export function exactPublicSheet(html: string, course: string, landing: URL) {
 }
 
 export function inspectPage(html: string, base: string, name: string) {
-  return inspectMarkup(html, base, name, false);
+  return inspectMarkup(html, base, name);
 }
 
 // A link offered beside a sign-in button can replace a saved destination.
 // Only use visible, enabled controls and identity evidence for that decision.
 export function inspectSignInPage(html:string,base:string,name:string) {
   const state={ambiguous:false};
-  const facts=inspectMarkup(html,base,name,true,state);
+  const facts=inspectMarkup(html,base,name,state);
   return {...facts,ambiguous:state.ambiguous};
 }
 
-function inspectMarkup(html: string, base: string, name: string, visibleCalendar: boolean,
-    signIn?:{ambiguous:boolean}) {
+function inspectMarkup(html: string, base: string, name: string,
+    controls?:{ambiguous:boolean; county?:boolean}) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -170,18 +170,21 @@ function inspectMarkup(html: string, base: string, name: string, visibleCalendar
       ["script", "style", "template", "noscript"].includes(node.tagName)
     )
       return "";
-    if (visibleCalendar && "tagName" in node && node.attrs.some(({ name, value }) =>
+    if (controls && "tagName" in node && node.attrs.some(({ name, value }) =>
       name === "hidden" || name === "inert" || (name === "aria-hidden" && /^true$/i.test(value)) ||
       (name === "style" && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0\b)/i.test(value)) ||
       (node.tagName === "iframe" && (name === "srcdoc" || (["height", "width"].includes(name) && /^0(?:px)?$/.test(value))))
     )) return "";
-    if(signIn && "tagName" in node) {
+    if(controls && "tagName" in node) {
       const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
+      if(controls.county && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
+          /(?:^|;)\s*pointer-events\s*:\s*none/iu.test(attr("style")??"") ||
+          (node.tagName==="details" && attr("open")===undefined)))return "";
       if(["head","title","form"].includes(node.tagName) || attr("disabled")!==undefined ||
           ["aria-disabled","aria-hidden"].some(key=>attr(key)?.trim().toLowerCase()==="true") ||
           /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??"") ||
           /(?:^|;)\s*visibility\s*:\s*collapse/iu.test(attr("style")??""))return "";
-      if(node.tagName==="iframe" && /captcha|challenge/iu.test(attr("src")??""))signIn.ambiguous=true;
+      if(node.tagName==="iframe" && /captcha|challenge/iu.test(attr("src")??""))controls.ambiguous=true;
     }
     const text = node.childNodes
       .map(visit)
@@ -192,7 +195,7 @@ function inspectMarkup(html: string, base: string, name: string, visibleCalendar
       if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
       if (node.tagName === "iframe") {
         const src = node.attrs.find(a => a.name === "src")?.value;
-        if (src && URL.canParse(src, base)) frames.push(visibleCalendar && !signIn ? src : new URL(src, base).href);
+        if (src && URL.canParse(src, base)) frames.push(controls?.county ? src : new URL(src, base).href);
       }
       if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
         headings.push(text);
@@ -201,10 +204,14 @@ function inspectMarkup(html: string, base: string, name: string, visibleCalendar
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
-        if(signIn && (teeItUpFacilityUrl.test(url) || /\btee times?\b/iu.test(text)) &&
+        if(controls?.county && (teeQuestCalendar.test(url) || countyBookingButton.test(text)) &&
+            ((teeQuestCalendar.test(url) && href!==url) || node.attrs.some(a=>a.name==="onclick" || a.name==="download" ||
+              ((a.name==="aria-label" || a.name==="title") && !countyBookingButton.test(a.value.trim())))))
+          controls.ambiguous=true;
+        if(controls && (teeItUpFacilityUrl.test(url) || /\btee times?\b/iu.test(text)) &&
             node.attrs.some(a=>(a.name==="aria-label" || a.name==="title") &&
               /\b(?:members?[- ]only|private|indoor|simulators?|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/iu.test(a.value)))
-          signIn.ambiguous=true;
+          controls.ambiguous=true;
         links.push({ url, label: text });
       }
     }
@@ -439,7 +446,8 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
   if (sheet.slots.length) return proof;
 }
 
-const teeQuestFrame = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
+const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
+const countyBookingButton = /^book (?:a )?tee times?$/i;
 type OfficialPage = { html: string; finalUrl: string };
 
 function reviewedCountyPath(value: string) {
@@ -450,13 +458,15 @@ function reviewedCountyPath(value: string) {
 
 // A county operates several courses. Do not borrow a sibling's page, inherit
 // the first page's heading on a child, or pick one of competing destinations.
-async function countyTeeQuestSource(course: Venue, initial: OfficialPage, read:typeof readOfficialOutdoorPage) {
+async function countyTeeQuestSource(course: Venue, initial: OfficialPage, initialFacts: ReturnType<typeof inspectPage>,
+    read:typeof readOfficialOutdoorPage) {
   const { outdoorSourceHints } = await import("./outdoor-source-report");
   const origin = new URL(course.website).origin;
   let page = initial;
   for (let depth = 0; depth < 2; depth++) {
-    const facts = inspectMarkup(page.html, page.finalUrl, course.name, true);
-    if (facts.headings.length !== 1 ||
+    const controls = {ambiguous:false, county:true};
+    const facts = inspectMarkup(page.html, page.finalUrl, course.name, controls);
+    if (controls.ambiguous || facts.headings.length !== 1 ||
         facts.titles.some(t => /\bgolf (?:course|club)$/i.test(t) && normalize(t) !== normalize(course.name)) ||
         restrictedPlay(facts.text) || /\b(?:sign[- ]?in|log[- ]?in|account required|captcha|verify you are human)\b/i.test(facts.text) ||
         facts.links.some(l => driverSignIn.test(l.url))) return;
@@ -465,17 +475,24 @@ async function countyTeeQuestSource(course: Venue, initial: OfficialPage, read:t
     });
     if (hints.reason !== "CHECK_COURSE_IDENTITY" || hints.urls.length !== 1) return;
     const [url] = hints.urls;
-    const links = teeTimeDestinations(facts.links);
+    // Hidden or disabled alternatives can veto this page, but only an
+    // enabled, visible control can attest to the selected destination.
+    const all = depth ? inspectPage(page.html,page.finalUrl,course.name) : initialFacts;
+    const destinations = new Set(teeTimeDestinations(all.links));
+    const links = all.links.filter(link => destinations.has(link.url) ||
+      /^(?:book|reserve) (?:now|online)$/i.test(link.label) ||
+      ["bookateetime.teequest.com","spokanecounty.szenconnect.com"].includes(new URL(link.url).hostname));
+    const button = links.length===1 && links[0].url===url && countyBookingButton.test(links[0].label) &&
+      facts.links.some(l => l.url===url && countyBookingButton.test(l.label));
     // Ignore static assets only. Unknown frames, even when filtered out as
     // discovery hints, must not compete with a verified calendar.
-    const frames = facts.frames.filter(src => !/^https:\/\/[^/?#@]+\/(?:[^/?#]+\/)*(?:script|[^/?#]+\.(?:js|css))$/i.test(src));
-    if (teeQuestFrame.test(url)) {
-      if (frames.length !== 1 || frames[0] !== url || links.length) return;
+    const frames = all.frames.filter(src => !/^https:\/\/[^/?#@]+\/(?:[^/?#]+\/)*(?:script|[^/?#]+\.(?:js|css))$/i.test(src));
+    if (teeQuestCalendar.test(url)) {
+      const embedded = frames.length===1 && frames[0]===url && facts.frames.includes(url) && !links.length;
+      if (!embedded && !(button && !frames.length)) return;
       return { source: page, url };
     }
-    if (depth || frames.length || links.length !== 1 || links[0] !== url ||
-        ![origin + "/tee-times", origin + "/tee-times/"].includes(url) ||
-        !facts.links.some(l => l.url === url && /^book (?:a )?tee times?$/i.test(l.label))) return;
+    if (depth || frames.length || !button || ![origin + "/tee-times", origin + "/tee-times/"].includes(url)) return;
     page = await read(url, course.website);
     if (page.finalUrl !== url) return;
   }
@@ -524,14 +541,15 @@ export async function proveOutdoorCalendar(
   if (county ? ![course.website, course.website + "/"].includes(page.finalUrl) : reviewedCountyPath(page.finalUrl)) return;
   let facts = inspectPage(page.html, page.finalUrl, course.name);
   const countyCalendar = county && (facts.frames.some(url => new URL(url).hostname === "bookateetime.teequest.com") ||
-    facts.links.some(l => /^\/tee-?times\/?$/i.test(new URL(l.url).pathname)));
+    facts.links.some(l => new URL(l.url).hostname==="bookateetime.teequest.com" ||
+      /^\/tee-?times\/?$/i.test(new URL(l.url).pathname)));
   const redirect=countyCalendar ? undefined : publicBookingRedirect(page.html,page.finalUrl);
   if (redirect) {
     const result=await redirectedCalendar(course,date,page.finalUrl,redirect);
     if (result) return result;
   }
   if (course.address) {
-    const calendar = county ? (countyCalendar ? await countyTeeQuestSource(course, page, read) : undefined) :
+    const calendar = county ? (countyCalendar ? await countyTeeQuestSource(course, page, facts, read) : undefined) :
       await linkedTeeQuestSource(course, page, facts);
     if (countyCalendar && !calendar) return;
     if (calendar) {
