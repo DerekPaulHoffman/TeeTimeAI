@@ -43,6 +43,7 @@ import {
   readCourseSupportRemediationDirective,
   readCourseSupportRemediationClaimAttempt,
   courseSupportBatchReservesCheckout,
+  isRuntimeBearingCourseSupportPath,
   courseSupportRecoveryBatchesConflict,
   courseSupportRecoveryPathsConflict,
 } from "./course-support-batches";
@@ -824,7 +825,9 @@ export async function planCourseSupportCourseDispatch(input: {
       }
     }
     const continuation = outdoorOnly || retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
-    const fullRepairContinuationItems = input.outdoorBackground || retryOf ? [] : await collectOwnedFullRepairContinuations(tx, activeBatches, now);
+    const repairAttention = { contractMissingRuntimePathCount: 0 };
+    const fullRepairContinuationItems = input.outdoorBackground || retryOf ? [] :
+      await collectOwnedFullRepairContinuations(tx, activeBatches, now, repairAttention);
     // activeCount measures occupied capacity. It includes overdue owners
     // whose paths remain protected even though their lease has ended.
     // Report the lease evidence independently, without changing admission.
@@ -852,6 +855,7 @@ export async function planCourseSupportCourseDispatch(input: {
         boundCount: runs.filter((run) => run.status === "RUNNING" && run.parsed?.state === "BOUND").length,
         runtimeHoldCount: activeBatches.length - capacityBatches.length,
         expiredRecoveredImplementationCount: countExpiredRecoveredImplementations(capacityBatches, now),
+        ...(repairAttention.contractMissingRuntimePathCount ? repairAttention : {}),
         expiredBatchCount: capacityBatches.filter((batch) => batch.leaseExpiresAt <= now).length +
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
@@ -975,7 +979,8 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
 }
 
 export async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
-  activeBatches: readonly RecoveryContinuationBatch[], now: Date) {
+  activeBatches: readonly RecoveryContinuationBatch[], now: Date,
+  attention?: { contractMissingRuntimePathCount: number }) {
   const ids = activeBatches.filter(batch => ["CLAIMED", "VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
     (batch.status === "CLAIMED" ? batch.leaseExpiresAt <= now &&
       readCourseSupportRemediationDirective(batch.summary)?.workMode === "IMPLEMENT_REUSABLE_SUPPORT"
@@ -1034,6 +1039,12 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
         entry.course.providerFamilyKey !== batch.providerFamilyKey || claim.failureFingerprint !== batch.failureFingerprint ||
         audit.target.detachedOutdoor && entry.incident.activeRealSearchCount !== 0 ||
         !retainedContractImplementationPaths({ directive, actionPlan: claim.actionPlan, paths: firstClaimedPaths }))) continue;
+    // This one-use continuation cannot add a path. Registration requires a
+    // runtime change, so a test-only owner needs review, not a spent wake.
+    if (contract && !firstClaimedPaths?.some(isRuntimeBearingCourseSupportPath)) {
+      if (attention) attention.contractMissingRuntimePathCount++;
+      continue;
+    }
     const interruptedPaths = registeredPaths ?? firstClaimedPaths;
     const continuationMode = contract ? "CONTRACT_IMPLEMENTATION" as const :
       pendingImplementation ? "PENDING_IMPLEMENTATION" as const : registeredPaths ? "REGISTERED_IMPLEMENTATION" as const

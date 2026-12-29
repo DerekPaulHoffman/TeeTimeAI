@@ -162,6 +162,78 @@ it("checks both pages before renewing the sign-in observation and never visits t
   expect(read.mock.calls.map(([u])=>u)).toEqual([c.website,detail,c.website,detail]);
 });
 
+it("never verifies a hidden booking alternative even when the matching provider would confirm it",async()=>{
+  const read=pages(homepage+button(login),details+"<div hidden>"+button(sheet)+"</div>");
+  const provider=directory();
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+  expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"SIGN_IN_LINK",urls:[]});
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("SIGN_IN_LINK");
+});
+
+it.each([
+  '<div hidden>', '<div inert>', '<div style="display:none!important">', '<div style="visibility: hidden">',
+  '<div style="opacity:0">', '<div aria-hidden="true">', '<div class="card d-none">',
+  '<div aria-disabled="true">', '<fieldset disabled>', '<form action="/login">',
+])("ignores a stale or disabled alternative under %s on the official homepage",async wrapper=>{
+  const end=wrapper.includes("fieldset")?"fieldset":wrapper.includes("form")?"form":"div";
+  const home=homepage+button(login)+wrapper+button(sheet)+"</"+end+">";
+  const read=pages(home,details+button(login)),provider=directory();
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+  expect((await signInSourceReport(c,vi.fn(),read))?.urls).toEqual([]);
+  expect(await checkOutdoorSource(c,async()=>false,{read})).not.toBe("CHECK_NEW_BOOKING_LINK");
+});
+
+it("still verifies a visible sheet beside stale hidden accounts and alternatives",async()=>{
+  const stale='<div hidden>'+button(login.replace("fixture","formerly"))+button(sheet+"2")+'</div>';
+  const read=pages(homepage+button(login)+stale,details+stale+button(sheet)),provider=directory();
+  expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toMatchObject({
+    signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet}}});
+  expect(provider).toHaveBeenCalledOnce();
+  expect(read.mock.calls.every(([url])=>url===c.website || url===detail)).toBe(true);
+});
+
+it("recognizes visible CMS button labels despite a screen-reader annotation",async()=>{
+  const course={...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const cms=(url:string,label:string)=>'<a href="'+url+'" class="elementor-button"><span>'+label+
+    '</span><span class="screen-reader-text">opens in a new tab</span></a>';
+  const read=pages("<h1>Blank Golf Course</h1>"+address+cms(login,"Book Tee Times")+cms(detail,"Course Details"),
+    details+cms(sheet,"Book a Tee Time"));
+  expect(await signInSourceReport(course,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await readCandidateCalendar({} as Db,course,now,read,directory())).toMatchObject({signInReviewAt:now});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,c.website,detail,c.website,detail]);
+});
+
+it("keeps a hidden-only account and calendar out of the less restrictive fallback",async()=>{
+  const course={...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const read=pages("<h1>Blank Golf Course</h1>"+address+"<div hidden>"+button(login)+button(sheet)+"</div>");
+  const provider=directory(),handled=vi.fn();
+  expect(await signInSourceReport(course,vi.fn(),read)).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("NEEDS_RENDERED_REVIEW");
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider,handled)).toBeNull();
+  expect(handled).toHaveBeenCalledOnce();
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it.each([
+  details.replace("<h3>","<h3 hidden>")+button(sheet),
+  details.replace(address,'<span aria-hidden="true">'+address+"</span>")+button(sheet),
+  details.replace(address,'<title>'+address+"</title>")+button(sheet),
+  details+button(sheet).replace("<a ","<a aria-label='Indoor simulator tee times' "),
+  details+button(sheet).replace("<a ","<a title='Members only' "),
+  details+button(sheet)+'<iframe src="https://challenges.cloudflare.com/widget"></iframe>',
+])("requires visible identity and an unambiguous public button on the child page %#",async child=>{
+  const read=pages(homepage+button(login),child),provider=directory();
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+  expect((await signInSourceReport(c,vi.fn(),read))?.urls).toEqual([]);
+  expect(await checkOutdoorSource(c,async()=>false,{read})).not.toBe("CHECK_NEW_BOOKING_LINK");
+});
+
 it("never accepts a different club, ambiguous buttons, a paused source or a changed child page",async()=>{
   const provider=directory();
   for(const read of [

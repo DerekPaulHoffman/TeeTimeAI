@@ -1,12 +1,87 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const { db, loadFleet } = vi.hoisted(() => ({
+  loadFleet: vi.fn(),
+  db: {
+    websiteEvent: { findMany: vi.fn().mockResolvedValue([]) },
+    teeSearch: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(3) },
+    user: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(2) },
+    coursePreference: { findMany: vi.fn().mockResolvedValue([]) },
+    teeTimeMatch: { count: vi.fn().mockResolvedValue(4) },
+    searchEmailDelivery: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(5) },
+    courseSupportIncident: { findMany: vi.fn().mockResolvedValue([]) },
+    websiteFeedback: { findMany: vi.fn().mockResolvedValue([]),
+      groupBy: vi.fn().mockResolvedValue([{ sentiment: "BROKEN", _count: { _all: 6 } }]) },
+    courseProbe: { count: vi.fn().mockResolvedValue(7), groupBy: vi.fn().mockResolvedValue([]) },
+    automationWorkerState: { findMany: vi.fn().mockResolvedValue([
+      { workerKey: "course-support-responder", desiredState: "PAUSED" }
+    ]) },
+    automationRun: { findMany: vi.fn().mockResolvedValue([{ status: "FAILED" }]) },
+    courseSupportBatch: { count: vi.fn().mockResolvedValue(8) },
+    courseDiscoveryJob: { count: vi.fn().mockResolvedValue(9) }
+  }
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: db }));
+vi.mock("./course-fleet", async importOriginal => ({
+  ...await importOriginal<typeof import("./course-fleet")>(), loadOperatorCourseFleet: loadFleet
+}));
+vi.mock("./referrals", () => ({ loadReferralReport: async () => null }));
+vi.mock("./course-support-campaign", () => ({ loadOperatorCourseSupportCampaign: async () => ({ status: "RUNNING" }) }));
 
 import {
   buildCourseSupportResponderAlert,
   buildOperatorDiscoverySummary,
   buildTopCourses,
   countEvents,
-  filterOperatorWorkIncidents
+  filterOperatorWorkIncidents,
+  loadOperatorOverview
 } from "./overview";
+
+describe("operator responder reads", () => {
+  const now = new Date("2026-12-01T15:00:00Z");
+
+  it("starts worker checks alongside the fleet and skips customer reports and delivery details", async () => {
+    vi.clearAllMocks();
+    const watch = { message: "Check again", checkedAt: now, nextAt: new Date(+now + 60000) };
+    const incident = { id: "one", courseId: "A", status: "NEEDS_HUMAN", revision: 2, activeBatchId: null };
+    db.courseSupportIncident.findMany.mockResolvedValueOnce([incident]).mockResolvedValueOnce([{ id: "resolved" }]);
+    loadFleet.mockResolvedValueOnce({ courses: [
+      { id: "A", incident, sourceWatch: watch, activeAlertCount: 0, priorityGroup: "WATCH" }
+    ], counts: { watch: 1 } });
+    const pending = loadOperatorOverview({ days: 7, now, tab: "responder" });
+    expect(loadFleet).toHaveBeenCalledWith({ now });
+    expect(db.automationWorkerState.findMany).toHaveBeenCalledTimes(1);
+    const overview = await pending;
+    for (const query of [db.websiteEvent.findMany, db.teeSearch.findMany, db.user.findMany, db.user.count,
+      db.coursePreference.findMany, db.teeTimeMatch.count, db.searchEmailDelivery.findMany, db.websiteFeedback.findMany,
+      db.courseProbe.count, db.courseProbe.groupBy]) expect(query).not.toHaveBeenCalled();
+    expect(db.teeSearch.count.mock.calls).toEqual(["PUBLIC", "TEST"].map(trafficClass =>
+      [{ where: { status: "ACTIVE", trafficClass } }]));
+    expect(db.searchEmailDelivery.count).toHaveBeenCalledExactlyOnceWith({
+      where: { status: { in: ["PENDING", "SENDING"] } }
+    });
+    expect(overview).toMatchObject({
+      generatedAt: now, range: { days: 7 }, today: { openIssues: 1 },
+      incidents: [{ ...incident, sourceWatch: watch }], resolvedIncidents: [{ id: "resolved" }],
+      courseFleet: { counts: { watch: 1 } }, health: { unresolvedFeedbackCount: 6 },
+      operations: { overdueRepairs: 8, delayedDiscovery: 9, pendingDeliveries: 5,
+        courseSupportAlert: { status: "PAUSED" }, courseSupportCampaign: { status: "RUNNING" },
+        recentRuns: [{ status: "FAILED" }], activeSearches: { public: 3, test: 3 } }
+    });
+  });
+
+  it("retains the complete report when no tab is specified", async () => {
+    loadFleet.mockResolvedValueOnce({ courses: [], counts: {} });
+    db.websiteEvent.findMany.mockResolvedValueOnce([{ name: "page_viewed", createdAt: now }]);
+    db.teeSearch.findMany.mockResolvedValueOnce([{ createdAt: now }]);
+    db.websiteFeedback.findMany.mockResolvedValueOnce([{ id: "lookup" }]);
+    db.courseProbe.groupBy.mockResolvedValueOnce([{ outcome: "NO_MATCH", _count: { _all: 2 } }]);
+    expect(await loadOperatorOverview({ days: 30, now })).toMatchObject({
+      today: { pageViews: 1, newAlerts: 1, newUsers: 2, activeAlerts: 3, matchesFound: 4, matchEmailsSent: 5 },
+      lookupMisses: [{ id: "lookup" }], testProbes: 7, health: { successfulProbes: 2 }
+    });
+  });
+});
 
 describe("operator overview aggregation", () => {
   it("ranks courses by real saved selections and counts distinct owners", () => {

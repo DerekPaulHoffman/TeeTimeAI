@@ -1251,4 +1251,6 @@ export function createOperatorCourseSupportCampaignDependencies(
   };
 }
 
-const defaultDependencies = createOperatorCourseSupportCampaignDependencies();
+const defaultDependencies = createOperatorCourseSupportCampaignDependencies(prisma, {
+  batchHistoryReads: true,
+});

@@ -1,4 +1,4 @@
-import { driverSignIn, inspectPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { driverSignIn, inspectPage, inspectSignInPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
@@ -54,19 +54,29 @@ function namedPage(c:Site, facts:Facts, detail:boolean) {
 const button=/^(?:(?:book|reserve|find|view|online) )?(?:a |your |public |online )?tee times?$|^check openings$|^golf reservations$/i;
 const review={kind:"review"} as const;
 
+// The initial parse also includes screen-reader notes and hidden navigation.
+// Use that only to select the stricter review, never as booking evidence.
+export function signInNavigation(links:Facts["links"],origin:string) {
+  return links.some(l=>(driverSignIn.test(l.url) && (button.test(l.label) || /\btee times?\b/i.test(l.label))) ||
+    (l.url===origin+"/course-details/" && /\bcourse details\b/i.test(l.label)));
+}
+
 // Never request the sign-in destination. Inspect at most one public details
 // or rates page linked from the course home. A different login, multiple
 // calendars or an unknown competing button prevents automatic replacement.
-export async function inspectSignInSite(c:Site, landing:string, home:Facts, read:Read,
+export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:string}, scope:Facts, read:Read,
   onReview?:()=>void, observe?:(page:SourceEvidence)=>void) {
+  const landing=page.finalUrl;
   if(!c.website || !c.address || !URL.canParse(c.website) || !URL.canParse(landing) ||
       (c.detectedBookingUrl && !driverSignIn.test(c.detectedBookingUrl)))return null;
   const site=new URL(c.website), root=new URL(landing);
+  if(!c.detectedBookingUrl && !signInNavigation(scope.links,root.origin))return null;
+  onReview?.();
+  const home=inspectSignInPage(page.html,landing,c.name);
   const detailLinks=new Set(home.links.filter(l=>/^course details$/i.test(l.label)).map(l=>l.url));
   const details=detailLinks.size===1 && detailLinks.has(root.origin+"/course-details/");
   const driver=driverSignIn.test(c.detectedBookingUrl??"") || home.links.some(l=>driverSignIn.test(l.url) && button.test(l.label));
-  if(!c.detectedBookingUrl && !details && !driver)return null;
-  onReview?.();
+  if(detailLinks.size && !details)return review;
   const identity=namedPage(c,home,false);
   if(!["https:","http:"].includes(site.protocol) || root.protocol!=="https:" ||
       [site,root].some(url=>url.port || url.username || url.password || url.search || url.hash || url.pathname!=="/") ||
@@ -78,7 +88,8 @@ export async function inspectSignInSite(c:Site, landing:string, home:Facts, read
   let located=identity==="located";
   let loginButton=false;
   let next=details ? root.origin+"/course-details/" : null;
-  function inspect(page:Facts, detail:boolean) {
+  function inspect(page:ReturnType<typeof inspectSignInPage>, detail:boolean) {
+    if(page.ambiguous)return false;
     const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
     observe?.(evidence);
     const hints=outdoorSourceHints(evidence);
@@ -111,7 +122,7 @@ export async function inspectSignInSite(c:Site, landing:string, home:Facts, read
   if(next) {
     const child=await read(next,root.href);
     if(child.finalUrl!==next)return review;
-    const facts=inspectPage(child.html,child.finalUrl,c.name);
+    const facts=inspectSignInPage(child.html,child.finalUrl,c.name);
     if(namedPage(c,facts,true)!=="located" || !inspect(facts,true))return review;
     if(details && driver)located=true;
   }
@@ -132,7 +143,7 @@ export async function signInSourceReport(c:Site, observe:(page:SourceEvidence)=>
   url.protocol="https:";
   const page=await read(url.href,url.href);
   const facts=inspectPage(page.html,page.finalUrl,c.name);
-  const result=await inspectSignInSite(c,page.finalUrl,facts,read,undefined,observe);
+  const result=await inspectSignInSite(c,page,facts,read,undefined,observe);
   if(!result)return null;
   if(result.kind==="calendar" || result.kind==="lead")return {reason:"CHECK_COURSE_IDENTITY",urls:[result.url]};
   return {reason:result.kind==="login"?"SIGN_IN_LINK":"NEEDS_RENDERED_REVIEW",urls:[]};

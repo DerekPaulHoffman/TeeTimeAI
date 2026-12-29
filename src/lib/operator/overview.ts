@@ -128,7 +128,60 @@ async function countOutdoorQueue(now: Date) {
   }).length;
 }
 
+function loadWorkerHealth(now: Date) {
+  return Promise.all([
+    prisma.automationWorkerState.findMany({
+      orderBy: { workerKey: "asc" },
+      select: {
+        workerKey: true,
+        desiredState: true,
+        graceSeconds: true,
+        lastHeartbeatAt: true,
+        lastCompletedAt: true,
+        lastOutcome: true,
+        monitoringStartedAt: true,
+        nextExpectedAt: true,
+        overdueSince: true,
+        runtimeVersion: true
+      }
+    }),
+    prisma.automationRun.findMany({
+      orderBy: { startedAt: "desc" },
+      take: 12,
+      select: {
+        kind: true,
+        status: true,
+        outcome: true,
+        startedAt: true,
+        completedAt: true,
+        runtimeVersion: true
+      }
+    }),
+    prisma.teeSearch.count({
+      where: { status: "ACTIVE", trafficClass: "PUBLIC" }
+    }),
+    prisma.teeSearch.count({
+      where: { status: "ACTIVE", trafficClass: "TEST" }
+    }),
+    prisma.courseSupportBatch.count({
+      where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] }, completedAt: null, leaseExpiresAt: { lt: now } }
+    }),
+    prisma.courseDiscoveryJob.count({
+      where: { OR: [
+        { status: "QUEUED", createdAt: { lt: new Date(now.getTime() - 120_000) } },
+        { status: "RUNNING", leaseExpiresAt: { lt: now } },
+      ] }
+    }),
+    prisma.searchEmailDelivery.count({
+      where: { status: { in: ["PENDING", "SENDING"] } }
+    })
+  ]);
+}
+
 export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; tab?: string }) {
+  // The responder uses the current course queue and worker health. Keep the
+  // full reports available to other tabs and callers requesting every section.
+  const responderOnly = input.tab === "responder";
   const responder = !input.tab || input.tab === "responder";
   const customers = !input.tab || input.tab === "customers";
   const now = input.now ?? new Date();
@@ -156,9 +209,10 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     probeCounts,
     courseFleet,
     courseSupportCampaign,
-    queueCount
+    queueCount,
+    responderHealth
   ] = await Promise.all([
-    prisma.websiteEvent.findMany({
+    responderOnly ? [] : prisma.websiteEvent.findMany({
       where: {
         createdAt: { gte: range.start, lt: range.end },
         trafficClass: NON_SYNTHETIC_TRAFFIC,
@@ -171,7 +225,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       }
     }),
     customers ? loadReferralReport(range) : null,
-    prisma.teeSearch.findMany({
+    responderOnly ? [] : prisma.teeSearch.findMany({
       where: {
         createdAt: { gte: range.start, lt: range.end },
         trafficClass: NON_SYNTHETIC_TRAFFIC
@@ -217,7 +271,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         }
       }
     }),
-    prisma.user.count({
+    responderOnly ? 0 : prisma.user.count({
       where: {
         createdAt: { gte: range.todayStart, lt: range.end },
         OR: [
@@ -232,13 +286,13 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         ]
       }
     }),
-    prisma.teeSearch.count({
+    responderOnly ? 0 : prisma.teeSearch.count({
       where: {
         status: "ACTIVE",
         trafficClass: NON_SYNTHETIC_TRAFFIC
       }
     }),
-    prisma.teeTimeMatch.count({
+    responderOnly ? 0 : prisma.teeTimeMatch.count({
       where: {
         firstSeenAt: { gte: range.todayStart, lt: range.end },
         teeSearch: {
@@ -246,7 +300,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         }
       }
     }),
-    prisma.searchEmailDelivery.count({
+    responderOnly ? 0 : prisma.searchEmailDelivery.count({
       where: {
         kind: "MATCH",
         status: "SENT",
@@ -327,7 +381,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       by: ["sentiment"], _count: { _all: true },
       where: { resolvedAt: null, trafficClass: NON_SYNTHETIC_TRAFFIC }
     }),
-    prisma.websiteFeedback.findMany({
+    responderOnly ? [] : prisma.websiteFeedback.findMany({
       where: {
         resolvedAt: null,
         message: { startsWith: "[COURSE\\_LOOKUP\\_MISS]" },
@@ -341,7 +395,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         createdAt: true
       }
     }),
-    prisma.courseProbe.count({ where: { observedAt: { gte: recentProbeSince, lte: now }, teeSearch: { trafficClass: "TEST" } } }),
+    responderOnly ? 0 : prisma.courseProbe.count({ where: { observedAt: { gte: recentProbeSince, lte: now }, teeSearch: { trafficClass: "TEST" } } }),
     !customers ? [] : prisma.user.findMany({
       where: {
         OR: [
@@ -382,7 +436,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         }
       }
     }),
-    prisma.teeSearch.findMany({
+    responderOnly ? [] : prisma.teeSearch.findMany({
       where: {
         status: "ACTIVE",
         trafficClass: NON_SYNTHETIC_TRAFFIC,
@@ -417,7 +471,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         }
       }
     }),
-    prisma.searchEmailDelivery.findMany({
+    responderOnly ? [] : prisma.searchEmailDelivery.findMany({
       where: {
         kind: { in: ["SETUP", "DAILY", "MATCH"] },
         teeSearch: {
@@ -452,7 +506,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
         }
       }
     }),
-    prisma.courseProbe.groupBy({
+    responderOnly ? [] : prisma.courseProbe.groupBy({
       by: ["outcome"],
       where: {
         observedAt: { gte: recentProbeSince, lte: now },
@@ -466,7 +520,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     }),
     responder ? loadOperatorCourseFleet({ now }) : { courses: [], counts: summarizeCourseInventory([]) },
     responder ? loadOperatorCourseSupportCampaign({ now }) : null,
-    responder ? null : countOutdoorQueue(now)
+    responder ? null : countOutdoorQueue(now),
+    responderOnly ? loadWorkerHealth(now) : null
   ]);
 
   const topCourses = buildTopCourses(rangePreferences);
@@ -518,53 +573,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     overdueRepairs,
     delayedDiscovery,
     pendingDeliveries
-  ] = await Promise.all([
-    prisma.automationWorkerState.findMany({
-      orderBy: { workerKey: "asc" },
-      select: {
-        workerKey: true,
-        desiredState: true,
-        graceSeconds: true,
-        lastHeartbeatAt: true,
-        lastCompletedAt: true,
-        lastOutcome: true,
-        monitoringStartedAt: true,
-        nextExpectedAt: true,
-        overdueSince: true,
-        runtimeVersion: true
-      }
-    }),
-    prisma.automationRun.findMany({
-      orderBy: { startedAt: "desc" },
-      take: 12,
-      select: {
-        kind: true,
-        status: true,
-        outcome: true,
-        startedAt: true,
-        completedAt: true,
-        runtimeVersion: true
-      }
-    }),
-    prisma.teeSearch.count({
-      where: { status: "ACTIVE", trafficClass: "PUBLIC" }
-    }),
-    prisma.teeSearch.count({
-      where: { status: "ACTIVE", trafficClass: "TEST" }
-    }),
-    prisma.courseSupportBatch.count({
-      where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] }, completedAt: null, leaseExpiresAt: { lt: now } }
-    }),
-    prisma.courseDiscoveryJob.count({
-      where: { OR: [
-        { status: "QUEUED", createdAt: { lt: new Date(now.getTime() - 120_000) } },
-        { status: "RUNNING", leaseExpiresAt: { lt: now } },
-      ] }
-    }),
-    prisma.searchEmailDelivery.count({
-      where: { status: { in: ["PENDING", "SENDING"] } }
-    })
-  ]);
+  ] = responderHealth ?? await loadWorkerHealth(now);
   const courseSupportWorker = workerStates.find(
     (worker) => worker.workerKey === "course-support-responder"
   );

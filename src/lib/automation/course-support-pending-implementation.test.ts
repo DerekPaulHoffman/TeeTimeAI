@@ -72,6 +72,39 @@ describe("scheduled implementation follow-through", () => {
     expect(f.batch).toEqual(before);
   });
 
+  it.each([
+    ["tests/contracts.ts"], ["src/lib/provider.test.ts"], ["src/lib/__tests__/provider.ts", "scripts/Provider.SPEC.js"],
+  ])("preserves the one-use wake and reports an incomplete contract plan for %s", async (...paths) => {
+    const { batch, tx, now } = contractFixture();
+    batch.summary.plannedPaths = paths;
+    const before = structuredClone(batch);
+    const attention = { contractMissingRuntimePathCount: 0 };
+    expect(await collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient,
+      [batch] as never, now, attention)).toEqual([]);
+    expect(attention.contractMissingRuntimePathCount).toBe(1);
+    expect(batch).toEqual(before);
+    expect(tx.providerRequestLease.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("keeps a mixed runtime and regression scope intact without waking a previously recovered owner", async () => {
+    const { batch, tx, now } = contractFixture();
+    batch.summary.plannedPaths.unshift("src/lib/provider.test.ts");
+    const attention = { contractMissingRuntimePathCount: 0 };
+    const plan = () => collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient,
+      [batch] as never, now, attention);
+    expect(await plan()).toMatchObject([{ continuationMode: "CONTRACT_IMPLEMENTATION",
+      plannedPaths: batch.summary.plannedPaths, threadId: batch.ownerThreadId }]);
+    const owner = batch.ownerThreadId;
+    batch.summary = appendCourseSupportLineage(batch.summary, {
+      kind: "RECOVERY_TRANSFER", actorThreadId: owner, ownerThreadId: owner, previousOwnerThreadId: owner,
+    }, new Date(+batch.leaseExpiresAt - 1000)) as typeof batch.summary;
+    const recovered = structuredClone(batch);
+    expect(await plan()).toEqual([]);
+    expect(batch).toEqual(recovered);
+    expect(countExpiredRecoveredImplementations([batch] as never, now)).toBe(1);
+    expect(attention.contractMissingRuntimePathCount).toBe(0);
+  });
+
   it("names only current overdue repairs with proven same-owner recovery in the operator report",async()=>{
     const {batch,now}=contractFixture();
     const owner=batch.ownerThreadId;

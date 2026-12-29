@@ -97,7 +97,7 @@ const providerCourseSnapshot = {
   bookingWindowEvidenceUrl: null,
   automationEligibility: "UNKNOWN" as const,
   automationReason: "NONE" as const,
-  monitoringMode: "STANDARD" as const,
+  monitoringMode: "AUTOMATIC" as const,
   bookingAccessMode: "UNKNOWN",
   intelligenceVerifiedAt: null,
   intelligenceReviewAt: null,
@@ -962,6 +962,66 @@ describe("parked course campaign", () => {
           }),
         }),
       }),
+    );
+  });
+
+  it("batches the operator history by exact incident and cycle without sharing proof between courses", async () => {
+    const snapshots = Array.from({ length: 23 }, (_, i) => {
+      const id = `incident-${i + 1}`;
+      const cycle = 3 + i % 4;
+      return {
+        ...campaignParkedRow({
+          cycle,
+          attemptLedger: null,
+          batchIncidents: [],
+          events: [{
+            id: `parked-${id}`, incidentId: id, eventType: "HUMAN_REVIEW_REQUESTED",
+            source: "RECOVERY_CRON", failureFingerprint: "SOURCE:MISSING",
+            occurredAt: new Date("2026-08-20T12:30:00.000Z"),
+            audit: { cycle, customerState: "NEEDS_HUMAN_REVIEW",
+              parkedUntilMaterialChange: true, automationStalled: true },
+          }],
+        }),
+        id,
+        courseId: `course-${i + 1}`,
+      };
+    });
+    const members = snapshots.map((row, i) => member(i + 1, {
+      cycle: row.cycle,
+      revision: row.revision,
+      monitoringRevision: row.course.monitoringStatus.revision,
+      providerSnapshotFingerprint: buildCourseSupportProviderSnapshotFingerprint(providerCourseSnapshot),
+      attemptLedgerFingerprint: createParkedCourseCampaignAttemptLedgerFingerprint(null),
+      playbookConclusion: "INCOMPLETE", latestProbeAt: null, latestDiscoveryAt: null,
+    }));
+    const audit = createParkedCourseCampaignAudit({ expectedCount: members.length, capturedAt, members });
+    const findMany = vi.fn().mockResolvedValueOnce(snapshots)
+      .mockResolvedValueOnce([
+        ...snapshots.slice(5, 20).reverse(),
+        // Missing, duplicate, stale, wrong parent and wrong nested cycle.
+        snapshots[1], snapshots[1],
+        { ...snapshots[2], cycle: 8 },
+        { ...snapshots[3], batchIncidents: [{ incidentId: snapshots[2].id, cycle: snapshots[3].cycle }] },
+        { ...snapshots[4], batchIncidents: [{ incidentId: snapshots[4].id, cycle: 7 }] },
+      ])
+      .mockResolvedValueOnce(snapshots.slice(20).reverse());
+    const planned = await loadParkedCourseCampaignAdmissionMembers(
+      audit, { courseSupportIncident: { findMany } } as never,
+      "campaign-run-1", "a".repeat(40), new Date("2026-08-20T13:00:00.000Z"), true,
+    );
+    expect(findMany).toHaveBeenCalledTimes(3);
+    for (const [index, rows] of [snapshots.slice(0, 20), snapshots.slice(20)].entries()) {
+      expect(findMany.mock.calls[index + 1][0]).toMatchObject({
+        where: { OR: rows.map(({ id, cycle }) => ({ id, cycle })) },
+        take: rows.length,
+        select: { batchIncidents: {
+          where: { OR: rows.map(({ id, cycle }) => ({ incidentId: id, cycle })) },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 21,
+        } },
+      });
+    }
+    expect(planned.map((entry) => entry.incidentId).sort()).toEqual(
+      snapshots.slice(5).map((row) => row.id).sort(),
     );
   });
 

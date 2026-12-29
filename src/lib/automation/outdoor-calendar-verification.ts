@@ -148,7 +148,16 @@ export function inspectPage(html: string, base: string, name: string) {
   return inspectMarkup(html, base, name, false);
 }
 
-function inspectMarkup(html: string, base: string, name: string, visibleCalendar: boolean) {
+// A link offered beside a sign-in button can replace a saved destination.
+// Only use visible, enabled controls and identity evidence for that decision.
+export function inspectSignInPage(html:string,base:string,name:string) {
+  const state={ambiguous:false};
+  const facts=inspectMarkup(html,base,name,true,state);
+  return {...facts,ambiguous:state.ambiguous};
+}
+
+function inspectMarkup(html: string, base: string, name: string, visibleCalendar: boolean,
+    signIn?:{ambiguous:boolean}) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -166,6 +175,14 @@ function inspectMarkup(html: string, base: string, name: string, visibleCalendar
       (name === "style" && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0\b)/i.test(value)) ||
       (node.tagName === "iframe" && (name === "srcdoc" || (["height", "width"].includes(name) && /^0(?:px)?$/.test(value))))
     )) return "";
+    if(signIn && "tagName" in node) {
+      const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
+      if(["head","title","form"].includes(node.tagName) || attr("disabled")!==undefined ||
+          ["aria-disabled","aria-hidden"].some(key=>attr(key)?.trim().toLowerCase()==="true") ||
+          /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??"") ||
+          /(?:^|;)\s*visibility\s*:\s*collapse/iu.test(attr("style")??""))return "";
+      if(node.tagName==="iframe" && /captcha|challenge/iu.test(attr("src")??""))signIn.ambiguous=true;
+    }
     const text = node.childNodes
       .map(visit)
       .join(" ")
@@ -175,15 +192,21 @@ function inspectMarkup(html: string, base: string, name: string, visibleCalendar
       if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
       if (node.tagName === "iframe") {
         const src = node.attrs.find(a => a.name === "src")?.value;
-        if (src && URL.canParse(src, base)) frames.push(visibleCalendar ? src : new URL(src, base).href);
+        if (src && URL.canParse(src, base)) frames.push(visibleCalendar && !signIn ? src : new URL(src, base).href);
       }
       if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
         headings.push(text);
       const href =
         node.tagName === "a" &&
         node.attrs.find((a) => a.name === "href")?.value;
-      if (href && URL.canParse(href, base))
-        links.push({ url: new URL(href, base).href, label: text });
+      if (href && URL.canParse(href, base)) {
+        const url=new URL(href, base).href;
+        if(signIn && (teeItUpFacilityUrl.test(url) || /\btee times?\b/iu.test(text)) &&
+            node.attrs.some(a=>(a.name==="aria-label" || a.name==="title") &&
+              /\b(?:members?[- ]only|private|indoor|simulators?|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/iu.test(a.value)))
+          signIn.ambiguous=true;
+        links.push({ url, label: text });
+      }
     }
     return text;
   }

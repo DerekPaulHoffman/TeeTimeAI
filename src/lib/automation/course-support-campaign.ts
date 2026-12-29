@@ -998,7 +998,7 @@ export async function inspectActiveParkedCourseCampaign(
 
 export async function inspectLatestParkedCourseCampaign(
   database: ParkedCourseCampaignDatabase = prisma,
-  context: { now?: Date; admissionRuntimeVersion?: string } = {},
+  context: { now?: Date; admissionRuntimeVersion?: string; batchHistoryReads?: boolean } = {},
 ): Promise<(ParkedCourseCampaignProgress & { runId: string; status: AutomationRunStatus }) | null> {
   if (database === prisma) {
     return withCampaignReadSnapshot((transaction) =>
@@ -1015,6 +1015,7 @@ export async function inspectLatestParkedCourseCampaign(
         campaignRunId,
         runtimeVersion ?? getAutomationRuntimeVersion(),
         now,
+        context.batchHistoryReads,
       ),
     loadGlobalParkedCount: () => loadGlobalParkedCourseCampaignCount(database),
     loadMemberObservations: (audit, parkedCourseIds, campaignRunId) =>
@@ -1414,6 +1415,7 @@ export async function loadParkedCourseCampaignAdmissionMembers(
   campaignRunId = "",
   runtimeVersion = getAutomationRuntimeVersion(),
   now = new Date(),
+  batchHistoryReads = false,
 ): Promise<ParkedCourseCampaignAdmissionMember[]> {
   const capturedByIncidentId = new Map(
     audit.members.map((member) => [member.incidentId, member]),
@@ -1423,7 +1425,7 @@ export async function loadParkedCourseCampaignAdmissionMembers(
     {
       requireZeroDemand: false,
       incidentIds: audit.members.map((member) => member.incidentId),
-      requireExactCurrentCycleBatchHistory: true,
+      currentCycleHistory: batchHistoryReads ? "grouped" : "individual",
       monitoringEventsNotBefore: new Date(audit.capturedAt),
     },
   );
@@ -2959,12 +2961,62 @@ function hasExactParkedCourseCampaignLatestEvidence(input: {
   );
 }
 
+// Filter by incident AND cycle before taking the latest 21 entries per
+// parent. A list of cycles alone would allow one venue's past attempts
+// to crowd out its current evidence when another venue is on that cycle.
+// The acceptance inspector budgets individual reads and keeps that shape.
+async function loadCurrentCycleHistory(
+  database: ParkedCourseCampaignDatabase,
+  incidents: readonly { id: string; cycle: number }[],
+  mode: "grouped" | "individual",
+) {
+  const groups = [];
+  const size = mode === "grouped" ? 20 : 1;
+  for (let i = 0; i < incidents.length; i += size) {
+    groups.push(incidents.slice(i, i + size).map(({ id, cycle }) => ({ id, cycle })));
+  }
+  const histories = await Promise.all(groups.map(async (group) => {
+    const single = group.length === 1 ? group[0] : null;
+    const rows = await database.courseSupportIncident.findMany({
+      where: single ?? { OR: group },
+      take: group.length,
+      select: {
+        id: true,
+        cycle: true,
+        batchIncidents: {
+          where: single
+            ? { cycle: single.cycle }
+            : { OR: group.map(({ id, cycle }) => ({ incidentId: id, cycle })) },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 21,
+          select: parkedCourseCampaignBatchIncidentSelect,
+        },
+      },
+    });
+    const expected = new Map(group.map(({ id, cycle }) => [id, cycle]));
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { id } of rows) {
+      if (seen.has(id)) duplicates.add(id);
+      seen.add(id);
+    }
+    return rows.flatMap((row) => {
+      if (duplicates.has(row.id) || row.cycle !== expected.get(row.id)) return [];
+      if (!single && row.batchIncidents.some(
+        (entry) => entry.incidentId !== row.id || entry.cycle !== row.cycle,
+      )) return [];
+      return [[row.id, row.batchIncidents.filter((entry) => entry.cycle === row.cycle)] as const];
+    });
+  }));
+  return new Map(histories.flat());
+}
+
 async function loadParkedCourseCampaignMemberSnapshots(
   database: ParkedCourseCampaignDatabase,
   input: {
     requireZeroDemand: boolean;
     incidentIds?: readonly string[];
-    requireExactCurrentCycleBatchHistory?: boolean;
+    currentCycleHistory?: "grouped" | "individual";
     monitoringEventsNotBefore?: Date;
   },
 ): Promise<ParkedCourseCampaignMemberSnapshot[]> {
@@ -3115,53 +3167,15 @@ async function loadParkedCourseCampaignMemberSnapshots(
       },
     },
   });
-  const exactCurrentCycleBatchHistory =
-    input.requireExactCurrentCycleBatchHistory
-      ? new Map(
-          (
-            await Promise.all(
-              incidents.map(async (incident) => {
-                const [reloaded] =
-                  await database.courseSupportIncident.findMany({
-                    where: { id: incident.id, cycle: incident.cycle },
-                    take: 1,
-                    select: {
-                      id: true,
-                      cycle: true,
-                      batchIncidents: {
-                        where: { cycle: incident.cycle },
-                        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-                        take: 21,
-                        select: parkedCourseCampaignBatchIncidentSelect,
-                      },
-                    },
-                  });
-                if (
-                  !reloaded ||
-                  reloaded.id !== incident.id ||
-                  reloaded.cycle !== incident.cycle
-                ) {
-                  return null;
-                }
-                return [
-                  incident.id,
-                  reloaded.batchIncidents.filter(
-                    (entry) => entry.cycle === incident.cycle,
-                  ),
-                ] as const;
-              }),
-            )
-          ).filter(
-            (entry): entry is NonNullable<typeof entry> => entry !== null,
-          ),
-        )
-      : null;
+  const exactCurrentCycleBatchHistory = input.currentCycleHistory
+    ? await loadCurrentCycleHistory(database, incidents, input.currentCycleHistory)
+    : null;
   return incidents.flatMap((incident) => {
     const currentCycleBatchIncidents = exactCurrentCycleBatchHistory?.get(
       incident.id,
     );
     if (
-      input.requireExactCurrentCycleBatchHistory &&
+      input.currentCycleHistory &&
       !currentCycleBatchIncidents
     ) {
       return [];

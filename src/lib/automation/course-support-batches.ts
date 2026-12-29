@@ -6708,16 +6708,18 @@ export async function appendCourseSupportBatchPath(input: {
   path: string;
   now?: Date;
 }) {
-  const now = input.now ?? new Date();
   const path = validatePlannedPath(input.path);
-  const lease = await runWithCourseSupportWriterTransitionLease(async () => {
-    const batch = await prisma.courseSupportBatch.findFirst({
+  const lease = await runWithCourseSupportWriterTransitionLease(() => prisma.$transaction(async (transaction) => {
+    // An owner can expire while waiting for writer admission. Only the
+    // database clock after admission can establish a live claim.
+    const now = await getCourseSupportDatabaseNow(transaction);
+    const batch = await transaction.courseSupportBatch.findFirst({
       where: {
         id: input.batchId,
         leaseToken: input.leaseToken,
         ownerThreadId: input.ownerThreadId,
         status: { in: ACTIVE_BATCH_STATUSES },
-        leaseExpiresAt: { gte: now },
+        leaseExpiresAt: { gt: now },
       },
       select: {
         status: true,
@@ -6725,6 +6727,7 @@ export async function appendCourseSupportBatchPath(input: {
         releaseSha: true,
         summary: true,
         ownerAutomationRunId: true,
+        leaseExpiresAt: true,
       },
     });
     if (!batch) {
@@ -6749,78 +6752,68 @@ export async function appendCourseSupportBatchPath(input: {
       return { sealed: true as const };
     }
     const plannedPaths = normalizePaths([...currentPlannedPaths, path]);
-    const leaseExpiresAt = new Date(
-      now.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS,
-    );
-    const implementationBusy = await prisma.$transaction(async (transaction) => {
-      // Expiry ends exclusive checkout use, not ownership of unclosed paths.
-      // A recovered worker can still have unpublished changes in its worktree.
-      const otherActiveBatches = await transaction.courseSupportBatch.findMany({
-        where: {
-          id: { not: input.batchId },
-          status: { in: ACTIVE_BATCH_STATUSES },
-        },
-        select: { status: true, summary: true, leaseExpiresAt: true },
-      });
-      const simulatorDispatch = await import("./course-support-course-dispatch");
-      if (
-        await simulatorDispatch.hasSimulatorSupportImplementationOwnership(transaction) || otherActiveBatches.some((activeBatch) =>
-          !(activeBatch.leaseExpiresAt < now) && courseSupportBatchReservesCheckout(activeBatch),
-        )
-      ) {
-        return true;
-      }
-      const conflicts = findConflictingResponderPaths(
-        [path],
-        otherActiveBatches.flatMap((activeBatch) =>
-          readBatchPlannedPaths(activeBatch.summary),
-        ),
-      );
-      if (conflicts.length > 0) return true;
-      const updated = await transaction.courseSupportBatch.updateMany({
-        where: {
-          id: input.batchId,
-          leaseToken: input.leaseToken,
-          ownerThreadId: input.ownerThreadId,
-          status: batch.status,
-          revision: batch.revision,
-          releaseSha: batch.releaseSha,
-          leaseExpiresAt: { gte: now },
-        },
-        data: {
-          status: "IMPLEMENTING",
-          summary: {
-            ...summary,
-            plannedPaths,
-          } as Prisma.InputJsonValue,
-          heartbeatAt: now,
-          leaseExpiresAt,
-          revision: { increment: 1 },
-        },
-      });
-      if (updated.count !== 1) {
-        throw new Error(
-          "Responder batch ownership changed while claiming a path.",
-        );
-      }
-      if (batch.ownerAutomationRunId) {
-        await transaction.automationRun.updateMany({
-          where: { id: batch.ownerAutomationRunId, completedAt: null },
-          data: {
-            notes: JSON.stringify({
-              schemaVersion: 1,
-              lifecycle: "implementing",
-              plannedPaths,
-              plannedPathCount: plannedPaths.length,
-            }),
-          },
-        });
-      }
-      return false;
+    // Expiry ends exclusive checkout use, not ownership of unclosed paths.
+    // A recovered worker can still have unpublished changes in its worktree.
+    const otherActiveBatches = await transaction.courseSupportBatch.findMany({
+      where: {
+        id: { not: input.batchId },
+        status: { in: ACTIVE_BATCH_STATUSES },
+      },
+      select: { status: true, summary: true, leaseExpiresAt: true },
     });
-    if (implementationBusy) return { sealed: false as const, busy: true as const };
+    const simulatorDispatch = await import("./course-support-course-dispatch");
+    const simulatorBusy = await simulatorDispatch.hasSimulatorSupportImplementationOwnership(transaction);
+    const claimedAt = await getCourseSupportDatabaseNow(transaction);
+    if (!(batch.leaseExpiresAt > claimedAt)) return null;
+    if (simulatorBusy || otherActiveBatches.some((activeBatch) =>
+      !(activeBatch.leaseExpiresAt < claimedAt) && courseSupportBatchReservesCheckout(activeBatch),
+    ) || findConflictingResponderPaths(
+      [path],
+      otherActiveBatches.flatMap((activeBatch) => readBatchPlannedPaths(activeBatch.summary)),
+    ).length > 0) return { sealed: false as const, busy: true as const };
+
+    const leaseExpiresAt = new Date(claimedAt.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS);
+    const updated = await transaction.courseSupportBatch.updateMany({
+      where: {
+        id: input.batchId,
+        leaseToken: input.leaseToken,
+        ownerThreadId: input.ownerThreadId,
+        status: batch.status,
+        revision: batch.revision,
+        releaseSha: batch.releaseSha,
+        leaseExpiresAt: { gt: claimedAt },
+      },
+      data: {
+        status: "IMPLEMENTING",
+        summary: {
+          ...summary,
+          plannedPaths,
+        } as Prisma.InputJsonValue,
+        heartbeatAt: claimedAt,
+        leaseExpiresAt,
+        revision: { increment: 1 },
+      },
+    });
+    if (updated.count !== 1) {
+      throw new Error(
+        "Responder batch ownership changed while claiming a path.",
+      );
+    }
+    if (batch.ownerAutomationRunId) {
+      await transaction.automationRun.updateMany({
+        where: { id: batch.ownerAutomationRunId, completedAt: null },
+        data: {
+          notes: JSON.stringify({
+            schemaVersion: 1,
+            lifecycle: "implementing",
+            plannedPaths,
+            plannedPathCount: plannedPaths.length,
+          }),
+        },
+      });
+    }
     return { sealed: false as const, busy: false as const, plannedPaths, leaseExpiresAt };
-  });
+  }));
   // A failed advisory try-lock never invokes the callback. No path mutation
   // or ownership check ran, so do not report it as a lost batch lease.
   if (!lease.acquired) return { outcome: "deferred_busy" as const, pathRecorded: false,

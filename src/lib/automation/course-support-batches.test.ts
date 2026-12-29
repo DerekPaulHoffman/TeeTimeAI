@@ -22796,9 +22796,44 @@ describe("course-support batch ordinals", () => {
     expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])("refuses a path when the writer is admitted %i ms past lease expiry", async (late) => {
+    const expires = new Date(+now + 500);
+    const admitted = new Date(+expires + late);
+    prismaMocks.queryRaw.mockResolvedValue([{ now: admitted }]);
+    prismaMocks.batchFindFirst.mockImplementation(async ({ where }) =>
+      expires > where.leaseExpiresAt.gt ? { status: "CLAIMED", leaseExpiresAt: expires } : null);
+    await expect(appendCourseSupportBatchPath({
+      batchId: "batch-1", leaseToken: "lease-1", ownerThreadId: "owner-thread",
+      path: "src/lib/automation/provider-contract-inspection.ts", now,
+    })).resolves.toMatchObject({ outcome: "recovery_required", pathRecorded: false });
+    expect(prismaMocks.batchFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ leaseExpiresAt: { gt: admitted } }),
+    }));
+    expect(prismaMocks.batchFindMany).not.toHaveBeenCalled();
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    expect(prismaMocks.automationRunUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("stops if the lease expires while checking competing path owners", async () => {
+    const expiry = new Date(+now + 400);
+    prismaMocks.queryRaw.mockResolvedValueOnce([{ now }]).mockResolvedValue([{ now: expiry }]);
+    prismaMocks.batchFindFirst.mockResolvedValue({
+      status: "IMPLEMENTING", revision: 2, releaseSha: null, leaseExpiresAt: expiry,
+      summary: { plannedPaths: ["src/lib/adapter.ts"] }, ownerAutomationRunId: "run-1",
+    });
+    await expect(appendCourseSupportBatchPath({
+      batchId: "batch-1", leaseToken: "lease-1", ownerThreadId: "owner-thread",
+      path: "src/lib/adapter.test.ts", now,
+    })).resolves.toMatchObject({ outcome: "recovery_required", pathRecorded: false });
+    expect(prismaMocks.batchFindMany).toHaveBeenCalledOnce();
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    expect(prismaMocks.automationRunUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("defers an expired owner's path but allows independent work to continue", async () => {
     prismaMocks.batchFindFirst.mockResolvedValue({
       status:"CLAIMED",revision:2,releaseSha:null,summary:{plannedPaths:[]},ownerAutomationRunId:null,
+      leaseExpiresAt: new Date(+now + 60_000),
     });
     prismaMocks.batchFindMany.mockResolvedValue([{
       status:"IMPLEMENTING",leaseExpiresAt:new Date(+now-1),
@@ -22818,8 +22853,13 @@ describe("course-support batch ordinals", () => {
   });
 
   it("claims implementation scope only while the shared checkout is otherwise idle", async () => {
+    const admitted = new Date(+now + 10_000);
+    const claimed = new Date(+admitted + 50);
+    const renewed = new Date(+claimed + 15 * 60_000);
+    prismaMocks.queryRaw.mockResolvedValueOnce([{ now: admitted }]).mockResolvedValue([{ now: claimed }]);
     prismaMocks.batchFindFirst.mockResolvedValue({
       status: "CLAIMED",
+      leaseExpiresAt: new Date(+claimed + 1),
       revision: 2,
       releaseSha: null,
       summary: { plannedPaths: [] },
@@ -22836,10 +22876,12 @@ describe("course-support batch ordinals", () => {
         path: "src/lib/tee-times/adapters/cps/fetch.ts",
         now,
       }),
-    ).resolves.toMatchObject({ outcome: "ready", pathRecorded: true });
+    ).resolves.toMatchObject({ outcome: "ready", pathRecorded: true, leaseExpiresAt: renewed.toISOString() });
     expect(prismaMocks.batchUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ status: "IMPLEMENTING" }),
+        where: expect.objectContaining({ id: "batch-1", ownerThreadId: "owner-thread", leaseToken: "lease-1",
+          revision: 2, status: "CLAIMED", releaseSha: null, leaseExpiresAt: { gt: claimed } }),
+        data: expect.objectContaining({ status: "IMPLEMENTING", heartbeatAt: claimed, leaseExpiresAt: renewed }),
       }),
     );
   });
@@ -22847,6 +22889,7 @@ describe("course-support batch ordinals", () => {
   it("claims the first implementation path beside no-path responder batches", async () => {
     prismaMocks.batchFindFirst.mockResolvedValue({
       status: "CLAIMED",
+      leaseExpiresAt: new Date(+now + 60_000),
       revision: 2,
       releaseSha: null,
       summary: { plannedPaths: [] },
@@ -22883,6 +22926,7 @@ describe("course-support batch ordinals", () => {
   it("defers a second implementation path owner without recording a path", async () => {
     prismaMocks.batchFindFirst.mockResolvedValue({
       status: "CLAIMED",
+      leaseExpiresAt: new Date(+now + 60_000),
       revision: 2,
       releaseSha: null,
       summary: { plannedPaths: [] },
@@ -22913,6 +22957,7 @@ describe("course-support batch ordinals", () => {
   it("waits for a claimed implementation reservation before claiming a path", async () => {
     prismaMocks.batchFindFirst.mockResolvedValue({
       status: "CLAIMED",
+      leaseExpiresAt: new Date(+now + 60_000),
       revision: 2,
       releaseSha: null,
       summary: { plannedPaths: [] },
@@ -23932,6 +23977,7 @@ describe("course-support release heartbeat persistence", () => {
         releaseSha: null,
         summary: { plannedPaths: [] },
         ownerAutomationRunId: null,
+        leaseExpiresAt: new Date(+afterExpiry + 60_000),
       })
       .mockResolvedValueOnce(null);
     prismaMocks.queryRaw.mockResolvedValue([{ now: afterExpiry }]);

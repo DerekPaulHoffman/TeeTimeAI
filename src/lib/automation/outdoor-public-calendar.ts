@@ -136,7 +136,7 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
     if(home.href===home.origin+"/") {
       const page=await read(home.href,home.href);
       const facts=inspectPage(page.html,page.finalUrl,c.name);
-      const result=await inspectSignInSite(c,page.finalUrl,facts,read,onSignInReview);
+      const result=await inspectSignInSite(c,page,facts,read,onSignInReview);
       if(result || retained) {
         if(result?.kind!=="calendar" || (authority && authority.url!==result.url))return null;
         if(authority && !retained && !await matchesScheduledCalendar(db,c,result.url,

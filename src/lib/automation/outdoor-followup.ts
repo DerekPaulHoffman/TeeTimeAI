@@ -2,7 +2,7 @@ import {parse,type DefaultTreeAdapterMap} from "parse5";
 import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
-import {inspectSignInSite} from "./outdoor-login-calendar";
+import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
 
 type Venue={name:string;website:string|null;address:string|null;detectedBookingUrl?:string|null};
@@ -277,9 +277,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
   const login=targets.filter(l=>driverSignIn.test(l.url));
-  if(sameSite && (login.length || driverSignIn.test(c.detectedBookingUrl??"") ||
-      facts.links.some(l=>/^course details$/i.test(l.label) && l.url===landing.origin+"/course-details/"))) {
-    const site=await inspectSignInSite(c,page.finalUrl,facts,read);
+  if(sameSite && (driverSignIn.test(c.detectedBookingUrl??"") || signInNavigation(facts.links,landing.origin))) {
+    const site=await inspectSignInSite(c,page,facts,read);
     if(site?.kind==="calendar" || site?.kind==="lead")return "CHECK_NEW_BOOKING_LINK";
     if(site?.kind==="login")return official("SIGN_IN_LINK",page.finalUrl,true);
     if(site?.kind==="review")return "NEEDS_RENDERED_REVIEW";
