@@ -35,6 +35,18 @@ describe("scheduled source rechecks", () => {
     }
   });
 
+  it("keeps the dated city notice separate from the latest unknown result and the scheduler", () => {
+    const previousPauseAt=Date.parse("2026-12-22T03:00:00Z");
+    const denied={...watch,reason:"DIRECTORY_SERVER_DENIED" as const,previousPauseAt};
+    const result=currentSourceWatch(denied,course,0)!;
+    expect(result.message).toContain("unknown. On Dec 21, 2026, the city reported a pause");
+    expect(result.checkedAt).toEqual(new Date(watch.checked));
+    expect(result.nextAt).toEqual(new Date(watch.next));
+    expect(sourceWatchPlan(denied,+now)).toBeNull();
+    expect(currentSourceWatch({...denied,previousPauseAt:+now},course,0)?.message).not.toContain("reported");
+    expect(currentSourceWatch({...denied,reason:"PHONE"},course,0)?.message).not.toContain("reported");
+  });
+
   it("cannot hide demand, a human decision, a stale binding or another worker", () => {
     expect(currentSourceWatch(watch, course, 1)).toBeUndefined();
     for (const patch of [{ id: "other" }, { status: "AUTO_INVESTIGATING" }, { cycle: 3 }, { revision: 10 },

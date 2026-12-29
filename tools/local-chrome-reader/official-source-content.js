@@ -4,6 +4,14 @@
   let finished = false;
   const startedAt = Date.now();
   let retryTimer;
+  let pauseSeenAt;
+  function namedTeeTimes(label) {
+    if(!/\btee times?\b/i.test(label))return;
+    const name=label.replace(/^(?:book |reserve |view )?(?:a )?tee times?(?: at| for)?[ :–-]+/i,"")
+      .replace(/[ :–-]+(?:(?:book|reserve|view) )?(?:a )?tee times?$/i,"").trim();
+    if(name!==label && !/^(?:book|view|reserve|find|online|public|available|check)(?: a)?$/i.test(name) &&
+        /^[a-zA-Z0-9 .&'/-]{4,100}$/.test(name))return name;
+  }
   function omahaDirectory(text) {
     // Keep the original city heading. Alternate wording must explicitly
     // identify the golf courses the city operates in the same clause.
@@ -63,12 +71,13 @@
           // Only public booking links explicitly labeled with a course.
           // Never send page text, session parameters, or an unscoped button.
           for(const a of document.querySelectorAll("a[href]")) {
-            const label=(a.innerText||a.getAttribute?.("aria-label")||"").replace(/\s+/g," ").trim();
-            if(!/\btee times?\b/i.test(label)) continue;
-            const name=label.replace(/^(?:book |reserve |view )?(?:a )?tee times?(?: at| for)?[ :–-]+/i,"")
-              .replace(/[ :–-]+(?:(?:book|reserve|view) )?(?:a )?tee times?$/i,"").trim();
-            if(name===label || /^(?:book|view|reserve|find|online|public|available|check)(?: a)?$/i.test(name) ||
-                !/^[a-zA-Z0-9 .&'/-]{4,100}$/.test(name)) continue;
+            if(a.closest?.('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
+                (a.checkVisibility && !a.checkVisibility({visibilityProperty:true})))continue;
+            const label=(a.innerText||"").replace(/\s+/g," ").trim();
+            const aria=(a.getAttribute?.("aria-label")||"").replace(/\s+/g," ").trim();
+            const generic=/^(?:(?:book|reserve|view) )?(?:a )?tee times?$/i;
+            const name=namedTeeTimes(label && !generic.test(label) ? label : aria);
+            if(!name || (aria && !generic.test(aria) && namedTeeTimes(aria)?.toLowerCase()!==name.toLowerCase()))continue;
             let u;
             try {u=new URL(a.href);} catch {continue;}
             if(u.protocol!=="https:" || u.username || u.password || u.port ||
@@ -79,11 +88,14 @@
           }
           // The heading can render before the notice or the course links.
           // Recheck this document only. An empty page never proves reopening.
-          if(paused===false && !bookingLinks.length) {
-            if(Date.now()-startedAt<19_500 && Date.parse(job.expiresAt)-Date.now()>1_000) {
+          if(paused===true)pauseSeenAt??=Date.now();
+          if(pauseSeenAt!==undefined && !paused)paused=null;
+          if(paused!==null && !bookingLinks.length) {
+            if(Date.now()-startedAt<19_500 && Date.parse(job.expiresAt)-Date.now()>1_000 &&
+                (!paused || Date.now()-pauseSeenAt<2_000)) {
               retry();return;
             }
-            paused=null;
+            if(!paused)paused=null;
           }
         }
         if(entries.length>60) return;

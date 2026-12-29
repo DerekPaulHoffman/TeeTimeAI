@@ -355,6 +355,35 @@ it("rejects a replaced city link on the second read even if an older result rema
     expect(orderBy).toEqual([{createdAt:"desc"},{id:"desc"}]);
   }
 });
+it.each([
+  ["Spring Lake 9 Hole Golf Course","Spring Lake Golf Course","4020 Hoctor Blvd, Omaha, NE 68107, USA"],
+  ["Elmwood 18 Hole Golf Course","Elmwood Park Golf Course","6232 Pacific St, Omaha, NE 68106, USA"],
+  ["Benson Championship Golf Course","Benson Golf Course","5333 N 72nd St, Omaha, NE 68134, USA"],
+])("uses a shorter signed label to investigate %s but still verifies the full provider identity",async(name,label,address)=>{
+  const course={...city,name,address};
+  const target={...entry,name:label};
+  const read=(bookingLinks:typeof entry[],paused=false)=>currentCityEntry(
+    db({...job,result:{...source,bookingLinks,paused}}),course,now);
+  const found=await read([target]);
+  expect(found).toMatchObject({url:calendar,jobId:job.id});
+  expect(await read([target],true)).toBeNull();
+  expect(await read([target,{...target,name:"Another course"}])).toBeNull();
+  expect(await read([target,{name,url:calendar+"2"}])).toBeNull();
+  for(const url of ["https://omaha.cps.golf/",calendar.split("?")[0]])
+    expect(await read([{name:label,url}])).toBeNull();
+  const facility={id:41,name,address,timeZone:course.timeZone};
+  const check=(patch:Partial<typeof facility>)=>cityPublicCalendar(course,found!.url,async()=>Response.json([{...facility,...patch}]));
+  expect((await check({}))?.metadata).toMatchObject({facilityIds:[41]});
+  for(const patch of [{id:42},{address:address.replace(/68\d{3}/,"68000")},{name:"Other Course"},{timeZone:"America/Denver"}])
+    expect(await check(patch)).toBeNull();
+});
+it("rejects conflicting layouts and unrelated park or championship labels",async()=>{
+  for(const [name,label] of [["Spring Lake 9 Hole Golf Course","Spring Lake 18 Hole Golf Course"],
+    ["Benson Championship Golf Course","Benson Park Golf Course"],["Knolls Golf Course","Knolls Championship"]]) {
+    const record={...job,result:{...source,bookingLinks:[{...entry,name:label}]}};
+    expect(await currentCityEntry(db(record),{...city,name},now)).toBeNull();
+  }
+});
 it("corroborates the exact public provider identity before trying a dated read",async()=>{
   const facility={id:41,name:city.name,address:city.address,timeZone:city.timeZone};
   const read=(rows:unknown[])=>vi.fn(async()=>Response.json(rows));

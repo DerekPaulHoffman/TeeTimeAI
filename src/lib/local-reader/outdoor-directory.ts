@@ -71,16 +71,47 @@ export async function latestOmahaDirectoryRead(db:Prisma.TransactionClient,now:D
   return signedOmahaDirectory(job,now);
 }
 
+// Display history only. The unique hourly assignment keys keep this bounded
+// even on a fleet-wide page. Never give an old notice to the scheduler.
+export async function previousOmahaPause(db:Pick<Prisma.TransactionClient,"localReaderJob">,now:Date) {
+  const hour=Math.floor(+now/cityHour);
+  const cutoff=new Date(+now-7*24*cityHour);
+  const rows=await db.localReaderJob.findMany({
+    where:{verificationKey:{in:Array.from({length:169},(_,i)=>"directory:omaha:v2:"+(hour-i))},
+      status:"COMPLETED",createdAt:{gt:cutoff},completedAt:{lte:now}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],select:omahaJobFields,
+  });
+  for(const row of rows) {
+    if(!row.completedAt || row.completedAt>now || row.createdAt<=cutoff)return;
+    const record=signedOmahaDirectory(row,row.completedAt);
+    if(!record)return;
+    if(record.reading.readFailure)continue;
+    // A later readable directory supersedes every earlier notice.
+    return record.reading.paused ? record.proof.observed : undefined;
+  }
+}
+
 // Research only. Never a WebTrac binding or a successful availability read.
 export function omahaDirectoryHint(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {
-  if(directoryFor(c)!=="omaha" || r.directory!=="omaha" || !r.bookingLinks?.length) return null;
+  if(directoryFor(c)!=="omaha" || r.directory!=="omaha" || r.readFailure || !r.bookingLinks?.length) return null;
   const normalize=(value:string)=>value.trim().toLowerCase().replace(/ golf (?:club|course)$/,"").trim();
   const name=normalize(c.name);
   if(name.length<4) return null;
-  const urls=new Set(r.bookingLinks.filter(link=>normalize(link.name)===name).map(link=>link.url));
-  if(urls.size!==1) return null;
-  const url=[...urls][0];
-  return r.bookingLinks.some(link=>link.url===url && normalize(link.name)!==name)?null:url;
+  // The city omits the roster's layout or Championship suffix, and may
+  // name the surrounding park. Only investigate these shorter names on an
+  // explicit facility link. Provider identity still uses the full roster.
+  const short=/^(.{4,}) (championship|(?:9|18)[ -]hole)$/.exec(name);
+  const labels=new Set([name]);
+  if(short && !r.paused) {
+    labels.add(short[1]);
+    if(short[2]!=="championship")labels.add(short[1]+" park");
+  }
+  const hits=r.bookingLinks.filter(link=>labels.has(normalize(link.name)));
+  const first=hits[0];
+  if(!first || hits.some(link=>link.url!==first.url))return null;
+  const label=normalize(first.name);
+  if(label!==name && !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(first.url))return null;
+  return r.bookingLinks.some(link=>link.url===first.url && normalize(link.name)!==label)?null:first.url;
 }
 
 export function directoryLink(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {

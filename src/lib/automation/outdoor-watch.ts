@@ -29,6 +29,7 @@ const plan = z.object({
 }).strict();
 
 export type WatchPlan = z.infer<typeof plan>;
+export type DisplayWatch = WatchPlan & { previousPauseAt?: number };
 export const identityMessages = {
   DIRECTORY_READ_DENIED: "The city directory refused the background reader’s request (HTTP 403). Online booking status is unverified.",
   DIRECTORY_SERVER_DENIED: "The browser could not verify the city directory. The server received HTTP 403. Online booking status is unknown.",
@@ -87,7 +88,7 @@ export function checkedSourceWatches(report: { completedAt: Date | null; audit: 
 }
 
 export function currentSourceWatch(
-  row: WatchPlan | undefined,
+  row: DisplayWatch | undefined,
   course: { id: string; isPublic: boolean | null; monitoringStatus: {state: string} | null;
     supportIncident: {id: string; status: string; cycle: number; revision: number; activeRealSearchCount: number;
       decisionAt: Date | null; resolvedAt: Date | null; resolution: string | null; activeBatchId: string | null;
@@ -105,5 +106,13 @@ export function currentSourceWatch(
       !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "") &&
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
-  return { message: messages[row.reason], checkedAt: new Date(row.checked), nextAt: new Date(row.next) };
+  let message = messages[row.reason];
+  if ((row.reason === "DIRECTORY_SERVER_DENIED" || row.reason === "DIRECTORY_READ_DENIED") &&
+      row.previousPauseAt && row.previousPauseAt > 0 && row.previousPauseAt < row.checked) {
+    const date = new Date(row.previousPauseAt).toLocaleDateString("en-US", {
+      month:"short", day:"numeric", year:"numeric", timeZone:"America/Chicago",
+    });
+    message += ` On ${date}, the city reported a pause in online reservations.`;
+  }
+  return { message, checkedAt: new Date(row.checked), nextAt: new Date(row.next) };
 }

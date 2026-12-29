@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { loadOperatorSourceWatches } from "./source-watches";
 import { outdoorWatchVersion } from "../automation/outdoor-watch";
 import { sourceObservation, sourceEvidenceVersion } from "../automation/outdoor-source-evidence";
+import { directories } from "../local-reader/outdoor-directory";
 
 it("selects the plan visible when the page started even if another sweep commits during the read", async () => {
   const now = new Date("2026-12-29T11:20:00Z");
@@ -28,6 +29,47 @@ it("selects the plan visible when the page started even if another sweep commits
   expect(findMany).toHaveBeenCalledTimes(1);
 });
 
+it("uses one city history read for all verified refusals and discards superseded or unrelated notices",async()=>{
+  const now=new Date("2026-12-29T19:00:00Z");
+  const checked=+now-600000, next=+now+3600000, previous=+now-2*86400000;
+  const venues=["a","b","edited","missing"].map(id=>({
+    id,name:id,updatedAt:new Date(previous+(id==="edited"?1:-1)),incidentId:"incident-"+id,cycle:1,revision:4,
+  }));
+  const receipts=venues.map(c=>sourceObservation(c,{kind:"directoryProbe",url:"https://parks.omaha.gov/golf-course/",
+    reason:"DIRECTORY_SERVER_DENIED",job:"recent",observed:checked-1000,readerResult:"NO_RESULT",httpStatus:403},
+    checked,next,"a".repeat(40))!);
+  const rows=receipts.map(({audit:a})=>({courseId:a.courseId,incidentId:a.incidentId,cycle:a.cycle,
+    revision:a.revision,reason:a.source.reason,checked,next}));
+  const completed=(id:string,time:number,paused:boolean)=>{
+    const at=new Date(time),expiry=new Date(time+240000);
+    return {id,deviceId:"reader",createdAt:at,claimedAt:at,completedAt:at,jobExpiresAt:expiry,resultExpiresAt:expiry,
+      verificationKey:"directory:omaha:v2:"+Math.floor(time/3600000),status:"COMPLETED",teeSearchId:null,players:1,
+      courseKey:"directory:omaha",purpose:"OFFICIAL_SOURCE_DISCOVERY",bookingUrl:directories.omaha,
+      requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",requiredParserVersion:3,readerVersion:"directory-v1",
+      result:{purpose:"OUTDOOR_DIRECTORY",readerVersion:"directory-v1",directory:"omaha",jobId:id,
+        observedAt:at.toISOString(),entries:[],paused}};
+  };
+  const notice=completed("past",previous,true);
+  const later=completed("recent",checked-1000,false);
+  const failed={...later,result:{...later.result,readFailure:"NO_RESULT"}};
+  const history=vi.fn().mockResolvedValue([failed,notice]);
+  const db={automationRun:{findFirst:async()=>({completedAt:now,audit:{rows}}),findMany:async()=>receipts.slice(0,3)},
+    localReaderJob:{findMany:history}} as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
+  const load=()=>loadOperatorSourceWatches(db,now,venues);
+  const display=await load();
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(history.mock.calls[0][0].where.verificationKey.in).toHaveLength(169);
+  for(const id of ["a","b"])expect(display.get(id)).toMatchObject({previousPauseAt:previous,checked,next});
+  expect(display.get("edited")).not.toHaveProperty("previousPauseAt");
+  expect(display.has("missing")).toBe(false);
+  for(const jobs of [[later,notice],[{...later,deviceId:null},notice],[completed("old",+now-7*86400000,true)]]) {
+    history.mockResolvedValueOnce(jobs);
+    expect((await load()).get("a")).toEqual(rows[0]);
+  }
+  history.mockRejectedValueOnce(Error("history unavailable"));
+  expect((await load()).get("a")).toEqual(rows[0]);
+});
+
 it("loads evidence in one bounded read and excludes missing, rebound and stale findings", async () => {
   const now = new Date("2026-12-29T11:20:00Z");
   const checked = +now-300000, next = +now+300000;
@@ -40,9 +82,11 @@ it("loads evidence in one bounded read and excludes missing, rebound and stale f
     revision:a.courseId==="rebound"?4:a.revision, reason:a.source.reason, checked, next}));
   const findFirst = vi.fn().mockResolvedValue({completedAt:now, audit:{rows}});
   const findMany = vi.fn().mockResolvedValue(receipts.filter(r => r.audit.courseId!=="missing"));
-  const db = { automationRun:{findFirst,findMany} } as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
+  const history = vi.fn();
+  const db = { automationRun:{findFirst,findMany}, localReaderJob:{findMany:history} } as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
   const courses = venues.slice(0,-1).map(c => c.id==="edited" ? {...c, updatedAt:now} : c);
   const watches = await loadOperatorSourceWatches(db,now,courses);
+  expect(history).not.toHaveBeenCalled();
   expect([...watches.keys()].sort()).toEqual(["phone","walk"]);
   expect(findMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     where:expect.objectContaining({promptVersion:sourceEvidenceVersion,status:"COMPLETED",outcome:"source_observed"}),

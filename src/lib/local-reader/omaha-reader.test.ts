@@ -104,3 +104,22 @@ it("waits for late named booking links and keeps the same URL restrictions",asyn
 it("leaves an empty city directory unverified after bounded retries",async()=>{
   expect(await read("")).toMatchObject({paused:false,entries:[],readFailure:"NO_RESULT"});
 });
+
+it("keeps a late accessible link alongside the city notice without reporting a reopening",async()=>{
+  const intro="Omaha Parks & Recreation operates eight outstanding municipal golf courses. ";
+  const notice="During development, online reservations will be temporarily unavailable for the next several months.";
+  const button={...link,innerText:"Book a Tee Time",getAttribute:()=>link.innerText};
+  expect(await read(notice,[],{intro,late:{notice,links:[button]}}))
+    .toMatchObject({paused:true,bookingLinks:[{name:"Knolls",url:link.href}]});
+  expect(await read(notice,[],{intro,late:{notice:"",links:[button]}}))
+    .toMatchObject({readFailure:"NO_RESULT",paused:false});
+});
+
+it("ignores hidden or conflicting labels, other actions and private URL state",async()=>{
+  const button={...link,innerText:"Reserve Tee Times",getAttribute:()=>link.innerText};
+  const invalid=[{...button,innerText:"Learn more"},{...button,innerText:"Benson Tee Times"},
+    {...button,closest:()=>({})},{...button,checkVisibility:()=>false},
+    {...button,href:link.href+"&session=ignored"},{...button,getAttribute:()=>"Knolls"}];
+  expect(await read("",invalid)).toMatchObject({readFailure:"NO_RESULT"});
+  expect(await read("",[button])).toMatchObject({paused:false,bookingLinks:[{name:"Knolls",url:link.href}]});
+});
