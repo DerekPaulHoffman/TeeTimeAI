@@ -1711,6 +1711,8 @@ describe("local reader job service", () => {
     ["COURSE_VERIFICATION", 90_000],
     ["ALERT_CHECK", 80_000],
     ["ALERT_CHECK", 90_000],
+    ["OFFICIAL_SOURCE_DISCOVERY", 49_999],
+    ["OFFICIAL_SOURCE_DISCOVERY", 50_000],
     ["COURSE_HISTORY", 64_999],
     ["COURSE_HISTORY", 65_000],
   ] as const)(
@@ -1761,6 +1763,10 @@ describe("local reader job service", () => {
                     },
                   }),
                   expect.objectContaining({
+                    purpose: "OFFICIAL_SOURCE_DISCOVERY",
+                    jobExpiresAt: { gt: new Date("2026-07-24T16:00:50.000Z") },
+                  }),
+                  expect.objectContaining({
                     purpose: "COURSE_HISTORY",
                     jobExpiresAt: { gt: new Date("2026-07-24T16:01:05.000Z") },
                   }),
@@ -1797,6 +1803,75 @@ describe("local reader job service", () => {
           id: "delayed-history", purpose: "COURSE_HISTORY", jobExpiresAt: { gt: expires },
         }),
       }));
+    } finally { reserve.mockRestore(); }
+  });
+
+  const historyJob = (id: string) => ({
+    id, courseId: "course-" + id, purpose: "COURSE_HISTORY", status: "PENDING", teeSearchId: null,
+    courseKey: "chronogolf:crestbrook-park-golf-course", requiredCapabilityKey: "CHRONOGOLF_RENDERED",
+    targetDate: "2026-07-25", players: 2, bookingUrl: chronogolfBookingUrl,
+    createdAt: new Date("2026-07-24T15:59:00Z"), jobExpiresAt: new Date("2026-07-24T16:04:00Z"),
+  });
+
+  it("admits the same pending job in a second calendar cycle with only a 65 second lease", async () => {
+    const history = await import("@/lib/automation/course-history-reader");
+    const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValue(true);
+    vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    try {
+      const createdAt = new Date("2026-07-24T15:54:18Z");
+      const jobExpiresAt = history.historyReaderDeadline(createdAt, "2026-07-25", "America/New_York");
+      const delayed = { ...historyJob("delayed"), createdAt, jobExpiresAt };
+      prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([delayed]);
+      providerObservationMocks.beginCourseProviderObservationInTransaction.mockResolvedValueOnce({
+        courseId: delayed.courseId, observationStartedAt: new Date("2026-07-24T16:00:00Z"),
+        leaseExpiresAt: new Date("2026-07-24T16:01:05Z"), ttlMs: 65_000, supersededUnresolvedObservationStartedAt: null,
+      });
+      await expect(claimNextLocalReaderJob("chrome-home")).resolves.toMatchObject({
+        id: delayed.id, expiresAt: jobExpiresAt.toISOString(), leaseExpiresAt: "2026-07-24T16:01:05.000Z",
+      });
+      expect(providerObservationMocks.beginCourseProviderObservationInTransaction).toHaveBeenCalledWith(
+        expect.anything(), expect.objectContaining({ courseId: delayed.courseId, ttlMs: 65_000 }));
+      expect(prismaMocks.localReaderJob.updateMany).toHaveBeenCalledOnce();
+    } finally { reserve.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it.each(["history", "alert"])("rolls back a declined history reservation before admitting another %s", async next => {
+    const history = await import("@/lib/automation/course-history-reader");
+    const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValueOnce(false).mockResolvedValue(true);
+    try {
+      const available = historyJob("available");
+      const alert = { ...available, purpose: "ALERT_CHECK", teeSearchId: "live", scheduleVersion: 4,
+        teeSearch: { scheduleVersion: 4 } };
+      prismaMocks.localReaderJob.findMany
+        .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([historyJob("blocked")])
+        .mockResolvedValueOnce([]).mockResolvedValueOnce(next === "alert" ? [alert] : []).mockResolvedValueOnce([available]);
+      await expect(claimNextLocalReaderJob("chrome-home")).resolves.toMatchObject({ id: "available" });
+      expect(prismaMocks.localReaderJob.findMany.mock.calls[4][0].where).toMatchObject({
+        courseId: { notIn: ["course-blocked"] }, purpose: "ALERT_CHECK",
+        teeSearch: { is: { status: "ACTIVE", trafficClass: { notIn: ["AUTOMATION", "TEST"] } } },
+      });
+      expect(reserve).toHaveBeenCalledTimes(next === "alert" ? 1 : 2);
+      expect(prismaMocks.localReaderJob.updateMany).toHaveBeenCalledOnce();
+      expect(prismaMocks.localReaderJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: "available", purpose: next === "alert" ? "ALERT_CHECK" : "COURSE_HISTORY" }),
+      }));
+      expect(providerObservationMocks.releaseCourseProviderObservationInTransaction).not.toHaveBeenCalled();
+    } finally { reserve.mockRestore(); }
+  });
+
+  it("bounds declined history reservations and never advances an unclaimed job", async () => {
+    const history = await import("@/lib/automation/course-history-reader");
+    const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValue(false);
+    try {
+      for (const id of ["one", "two", "three", "four"]) {
+        prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+          .mockResolvedValueOnce([historyJob(id)]);
+      }
+      expect(await claimNextLocalReaderJob("chrome-home")).toBeNull();
+      expect(reserve).toHaveBeenCalledTimes(3);
+      expect(prismaMocks.localReaderJob.findMany.mock.calls[8][0].where.courseId)
+        .toEqual({ notIn: ["course-one", "course-two"] });
+      expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalled();
     } finally { reserve.mockRestore(); }
   });
 

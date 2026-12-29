@@ -318,6 +318,52 @@ async function submit(wire: { id: string; leaseToken: string }, result: unknown,
 }
 
 describe("native owned official-source flow", () => {
+  const sourceReader = { deviceId: "controlled-reader", readerVersion: "1.12.0", buildId: "controlled-1.12.0",
+    capabilities: [{ key: "OFFICIAL_SOURCE_RENDERED" as const, parserVersion: 2 }] };
+
+  it.each([49_999, 50_000])("skips a source with only %i ms left without spending its claim", async remaining => {
+    const state = fixture();
+    await getOwnedOfficialSourceObservation(state.input);
+    const expires = state.jobs[0].jobExpiresAt as Date;
+    vi.setSystemTime(+expires - remaining);
+    expect(await claimNextLocalReaderJob(sourceReader)).toBeNull();
+    expect(marker.beginCourseProviderObservationInTransaction).not.toHaveBeenCalled();
+    expect(state.jobs[0]).toMatchObject({ status: "PENDING", claimedAt: null, leaseToken: null });
+    vi.setSystemTime(expires);
+    expect(await getOwnedOfficialSourceObservation(state.input)).toEqual({ status: "EXPIRED" });
+    expect(state.jobs).toHaveLength(1);
+  });
+
+  it("requires a full source window after the course lock, without extending the original deadline", async () => {
+    const state = fixture();
+    await getOwnedOfficialSourceObservation(state.input);
+    const expires = state.jobs[0].jobExpiresAt as Date;
+    vi.setSystemTime(+expires - 50_001);
+    marker.beginCourseProviderObservationInTransaction.mockImplementationOnce(async (_tx, input) => ({
+      ...input, observationStartedAt: new Date(+expires - 50_000), leaseExpiresAt: expires,
+      supersededUnresolvedObservationStartedAt: null,
+    }));
+    expect(await claimNextLocalReaderJob(sourceReader)).toBeNull();
+    expect(db.localReaderJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ purpose: "OFFICIAL_SOURCE_DISCOVERY", jobExpiresAt: { gt: expires } }),
+    }));
+    expect(state.jobs[0]).toMatchObject({ status: "PENDING", claimedAt: null, leaseToken: null, jobExpiresAt: expires });
+  });
+
+  it("can reclaim a lost tab while the source still has its full execution window", async () => {
+    const state = fixture();
+    await getOwnedOfficialSourceObservation(state.input);
+    const first = await claimNextLocalReaderJob(sourceReader);
+    const expires = state.jobs[0].jobExpiresAt as Date;
+    vi.setSystemTime(+expires - 50_001);
+    const second = await claimNextLocalReaderJob(sourceReader);
+    expect(second).toMatchObject({
+      id: first?.id, expiresAt: expires.toISOString(), leaseExpiresAt: expires.toISOString(),
+    });
+    expect(second?.leaseToken).not.toBe(first?.leaseToken);
+    expect(state.jobs).toHaveLength(1);
+  });
+
   it("accepts and retains a signed denial without projecting course identity or sending alerts", async () => {
     const state = fixture(); const { wire, result } = await claimedObservation(state, true);
     expect((await submit(wire, result)).status).toBe(200);

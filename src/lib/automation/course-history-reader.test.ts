@@ -1,12 +1,38 @@
 // @vitest-environment node
 import type { LocalReaderJob, Prisma } from "@prisma/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CHRONOGOLF_READ_CLIENTS } from "@/lib/course-discovery/chronogolf-source";
 import { finishHistoryReader, historyCooldown, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
 import type { LocalReaderResult } from "@/lib/local-reader/contracts";
 
 const getRecipe = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/course-discovery/service", () => ({ getActiveAccessRecipeInTransaction: getRecipe }));
+afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  ["false", "12:00:00", "12:05:00"],
+  ["true", "12:00:00", "12:08:00"],
+  ["true", "01:54:00", "02:00:00"],
+  ["true", "01:58:55", null],
+] as const)("bounds a newly queued history job with calendars %s at %s UTC", async (mode, at, until) => {
+  vi.stubEnv("SIMULATOR_MODE_ENABLED", mode);
+  const iso = (time: string) => new Date("2030-01-02T" + time + "Z");
+  const now = iso(at);
+  const date = at.startsWith("01") ? "2030-01-01" : "2030-01-02";
+  const link = "https://www.chronogolf.com/club/sample-golf-club";
+  const course = { id: "history", name: "Sample Golf Club", updatedAt: now, timeZone: "America/New_York",
+    detectedBookingUrl: link, activeAccessRecipeId: null,
+    bookingMetadata: { clubId: 123, courseIds: ["abc"], bookingBaseUrl: link }, monitoringStatus: { revision: 1 } };
+  const create = vi.fn();
+  const tx = { localReaderJob: { findFirst: async () => null, create }, localReaderAgent: { findMany: async () => [
+    { capabilities: [{ key: "CHRONOGOLF_RENDERED", parserVersion: 1 }] },
+  ] } } as unknown as Prisma.TransactionClient;
+  expect(await queueHistoryRead(tx, course, "CHRONOGOLF", date, "a".repeat(64), 10, now)).toBe(Boolean(until));
+  if (!until) return expect(create).not.toHaveBeenCalled();
+  expect(create).toHaveBeenCalledOnce();
+  expect(create.mock.calls[0][0].data).toMatchObject({ jobExpiresAt: iso(until), targetDate: date,
+    purpose: "COURSE_HISTORY", sourceContext: { queuedAt: now.toISOString() } });
+});
 
 it("uses only the active verified profile for a matching numeric Chronogolf link", async () => {
   const profileUrl = "https://www.chronogolf.com/club/sample-golf-club";

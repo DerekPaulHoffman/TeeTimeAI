@@ -7,7 +7,7 @@ import { minute, observations, samplingDates, updateOpenings } from "@/lib/cours
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { classifyProviderFailure, resolveProviderCapability } from "./provider-capabilities";
 import { tryBackgroundProviderRead } from "./provider-request-lease";
-import { historyCooldown, historyEligible as eligible, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
+import { historyCooldown, historyEligible as eligible, historyReaderDeadline, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
 import { fetchSavedTeesnapHistory, isTeesnapMetadata } from "@/lib/adapters/teesnap";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
@@ -123,7 +123,7 @@ async function sample(task: Task, now: Date) {
   if (task.reader) {
     state.outcome = "READER_PENDING";
     state.failures = previous?.failures ?? 0;
-    state.nextCheckAt = new Date(+now + 6 * minute);
+    state.nextCheckAt = new Date(+historyReaderDeadline(now, date, course.timeZone) + minute);
   } else try {
     // Supplying the callback prevents the normal dispatcher from editing facility
     // membership. This reader writes only its own independent history.
@@ -193,7 +193,7 @@ async function sample(task: Task, now: Date) {
 export async function collectCourseHistory() {
   const started = Date.now();
   const now = new Date(started);
-  // The browser job expires after five minutes. Never count a late or
+  // Reconcile one minute after the stored deadline. Never count a late or
   // unclaimed job as a public observation, even if the reader is offline.
   const pending = await prisma.courseAvailabilityDay.findMany({
     where: { playDate: { gte: new Date(started - 2 * day) }, outcome: "READER_PENDING", nextCheckAt: { lte: now } },

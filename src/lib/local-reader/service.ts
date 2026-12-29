@@ -5,7 +5,7 @@ import { Prisma, type LocalReaderJob } from "@prisma/client";
 import { readerRefreshAfterMs } from "./cadence";
 import { acknowledgeReaderActivity } from "./heartbeat-gap";
 import { historyPredecessor, preserveHistoryPredecessor, restoreHistoryPredecessor } from "./history-observation";
-import { finishHistoryReader, reserveHistoryReader } from "@/lib/automation/course-history-reader";
+import { finishHistoryReader, HISTORY_LEASE_MS, reserveHistoryReader } from "@/lib/automation/course-history-reader";
 import { releaseHistorySlots } from "@/lib/automation/provider-request-lease";
 import {
   acquireCourseMonitoringWriteLockInTransaction,
@@ -65,12 +65,12 @@ export { getLocalReaderCourseKey } from "./course-key";
 
 const JOB_LIFETIME_MS = 5 * 60_000;
 const LEASE_LIFETIME_MS = 3 * 60_000;
-// Leave time for a passive page check and signed report, while bounding how
-// long an abandoned history tab can delay a live calendar's next refresh.
-const HISTORY_LEASE_MS = 65_000;
 // Alerts and verification leave extra time for a passive provider challenge.
 // Background history can use the last poll that fits its entire shorter lease.
 const MIN_AVAILABILITY_CLAIM_WINDOW_MS = 90_000;
+// Allow 8s for worker startup, 32s for the directory and 10s for a signed
+// report. A four-minute directory job can still outlast its first 3m lease.
+const MIN_OFFICIAL_SOURCE_CLAIM_WINDOW_MS = 8_000 + 32_000 + 10_000;
 const RESULT_LIFETIME_MS = 10 * 60_000;
 const DEFERRED_RESULT_LIFETIME_MS = 20 * 60_000;
 const ALERT_READER_ATTEMPT_LIFETIME_MS = 5 * 60_000;
@@ -1033,7 +1033,10 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               ] },
               {
                 OR: [
-                  { purpose: "OFFICIAL_SOURCE_DISCOVERY" },
+                  {
+                    purpose: "OFFICIAL_SOURCE_DISCOVERY",
+                    jobExpiresAt: { gt: new Date(databaseNow.getTime() + MIN_OFFICIAL_SOURCE_CLAIM_WINDOW_MS) },
+                  },
                   {
                     purpose: { in: ["ALERT_CHECK", "COURSE_VERIFICATION"] },
                     jobExpiresAt: { gt: minimumAvailabilityExpiresAt },
@@ -1085,7 +1088,8 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
           const remainingJobLifetimeMs =
             candidate.jobExpiresAt.getTime() - databaseNow.getTime();
           const minimumWindowMs = candidate.purpose === "COURSE_HISTORY" ? HISTORY_LEASE_MS
-            : candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY" ? 0 : MIN_AVAILABILITY_CLAIM_WINDOW_MS;
+            : candidate.purpose === "OFFICIAL_SOURCE_DISCOVERY" ? MIN_OFFICIAL_SOURCE_CLAIM_WINDOW_MS
+            : MIN_AVAILABILITY_CLAIM_WINDOW_MS;
           if (remainingJobLifetimeMs <= minimumWindowMs) return null;
           await acquireCourseMonitoringWriteLockInTransaction(
             transaction,
@@ -1121,7 +1125,9 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               if (!historyContext) throw new BusyReaderCourse(candidate.courseId);
             }
             if (!await reserveHistoryReader(transaction, candidate, leaseToken, databaseNow, leaseExpiresAt)) {
-              throw new LocalReaderClaimRollbackError();
+              // A stale history snapshot or unavailable provider slot is local
+              // to this course. Roll back before rechecking alert priority.
+              throw new BusyReaderCourse(candidate.courseId);
             }
           }
           const claimed = await transaction.localReaderJob.updateMany({

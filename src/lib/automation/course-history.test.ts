@@ -51,7 +51,17 @@ beforeEach(() => {
   mocks.localReaderJob.findMany.mockResolvedValue([job]);
   mocks.queue.mockResolvedValue(true);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+it.each([["true", 9], ["false", 6]] as const)(
+  "reconciles one minute after the browser deadline with simulator mode %s", async (mode, minutes) => {
+    vi.stubEnv("SIMULATOR_MODE_ENABLED", mode);
+    expect(await collectCourseHistory()).toMatchObject({ queued: 1 });
+    expect(mocks.courseAvailabilityDay.updateMany.mock.calls[0][0].data).toMatchObject({
+      outcome: "READER_PENDING", successfulReads: 0, observations: [],
+      nextCheckAt: new Date(+now + minutes * 60_000),
+    });
+  });
 
 it("retries one proven timeout on its same date, preserves failures, then yields to untouched dates", async () => {
   expect(await collectCourseHistory()).toMatchObject({ queued: 1 });

@@ -6,10 +6,23 @@ import type { LocalReaderResult } from "@/lib/local-reader/contracts";
 import { detachedHistoryOnly, historyPredecessor } from "@/lib/local-reader/history-observation";
 import { minute, observations, updateOpenings } from "@/lib/course-profiles/sampling";
 import { getBookingWindowForTargetDate } from "@/lib/courses/booking-window";
-import { isValidTimeZone } from "@/lib/timezones";
+import { isValidTimeZone, zonedDateTimeToDate } from "@/lib/timezones";
+import { isSimulatorModeEnabled } from "@/lib/simulators/config";
 import { claimProviderSlot } from "./provider-request-lease";
 import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
+
+// Bound how long an abandoned tab can delay a live calendar refresh.
+export const HISTORY_LEASE_MS = 65_000;
+
+// A busy background slot can cost the reader an entire three-minute
+// calendar cycle. Allow two cycles plus the full lease and polling margin.
+// Set this once at publication. Neither polling nor contention renews it.
+export function historyReaderDeadline(now: Date, date: string, timeZone: string) {
+  const lifetime = (isSimulatorModeEnabled() ? 8 : 5) * minute;
+  const cutoff = zonedDateTimeToDate(date + "T21:00", timeZone);
+  return new Date(Math.min(+now + lifetime, +cutoff));
+}
 
 export const historyEligible = {
   isPublic: true, automationEligibility: "ALLOWED", bookingAccessMode: "PUBLIC_SIGNED_OUT",
@@ -84,6 +97,8 @@ export async function queueHistoryRead(tx: Prisma.TransactionClient, course: Rea
   name: string; updatedAt: Date;
   monitoringStatus: { revision: number } | null;
 }, family: string, date: string, sourceHash: string, interval: number, now: Date) {
+  const jobExpiresAt = historyReaderDeadline(now, date, course.timeZone);
+  if (!(+jobExpiresAt > +now + HISTORY_LEASE_MS)) return false;
   const url = await readerUrl(tx, course, family, date);
   const key = url && getLocalReaderCourseKey(url);
   if (!url || !key || !key.startsWith(family.toLowerCase() + ":")) return false;
@@ -109,7 +124,7 @@ export async function queueHistoryRead(tx: Prisma.TransactionClient, course: Rea
   await tx.localReaderJob.create({ data: {
     purpose: "COURSE_HISTORY", courseId: course.id, courseKey: key, players: 2, targetDate: date,
     bookingUrl: getLocalReaderJobUrl(key, date, 2, url),
-    jobExpiresAt: new Date(+now + 5 * minute), requiredCapabilityKey: required.key,
+    jobExpiresAt, requiredCapabilityKey: required.key,
     requiredParserVersion: required.parserVersion,
     sourceContext: context.parse({ family, sourceHash, interval, revision: course.monitoringStatus?.revision,
       updatedAt: course.updatedAt.toISOString(), queuedAt: now.toISOString() })
