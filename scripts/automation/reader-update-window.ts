@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarPreflightDelay, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
+import { calendarPreflightDelay, calendarWindow, freshMaintenanceHeartbeat, managedCalendarLease, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
 // assignments, schedule writes, customer searches or delivery operations.
@@ -10,7 +10,7 @@ async function windowStatus() {
   const [stage,installed,target]=process.argv.slice(2);
   const owner=process.env.CODEX_THREAD_ID;
   const home=process.env.USERPROFILE;
-  if(!home || !owner || !/^[a-f0-9-]{36}$/.test(owner) || !["before","drained"].includes(stage) ||
+  if(!home || !owner || !/^[a-f0-9-]{36}$/.test(owner) || !["before","calendar","drained"].includes(stage) ||
       ![installed,target].every(s=>/^[a-f0-9]{40}$/.test(s)) || installed===target) return "INVALID_REQUEST";
   const settings=join(home,".codex","automations","tee-time-spot-course-support-responder","automation.toml");
   const enabled=()=>/^status = "ACTIVE"\r?$/m.test(readFileSync(settings,"utf8"));
@@ -21,6 +21,7 @@ async function windowStatus() {
   process.env.DATABASE_URL=url;
   const { prisma:p }=await import("@/lib/prisma");
   const started=Date.now();
+  let requireCalendar=stage==="calendar";
   try {
     for(;;) {
       const now=new Date();
@@ -44,6 +45,10 @@ async function windowStatus() {
       if(!enabled() || !ownsReaderWindow(worker,receipt,owner,target,Date.now()))return "DISPATCH_REQUIRED";
       if(!freshMaintenanceHeartbeat(chrome,clock[0]?.now))return "CHROME_REQUIRED";
       if(repair || batch || discovery || job)return "WORK_ACTIVE";
+      if(requireCalendar){
+        if(!managedCalendarLease(offerings,calendarLease,clock[0].now))return "WORK_ACTIVE";
+        requireCalendar=false;
+      }
       if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
       // Waiting is read-only. Never wait here once the supervisor is
       // drained, and never reuse a successful gate from a previous poll.

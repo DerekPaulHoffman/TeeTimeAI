@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
-import { calendarPreflightDelay, calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import { calendarPreflightDelay, calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, managedCalendarLease, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
 import manifest from "../../../tools/local-chrome-reader/manifest.json";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
@@ -108,6 +108,22 @@ it("reduces idle queries and stops waiting if a failed read cannot recover befor
   expect(poll([upcoming(250000,"TIMEOUT")])).toBe(0);
   expect(poll([])).toBe(0);
   expect(poll(Array(9).fill(upcoming(30000)))).toBe(0);
+});
+
+it("waits on a single identified calendar without granting idle authority",()=>{
+  const clock=new Date(now), lease={offeringId:"berlin"};
+  const busy={id:"berlin",publicCalendar:{leaseExpiresAt:new Date(now+10000)}};
+  const idle={id:"other",publicCalendar:{leaseExpiresAt:null}};
+  expect(readerCalendarQueries(clock).offerings.select.id).toBe(true);
+  expect(managedCalendarLease([busy,idle],lease,clock)).toBe(true);
+  expect(calendarWindow(rows,old,now,false,lease)).toBe(false);
+  expect(managedCalendarLease([busy,idle],null,clock)).toBe(false);
+  expect(managedCalendarLease([busy,idle],{offeringId:"archived"},clock)).toBe(false);
+  expect(managedCalendarLease([busy,{...busy,id:"other"}],lease,clock)).toBe(false);
+  expect(managedCalendarLease([{...busy,publicCalendar:null}],lease,clock)).toBe(false);
+  expect(managedCalendarLease([busy],lease,new Date(now+10000))).toBe(false);
+  expect(managedCalendarLease([busy],lease,new Date(NaN))).toBe(false);
+  expect(managedCalendarLease([busy,...Array(8).fill(idle)],lease,clock)).toBe(false);
 });
 
 it("budgets for all active calendars and checks again after draining",()=>{

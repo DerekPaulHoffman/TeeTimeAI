@@ -28,6 +28,7 @@ export function readerCalendarQueries(now: Date) {
       },
       take: candidateLimit + 1,
       select: {
+        id: true,
         monitoringState: true,
         publicCalendar: { select: { readerVersion: true, failure: true, observedAt: true, leaseExpiresAt: true, nextCheckAt: true } },
       },
@@ -35,6 +36,19 @@ export function readerCalendarQueries(now: Date) {
     // A venue may leave the managed set while a browser read is still running.
     lease: { where: { leaseExpiresAt: { gt: now } }, select: { offeringId: true } },
   } as const;
+}
+
+// A busy poll alone cannot identify the operation. Only wait on a current
+// lease for one of the approved offerings in the same database snapshot.
+// This does not authorize an update. calendarWindow still requires zero leases.
+export function managedCalendarLease(
+  rows: readonly { id: string; publicCalendar: Pick<SimulatorCalendar,"leaseExpiresAt"> | null }[],
+  lease: Pick<SimulatorCalendar,"offeringId"> | null,
+  databaseTime: Date,
+) {
+  if(!lease || rows.length>candidateLimit || !Number.isFinite(+databaseTime))return false;
+  const active=rows.filter(({publicCalendar:r})=>r?.leaseExpiresAt && r.leaseExpiresAt>databaseTime);
+  return active.length===1 && active[0].id===lease.offeringId;
 }
 
 // The desktop clock can trail production even when the reader is healthy.

@@ -25,6 +25,10 @@ responder checkout and its update-course-discovery-runtime.ps1 with
 Skip if there is a pending handoff, active work or a current reader. The
 updater verifies the exact CI run, both production domains, activation,
 Chrome heartbeat, dispatch owner and enough time to refresh every calendar.
+If a single public calendar starts during release checks, the updater may
+wait inside its existing read-only window only when the database confirms
+a managed calendar lease. A newer idle poll must follow before locking.
+Other work, an unknown operation or a missed window still defers the update.
 It checks again after two idle signals before stopping the task. Defer
 pending CI or a busy reader until the next scheduled tick. Never substitute
 a manual restart, change the schedule or approve dependencies in this path.

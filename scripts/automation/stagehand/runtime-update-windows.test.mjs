@@ -192,7 +192,7 @@ test('Windows updater requires two fresh idle acknowledgements and preserves a f
     $tokens=$null;$errors=$null
     $ast=[System.Management.Automation.Language.Parser]::ParseFile('${script.replaceAll("'", "''")}',[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Syntax errors'}
-    foreach($name in @('AtomicJson','RefreshDrain','WaitIdle','AssertScheduledIdle')){
+    foreach($name in @('AtomicJson','RefreshDrain','WaitIdle','AssertScheduledReader','AssertScheduledIdle','ConfirmScheduledIdleWindow')){
       $function=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
       Invoke-Expression $function.Extent.Text
     }
@@ -201,7 +201,7 @@ test('Windows updater requires two fresh idle acknowledgements and preserves a f
       $drainPath=$temp;$nonce=[Guid]::NewGuid().ToString();$drainOwned=$false;$oldHead='${'a'.repeat(40)}';$RuntimeVersion='${'b'.repeat(40)}'
       $idle=@{action='Inspect';apply=$false;exists=$true;taskName='Tee Time Spot Course Discovery';taskPath='\\TeeTimeSpot\\'
         state='Running';restartPrerequisites='PRESENT';ready=$true;runtimeVersion=$oldHead;workerMode='STAGEHAND_SOL'
-        heartbeatStatus='fresh';pollStatus='completed';activeOperations=0;lastHeartbeatAt=[DateTimeOffset]::UtcNow.ToString('o')}
+        heartbeatStatus='fresh';pollStatus='completed';model='gpt-6.3-astra';activeOperations=0;lastHeartbeatAt=[DateTimeOffset]::UtcNow.ToString('o')}
       AssertScheduledIdle ([pscustomobject]$idle)
       foreach($bad in @(@{activeOperations=1},@{activeOperations=$null},@{drainNonce='another'},@{drained=$true},
           @{ready=$false},@{lastHeartbeatAt=[DateTimeOffset]::UtcNow.AddSeconds(-65).ToString('o')},
@@ -210,6 +210,35 @@ test('Windows updater requires two fresh idle acknowledgements and preserves a f
         $refused=$false
         try{AssertScheduledIdle ([pscustomobject]$copy)}catch{$refused=$_.Exception.Message -ceq 'MAINTENANCE_READER_BUSY'}
         if(-not $refused){throw 'Unsafe maintenance start'}
+      }
+      $busy=$idle.Clone();$busy.activeOperations=1;$busy.lastHeartbeatAt=[DateTimeOffset]::UtcNow.AddSeconds(-15).ToString('o')
+      $script:gate='';$script:inspections=0;$script:gateFailure=$null;$script:nextPoll=$idle
+      function AssertScheduledWindow($Stage) {
+        $script:gate=$Stage
+        if($script:gateFailure){throw $script:gateFailure}
+      }
+      function InspectRuntime {$script:inspections++;return [pscustomobject]$script:nextPoll}
+      ConfirmScheduledIdleWindow ([pscustomobject]$idle)
+      if($gate -cne 'before' -or $inspections){throw 'Normal idle gate changed'}
+      ConfirmScheduledIdleWindow ([pscustomobject]$busy)
+      if($gate -cne 'calendar' -or $inspections -ne 1){throw 'Missing calendar or fresh idle check'}
+      foreach($bad in @(@{activeOperations=1},@{activeOperations=2},@{model='unknown'},@{drained=$true},
+          @{lastHeartbeatAt=$busy.lastHeartbeatAt},@{pollStatus='failed'},@{runtimeVersion=$RuntimeVersion})){
+        $script:nextPoll=$idle.Clone();foreach($k in $bad.Keys){$script:nextPoll[$k]=$bad[$k]}
+        $refused=$false
+        try{ConfirmScheduledIdleWindow ([pscustomobject]$busy)}catch{$refused=$_.Exception.Message -ceq 'MAINTENANCE_READER_BUSY'}
+        if(-not $refused){throw 'Accepted a stale, changed or active poll'}
+      }
+      $script:inspections=0;$script:nextPoll=$idle
+      foreach($failure in @('MAINTENANCE_DISPATCH_REQUIRED','MAINTENANCE_WORK_ACTIVE','MAINTENANCE_WAIT_FOR_CALENDARS')){
+        $script:gateFailure=$failure;$refused=$false
+        try{ConfirmScheduledIdleWindow ([pscustomobject]$busy)}catch{$refused=$_.Exception.Message -ceq $failure}
+        if(-not $refused -or $inspections){throw 'Failed window reused'}
+      }
+      foreach($value in @($null,2,'1',-1)){
+        $bad=$busy.Clone();$bad.activeOperations=$value;$script:gate='';$refused=$false
+        try{ConfirmScheduledIdleWindow ([pscustomobject]$bad)}catch{$refused=$_.Exception.Message -ceq 'MAINTENANCE_READER_BUSY'}
+        if(-not $refused -or $gate){throw 'Unproven busy state was allowed to wait'}
       }
       RefreshDrain
       if(-not $drainOwned -or (Get-Content -LiteralPath $temp -Raw|ConvertFrom-Json).nonce -cne $nonce){throw 'Own request absent'}

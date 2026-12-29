@@ -123,17 +123,39 @@ function WaitIdle([string]$Expected,[DateTimeOffset]$Since,[int]$Seconds) {
   throw 'RUNTIME_DRAIN_OR_STARTUP_NOT_PROVED'
 }
 
-function AssertScheduledIdle($State) {
+function AssertScheduledReader($State) {
   if($State.action -cne 'Inspect' -or $State.apply -ne $false -or $State.exists -ne $true -or
      $State.taskName -cne 'Tee Time Spot Course Discovery' -or $State.taskPath -cne '\TeeTimeSpot\' -or
      $State.state -cne 'Running' -or $State.restartPrerequisites -cne 'PRESENT' -or $State.ready -ne $true -or
      $State.runtimeVersion -cne $oldHead -or $State.workerMode -cne 'STAGEHAND_SOL' -or
-     $State.heartbeatStatus -cne 'fresh' -or $State.pollStatus -cne 'completed' -or $State.activeOperations -ne 0 -or
+     $State.heartbeatStatus -cne 'fresh' -or $State.pollStatus -cne 'completed' -or $State.model -cne 'gpt-6.3-astra' -or
+     ($State.activeOperations -isnot [int] -and $State.activeOperations -isnot [long]) -or
+     $State.activeOperations -notin @(0,1) -or
      $State.drained -eq $true -or $State.PSObject.Properties['drainNonce'] -or -not $State.lastHeartbeatAt){
     throw 'MAINTENANCE_READER_BUSY'
   }
   $age=([DateTimeOffset]::UtcNow-[DateTimeOffset]$State.lastHeartbeatAt).TotalSeconds
   if($age -lt 0 -or $age -gt 60){throw 'MAINTENANCE_READER_BUSY'}
+}
+function AssertScheduledIdle($State) {
+  AssertScheduledReader $State
+  if($State.activeOperations -ne 0){throw 'MAINTENANCE_READER_BUSY'}
+}
+function ConfirmScheduledIdleWindow($State) {
+  AssertScheduledReader $State
+  if($State.activeOperations -eq 0){
+    AssertScheduledWindow 'before'
+    return
+  }
+  # A public calendar can start during release qualification. The read-only
+  # window must identify a managed calendar lease, then observe it clear.
+  # Require a newer idle heartbeat before even attempting the update lock.
+  AssertScheduledWindow 'calendar'
+  $fresh=InspectRuntime
+  AssertScheduledIdle $fresh
+  if(([DateTimeOffset]$fresh.lastHeartbeatAt) -le ([DateTimeOffset]$State.lastHeartbeatAt)){
+    throw 'MAINTENANCE_READER_BUSY'
+  }
 }
 function AssertScheduledWindow([string]$Stage) {
   $script:phase='CHECK_MAINTENANCE_WINDOW'
@@ -277,8 +299,7 @@ try {
   if($oldHead -ceq $RuntimeVersion){@{outcome='already_current';runtimeVersion=$RuntimeVersion;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
   if(-not $Apply){@{outcome='ready_to_update';fromRuntimeVersion=$oldHead;runtimeVersion=$RuntimeVersion;apply=$false;acceptanceRestartProof=$false}|ConvertTo-Json -Compress;exit 0}
   if($ScheduledMaintenance){
-    AssertScheduledIdle $state
-    AssertScheduledWindow 'before'
+    ConfirmScheduledIdleWindow $state
   }
   $phase='ACQUIRE_UPDATE_LOCK';$mutationAttempted=$true
   $lockStream=[IO.File]::Open((Join-Path $private 'runtime-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
