@@ -30,11 +30,38 @@ export function isTeeQuestMetadata(value: unknown): value is TeeQuestMetadata {
 type Element = DefaultTreeAdapterMap["element"];
 const attr = (e: Element, k: string) =>
   e.attrs.find((x) => x.name === k)?.value;
+
+function hiddenEvidence(el: Element) {
+  return ["head", "script", "style", "template", "noscript", "iframe", "textarea", "select", "object"].includes(el.tagName) ||
+    attr(el, "hidden") !== undefined || attr(el, "inert") !== undefined ||
+    attr(el, "aria-hidden")?.trim().toLowerCase() === "true" ||
+    /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only)(?:\s|$)/i.test(attr(el, "class") ?? "") ||
+    /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\.0*)?(?:\s|;|!|$))/i.test(attr(el, "style") ?? "");
+}
+
 function inspect(html: string) {
   const elements: Element[] = [];
-  function visit(node: DefaultTreeAdapterMap["node"]) {
-    if ("tagName" in node) elements.push(node);
-    if ("childNodes" in node) node.childNodes.forEach(visit);
+  const visibleLabels = new Set<Element>();
+  const text: string[] = [];
+  function visit(node: DefaultTreeAdapterMap["node"], visible = true) {
+    if ("value" in node) {
+      if (visible) text.push(node.value);
+      return;
+    }
+    let block = false;
+    if ("tagName" in node) {
+      // Form fields are still needed to validate the selected sheet. Their
+      // values and non-rendered subtrees are never physical-address evidence.
+      elements.push(node);
+      if (visible && hiddenEvidence(node)) visible = false;
+      if (visible && node.tagName === "label") visibleLabels.add(node);
+      // Preserve adjacent inline digits. Splitting a house number across
+      // spans must not turn its suffix into a different venue's address.
+      block = visible && /^(?:address|article|br|div|footer|h[1-6]|header|li|p|section|td|tr)$/.test(node.tagName);
+    }
+    if (block) text.push(" ");
+    if ("childNodes" in node) node.childNodes.forEach(child => visit(child, visible));
+    if (block) text.push(" ");
   }
   visit(parse(html));
   function choice(name: string) {
@@ -48,10 +75,11 @@ function inspect(html: string) {
     return fields[0];
   }
   const selected = choice("selectedCourse");
-  const label = elements.find(
+  const labels = elements.filter(
     (el) => el.tagName === "label" && attr(el, "for") === attr(selected, "id"),
   );
-  const text = label?.childNodes
+  const [label] = labels;
+  const labelText = label?.childNodes
     .map((n) => ("value" in n ? n.value : ""))
     .join("")
     .trim();
@@ -59,9 +87,28 @@ function inspect(html: string) {
     elements,
     sheet: attr(selected, "value"),
     holes: Number(attr(choice("selectedHoles"), "value")),
-    label: text,
+    label: labelText,
+    visibleText: text.join("").replace(/\s+/g, " "),
+    singleCourse: !!attr(selected, "id") && labels.length === 1 && visibleLabels.has(label) &&
+      !label.childNodes.some(node => "tagName" in node) &&
+      elements.filter(el => el.tagName === "input" && attr(el, "name") === "selectedCourse").length === 1,
   };
 }
+
+function matchesPublicAddress(text: string, address: string) {
+  // The complete numbered street, locality, state and ZIP must appear as
+  // whole words in one public address. A shared directory cannot supply the
+  // street for a different selected course.
+  if (!/^\d{1,7}[a-z]? [^,]{2,135},\s*[a-z .'-]{2,80},\s*[a-z]{2} \d{5}(?:, USA)?$/i.test(address)) return false;
+  const normalize = (s: string) => s.normalize("NFKC").toLowerCase()
+    .replace(/\bdrive\b/g, "dr").replace(/\broad\b/g, "rd")
+    .replace(/\bavenue\b/g, "ave").replace(/\bstreet\b/g, "st")
+    .replace(/[.,\s]+/g, " ").trim();
+  const target = " " + normalize(address.replace(/, USA$/i, "")) + " ";
+  const visible = " " + normalize(text).replace(/\b([a-z]{2} \d{5})-\d{4}(?= |$)/g, "$1") + " ";
+  return visible.includes(target) && !/ [a-z]{2} \d{5}\b/.test(visible.replaceAll(target, " "));
+}
+
 async function publicPage(url: string, transport: typeof fetch) {
   const res = await fetchWithProviderTimeout(
     url,
@@ -86,7 +133,7 @@ export async function identifyTeeQuest(
   )
     return;
   const html = await publicPage(bookingBaseUrl, transport);
-  const { sheet, label, holes } = inspect(html);
+  const { sheet, label, holes, visibleText, singleCourse } = inspect(html);
   const metadata = {
     provider: "TEEQUEST",
     bookingBaseUrl,
@@ -100,17 +147,9 @@ export async function identifyTeeQuest(
       .toLowerCase()
       .replace(/\bgolf course$/, "")
       .trim();
-  const street = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/\bdrive\b/g, "dr")
-      .replace(/\broad\b/g, "rd")
-      .replace(/[^a-z0-9]/g, "");
-  const target = street(address.replace(/, USA$/, ""));
   if (
-    normalized(metadata.label.split(" - ")[0]) !== normalized(name) ||
-    !/\d{5}$/.test(target) ||
-    !street(html.replace(/<[^>]*>/g, " ")).includes(target)
+    !singleCourse || normalized(metadata.label.split(" - ")[0]) !== normalized(name) ||
+    !matchesPublicAddress(visibleText, address)
   )
     return;
   return metadata;
@@ -153,7 +192,7 @@ export async function fetchTeeQuest(
     attr(date, "value") !==
       day.slice(5, 7) + "/" + day.slice(8) + "/" + day.slice(0, 4) ||
     attr(search, "data-initial-players") !== String(players) ||
-    !html.includes("Booking as Public") ||
+    !page.visibleText.includes("Booking as Public") ||
     !elements.some((el) => attr(el, "id") === "teeTimes")
   )
     throw Error("TeeQuest returned a different public search");

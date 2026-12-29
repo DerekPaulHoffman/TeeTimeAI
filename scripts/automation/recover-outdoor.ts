@@ -10,7 +10,7 @@ import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { openingCheckFingerprint, openingCheckRetryDelay, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
-import {sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
+import {dueReaderRefreshes,sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories,lateDirectoryNotices} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
@@ -157,10 +157,13 @@ async function main() {
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
   const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
-  const confirming=!group.length && confirmations.length>0;
+  const refreshes=!group.length && process.env.SCHEDULED_VERIFICATION==="1"
+    ? await dueReaderRefreshes(prisma,watches,courses,prior,+plannedAt)
+      .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
+  const confirming=!group.length && !refreshes.length && confirmations.length>0;
   const picks=confirming ? confirmations.sort((a,b)=>Number(b.ct)-Number(a.ct)||a.next-b.next||a.id.localeCompare(b.id)).slice(0,5)
-    : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
-  console.log({apply,eligible:work.length+follow.length+confirmations.length,confirming,selected:picks.map(c=>c.name)});
+    : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
+  console.log({apply,eligible:work.length+follow.length+confirmations.length+refreshes.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
   if(process.env.SCHEDULED_VERIFICATION==="1") {
     // Save only the actual scheduler's deferred work. A missing/stale snapshot
@@ -169,7 +172,7 @@ async function main() {
       id:sourceWatchRunId(+plannedAt,picks.length>0),
       promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
       status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",
-      audit:{rows:watches.filter(row=>!picks.some(c=>c.id===row.courseId) ||
+      audit:{rows:watches.filter(row=>refreshes.length>0 || !picks.some(c=>c.id===row.courseId) ||
         (confirming && prior[row.courseId]?.sourceReview===1))}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
@@ -368,7 +371,7 @@ async function main() {
         .then(r=>r.count===1).catch(()=>false);
       if (!saved) console.warn("Source evidence unavailable. Keep this course unconfirmed.");
     }
-    prior[c.id]=sourceReviewResult(attempt,saved,confirming?prior[c.id]:undefined);
+    prior[c.id]=sourceReviewResult(attempt,saved,confirming || refreshes.length ? prior[c.id]:undefined);
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

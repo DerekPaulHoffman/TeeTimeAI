@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { matchesObservation, observedSourceLimits, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
+import { dueReaderRefreshes, matchesObservation, observedSourceLimits, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
 import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
@@ -123,6 +123,46 @@ it("keeps signed challenge observations temporary and requires another dated rea
   expect(sourceReviewDue(attempt,next,next-1)).toBe(false);
   expect(unchangedOutdoorSource(attempt,"NO_VERIFIED_CALENDAR")).toBe(false);
   expect(unchangedOutdoorSource({...attempt,outcome:"EMAIL_VERIFICATION_REQUIRED"},"NO_VERIFIED_CALENDAR")).toBe(false);
+});
+
+it("schedules a real dated reader check while the signed barrier still covers the prior check",async()=>{
+  const reason="READER_ACCESS_CHALLENGE", url="https://town.cps.golf/onlineresweb/search-teetime";
+  const c={...venue,ct:false,incidentStatus:"NEEDS_HUMAN",lateRead:false,family:"CPS",
+    detectedBookingUrl:"https://town.cps.golf/"};
+  const a={fingerprint:"source",checked,outcome:reason,sourceReview:1 as const};
+  const row={...watch,reason};
+  const old=sourceObservation(c,{kind:"challenge",url,observed:checked-20,job:"reader",reason},checked,next,sha)!;
+  const findMany=vi.fn().mockResolvedValue([old]);
+  const db={automationRun:{findMany}} as unknown as Parameters<typeof dueReaderRefreshes>[0];
+  const at=next-45*60000;
+  const select=(t=at,course=c,attempt:typeof a|undefined=a)=>
+    dueReaderRefreshes(db,[row],[course],{[c.id]:attempt},t);
+  expect(await select(at-1)).toEqual([]);
+  expect(await select(next)).toEqual([]);
+  expect(await select(at,{...c,lateRead:true})).toEqual([]);
+  expect(await select(at,{...c,incidentStatus:"AUTO_INVESTIGATING"})).toEqual([]);
+  expect(await select(at,{...c,family:"PUBLIC_SHEET"})).toEqual([]);
+  expect(await dueReaderRefreshes(db,[row],[c],{},at)).toEqual([]);
+  expect(await dueReaderRefreshes(db,[row],[c],{[c.id]:{...a,reviewRetryAt:next}},at)).toEqual([]);
+  expect(findMany).not.toHaveBeenCalled();
+  expect(await select()).toEqual([{id:c.id,name:c.name,ct:false,next,fingerprint:a.fingerprint}]);
+  expect(findMany.mock.calls[0][0].where).toMatchObject({id:{in:[old.id]},status:"COMPLETED",outcome:"source_observed"});
+  expect(await select(at,{...c,detectedBookingUrl:"https://other.cps.golf/"})).toEqual([]);
+  expect(await select(at,{...c,updatedAt:new Date(checked+1)})).toEqual([]);
+  findMany.mockResolvedValueOnce([{...old,audit:{...old.audit,revision:4}}]);
+  expect(await select()).toEqual([]);
+  findMany.mockResolvedValueOnce([]);
+  expect(await select()).toEqual([]);
+  const redirect="EMAIL_VERIFICATION_REQUIRED";
+  findMany.mockResolvedValueOnce([sourceObservation(c,{kind:"redirect",reason:redirect,url,
+    observed:checked-10,job:"second"},checked,next,sha)]);
+  expect(await dueReaderRefreshes(db,[{...row,reason:redirect}],[c],{[c.id]:{...a,outcome:redirect}},at)).toHaveLength(1);
+  expect(old.audit.expires).toBe(next);
+  const rechecked=recordSourceReview(a,a.fingerprint,reason,at,false);
+  expect(sourceReviewResult(rechecked,false,a)).toEqual({...a,reviewRetryAt:next});
+  expect(sourceReviewResult(rechecked,true,a)).toEqual({...rechecked,sourceReview:1});
+  expect(sourceReviewResult({...rechecked,outcome:"CHECK_NEW_BOOKING_LINK"},false,a).sourceReview).toBeUndefined();
+  expect(sourceReviewResult({...rechecked,checked:next},false,a).sourceReview).toBeUndefined();
 });
 
 it("renews only after a fresh observation, without postponing changes, failures or seasonal reopening",()=>{

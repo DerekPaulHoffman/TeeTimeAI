@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { exactPublicSheet, findNamedReader, linkedClubPage } from "./outdoor-calendar-verification";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { exactPublicSheet, findNamedReader, linkedClubPage, proveOutdoorCalendar } from "./outdoor-calendar-verification";
+
+const { read } = vi.hoisted(() => ({
+  read: vi.fn<(url: string, website: string) => Promise<{finalUrl: string; html: string}>>(),
+}));
+vi.mock("./search-monitoring-discovery", async importOriginal => ({
+  ...await importOriginal<typeof import("./search-monitoring-discovery")>(),
+  readOfficialOutdoorPage: read,
+  createAddressPinnedPublicFetch: () => { throw Error("Unexpected public navigation"); },
+}));
 
 it("rediscovers an explicitly public, named calendar on the exact membership overview",async()=>{
   const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
@@ -57,5 +66,154 @@ describe("shared golf calendars", () => {
     row.replace("!0", "!1"),
   ])("rejects ambiguous, disabled or mismatched selections %#", (html) => {
     expect(exactPublicSheet(html, "North Golf Course", page)).toBeNull();
+  });
+});
+
+describe("county TeeQuest calendars", () => {
+  const course = {
+    id: "latah", name: "Latah Creek Golf Course",
+    address: "2210 E Hangman Valley Rd, Spokane, WA 99223, USA",
+    website: "https://www.spokanecounty.gov/1141/Latah-Creek",
+  };
+  const date = new Date("2026-12-19");
+  const child = "https://www.spokanecounty.gov/tee-times";
+  const heading = "<h1>Latah Creek Golf Course</h1>";
+  const button = '<a href="/tee-times">Book Tee Times</a>';
+  const url = "https://bookateetime.teequest.com/course/42";
+  const frame = '<iframe src="' + url + '"></iframe>';
+  const page = heading + frame + '<iframe src="https://assets.example/tee-times/script"></iframe>';
+  const search = "https://bookateetime.teequest.com/search/42-1/2026-12-19?selectedPlayers=2&selectedHoles=18&resetMember=true";
+  const provider = '<input name="selectedCourse" id="course" checked value="42-1"><label for="course">Latah Creek</label>' +
+    '<input name="selectedHoles" checked value="18"><address>2210 E Hangman Valley Road, Spokane, WA 99223</address>';
+  const dated = provider + '<input id="teeDate" value="12/19/2026"><div id="search" data-initial-players="2">Booking as Public</div>' +
+    '<div id="teeTimes"><div class="tee-time" data-date-time="202612191030" data-available="3"></div></div>';
+
+  function stub(first: string, second = page, site = course.website, next = child, identity = provider, sheet = dated) {
+    read.mockReset().mockResolvedValueOnce({html:first,finalUrl:site}).mockResolvedValueOnce({html:second,finalUrl:next});
+    const transport = vi.fn(async (request: string) => {
+      if (request === url) return new Response(identity);
+      if (request === search) return new Response(sheet);
+      throw Error("Unexpected provider request");
+    });
+    vi.stubGlobal("fetch", transport);
+    return transport;
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each([false, true])("proves the exact named, signed-out sheet on the current or linked page (child %s)", async linked => {
+    const transport = stub(linked ? heading + button : page);
+    const source = linked ? child : course.website;
+    expect(await proveOutdoorCalendar(course,date)).toMatchObject({
+      courseId: course.id, status: "LEARNED", detectedPlatform: "CUSTOM", bookingMethod: "PUBLIC_ONLINE",
+      sourceUrl: source, bookingUrl: url, automationEligibility: "ALLOWED", automationReason: "NONE",
+      apiMetadata: {provider:"TEEQUEST", bookingBaseUrl:url, sheet:"42-1", label:"Latah Creek", holes:18},
+      evidence: {finalUrl:url, learnedFrom:"teequest-public-availability", observedUrls:[source,url],
+        courseIdentityCorroboration: {kind:"OFFICIAL_COURSE_PROVIDER_LINK", courseName:course.name,
+          officialWebsiteUrl:course.website, officialPageUrl:source, providerUrl:url}},
+    });
+    expect(read.mock.calls).toEqual([[course.website,course.website], ...(linked ? [[child,course.website]] : [])]);
+    expect(transport.mock.calls.map(([request]) => request)).toEqual([url,search]);
+  });
+
+  it("accepts Liberty Lake only with its own named page and provider address", async () => {
+    const liberty = {
+      id: "liberty", name: "Liberty Lake Golf Course",
+      address: "24403 E Sprague Ave, Liberty Lake, WA 99019, USA",
+      website: "https://www.spokanecounty.gov/1210/Liberty-Lake",
+    };
+    const landing = page.replace("Latah Creek","Liberty Lake");
+    const identity = provider.replace("Latah Creek","Liberty Lake")
+      .replace("2210 E Hangman Valley Road, Spokane, WA 99223","24403 E Sprague Ave, Liberty Lake, WA 99019");
+    const mismatch = stub(landing,page,liberty.website);
+    expect(await proveOutdoorCalendar(liberty,date)).toBeUndefined();
+    expect(mismatch).toHaveBeenCalledTimes(1);
+    stub(landing,page,liberty.website,child,identity,dated.replace(provider,identity));
+    expect(await proveOutdoorCalendar(liberty,date)).toMatchObject({
+      courseId:liberty.id, sourceUrl:liberty.website, apiMetadata:{label:"Liberty Lake"},
+    });
+  });
+
+  it.each([
+    page.replace("Latah Creek", "Liberty Lake"), frame, "<div hidden>" + heading + "</div>" + frame,
+    heading + '<div aria-hidden="true">' + frame + "</div>", heading + '<script>' + frame + "</script>",
+    heading + frame.replace("<iframe", '<iframe style="display: none"'),
+    heading + frame.replace("<iframe", '<iframe srcdoc="unrelated"'),
+    page + "<h2>Liberty Lake Golf Course</h2>", page + " Members only", page + " Online booking paused",
+    page + " Sign in required", page + frame, page + frame.replace("/42", "/43"),
+    page + '<a href="https://spokanecounty.szenconnect.com/">Book Tee Times</a>',
+    page + '<a href="/book-a-tee-time">Book a Tee Time</a>',
+    page + '<a href="https://www.driverpos.io/county/sign-in">Book Tee Times</a>',
+    page + '<iframe src="https://other.cps.golf/"></iframe>', page + button,
+    page.replace("/42", "/42?token=invalid"), page.replace("https:", "http:"),
+    page.replace("https://", "https://user:pass@"),
+    heading + button.replace("/tee-times","https://other.example/tee-times"),
+    heading + button.replace("/tee-times","/account/tee-times"), heading + button.replace("/tee-times","/tee-times?login=1"),
+    heading + '<a href="/teetimes">Book a Tee Time</a>',
+  ])("never follows an unsafe, hidden or competing source %#", async first => {
+    const transport = stub(first);
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("requires the exact named venue, official destination and visible identity again on the child", async () => {
+    for (const [first,second,site,next] of [
+      [heading + button,page,course.website,child+"/other"],
+      [heading + button,page.replace("Latah Creek","Liberty Lake"),course.website,child],
+      [heading + button,page + button,course.website,child],
+      [heading + button,page + " Private club",course.website,child],
+      [page,page,course.website.replace("1141/Latah-Creek","1210/Liberty-Lake"),child],
+    ]) {
+      const transport = stub(first,second,site,next);
+      expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+      expect(transport).not.toHaveBeenCalled();
+    }
+    for (const change of [
+      {address:course.address.replace("2210","2211")},
+      {website:"https://www.spokanecounty.org/1141/Hangman-Valley"},
+      {website:"https://www.spokanecounty.gov/1210/Liberty-Lake"},
+      {website:"https://other.example/1141/Latah-Creek"},
+      {website:course.website+"?account=1"},
+    ]) {
+      const transport = stub(page);
+      expect(await proveOutdoorCalendar({...course,...change},date)).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requires provider corroboration of the course, sheet and full address before requesting a date", async () => {
+    for (const changed of [provider.replace("2210","2211"),provider.replace("Latah Creek","Liberty Lake"),provider.replace("42-1","43-1")]) {
+      const transport = stub(page,page,course.website,child,changed);
+      expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+      expect(transport).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("requires an actual public opening for two players on that date", async () => {
+    stub(page,page,course.website,child,provider,dated.replace('available="3"','available="1"'));
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    for (const changed of [dated.replace("Booking as Public","Sign in"),dated.replace("12/19/2026","12/20/2026")]) {
+      stub(page,page,course.website,child,provider,changed);
+      await expect(proveOutdoorCalendar(course,date)).rejects.toThrow("different public search");
+    }
+  });
+
+  it.each(["https://town.example/", "https://www.spokanecounty.gov/1234/MeadowWood"])(
+    "preserves unrelated /teetimes routes on %s but rejects redirects into a reviewed county venue", async website => {
+    const first = '<h1>MeadowWood Golf Course</h1><a href="/teetimes">Book a Tee Time</a>';
+    const identity = provider.replace("Latah Creek","MeadowWood")
+      .replace("2210 E Hangman Valley Road, Spokane, WA 99223","123 Main St, Town, CO 80001");
+    const target = new URL("/teetimes",website).href;
+    const town = { id: "town", name: "MeadowWood Golf Course", address: "123 Main St, Town, CO 80001, USA", website };
+    stub(first,frame,website,target,identity,dated.replace(provider,identity));
+    expect(await proveOutdoorCalendar(town,date)).toMatchObject({
+      sourceUrl:target, bookingUrl:url, apiMetadata:{provider:"TEEQUEST"},
+    });
+    for (const [root,next] of [[course.website,target],[website,course.website]]) {
+      const transport = stub(first,frame,root,next,identity,dated.replace(provider,identity));
+      expect(await proveOutdoorCalendar(town,date)).toBeUndefined();
+      expect(transport).not.toHaveBeenCalled();
+    }
   });
 });

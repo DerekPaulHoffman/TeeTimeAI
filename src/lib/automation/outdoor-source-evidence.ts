@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import type { Attempt } from "./outdoor-recovery";
 import { z } from "zod";
 import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 
@@ -68,6 +69,37 @@ export function matchesObservation(r:Observation, watch:WatchPlan, updatedAt:Dat
     a.incidentId===watch.incidentId && a.cycle===watch.cycle && a.revision===watch.revision &&
     a.checked===watch.checked && a.expires===watch.next && a.source.reason===watch.reason &&
     (!("observed" in a.source) || (a.source.observed<=watch.checked && watch.checked-a.source.observed<=3600000));
+}
+
+// Ordinary website confirmation cannot renew a signed reader observation.
+// On an idle sweep, give the normal dated verifier time to finish before the
+// previous receipt expires. The local cache can never authorize this alone.
+export async function dueReaderRefreshes(db:Store, watches:WatchPlan[],
+    courses:(Event & {ct:boolean;family:string;detectedBookingUrl:string|null;lateRead:boolean;incidentStatus:string})[],
+    prior:Record<string,Attempt|undefined>, now:number) {
+  const pending=watches.flatMap(w=>{
+    if(!["READER_ACCESS_CHALLENGE","EMAIL_VERIFICATION_REQUIRED"].includes(w.reason) ||
+        w.next<=now || w.next-now>45*60000 || now-w.checked<3600000) return [];
+    const a=prior[w.courseId];
+    const c=courses.find(c=>c.id===w.courseId);
+    if(!c || c.family!=="CPS" || !/^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(c.detectedBookingUrl??"") ||
+        c.lateRead || c.incidentStatus!=="NEEDS_HUMAN" || c.cycle!==w.cycle || c.revision!==w.revision ||
+        c.incidentId!==w.incidentId || a?.sourceReview!==1 || a.checked!==w.checked ||
+        a.outcome!==w.reason || (a.reviewRetryAt??0)>now) return [];
+    return [{id:idFor(c.id,w.checked),c,w,fingerprint:a.fingerprint}];
+  });
+  if(!pending.length)return [];
+  const rows=await db.automationRun.findMany({where:{id:{in:pending.map(p=>p.id)},promptVersion:sourceEvidenceVersion,
+    status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
+  return pending.flatMap(({id,c,w,fingerprint})=>{
+    const row=rows.find(r=>r.id===id);
+    if(!row || !matchesObservation(row,w,c.updatedAt))return [];
+    const finding=audit.parse(row.audit).source;
+    if((finding.kind!=="challenge" && finding.kind!=="redirect") ||
+        finding.url!==c.detectedBookingUrl+"onlineresweb/search-teetime")return [];
+    return [{id:c.id,name:c.name,ct:c.ct,next:w.next,fingerprint}];
+  }).sort((a,b)=>Number(b.ct)-Number(a.ct)||a.next-b.next||a.id.localeCompare(b.id))
+    .filter((c,i,all)=>all.findIndex(other=>other.name===c.name)===i).slice(0,5);
 }
 
 type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};

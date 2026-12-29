@@ -234,8 +234,13 @@ export function sourceReviewResult(attempt:Attempt,saved:boolean,refresh?:Attemp
   // transient failure. Never mask a changed source or postpone a new lead.
   if(!saved && refresh?.sourceReview===1 && refresh.fingerprint===attempt.fingerprint &&
       (attempt.outcome===refresh.outcome || ["SOURCE_UNAVAILABLE","COUNTY_PORTAL_UNAVAILABLE","DIRECTORY_UNAVAILABLE"].includes(attempt.outcome)) &&
-      attempt.checked<refresh.checked+outdoorRetryDelay(refresh))
+      attempt.checked<refresh.checked+outdoorRetryDelay(refresh)) {
+    // A signed browser barrier gets one early attempt. Never keep opening
+    // the same blocked page on every idle sweep if recording the read fails.
+    if (refresh.outcome==="READER_ACCESS_CHALLENGE" || refresh.outcome==="EMAIL_VERIFICATION_REQUIRED")
+      return {...refresh,reviewRetryAt:refresh.checked+outdoorRetryDelay(refresh)};
     return {...refresh,reviewRetryAt:attempt.checked+600000};
+  }
   // Do not burn the entire source cooldown on a failed observation write.
   // The ordinary verifier always retains its own (possibly earlier) deadline.
   return saved ? {...attempt,sourceReview:1} : {...attempt,reviewRetryAt:attempt.checked+3600000};

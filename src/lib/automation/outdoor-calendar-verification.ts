@@ -144,6 +144,10 @@ export function exactPublicSheet(html: string, course: string, landing: URL) {
 }
 
 export function inspectPage(html: string, base: string, name: string) {
+  return inspectMarkup(html, base, name, false);
+}
+
+function inspectMarkup(html: string, base: string, name: string, visibleCalendar: boolean) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -156,6 +160,11 @@ export function inspectPage(html: string, base: string, name: string) {
       ["script", "style", "template", "noscript"].includes(node.tagName)
     )
       return "";
+    if (visibleCalendar && "tagName" in node && node.attrs.some(({ name, value }) =>
+      name === "hidden" || name === "inert" || (name === "aria-hidden" && /^true$/i.test(value)) ||
+      (name === "style" && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0\b)/i.test(value)) ||
+      (node.tagName === "iframe" && (name === "srcdoc" || (["height", "width"].includes(name) && /^0(?:px)?$/.test(value))))
+    )) return "";
     const text = node.childNodes
       .map(visit)
       .join(" ")
@@ -165,7 +174,7 @@ export function inspectPage(html: string, base: string, name: string) {
       if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
       if (node.tagName === "iframe") {
         const src = node.attrs.find(a => a.name === "src")?.value;
-        if (src && URL.canParse(src, base)) frames.push(new URL(src, base).href);
+        if (src && URL.canParse(src, base)) frames.push(visibleCalendar ? src : new URL(src, base).href);
       }
       if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
         headings.push(text);
@@ -234,10 +243,10 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
 
 // Follow only the official site's own named course info or tee-time page.
 // Some sites hardcode a past date. Keep the calendar identity, never that date.
-export async function officialNoteefyCalendar(website:string,name:string) {
+export async function officialNoteefyCalendar(website:string,name:string,read=readOfficialOutdoorPage) {
   const home=new URL(website);
   home.protocol="https:";
-  const page=await readOfficialOutdoorPage(home.href,website);
+  const page=await read(home.href,website);
   const origin=new URL(page.finalUrl).origin;
   const slug=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,"-");
   const paths=[name,name.replace(/ golf course$/i,"")].map(n=>"/"+slug(n)+"-course-info/");
@@ -247,7 +256,7 @@ export async function officialNoteefyCalendar(website:string,name:string) {
      (/^book (?:a )?tee times?$/i.test(l.label) && /\/tee-times\/?$/.test(l.url))));
   const urls=[...new Set(children.map(l=>l.url))];
   if (urls.length>1) return null;
-  const target=urls.length ? await readOfficialOutdoorPage(urls[0],website) : page;
+  const target=urls.length ? await read(urls[0],website) : page;
   if (new URL(target.finalUrl).origin!==origin) return null;
   const matches=inspectPage(target.html,target.finalUrl,name).links.filter(l=>
     /^book (?:a tee time|tee times?|online here)$/i.test(l.label) &&
@@ -329,17 +338,49 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
   if (sheet.slots.length) return proof;
 }
 
-export async function proveOutdoorCalendar(
-  course: { id: string; name: string; website: string; address: string | null },
-  date: Date,
-): Promise<BrowserDiscovery | undefined> {
-  let page = await readOfficialOutdoorPage(course.website, course.website);
-  let facts = inspectPage(page.html, page.finalUrl, course.name);
-  const redirect=publicBookingRedirect(page.html,page.finalUrl);
-  if (redirect) {
-    const result=await redirectedCalendar(course,date,page.finalUrl,redirect);
-    if (result) return result;
+const teeQuestFrame = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
+type OfficialPage = { html: string; finalUrl: string };
+
+function reviewedCountyPath(value: string) {
+  const url = new URL(value);
+  return /^(?:\/1141\/(?:Latah-Creek|Hangman-Valley)|\/1210\/Liberty-Lake)\/?$/i.test(url.pathname) ||
+    (/(?:^|\.)spokanecounty\.(?:gov|org)\.?$/.test(url.hostname) && /^\/(?:1141|1210)(?:\/|$)/.test(url.pathname));
+}
+
+// A county operates several courses. Do not borrow a sibling's page, inherit
+// the first page's heading on a child, or pick one of competing destinations.
+async function countyTeeQuestSource(course: Venue, initial: OfficialPage, read:typeof readOfficialOutdoorPage) {
+  const { outdoorSourceHints } = await import("./outdoor-source-report");
+  const origin = new URL(course.website).origin;
+  let page = initial;
+  for (let depth = 0; depth < 2; depth++) {
+    const facts = inspectMarkup(page.html, page.finalUrl, course.name, true);
+    if (facts.headings.length !== 1 ||
+        facts.titles.some(t => /\bgolf (?:course|club)$/i.test(t) && normalize(t) !== normalize(course.name)) ||
+        restrictedPlay(facts.text) || /\b(?:sign[- ]?in|log[- ]?in|account required|captcha|verify you are human)\b/i.test(facts.text) ||
+        facts.links.some(l => driverSignIn.test(l.url))) return;
+    const hints = outdoorSourceHints({
+      linkCandidates: facts.links, observedUrls: facts.frames, finalUrl: page.finalUrl, visibleText: facts.text,
+    });
+    if (hints.reason !== "CHECK_COURSE_IDENTITY" || hints.urls.length !== 1) return;
+    const [url] = hints.urls;
+    const links = teeTimeDestinations(facts.links);
+    // Ignore static assets only. Unknown frames, even when filtered out as
+    // discovery hints, must not compete with a verified calendar.
+    const frames = facts.frames.filter(src => !/^https:\/\/[^/?#@]+\/(?:[^/?#]+\/)*(?:script|[^/?#]+\.(?:js|css))$/i.test(src));
+    if (teeQuestFrame.test(url)) {
+      if (frames.length !== 1 || frames[0] !== url || links.length) return;
+      return { source: page, url };
+    }
+    if (depth || frames.length || links.length !== 1 || links[0] !== url ||
+        ![origin + "/tee-times", origin + "/tee-times/"].includes(url) ||
+        !facts.links.some(l => l.url === url && /^book (?:a )?tee times?$/i.test(l.label))) return;
+    page = await read(url, course.website);
+    if (page.finalUrl !== url) return;
   }
+}
+
+async function linkedTeeQuestSource(course: Venue, page: OfficialPage, facts: ReturnType<typeof inspectPage>) {
   const teePages = new Set(
     facts.links
       .filter(
@@ -356,13 +397,44 @@ export async function proveOutdoorCalendar(
       [...teePages][0],
       course.website,
     );
+    if (reviewedCountyPath(source.finalUrl)) return;
     const frames = [
       ...source.html.matchAll(
         /<iframe\b[^>]*\ssrc=["'](https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8})["']/gi,
       ),
     ];
-    if (frames.length === 1) {
-      const url = frames[0][1];
+    if (frames.length === 1) return { source, url: frames[0][1] };
+  }
+}
+
+export async function proveOutdoorCalendar(
+  course: Venue,
+  date: Date,
+  read=readOfficialOutdoorPage,
+): Promise<BrowserDiscovery | undefined> {
+  const county = reviewedCountyPath(course.website);
+  if (county) {
+    // Consult the same reviewed name, address and canonical page as discovery.
+    // The generic /teetimes flow below must never authorize a county source.
+    const { countyCoursePage } = await import("./outdoor-followup");
+    if (course.website !== countyCoursePage(course)) return;
+  }
+  let page = await read(course.website, course.website);
+  if (county ? ![course.website, course.website + "/"].includes(page.finalUrl) : reviewedCountyPath(page.finalUrl)) return;
+  let facts = inspectPage(page.html, page.finalUrl, course.name);
+  const countyCalendar = county && (facts.frames.some(url => new URL(url).hostname === "bookateetime.teequest.com") ||
+    facts.links.some(l => /^\/tee-?times\/?$/i.test(new URL(l.url).pathname)));
+  const redirect=countyCalendar ? undefined : publicBookingRedirect(page.html,page.finalUrl);
+  if (redirect) {
+    const result=await redirectedCalendar(course,date,page.finalUrl,redirect);
+    if (result) return result;
+  }
+  if (course.address) {
+    const calendar = county ? (countyCalendar ? await countyTeeQuestSource(course, page, read) : undefined) :
+      await linkedTeeQuestSource(course, page, facts);
+    if (countyCalendar && !calendar) return;
+    if (calendar) {
+      const {source, url} = calendar;
       const m = await identifyTeeQuest(url, course.name, course.address);
       if (!m) return;
       const sheet = await fetchTeeQuest({
@@ -428,6 +500,7 @@ export async function proveOutdoorCalendar(
     );
     if (paths.size !== 1) return;
     page = await readOfficialOutdoorPage([...paths][0], course.website);
+    if (!county && reviewedCountyPath(page.finalUrl)) return;
     facts = inspectPage(page.html, page.finalUrl, course.name);
   }
   if (!facilityPage && !facts.headings.length) return;

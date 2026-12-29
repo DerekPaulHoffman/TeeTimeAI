@@ -124,6 +124,89 @@ function scheduledReview(course:typeof scheduled,url:string) {
   return {store,event,find,reserved};
 }
 
+const sharedTarget="https://county-network.book.teeitup.com/?course=41";
+const sharedCourse={...scheduled,...venue,website:"https://green.example/",address:"1 Main St, Dallas, TX 75001, USA"};
+const sharedPage=(course:{name:string;address:string|null},url=sharedTarget)=>
+  `<title>${course.name} | Public golf</title><h1>${course.name}</h1><p>Public golf course. Visitors welcome.</p>`+
+  `<address>${course.address}</address><a href="${url}">Book Tee Times</a>`;
+
+it.each(["home","HTTP home","child","Latah Creek","Liberty Lake"])("verifies a shared tenant only through the current exact public facility (%s)",async mode=>{
+  const county=mode==="Latah Creek" || mode==="Liberty Lake";
+  const course=county?{...sharedCourse,name:mode+" Golf Course",timeZone:"America/Los_Angeles",
+    address:mode==="Latah Creek"?"2210 E Hangman Valley Rd, Spokane, WA 99223, USA":"24403 E Sprague Ave, Liberty Lake, WA 99019, USA",
+    website:mode==="Latah Creek"?"https://www.spokanecounty.org/1141/Hangman-Valley":"http://www.spokanecounty.org/1210/Liberty-Lake"}:
+    mode==="HTTP home"?{...sharedCourse,website:"http://green.example/"}:sharedCourse;
+  const root=new URL(outdoorReadTarget(course).website!);root.protocol="https:";
+  const official=root.href,child=official+"tee-times/";
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:mode==="child"&&finalUrl===official?
+    `<h1>${course.name}</h1><a href="${child}">Tee Times</a>`:sharedPage(course)}));
+  const {store,event,reserved}=scheduledReview(course,sharedTarget);
+  const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+  const provider=vi.fn(async()=>Response.json([facility,{...facility,id:42,name:"Other Golf Course",address:"2 Other St, Dallas, TX 75001, USA"}]));
+  expect(await findPublicCalendar(outdoorReadTarget(course),read)).toBeNull();
+  read.mockClear();
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  read.mockClear();
+  const check=()=>readCandidateCalendar(store as unknown as Store,course,now,read,provider);
+  expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:sharedTarget,aliases:["county-network"],facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual(mode==="child"?[official,child]:[official]);
+  expect(provider).toHaveBeenCalledExactlyOnceWith("https://phx-api-be-east-1b.kenna.io/alias/county-network/facilities",expect.objectContaining({redirect:"error"}));
+  event.evidenceUrl=sharedTarget+"2";
+  expect(await check()).toBeNull();
+  expect(provider).toHaveBeenCalledTimes(1);
+  read.mockClear();reserved.mockResolvedValueOnce({id:"new-owner"});
+  expect(await check()).toBeNull();expect(read).not.toHaveBeenCalled();
+});
+
+it("rejects shared-tenant identity, visibility, access and destination problems before reading the directory",async()=>{
+  const html=sharedPage(sharedCourse),link=`<a href="${sharedTarget}">Book Tee Times</a>`;
+  const invalid=[
+    html.replace("Public golf course. Visitors welcome.","Golf lessons available."),
+    html.replace("Public golf course. Visitors welcome.",'<span hidden>Public golf course. Visitors welcome.</span>'),
+    html+" Private golf club",html+"Online reservations temporarily suspended",html+"Closed for the season",
+    html+"Verify you are human",html+"Access denied",html+"Waiting room",
+    html.replace("<h1>Green Valley Golf Club</h1>","<h1>Other Golf Course</h1>"),
+    html.replace("<title>Green Valley Golf Club | Public golf</title>","<title>Other Golf Course</title>"),
+    html.replace("1 Main St","2 Main St"),html.replace("Dallas","Austin"),html.replace("TX 75001","WA 75001"),
+    html.replace("75001","75002"),html.replace(`<address>${sharedCourse.address}</address>`,""),
+    html+`<a href="${sharedTarget}2">Book Tee Times</a>`,html+'<a href="/other">Golf Reservations</a>',
+    html+`<iframe src="${sharedTarget}"></iframe>`,html+'<iframe src="https://assets.example/calendar"></iframe>',
+    html.replace(link,link.replace("<a ",'<a hidden ')),html.replace(link,link.replace("<a ",'<a aria-disabled="true" ')),
+    html.replace(link,'<div inert>'+link+'</div>'),html.replace(link,'<div class="hidden">'+link+'</div>'),
+    html.replace(link,link.replace("Book Tee Times","Members Only Tee Times")),
+  ];
+  const {store}=scheduledReview(sharedCourse,sharedTarget),provider=vi.fn(async()=>{throw Error("No directory read permitted");});
+  for(const source of invalid) {
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:source}));
+    expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,read,provider)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+  for(const finalUrl of [sharedCourse.website+"other/","https://other.example/",sharedCourse.website+"?redirect=1"]) {
+    expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,async()=>({finalUrl,html}),provider)).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("requires the exact unique shared-tenant facility name, physical address, selected ID and timezone",async()=>{
+  const {store}=scheduledReview(sharedCourse,sharedTarget);
+  const facility={id:41,name:sharedCourse.name,address:sharedCourse.address,timeZone:sharedCourse.timeZone};
+  const read=async(finalUrl:string)=>({finalUrl,html:sharedPage(sharedCourse)});
+  const invalid=[[],[{...facility,id:42}],[facility,{...facility,id:42}],[facility,facility],
+    [{...facility,name:"Other Golf Course"}],[{...facility,name:"Green Valley Par 3 Golf Club"}],
+    [{...facility,address:facility.address.replace("1 Main","2 Main")}],
+    [{...facility,address:facility.address.replace("Dallas","Austin")}],
+    [{...facility,address:facility.address.replace("TX 75001","WA 75001")}],
+    [{...facility,address:facility.address.replace("75001","75002")}],
+    [{...facility,timeZone:"America/New_York"}]];
+  for(const rows of invalid) {
+    const provider=vi.fn(async()=>Response.json(rows));
+    expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,read,provider)).toBeNull();
+    expect(provider).toHaveBeenCalledOnce();
+  }
+  expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,read,async()=>{throw Error("Unavailable");})).toBeNull();
+  expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,read,async()=>new Response("not JSON"))).toBeNull();
+});
+
 it("refreshes an expired Omaha directory only for a current unowned review and checks it again on handoff",async()=>{
   const {store,event,find,reserved}=scheduledReview(scheduled,calendar);
   const enqueue=vi.fn(async({create}:{create:object})=>({id:"signed",...create}));

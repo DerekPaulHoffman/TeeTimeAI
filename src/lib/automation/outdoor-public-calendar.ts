@@ -4,9 +4,11 @@ import {advertisesPublicPlay,readMembershipCalendar,dailyRatesTeeTimes,driverSig
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
-import {activeScheduledCalendar} from "./outdoor-directory-authority";
+import {activeScheduledCalendar,type CalendarReplacement} from "./outdoor-directory-authority";
 import {outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
 import {inspectSignInSite} from "./outdoor-login-calendar";
+import {completeUSAddress,deriveTeeItUpOfficialIdentityProof,matchesOfficialFacility} from "../course-discovery/teeitup-official-identity";
+import {parse,type DefaultTreeAdapterMap} from "parse5";
 import type {Prisma} from "@prisma/client";
 
 type Venue={name:string;address:string|null;website:string|null;detectedBookingUrl:string|null;family:string};
@@ -33,6 +35,32 @@ function teeItUp(bookingBaseUrl:string) {
   if(!m) return null;
   const metadata={bookingBaseUrl,aliases:[m[1]],facilityIds:[Number(m[2])]};
   return isTeeItUpMetadata(metadata)?{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}:null;
+}
+
+function enabledTeeLink(html:string,page:string,url:string) {
+  let found=false;
+  function visit(node:DefaultTreeAdapterMap["node"],blocked=false):string {
+    if("value" in node)return blocked?"":node.value;
+    if(!("childNodes" in node))return "";
+    if("tagName" in node) {
+      const attr=(name:string)=>node.attrs.find(value=>value.name===name)?.value;
+      blocked ||= ["head","script","style","template","noscript","iframe","form"].includes(node.tagName) ||
+        ["hidden","disabled","inert"].some(name=>attr(name)!==undefined) ||
+        attr("aria-hidden")==="true" || attr("aria-disabled")==="true" ||
+        /display\s*:\s*none|visibility\s*:\s*hidden|(?:^|;)\s*opacity\s*:\s*0(?:\.0*)?\s*(?:!important\s*)?(?:;|$)/iu.test(attr("style")??"") ||
+        /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??"");
+    }
+    const label=node.childNodes.map(child=>visit(child,blocked)).join(" ").replace(/\s+/gu," ").trim();
+    if("tagName" in node && node.tagName==="a" && !blocked) {
+      const href=node.attrs.find(value=>value.name==="href")?.value;
+      if(href && URL.canParse(href,page) && new URL(href,page).href===url &&
+          (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/iu.test(label) ||
+            dailyRatesTeeTimes.test(label) || isFacilityOpeningsLink({url,label})))found=true;
+    }
+    return label;
+  }
+  const text=visit(parse(html));
+  return {enabled:found,text};
 }
 
 // A city directory can point several courses at the same provider. Only
@@ -79,7 +107,7 @@ async function matchFacility(c:Venue & {timeZone:string;address:string},url:stri
 // calendar in this incident cycle and no other actor has superseded it.
 export async function matchesScheduledCalendar(db:Prisma.TransactionClient,
   c:{id:string;incidentId:string;cycle:number;revision:number;updatedAt?:Date},url:string,stateChangedAt:Date,
-  replacement?:{login:string|null;at:Date}) {
+  replacement?:CalendarReplacement) {
   // Repeat the complete read gate in the binding transaction. A matching
   // event alone cannot override changed metadata, a reservation or live demand.
   if(!c.updatedAt || !Number.isFinite(+c.updatedAt))return false;
@@ -132,10 +160,30 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
     }
   }
   if(retained)return null;
-  const sheet=await livePublicCalendar(target,read);
+  let verifiedAlternate:string|undefined;
+  const sheet=await livePublicCalendar(target,read,async(page,facts,url)=>{
+    if(!c.address || !target.website || facts.frames.length || !advertisesPublicPlay(facts.text) ||
+        /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(facts.text) ||
+        authority && authority.url!==url)return false;
+    const official=new URL(target.website),current=new URL(page.finalUrl);
+    official.protocol="https:";
+    if([official,current].some(u=>u.protocol!=="https:" || u.port || u.username || u.password || u.search || u.hash))return false;
+    const source={officialUrl:official.href,bookingUrl:url,venueName:c.name,venueAddress:c.address,timeZone:c.timeZone};
+    let proof:ReturnType<typeof deriveTeeItUpOfficialIdentityProof>;
+    try{proof=deriveTeeItUpOfficialIdentityProof(source,{url:page.finalUrl,html:page.html});}
+    catch{return false;}
+    const visible=enabledTeeLink(page.html,page.finalUrl,url);
+    if(JSON.stringify(proof.alternateAddress)!==JSON.stringify(completeUSAddress(c.address)) ||
+        !visible.enabled || !advertisesPublicPlay(visible.text))return false;
+    const match=await publicFacilityIdentity({...c,address:c.address},new URL(url).origin,fetchImpl).catch(()=>null);
+    if(match?.status!=="MATCHED" || match.facility.id!==teeItUp(url)?.metadata.facilityIds[0] ||
+        !matchesOfficialFacility(proof,source,match.facility))return false;
+    verifiedAlternate=url;
+    return true;
+  });
   if(!sheet)return null;
   if((authority && sheet.metadata.bookingBaseUrl!==authority.url) ||
-      !await confirmedFacility(c,sheet.metadata.bookingBaseUrl,fetchImpl))return null;
+      (verifiedAlternate!==sheet.metadata.bookingBaseUrl && !await confirmedFacility(c,sheet.metadata.bookingBaseUrl,fetchImpl)))return null;
   return {sheet,city:null};
 }
 
@@ -147,7 +195,8 @@ export async function findPublicCalendar(c:Venue,read:Read=readOfficialOutdoorPa
   return livePublicCalendar(c,read);
 }
 
-async function livePublicCalendar(c:Venue,read:Read) {
+async function livePublicCalendar(c:Venue,read:Read,
+  verifyAlternate?:(page:{html:string;finalUrl:string},facts:ReturnType<typeof inspectPage>,url:string)=>Promise<boolean>) {
   if(!c.website || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl) return null;
   const home=new URL(c.website);
   home.protocol="https:";
@@ -189,7 +238,11 @@ async function livePublicCalendar(c:Venue,read:Read) {
     const target=teeItUp(frames[0]??urls[0]);
     if(target) {
       const slug=c.name.toLowerCase().replace(/ golf (course|club)$/,"").replace(/[^a-z0-9]+/g,"-");
-      return slug.length>=5 && target.metadata.aliases[0]===slug?target:null;
+      if(slug.length>=5 && target.metadata.aliases[0]===slug)return target;
+      // Hints retain their conservative name rule. Only the independently
+      // verified caller may reconcile a shared tenant with an exact facility.
+      if(!verifyAlternate || result.finalUrl!==page)return null;
+      return await verifyAlternate(overview??result,facts,target.metadata.bookingBaseUrl)?target:null;
     }
     if(overview || frames.length)return null;
     const next=new URL(urls[0]);
