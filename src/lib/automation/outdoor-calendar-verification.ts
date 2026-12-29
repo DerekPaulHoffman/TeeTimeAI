@@ -47,6 +47,50 @@ export function teeTimeDestinations(links:{url:string;label:string}[]) {
     .map(l=>l.url).filter(url=>!url.startsWith("tel:") && !driverSignIn.test(url)))];
 }
 
+// Only the public overview already reviewed by the identity check. Never
+// treat portal links, application forms or a host change as that overview.
+export function publicMembershipOverview(root:URL, links:{url:string;label:string}[]) {
+  if(root.protocol!=="https:" || root.username || root.password || root.port ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(root.hostname) ||
+      /(?:^|\.)(?:localhost|local|localdomain|internal)$/i.test(root.hostname) || /^(?:members?|account|login|portal)\./i.test(root.hostname)) return;
+  const targets=[...new Set(links.filter(l=>/^membership$/iu.test(l.label.trim())).map(l=>l.url))];
+  if(targets.length===1 && targets[0]!==root.href &&
+     [root.origin+"/membership",root.origin+"/membership/"].includes(targets[0])) return targets[0];
+}
+
+function restrictedPlay(text:string) {
+  return /\b(?:private|members?[- ]only|residents?[- ]only|(?:not|no|never)\b.{0,30}\bpublic|sign[- ]?in required|closed for (?:the )?season|(?:tee times?|booking|reservations?)\b.{0,35}\b(?:unavailable|closed|paused|suspended))\b/iu.test(text);
+}
+export function advertisesPublicPlay(text:string) {
+  return /\b(?:open to (?:the )?public|public (?:play|golf course|tee times?)|public welcome|visitors? welcome)\b/iu.test(text) &&
+    !restrictedPlay(text);
+}
+
+// The discovery report is a lead only. Re-read the public path on this
+// verification attempt and require the named course on each page.
+export async function readMembershipCalendar(root:URL, facts:ReturnType<typeof inspectPage>,name:string,
+  read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>) {
+  if(root.pathname!=="/" || root.hash || root.search || !facts.headings.length ||
+      teeTimeDestinations(facts.links).length || facts.frames.length || restrictedPlay(facts.text)) return null;
+  const overview=publicMembershipOverview(root,facts.links);
+  if(!overview)return null;
+  let target=overview;
+  for(let depth=0;depth<2;depth++) {
+    const page=await read(target,root.href);
+    if(page.finalUrl!==target)return null;
+    const current=inspectPage(page.html,target,name);
+    if(!current.headings.length || !advertisesPublicPlay(current.text))return null;
+    const links=teeTimeDestinations(current.links);
+    if(links.length===0 && current.frames.length===1 && teeItUpFacilityUrl.test(current.frames[0]))return page;
+    if(links.length!==1 || current.frames.length)return null;
+    const next=new URL(links[0]);
+    if(next.origin!==root.origin)return page;
+    if(!publicRatesPage(next,root))return null;
+    target=next.href;
+  }
+  return null;
+}
+
 // Follow one unambiguous official calendar landing page. Never guess which
 // facility a directory means or expand to arbitrary off-site links.
 export async function findNamedReader(html:string,page:string,name:string,
@@ -57,6 +101,10 @@ export async function findNamedReader(html:string,page:string,name:string,
   if(!facts.headings.length) return null;
   const links=facts.links.filter(l=>/^(?:(?:book|reserve) (?:a )?)?tee times?$|^golf reservations$/i.test(l.label));
   const targets=[...new Set(links.map(l=>l.url))];
+  if(!targets.length) {
+    const child=await readMembershipCalendar(new URL(page),facts,name,read);
+    return child ? discoverNamedReader(child.html,child.finalUrl,name) : null;
+  }
   if(targets.length!==1) return null;
   const next=new URL(targets[0]);
   const safe=(u:URL)=>u.protocol==="https:" && u.origin===new URL(page).origin &&

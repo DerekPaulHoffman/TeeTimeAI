@@ -277,6 +277,38 @@ it("discovers a calendar after the official homepage drops www without accepting
     expect(await findPublicCalendar(c,site(landing,rates))).toBeNull();
   expect(await findPublicCalendar(c,site(home,home+"other/"))).toBeNull();
 });
+it.each(["overview","embedded","intermediate","home frame"])("independently verifies newly discovered %s links against the exact public facility",async mode=>{
+  const course={...scheduled,...venue,address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const {store,event}=scheduledReview(course,target);
+  const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+  const request=vi.fn(async()=>Response.json([facility]));
+  const header='<h1>Green Valley Golf Club</h1>Public play';
+  const frame='<iframe src="'+target+'"></iframe>';
+  const read=vi.fn(async(finalUrl:string)=>{
+    const source=finalUrl===venue.website && mode!=="home frame" ? '<a href="/membership/">Membership</a>' :
+      mode==="intermediate" && finalUrl.endsWith("membership/") ? '<a href="/tee-times/">Tee Times</a>' :
+      (mode==="embedded" || mode==="home frame")?frame:'<a href="'+target+'">Book a Tee Time</a>';
+    return {finalUrl,html:header+source};
+  });
+  const check=()=>readCandidateCalendar(store as unknown as Store,course,now,read,request);
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  read.mockClear();
+  expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:target}},city:null});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([venue.website,
+    ...(mode!=="home frame"?[venue.website+"membership/"]:[]),...(mode==="intermediate"?[venue.website+"tee-times/"]:[])]);
+  request.mockResolvedValueOnce(Response.json([{...facility,id:42}]));
+  expect(await check()).toBeNull();
+  event.evidenceUrl=target+"2";
+  expect(await check()).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it("rejects private, conflicted, unbound or ambiguous calendar frames",async()=>{
+  const frame='<iframe src="https://green-valley.book.teeitup.com/?course=41"></iframe>';
+  for(const extra of ["","Not open to the public","Public play for members only","Private club. Public play",
+      "Public play "+frame,'Public play <a href="/other">Tee Times</a>','Public tee times unavailable'])
+    expect(await findPublicCalendar(venue,async finalUrl=>({finalUrl,html:"<h1>"+venue.name+"</h1>"+extra+frame}))).toBeNull();
+});
 it("follows official tee time links only to a single matching facility",async()=>{
   const target="https://green-valley.book.teeitup.com/?course=41";
   const read=(url:string,extra="")=>async(finalUrl:string)=>({finalUrl,html:

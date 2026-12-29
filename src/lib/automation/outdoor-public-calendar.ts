@@ -1,6 +1,6 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {advertisesPublicPlay,readMembershipCalendar,dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -164,19 +164,29 @@ async function livePublicCalendar(c:Venue,read:Read) {
       home.hostname=landing.hostname;
     if(landing.origin!==home.origin || landing.username || landing.password ||
         ((depth>0 || teeTimeInstructions(new URL(page))) && result.finalUrl!==page)) return null;
-    const facts=inspectPage(result.html,result.finalUrl,c.name);
+    let facts=inspectPage(result.html,result.finalUrl,c.name);
     if(!facts.headings.length) return null;
+    const overview=depth===0 && !teeTimeDestinations(facts.links).length
+      ? await readMembershipCalendar(landing,facts,c.name,read) : null;
+    if(overview) facts=inspectPage(overview.html,overview.finalUrl,c.name);
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
     // every other booking destination in the ambiguity check, even unknown ones.
-    const urls=teeTimeDestinations(withoutInstructionTab(facts.links,result.finalUrl));
-    if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] &&
+    const urls=teeTimeDestinations(withoutInstructionTab(facts.links,overview?.finalUrl??result.finalUrl));
+    // A framed calendar is never opened by discovery. Require one exact
+    // facility, matching page identity and public play before independent
+    // confirmation by the provider's directory.
+    const frames=facts.frames.filter(url=>teeItUpFacilityUrl.test(url));
+    if(frames.length) {
+      if(facts.frames.length!==1 || urls.length || !advertisesPublicPlay(facts.text))return null;
+    } else if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] &&
       (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/i.test(l.label) ||
         dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l)))) return null;
-    const target=teeItUp(urls[0]);
+    const target=teeItUp(frames[0]??urls[0]);
     if(target) {
       const slug=c.name.toLowerCase().replace(/ golf (course|club)$/,"").replace(/[^a-z0-9]+/g,"-");
       return slug.length>=5 && target.metadata.aliases[0]===slug?target:null;
     }
+    if(overview || frames.length)return null;
     const next=new URL(urls[0]);
     if(next.origin!==home.origin || (!publicRatesPage(next,landing) && !teeTimeInstructions(next)) ||
         next.href===result.finalUrl) return null;

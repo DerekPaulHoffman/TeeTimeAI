@@ -185,6 +185,7 @@ async function main(){
     classifiedOutdoor,...(watchedLimits ? {watchedLimits,
       unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length} : {}),
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
+    ...(workers?.ownerReviewCourses?{ownerReviewCourses:workers.ownerReviewCourses}:{}),
     revalidatedRentals:recurring.length-pending.size,unconfirmedRentals:pending.size,
     rentalCoverageSince,rentalIntervalCovered:confirmations.every(c=>c.covered),
     ownerGap:ownerGaps.gap,ownerGapCheckedAt:ownerGaps.checkedAt,

@@ -43,6 +43,7 @@ export const sampleSchema = z.object({
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
   evidenceVersion:evidenceVersion.optional(),
   workerEvidenceAvailable:z.boolean().optional(),overdueWorkers:count.optional(),
+  ownerReviewCourses:z.array(z.string().trim().min(1).max(120)).min(1).max(3).optional(),
   unconfirmedRentals:count.optional(),revalidatedRentals:count.optional(),deferredRentals:count.optional(),
   rentalCoverageSince:z.number().positive().optional(),
   ownerGapCheckedAt:z.number().positive().optional(),
@@ -65,6 +66,15 @@ export const sampleSchema = z.object({
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
+
+export function ownerReviewMessage(sample:Progress|null|undefined,now:number) {
+  const names=sample?.ownerReviewCourses;
+  if (!names?.length || sample?.evidenceVersion!==6 || !sample.workerEvidenceAvailable ||
+      !sample.overdueWorkers || names.length>sample.overdueWorkers ||
+      now<sample.checked || now-sample.checked>maxSampleGap) return null;
+  return "At last check, "+names.join(", ")+" had used the only automatic retry. "+
+    "Review unfinished changes with the original owner before resuming.";
+}
 
 const venueNames = {berlin:"Berlin",concord:"Concord",anthony:"Mt. Anthony",shattuck:"The Shattuck",mullys:"Mully’s"};
 export function calendarActivitySummary(sample:Progress,now:number) {

@@ -1453,7 +1453,7 @@ function applyAutomationQueueCopy(
       statusLabel: "AI recheck needs recovery",
       statusMeaning:
         "The prior verification owner expired before closeout, so the batch must be safely recovered before checking continues.",
-      recommendedAction: "Wait for the responder to recover the fenced batch."
+      recommendedAction: "Check worker health. If automatic recovery already ran, review the unfinished changes with the original owner."
     };
   }
 

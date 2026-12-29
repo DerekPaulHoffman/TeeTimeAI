@@ -1,7 +1,7 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPage, isFacilityOpeningsLink, teeItUpFacilityUrl, withoutInstructionTab } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPage, publicMembershipOverview, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, withoutInstructionTab } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -238,6 +238,7 @@ export async function followOutdoorSourceHints(
   };
   let evidence = initial;
   let result = retainLead(first,initial.visibleText);
+  let viaOverview=false;
   for (let depth = 0; depth < 2; depth++) {
     const navigation = [...new Set((evidence.linkCandidates ?? [])
       .filter(link => /^(?:(?:book|reserve|find|view|available|online) (?:a |your )?)?tee times?$|^golf reservations$/i.test(link.label.trim()) ||
@@ -255,21 +256,39 @@ export async function followOutdoorSourceHints(
     // A directory with competing courses or public/private choices needs
     // course-specific evidence rather than selecting the first link.
     if (navigation.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
-    if (navigation.length !== 1 || !safe(navigation[0]) || visited.has(navigation[0])) return result;
+    // Pass a newly advertised public calendar into the regular source
+    // report. The overview consumes the first of the same two reads.
+    // A saved HTTP homepage can upgrade to HTTPS on the exact same host.
+    const overview=depth===0 && !navigation.length && result.reason==="NEEDS_RENDERED_REVIEW" &&
+      !result.urls.length && root.hostname===home.hostname && root.pathname==="/" && !root.search && !root.hash
+      ? publicMembershipOverview(root,initial.linkCandidates??[]) : undefined;
+    if(overview) {navigation.push(overview);viaOverview=true;}
+    if (navigation.length !== 1 || (!overview && !safe(navigation[0])) || visited.has(navigation[0])) return result;
     if (evidence.linkCandidates?.some(link => link.url === navigation[0] && dailyRatesTeeTimes.test(link.label.trim())) &&
         !/\/(?:daily-rates-and-)?tee-times\/?$/.test(new URL(navigation[0]).pathname)) return result;
     visited.add(navigation[0]);
     let page;
     try { page = await read(navigation[0], root.href); }
-    catch { return result; }
-    if (!safe(page.finalUrl) || (visited.has(page.finalUrl) && page.finalUrl !== navigation[0])) return result;
+    catch { return viaOverview?first:result; }
+    if (overview ? page.finalUrl!==overview :
+        !safe(page.finalUrl) || (visited.has(page.finalUrl) && page.finalUrl !== navigation[0])) return viaOverview?first:result;
     visited.add(page.finalUrl);
     const facts = inspectPage(page.html, page.finalUrl, courseName);
     evidence = { linkCandidates: withoutInstructionTab(facts.links,page.finalUrl), observedUrls: facts.frames, visibleText: facts.text, finalUrl: page.finalUrl };
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
-    if (next.urls.length > 1) return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
+    if (next.urls.length > 1 || viaOverview && teeTimeDestinations(facts.links).length>1)
+      return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
     result = retainLead(next,evidence.visibleText);
+    if(viaOverview) {
+      if(result.reason!=="CHECK_COURSE_IDENTITY" || result.urls.length!==1) return first;
+      const lead=new URL(result.urls[0]);
+      if(lead.protocol!=="https:")return first;
+      if(lead.origin!==root.origin)return result;
+      // Do not publish an unverified member route as a calendar candidate.
+      if(depth===1 || !safe(lead.href))return first;
+      result=first;
+    }
   }
   return result;
 }

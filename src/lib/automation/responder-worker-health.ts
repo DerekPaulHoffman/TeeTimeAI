@@ -53,7 +53,7 @@ function runtimeHeld(batch:Batch, checked:number) {
  * terminal owners are irrelevant. Operator intervention is scoped to the cohort.
  * Missing, corrupt or truncated evidence throws; callers must report UNKNOWN. */
 export async function assessWorkerHealth(database:Database, input:{outdoor:string[];simulators:string[];
-  checked:number;previousChecked:number}):Promise<{overdue:number;intervention:boolean}> {
+  checked:number;previousChecked:number}):Promise<{overdue:number;intervention:boolean;ownerReviewCourses?:string[]}> {
   try {
     const scope=inputSchema.parse(input);
     const [batches,runs,offerings]=await Promise.all([
@@ -61,7 +61,8 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
         orderBy:[{leaseExpiresAt:"asc"},{id:"asc"}],take:limit+1,
         select:{id:true,status:true,completedAt:true,ownerThreadId:true,baseSha:true,releaseSha:true,deployedAt:true,
           leaseExpiresAt:true,heartbeatAt:true,summary:true,verificationRuntimeHold:true,
-          incidents:{select:{courseId:true,incidentId:true,cycle:true},take:33}}}),
+          incidents:{select:{courseId:true,incidentId:true,cycle:true,result:true,
+            incident:{select:{activeBatchId:true,cycle:true}},course:{select:{name:true}}},take:33}}}),
       database.automationRun.findMany({where:{promptVersion:dispatchVersion,status:"RUNNING",completedAt:null},
         orderBy:[{startedAt:"asc"},{id:"asc"}],take:limit+1,
         select:{id:true,status:true,completedAt:true,audit:true}}),
@@ -72,6 +73,7 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
         new Set(offerings.map(row=>row.id)).size!==offerings.length ||
         offerings.some(row=>!scope.simulators.includes(row.id) || !id.safeParse(row.courseId).success)) throw unavailable();
     const overdue=new Set<string>();
+    const ownerReviewCourses=new Set<string>();
     const late=(deadline:number)=>scope.checked>deadline+workerRecoveryGraceMs;
     for(const value of batches) {
       // Never interpret obsolete audit documents belonging to terminal owners.
@@ -79,7 +81,23 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
       const batch=batchSchema.parse(value);
       if(+batch.heartbeatAt>scope.checked+clockTolerance || +batch.leaseExpiresAt>scope.checked+leaseMs+clockTolerance) throw unavailable();
       if(runtimeHeld(batch,scope.checked)) continue;
-      if(late(+batch.leaseExpiresAt)) for(const entry of batch.incidents) overdue.add(targetKey(entry.courseId));
+      if(!late(+batch.leaseExpiresAt)) continue;
+      for(const entry of batch.incidents) overdue.add(targetKey(entry.courseId));
+      // Use the planner's exact replay veto. The public-facing report carries
+      // course names only, never thread ids, paths or private batch summaries.
+      if(batch.status==="IMPLEMENTING" && !batch.releaseSha && batch.summary && ownerReviewCourses.size<3) {
+        const pending=value.incidents.filter(entry=>entry.result==="PENDING" &&
+          entry.incident?.activeBatchId===value.id && entry.incident.cycle===entry.cycle);
+        if(!pending.length) continue;
+        const {countExpiredRecoveredImplementations}=await import("./course-support-course-dispatch");
+        if(countExpiredRecoveredImplementations([value],new Date(scope.checked))) {
+          for(const entry of pending) {
+            const name=entry.course?.name?.replace(/\s+/gu," ").trim();
+            if(name) ownerReviewCourses.add(name.slice(0,120));
+            if(ownerReviewCourses.size===3) break;
+          }
+        }
+      }
     }
     for(const run of runs) {
       if(run.status!=="RUNNING" || run.completedAt!==null) continue;
@@ -118,6 +136,7 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
     if(operator && (!courseIds.includes(operator.courseId) || !instant.safeParse(operator.occurredAt).success ||
         +operator.occurredAt<=scope.previousChecked || +operator.occurredAt>scope.checked ||
         !operator.operatorActorId && !["OPERATOR_DASHBOARD","OPERATOR_CLI"].includes(operator.source))) throw unavailable();
-    return {overdue:overdue.size,intervention:!!operator};
+    return {overdue:overdue.size,intervention:!!operator,
+      ...(ownerReviewCourses.size?{ownerReviewCourses:[...ownerReviewCourses]}:{})};
   } catch { throw unavailable(); }
 }

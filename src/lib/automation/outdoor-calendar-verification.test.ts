@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { exactPublicSheet, linkedClubPage } from "./outdoor-calendar-verification";
+import { exactPublicSheet, findNamedReader, linkedClubPage } from "./outdoor-calendar-verification";
+
+it("rediscovers an explicitly public, named calendar on the exact membership overview",async()=>{
+  const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
+  const home='<h1>Town Golf Course</h1><a href="/membership">Membership</a>';
+  const html='<h1>Town Golf Course</h1>Public play <a href="'+url+'">Book Tee Times</a>';
+  const check=(body:string,landing=site+"membership")=>findNamedReader(home,site,name,async target=>{
+    expect(target).toBe(site+"membership");
+    return {html:body,finalUrl:landing};
+  });
+  expect(await check(html)).toEqual({family:"CPS",url});
+  expect(await check(html,site+"member-login")).toBeNull();
+  for(const bad of [html.replace("Public play","Members only"),html.replace("Town","Other"),
+      html+" Private club",html+'<a href="/other">Tee Times</a>'])
+    expect(await check(bad)).toBeNull();
+});
 
 describe("municipal club calendars", () => {
   const venue = { id: "test", name: "North Golf Course", address: "123 Main St, Town, CO 80001, USA", website: "https://town.example/" };

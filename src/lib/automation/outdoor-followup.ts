@@ -1,4 +1,4 @@
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite} from "./outdoor-login-calendar";
@@ -88,7 +88,7 @@ type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUr
 // when one is unrecognized by the provider parser or appears on a child page.
 async function alternateSource(site:string,name:string,finalUrl:string,facts:ReturnType<typeof inspectPage>,
   read:NonNullable<SourceReaders["read"]>) {
-  const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl};
+  const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:facts.frames,finalUrl};
   const ambiguous=(page:Parameters<typeof outdoorSourceHints>[0])=>
     teeTimeDestinations(page.linkCandidates??[]).length>1 || outdoorSourceHints(page).urls.length>1;
   if(ambiguous(initial))return "NEEDS_RENDERED_REVIEW";
@@ -221,7 +221,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       login.every(l=>l.url===c.detectedBookingUrl);
     if(!sameSite || (!facts.headings.length && !known && !matches))return "NO_CORROBORATED_VENUE";
     const destinations=teeTimeDestinations(facts.links);
-    const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl};
+    const initial={linkCandidates:facts.links,visibleText:facts.text,observedUrls:facts.frames,finalUrl:page.finalUrl};
     const direct=outdoorSourceHints(initial);
     if(destinations.length || direct.urls.length){
       if(!facts.headings.length && !known)return "NO_CORROBORATED_VENUE";
@@ -236,8 +236,9 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     const review=ratesReview(c,landing,facts,read);
     if(review)return review;
   }
-  const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:[],finalUrl:page.finalUrl});
-  if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))return "CHECK_NEW_BOOKING_LINK";
+  const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:facts.frames,finalUrl:page.finalUrl});
+  if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))
+    return alternateSource(url.href,c.name,page.finalUrl,facts,read);
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
   if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return official("PHONE");
   if(sameSite && targets.length===1 && new URL(targets[0].url).origin===landing.origin &&
@@ -248,7 +249,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(!facts.headings.length || !info.headings.length)return "NO_CORROBORATED_VENUE";
     const candidates=withoutInstructionTab(info.links,detail.finalUrl);
     const destinations=teeTimeDestinations(candidates);
-    const hints=outdoorSourceHints({linkCandidates:candidates,visibleText:info.text,observedUrls:[],finalUrl:detail.finalUrl});
+    const hints=outdoorSourceHints({linkCandidates:candidates,visibleText:info.text,observedUrls:info.frames,finalUrl:detail.finalUrl});
     if(destinations.length || hints.urls.length) {
       const next=hints.urls.length===1 ? new URL(hints.urls[0]) : null;
       return next && next.origin!==landing.origin && next.protocol==="https:" &&
@@ -264,18 +265,37 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(notice)return official(notice,page.finalUrl,true);
     if(/\b(?:putting course|putting green)\b/iu.test(facts.text) &&
         /\b(?:learning center|practice facility)\b/iu.test(facts.text) &&
-        /\bdriving range\b/iu.test(facts.text))return official("PRACTICE_FACILITY",page.finalUrl,
-          matches || (url.href==="https://firstteegreatercharlotte.org/about-the-pine/" && c.address==="Pineville, NC 28134, USA" && /pineville/iu.test(facts.text)));
+        /\bdriving range\b/iu.test(facts.text)) {
+      const physical=/\b(?:9|18)[- ]hole\s+(?:(?:public|regulation|championship)\s+)?(?:golf\s+)?course\b/iu.test(facts.text);
+      const publicPlay=/\b(?:open to (?:the )?public|public (?:play|golf course)|public welcome|daily[- ]fee|visitors? welcome)\b/iu.test(facts.text) ||
+        /\bpublic\s+(?:9|18)[- ]hole\s+(?:golf\s+)?course\b/iu.test(facts.text);
+      // Ranges and learning facilities can coexist with a playable course.
+      // Contrary public-course evidence needs identity review, not a renewed
+      // practice-only notice or an automatic public-access classification.
+      if(physical && publicPlay)return "NEEDS_RENDERED_REVIEW";
+      return official("PRACTICE_FACILITY",page.finalUrl,
+        matches || (url.href==="https://firstteegreatercharlotte.org/about-the-pine/" && c.address==="Pineville, NC 28134, USA" && /pineville/iu.test(facts.text)));
+    }
     if(/\bproperty owners association\b/iu.test(facts.text) &&
         /\bowner\/residents\b/iu.test(facts.text))return official("RESIDENT_ASSOCIATION");
     // Read, at most, the official site's single public membership overview.
     // Ignore member portals, application forms and third-party providers.
-    const links=[...new Set(facts.links.filter(l=>/^membership$/iu.test(l.label)).map(l=>l.url))];
-    if(links.length===1 && links[0]!==page.finalUrl &&
-        [url.origin+"/membership",url.origin+"/membership/"].includes(links[0])) {
-      const detail=await read(links[0],page.finalUrl).catch(()=>null);
-      if(detail && detail.finalUrl===links[0]) {
+    const overview=publicMembershipOverview(landing,facts.links);
+    if(overview) {
+      const detail=await read(overview,page.finalUrl).catch(()=>null);
+      if(detail && detail.finalUrl===overview) {
         const membership=inspectPage(detail.html,detail.finalUrl,c.name);
+        const hints=outdoorSourceHints({linkCandidates:membership.links,observedUrls:membership.frames,
+          visibleText:membership.text,finalUrl:detail.finalUrl});
+        if(membership.links.some(l=>/tee times?/iu.test(l.label)) || hints.urls.length) {
+          // The membership overview already spent one official follow-up.
+          // Permit at most one more public intermediate page, never a provider
+          // or member portal. The ordinary verifier must rediscover any lead.
+          let remaining=1;
+          const reason=await alternateSource(url.href,c.name,detail.finalUrl,membership,(target,site)=>
+            remaining-- > 0 ? read(target,site) : Promise.reject(Error("Membership navigation budget")));
+          return reason==="CHECK_NEW_BOOKING_LINK"?reason:"NEEDS_RENDERED_REVIEW";
+        }
         if(!membership.links.some(l=>/tee times?/iu.test(l.label)) &&
             identityNotice(c,membership.text) && identityNotice(c,membership.text+" "+facts.text))
           return official("PRIVATE_CLUB_NOTICE",detail.finalUrl,true);

@@ -49,6 +49,61 @@ it("only follows a single public membership overview and stops when tee times re
     expect((await test(membership.replace("/membership",href))).calls).toBe(1);
 });
 
+it.each(["direct","intermediate","frame"])("hands a new public membership calendar to verification (%s)",async mode=>{
+  const c={name:"Loblolly Golf Course",address:"7407 Hill Terrace, Hobe Sound, FL 33455, USA",website:"https://example.org/"};
+  const calendar="https://loblolly.cps.golf/",observe=vi.fn();
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?
+    '<a href="/membership">Membership</a>':finalUrl===c.website+"membership"?
+      'Loblolly is a private, member-owned Club. 7407 SE Hill Terrace.'+
+      (mode==="frame"?`<iframe src="${calendar}"></iframe>`:
+        `<a href="${mode==="direct"?calendar:"/tee-times/"}">Book Tee Times</a>`):
+      `<a href="${calendar}">Book Tee Times</a>`}));
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls.map(x=>x[0])).toEqual(mode==="intermediate"?
+    [c.website,c.website+"membership",c.website+"tee-times/"]:[c.website,c.website+"membership"]);
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it("bounds membership follow-up and rejects competing or login-only calendars",async()=>{
+  const c={name:"Loblolly Golf Course",address:"7407 Hill Terrace, Hobe Sound, FL 33455, USA",website:"https://example.org/"};
+  const calendar="https://loblolly.cps.golf/";
+  for(const links of [`<a href="${calendar}">Book Tee Times</a><a href="https://other.cps.golf/">Book Tee Times</a>`,
+    '<a href="/member-login/tee-times/">Book Tee Times</a>',
+    '<a href="https://provider.example/sign-in">Book Tee Times</a>',
+    '<a href="/tee-times/?token=secret">Book Tee Times</a>']) {
+    const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?
+      '<a href="/membership">Membership</a>':
+      'Loblolly is a private, member-owned Club. 7407 SE Hill Terrace.'+links}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
+    expect(read).toHaveBeenCalledTimes(2);expect(observe).not.toHaveBeenCalled();
+  }
+  const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?
+    '<a href="/membership">Membership</a>':finalUrl===c.website+"membership"?
+    '<a href="/tee-times/">Book Tee Times</a>':finalUrl===c.website+"tee-times/"?
+    '<a href="/online-tee-times/">Online Tee Times</a>':`<a href="${calendar}">Book Tee Times</a>`}));
+  expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
+  expect(read.mock.calls.map(x=>x[0])).toEqual([c.website,c.website+"membership",c.website+"tee-times/"]);
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it("does not renew practice-only evidence when the official page also describes public physical golf",async()=>{
+  const c={name:"Golf Learning Center",address:null,website:"https://example.org/"};
+  const practice="Golf Learning Center has a putting green, practice facility and driving range. ";
+  for(const text of ["Our 9-hole golf course is open to the public.","Our public 18-hole golf course welcomes visitors.",
+    "Our 18-hole championship golf course offers daily-fee play."]) {
+    const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:practice+text}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
+    expect(read).toHaveBeenCalledTimes(1);expect(observe).not.toHaveBeenCalled();
+  }
+  for(const text of ["Public lessons available.","Our 18-hole putting course is open to the public.",
+    "Our 9-hole golf course is private."]) {
+    const observe=vi.fn();
+    expect(await checkOutdoorSource(c,async()=>false,{observe,read:async finalUrl=>({finalUrl,html:practice+text})}))
+      .toBe("PRACTICE_FACILITY");
+    expect(observe).toHaveBeenCalledWith({kind:"official",reason:"PRACTICE_FACILITY",url:c.website});
+  }
+});
+
 it("rechecks multi-course listings and practice sites when the same address changes purpose",async()=>{
   const c={name:"Golf site",address:null,website:"https://example.org/"};
   const source=(html:string)=>checkOutdoorSource(c,async()=>false,{read:async finalUrl=>({html,finalUrl})});
@@ -133,6 +188,46 @@ it("discovers a replacement official county link without fetching it or the obso
     '<a href="https://new.cps.golf/">Book Tee Times</a>':'<h1>Latah Creek Golf Course</h1><a href="/tee-times">Book Tee Times</a>'}));
   expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).toBe("CHECK_NEW_BOOKING_LINK");
   expect(read).toHaveBeenCalledTimes(2);expect(publicFetch).not.toHaveBeenCalled();
+});
+it.each([false,true])("recognizes the same passive public calendar on the initial or child county page (%s)",async child=>{
+  const calendar="https://bookateetime.teequest.com/course/42",observe=vi.fn();
+  const publicFetch=vi.fn(async()=>{throw Error("No provider reads expected");});
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Latah Creek Golf Course</h1>'+
+    (child&&!finalUrl.endsWith("/tee-times")?'<a href="/tee-times">Book Tee Times</a>':
+    `<iframe src="${calendar}"></iframe><iframe src="https://assets.example/tee-times/script"></iframe>`)}));
+  expect(await checkOutdoorSource(venue,async()=>false,{read,observe,publicFetch})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read).toHaveBeenCalledTimes(child?2:1);expect(publicFetch).not.toHaveBeenCalled();
+  expect(observe).not.toHaveBeenCalled();
+});
+it("rejects conflicting initial calendars and never reads unsafe or unknown embedded destinations",async()=>{
+  const calendar="https://bookateetime.teequest.com/course/42";
+  const publicFetch=vi.fn(async()=>{throw Error("No provider reads expected");});
+  for(const frame of [calendar,"https://other.cps.golf/"]) {
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:`<h1>Latah Creek</h1><a href="${portal}">Book Tee Times</a><iframe src="${frame}"></iframe>`}));
+    expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).toBe("NEEDS_RENDERED_REVIEW");
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+  for(const frame of ["https://assets.example/tee-times/","https://bookateetime.teequest.com/course/42?token=secret",
+    "https://user:pass@bookateetime.teequest.com/course/42","http://127.0.0.1/tee-times/",
+    "https://bookateetime.teequest.com/account/tee-times/"]) {
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:`<h1>Latah Creek</h1><iframe src="${frame}"></iframe>`}));
+    expect(await checkOutdoorSource(venue,async()=>false,{read,publicFetch})).not.toBe("CHECK_NEW_BOOKING_LINK");
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+  expect(publicFetch).not.toHaveBeenCalled();
+});
+it("keeps phone-only unless the current official page supplies a safe recognized calendar",async()=>{
+  const c={name:"Town Golf Course",address:null,website:"https://town.example/"};
+  for(const frame of ["","https://assets.example/tee-times/","https://town.cps.golf/"]) {
+    const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:
+      '<h1>Town Golf Course</h1><p>Please call us for tee times.</p><a href="tel:123">Book Tee Times</a>'+
+      (frame?`<iframe src="${frame}"></iframe>`:"")}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe(
+      frame==="https://town.cps.golf/"?"CHECK_NEW_BOOKING_LINK":"PHONE");
+    expect(read).toHaveBeenCalledTimes(1);
+    if(frame==="https://town.cps.golf/")expect(observe).not.toHaveBeenCalled();
+    else expect(observe).toHaveBeenCalledWith({kind:"official",reason:"PHONE",url:c.website});
+  }
 });
 it("checks the portal only while the named official page still links it",async()=>{
   const publicFetch=vi.fn(async()=>new Response("missing",{status:404}));

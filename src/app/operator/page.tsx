@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { AUTOMATION_WORKERS, isAutomationWorkerOverdue } from "@/lib/automation/worker-state";
-import { calendarActivitySummary, maxSampleGap, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
+import { calendarActivitySummary, maxSampleGap, ownerReviewMessage, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
@@ -212,7 +212,10 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
               ? "Verification overdue. "+verificationTime(progress,checkedAt)
               : "Current verification report unavailable. Check the reader and scheduled verification task."}</span>}
             {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
-            {overview.operations.overdueRepairs > 0 ? <span>{overview.operations.overdueRepairs} repair batches have expired leases. Check the original owners before resuming work.</span> : null}
+            {overview.operations.overdueRepairs > 0 && <span>
+              {overview.operations.overdueRepairs} {overview.operations.overdueRepairs===1?"repair is overdue":"repairs are overdue"}.{" "}
+              {ownerReviewMessage(progress,checkedAt) ?? "Check with the original owners before resuming work."}
+            </span>}
           </div>
           <a href="/operator?tab=responder#workers-heading">View worker health</a>
         </aside>

@@ -12,6 +12,7 @@ vi.mock("./course-support-batches", async importOriginal => {
 });
 import { collectOwnedFullRepairContinuations, countExpiredRecoveredImplementations } from "./course-support-course-dispatch";
 import { appendCourseSupportLineage, createCourseSupportLineage } from "./course-support-lineage";
+import { assessWorkerHealth,workerRecoveryGraceMs } from "./responder-worker-health";
 import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-verification";
 
 function fixture() {
@@ -69,6 +70,29 @@ describe("scheduled implementation follow-through", () => {
       plannedPaths: before.summary.plannedPaths, assignmentRef: f.audit.assignmentRef,
       batchReference: f.batch.reference, launcherReceiptPath: f.audit.launcherReceiptPath }]);
     expect(f.batch).toEqual(before);
+  });
+
+  it("names only current overdue repairs with proven same-owner recovery in the operator report",async()=>{
+    const {batch,now}=contractFixture();
+    const owner=batch.ownerThreadId;
+    const summary=appendCourseSupportLineage(batch.summary,{
+      kind:"RECOVERY_TRANSFER",actorThreadId:owner,ownerThreadId:owner,previousOwnerThreadId:owner,
+    },new Date(+now-3600000));
+    const candidate={...batch,summary,leaseExpiresAt:new Date(+now-workerRecoveryGraceMs-1),
+      heartbeatAt:new Date(+now-1800000)};
+    const incident={...batch.incidents[0],course:{name:"Town   Golf Course"}};
+    const observe=async (entry:typeof incident,patch={})=>{
+      const db={courseSupportBatch:{findMany:async()=>[{...candidate,incidents:[entry],...patch}]},
+        automationRun:{findMany:async()=>[]},courseMonitoringEvent:{findFirst:async()=>null}};
+      return assessWorkerHealth(db as unknown as Parameters<typeof assessWorkerHealth>[0],{
+        outdoor:[entry.courseId],simulators:[],checked:+now,previousChecked:+now-600000});
+    };
+    expect(await observe(incident)).toEqual({overdue:1,intervention:false,ownerReviewCourses:["Town Golf Course"]});
+    for(const patch of [{summary:batch.summary},{releaseSha:"a".repeat(40)},{ownerThreadId:"different"}])
+      expect(await observe(incident,patch)).toEqual({overdue:1,intervention:false});
+    for(const change of [{cycle:2},{activeBatchId:"other"}])
+      expect(await observe({...incident,incident:{...incident.incident,...change}})).toEqual({overdue:1,intervention:false});
+    expect(await observe(incident,{leaseExpiresAt:now})).toEqual({overdue:0,intervention:false});
   });
 
   it("keeps a recovered original owner visible after expiry without issuing a second wake", async () => {

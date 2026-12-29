@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { calendarActivitySummary, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
+import { calendarActivitySummary, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, ownerReviewMessage, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -42,6 +42,17 @@ it("keeps the five-minute limit and rejects missing, future or inconsistent hear
     {readerObservedAt:t-60001,readerGapCheckedAt:t-60100}])
     expect(measure({...input,...patch},null)).toMatchObject({since:null,interruptions:["Chrome reader clock inconsistent"]});
   expect(measure({...tick(),chrome:t+1},null).since).toBeNull();
+});
+it("shows owner review only with recent, attributable overdue evidence and keeps the interruption",()=>{
+  const report=sampleSchema.parse(measure({...tick(),overdueWorkers:1,ownerReviewCourses:["Town Course"]},null));
+  expect(report).toMatchObject({since:null,interruptions:["1 overdue assignment"]});
+  expect(ownerReviewMessage(report,t)).toContain("Town Course");
+  expect(ownerReviewMessage(report,t+maxSampleGap+1)).toBeNull();
+  expect(ownerReviewMessage(report,t-1)).toBeNull();
+  for(const change of [{overdueWorkers:0},{workerEvidenceAvailable:false},{ownerReviewCourses:undefined},
+    {ownerReviewCourses:["Town Course","Unexpected"]},{evidenceVersion:5 as const}])
+    expect(ownerReviewMessage({...report,...change},t)).toBeNull();
+  expect(sampleSchema.safeParse({...report,ownerReviewCourses:["a","b","c","d"]}).success).toBe(false);
 });
 it("starts a new clock after adding worker and rental coverage and retains the earlier window",()=>{
   const old={...measure(tick(),null),evidenceVersion:4 as const};

@@ -22,6 +22,71 @@ describe("bounded official booking navigation", () => {
   const initial = (urls = [home + "tee-times/"]) => ({ finalUrl: home, observedUrls: [],
     linkCandidates: urls.map(url => ({ url, label: "Book Tee Times" })) });
 
+  it.each(["direct","frame","intermediate"])("hands off one new public calendar from a membership overview (%s)",async mode=>{
+    const name="Town Golf Course",checked="2030-01-01T12:00:00.000Z";
+    const reads:string[]=[];
+    const page=await collectOfficialSiteEvidence(home,async input=>{
+      reads.push(String(input));
+      return new Response('<h1>Town Golf Course</h1><a href="/membership">Membership</a>',
+        {headers:{"Content-Type":"text/html"}});
+    },name);
+    const result=await followOutdoorSourceHints(home,name,page,async url=>{
+      reads.push(url);
+      const html=mode==="intermediate" && url===home+"membership" ? '<a href="/tee-times/">Tee Times</a>' :
+        mode==="frame" ? `<iframe src="${calendar}"></iframe>` : `<a href="${calendar}">Book Tee Times</a>`;
+      return {finalUrl:url,html};
+    });
+    expect(reads).toEqual([home,home+"membership",...(mode==="intermediate"?[home+"tee-times/"]:[])]);
+    expect(result).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+    const observation=outdoorEvidenceObservation(result,{reason:"NEEDS_RENDERED_REVIEW",urls:[]},checked);
+    const row={id:"c"+"b".repeat(24),cycle:1,checked,name,sourceWebsite:home,version:4,navigationVersion:2,...result,...observation};
+    expect(observation.changedAt).toBe(checked);
+    expect(outdoorReviewLeads([row],Date.parse(checked))).toEqual([expect.objectContaining({url:calendar,sourceWebsite:home})]);
+  });
+
+  it("keeps the saved HTTP identity when its official home upgrades to HTTPS",async()=>{
+    const saved="http://town.example/",overview=home+"membership/";
+    const requests:string[]=[];
+    const result=await followOutdoorSourceHints(saved,"Town Golf Course",{
+      finalUrl:home,observedUrls:[],linkCandidates:[{url:overview,label:"Membership"}],
+    },async url=>{
+      requests.push(url);
+      return {finalUrl:url,html:`<a href="${calendar}">Book Tee Times</a>`};
+    });
+    expect(requests).toEqual([overview]);
+    expect(result).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+  });
+
+  it("keeps public membership research bounded and rejects login, competing, redirected and private leads",async()=>{
+    const overview=home+"membership";
+    const landing=(urls:string[])=>({...initial([]),linkCandidates:urls.map(url=>({url,label:"Membership"}))});
+    for(const urls of [[overview,overview+"/"],[home+"members/"],[home+"membership?join=1"],
+      ["https://other.example/membership"],[home+"account/membership"]]) {
+      const reads:string[]=[];
+      await followOutdoorSourceHints(home,"Town Golf Course",landing(urls),async url=>{
+        reads.push(url);return {finalUrl:url,html:""};
+      });
+      expect(reads).toEqual([]);
+    }
+    for(const [html,redirect] of [
+      ['<a href="/sign-in">Book Tee Times</a>',false],
+      ['<a href="/members/tee-times/">Book Tee Times</a>',false],
+      [`<a href="${calendar}">Member Tee Times</a>`,false],
+      [`<a href="${calendar}">Book Tee Times</a><a href="https://other.cps.golf/">Book Tee Times</a>`,false],
+      [`<a href="${calendar}">Book Tee Times</a>`,true],
+      [`<a href="${calendar}?token=private">Book Tee Times</a>`,false],
+      ['<a href="/tee-times/">Tee Times</a>',false],
+    ] as const) {
+      const reads:string[]=[];
+      const result=await followOutdoorSourceHints(home,"Town Golf Course",landing([overview]),async url=>{
+        reads.push(url);
+        return {finalUrl:redirect?home+"sign-in":url,html:url===overview?html:'<a href="/third/">Tee Times</a>'};
+      });
+      expect(result.urls).toEqual([]);
+      expect(reads).toEqual(html.includes('"/tee-times/"')?[overview,home+"tee-times/"]:[overview]);
+    }
+  });
+
   it("follows the encoded-space official tee-time page and retains only a newly advertised calendar", async () => {
     const detail = home + "Tee%20Times.html", reads: string[] = [];
     expect(outdoorSourceHints(initial([detail])).urls).toEqual([detail]);
