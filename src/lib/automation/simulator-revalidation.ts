@@ -318,18 +318,37 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
 }
 
 export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
-  deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date;
+  deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date;firstRead?:RevalidationObservation;
     onIncompleteGrid?:(detail:{stage:string;pendingReads?:number;elapsedMs?:number})=>void}={}) {
   const r=current.reservation,o=current.offering,now=deps.now??(()=>new Date());
   const date=second && r.adjacentDays?addIsoDateDays(r.date,1):r.date;
   if (!same(current,r) || !current.active || r.transport!=="LOCAL_RECIPE") return unconfirmedRevalidation(r,date,"UNSUPPORTED_SOURCE",now());
-  const window=verificationWindow(o.bookingUrl!,o.course.timeZone,now());
+  const started=now(), window=verificationWindow(o.bookingUrl!,o.course.timeZone,started);
+  const adapter=current.active.recipe.engine==="EXISTING_ADAPTER"?current.active.recipe.adapter:null;
+  const leaseEnd=Date.parse(r.deadlineAt), reservedAt=leaseEnd-revalidationLeaseMs;
+  const limit=Math.min(leaseEnd,deps.deadlineAt?+deps.deadlineAt:Infinity);
+  const normalEnd=+started+(r.adjacentDays?85_000:window.budget);
+  // Allow the second independent appointment grid to use up to 20 unused
+  // seconds from the first. Both must still fit the original two read
+  // budgets, the process watchdog and the same reservation.
+  const first=deps.firstRead;
+  const share=second && !r.adjacentDays && adapter?.family==="MINDBODY" &&
+    window.strategy==="appointment-daytime-v1" && deps.deadlineAt && Number.isFinite(limit) &&
+    first?.status==="VERIFIED" && !first.reason && first.reservationId===r.reservationId &&
+    first.offeringId===r.offeringId && first.revision===r.revision && first.runtime===r.runtime &&
+    first.date===date && first.sourceFingerprint===r.sourceFingerprint &&
+    first.recipeId===r.recipeId && first.recipeHash===r.recipeHash && first.courseUpdatedAt===r.courseUpdatedAt &&
+    Date.parse(first.observedAt)>=reservedAt && Date.parse(first.observedAt)<=+started;
+  const deadline=Math.min(limit,share
+    ? Math.max(normalEnd,Math.min(normalEnd+20_000,reservedAt+2*window.budget))
+    : normalEnd);
+  if(!Number.isFinite(deadline) || deadline<=+started) return unconfirmedRevalidation(r,date,"RESERVATION_EXPIRED",started);
   try {
     const result=accessExecutionResultSchema.parse(await (deps.execute??executeAccessRecipe)(current.active.recipe,{
       date,timeZone:o.course.timeZone,players:1,durationMinutes:60,
       startTime:r.adjacentDays?"10:00":window.startTime,endTime:r.adjacentDays?"12:00":window.endTime,
-    },{deadlineAt:new Date(Math.min(Date.parse(r.deadlineAt),deps.deadlineAt?+deps.deadlineAt:Infinity,
-      +now()+(r.adjacentDays?85000:window.budget))),requestLease:tryScheduledSimulatorResource,
+    },{deadlineAt:new Date(deadline),...(deadline>normalEnd?{mindbodySecondRead:true as const}:{}),
+      requestLease:tryScheduledSimulatorResource,
       trustedContext:current.active.trustedContext,localCapabilities:["LOCAL_CHROME"],
       readNativeOfficialPage:(source,url,deadline)=>readNativeOfficialIdentityPage(source,url,deadline,{
         requestLease:tryScheduledSimulatorResource,trustedContext:current.active!.trustedContext,
@@ -341,7 +360,6 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
       return rejected(r,date,code==="PUBLIC_SESSION_REQUIRED"?"PUBLIC_ACCESS_CHANGED":"PROVIDER_CONFIG_CHANGED",now());
     // PlaybyPoint identifies a numbered bay by facility, resource and start.
     // Its signed-out rental grid does not publish a separate service ID.
-    const adapter=current.active.recipe.engine==="EXISTING_ADAPTER"?current.active.recipe.adapter:null;
     // Keep this diagnostic local. Never put URLs or raw errors in scheduled
     // output or change the proof or retry decision based on pending assets.
     const grid=result.evidence.diagnostic?.mindbodyReplay;

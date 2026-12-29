@@ -61,6 +61,7 @@ export function getMindbodyAppointmentDiagnostic(error: unknown): MindbodyAppoin
 }
 export type MindbodyAppointmentReaderDeps = {
   now?: () => Date; deadlineAt?: Date; localCapabilities?: readonly string[]; requestedInput?: AccessExecutionInput;
+  mindbodySecondRead?: true;
   requestLease?: <T>(family: string, work: () => Promise<T>) => Promise<{ acquired: true; value: T } | { acquired: false }>;
   /** Controller test seam, never durable metadata, a model action, or uploaded evidence. */
   createSession?: (input: Parameters<Factory>[0], deps: Parameters<Factory>[1]) => Promise<MindbodyAppointmentSession>;
@@ -79,7 +80,11 @@ async function withCatalog<T>(source: MindbodyAppointmentSource, requested: Acce
   deps: MindbodyAppointmentReaderDeps, work: (session: MindbodyAppointmentSession, observation: ReturnType<typeof inspectMindbodyPublicRentalCatalog>,
     input: AccessExecutionInput & { durationMinutes: number }, deadline: number) => Promise<T>) {
   const input = requestContext(source, requested, deps), realNow = Date.now();
-  const deadline = Math.min(realNow + 120_000, deps.deadlineAt?.getTime() ?? Infinity);
+  // Only the scheduled controller can lend unused time from the first
+  // independent read. Never manufacture that allowance without its deadline.
+  const second = deps.mindbodySecondRead === true;
+  if (second && !(deps.deadlineAt instanceof Date)) fail("DEADLINE_EXCEEDED");
+  const deadline = Math.min(realNow + (second ? 140_000 : 120_000), deps.deadlineAt?.getTime() ?? Infinity);
   if (!Number.isFinite(deadline) || deadline <= realNow) fail("DEADLINE_EXCEEDED");
   let session: MindbodyAppointmentSession | undefined, primary: unknown;
   try {
@@ -120,7 +125,8 @@ async function withCatalog<T>(source: MindbodyAppointmentSource, requested: Acce
 
 export async function inspectMindbodyAppointments(source: MindbodyAppointmentSource, requestedInput: AccessExecutionInput | undefined,
   deps: MindbodyAppointmentReaderDeps = {}): Promise<MindbodyAppointmentMetadata> {
-  return withCatalog(source, requestedInput ?? deps.requestedInput, deps, async (_session, observation) => observation.metadata);
+  return withCatalog(source, requestedInput ?? deps.requestedInput, { ...deps, mindbodySecondRead: undefined },
+    async (_session, observation) => observation.metadata);
 }
 
 export async function executeMindbodyAppointments(source: MindbodyAppointmentSource, adapter: MindbodyAppointmentMetadata,

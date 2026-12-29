@@ -25,7 +25,7 @@ import {isXGolfSource,verifyXGolfSource} from "@/lib/automation/xgolf-source";
 import {rentalEvidence,poolSource,poolEvidence,unverifiedRental} from "@/lib/automation/simulator-public-rental";
 import {rosterSchema} from "@/lib/automation/responder-progress";
 import {reserveSimulatorRevalidation,currentSimulatorRevalidationTarget,observeSimulatorRevalidationRecipe,
-  revalidationObservationSchema,settleSimulatorRevalidation,unconfirmedRevalidation} from "@/lib/automation/simulator-revalidation";
+  revalidationObservationSchema,settleSimulatorRevalidation,unconfirmedRevalidation,type RevalidationObservation} from "@/lib/automation/simulator-revalidation";
 import {canStartSimulatorRevalidation,revalidationReadStopMs} from "@/lib/automation/simulator-revalidation-observation";
 
 const profile=z.object({tenant:z.string().regex(/^[a-z0-9_-]{3,100}$/),serviceName:z.literal("Simulator Booking"),
@@ -137,7 +137,7 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
     if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
     const current=await reserveSimulatorRevalidation(ids,runtime,()=>canStartSimulatorRevalidation(process.uptime()*1000));
     if(!current) break;
-    const r=current.reservation,observations=[];
+    const r=current.reservation,observations:RevalidationObservation[]=[];
     for(let n=0;n<2;n++) {
       const remaining=revalidationReadStopMs-process.uptime()*1000;
       if(remaining<=0) break;
@@ -148,7 +148,8 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
       const deadlineAt=new Date(Date.now()+Math.max(0,revalidationReadStopMs-process.uptime()*1000));
       if(+deadlineAt<=Date.now()) break;
       if(r.transport==="LOCAL_RECIPE") observations.push(await observeSimulatorRevalidationRecipe(fresh,n===1,{
-        deadlineAt,onIncompleteGrid:detail=>console.log({incompleteGrid:current.offering.course.name,date:r.date,read:n+1,...detail}),
+        deadlineAt,firstRead:observations[0],
+        onIncompleteGrid:detail=>console.log({incompleteGrid:current.offering.course.name,date:r.date,read:n+1,...detail}),
       }));
       else {
         try {

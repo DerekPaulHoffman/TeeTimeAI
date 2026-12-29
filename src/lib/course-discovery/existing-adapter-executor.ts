@@ -908,7 +908,7 @@ export async function inspectExistingAdapter(source: Source, deps: Dependencies)
 }
 
 export async function executeExistingAdapterRecipe(recipe: ExistingAdapterRecipe, rawInput: AccessExecutionInput,
-  deps: Dependencies & { recipeHash: string; toInstant: (value: unknown, input: AccessExecutionInput) => Date }): Promise<AccessExecutionResult> {
+  deps: Dependencies & { mindbodySecondRead?: true; recipeHash: string; toInstant: (value: unknown, input: AccessExecutionInput) => Date }): Promise<AccessExecutionResult> {
   const input = accessExecutionInputSchema.parse(rawInput), clock = deps.now ?? (() => new Date());
   const result = (slots: AccessExecutionResult["slots"], reason?: string, diagnostic?: AccessExecutionDiagnostic): AccessExecutionResult => accessExecutionResultSchema.parse({
     status: reason ? reason === "ACCESS_REQUIRED" ? "ACCESS_REQUIRED" : reason === "PROVIDER_THROTTLED" ? "FAILED" : "INCOMPLETE" : slots.length ? "AVAILABLE" : "EMPTY",

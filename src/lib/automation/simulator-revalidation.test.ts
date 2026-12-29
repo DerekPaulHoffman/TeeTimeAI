@@ -333,6 +333,53 @@ it("revalidates the saved MINDBODY appointment grid on one date and its establis
   expect(failed).toMatchObject({status:"UNCONFIRMED",starts:0,reason:"PROVIDER_UNCONFIRMED",date:r.date});
   expect(failed).not.toHaveProperty("stage");
 });
+it("lets a slow second Mindbody grid finish using only the same verified pair's spare time",async()=>{
+  const f=fixture(),hash="b".repeat(64),booking="https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9";
+  const offering={...f.offering,bookingUrl:booking,activeAccessRecipeId:"method",providerFamilyKey:null};
+  const r={...f.reservation,sourceFingerprint:getSimulatorOfferingSourceFingerprint(offering),recipeId:"method",recipeHash:hash,
+    transport:"LOCAL_RECIPE" as const,adjacentDays:false};
+  const current={offering,active:{record:{id:"method",hash},recipe:{engine:"EXISTING_ADAPTER",adapter:{family:"MINDBODY",
+    protocol:"CLASSIC_APPOINTMENT_GRID",studioId:"12345",durationMinutes:60}},trustedContext:{}},reservation:r} as unknown as
+    Parameters<typeof observeSimulatorRevalidationRecipe>[0];
+  const t=(seconds:number)=>new Date(+now+seconds*1000);
+  let clock=now;
+  const execute=vi.fn(async (_recipe:unknown,_window:unknown,config:{deadlineAt:Date;mindbodySecondRead?:true})=>{
+    const finish=+clock===+now?t(93):new Date(+clock+121000);
+    if(finish>=config.deadlineAt) throw Error("DEADLINE_EXCEEDED");
+    clock=finish;
+    return {status:"EMPTY",complete:true,sourceUrl:booking,observedAt:clock.toISOString(),slots:[],
+      evidence:{recipeHash:hash,venueVerified:true,dateVerified:true,capacityVerified:true,durationVerified:true,completeVerified:true}};
+  });
+  const run=(second:boolean,firstRead?:ReturnType<typeof unconfirmedRevalidation>,deadlineAt=t(270))=>
+    observeSimulatorRevalidationRecipe(current,second,{execute:execute as unknown as typeof import("../course-discovery/executor").executeAccessRecipe,
+      firstRead,now:()=>clock,deadlineAt});
+  const last=()=>execute.mock.calls.at(-1)![2];
+  const first=await run(false);
+  expect(last().deadlineAt).toEqual(t(120));
+  expect(last().mindbodySecondRead).toBeUndefined();
+  const second=await run(true,first);
+  expect(last()).toMatchObject({deadlineAt:t(233),mindbodySecondRead:true});
+  expect(validRevalidationPair(r,[first,second],clock)?.map(x=>x.status)).toEqual(["VERIFIED","VERIFIED"]);
+  expect(clock).toEqual(t(214));
+  clock=t(115);
+  await run(true,first);
+  expect(last().deadlineAt).toEqual(t(240));
+  clock=t(93);
+  expect((await run(true,first,t(211))).status).toBe("UNCONFIRMED");
+  expect(last().deadlineAt).toEqual(t(211));
+  expect(last().mindbodySecondRead).toBeUndefined();
+  for(const other of [undefined,{...first,reservationId:"stale"},{...first,recipeHash:"e".repeat(64)},
+    {...first,status:"UNCONFIRMED" as const},{...first,observedAt:t(100).toISOString()},
+    {...first,observedAt:t(-1).toISOString()},{...first,date:"2027-01-06"}]) {
+    expect((await run(true,other)).status).toBe("UNCONFIRMED");
+    expect(last().deadlineAt).toEqual(t(213));
+    expect(last().mindbodySecondRead).toBeUndefined();
+  }
+  const count=execute.mock.calls.length;
+  expect(await run(true,first,t(93))).toMatchObject({status:"UNCONFIRMED",reason:"RESERVATION_EXPIRED"});
+  expect(execute).toHaveBeenCalledTimes(count);
+});
+
 it("admits only the current immutable one-hour MINDBODY classic configuration",async()=>{
   const f=fixture(),offering={...f.offering,bookingUrl:"https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9",
     activeAccessRecipeId:"method",providerFamilyKey:null};

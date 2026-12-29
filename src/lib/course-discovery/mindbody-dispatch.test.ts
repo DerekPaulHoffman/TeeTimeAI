@@ -44,6 +44,46 @@ const recipe = () => parseAccessRecipe({ schemaVersion: 1, engine: "EXISTING_ADA
   target: { courseId: "owned-course", offeringId: "owned-offering", kind: "SIMULATOR" }, adapter: inspectMindbodyPublicRentalCatalog(source, catalog()).metadata });
 
 describe("Mindbody fixed dispatch through actual catalog and grid interpretation", () => {
+  it.each([
+    { second: false, provided: 180_000, expected: 120_000 },
+    { second: true, provided: 180_000, expected: 140_000 },
+    { second: true, provided: 132_000, expected: 132_000 },
+    { second: true, provided: 40_000, expected: 40_000 },
+  ])("enforces the scheduled controller's Mindbody deadline through dispatch: %j", async ({second, provided, expected}) => {
+    const f = fixture(), now = +f.deps.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const result = await executeAccessRecipe(recipe(), input, { ...f.deps, deadlineAt: new Date(now + provided),
+        ...(second ? { mindbodySecondRead: true as const } : {}) });
+      expect(result).toMatchObject({ status: "AVAILABLE", complete: true });
+      expect(f.createMindbodySession).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ deadlineAt: new Date(now + expected) }),
+        expect.objectContaining({ fixedReaderProfile: "MINDBODY_APPOINTMENTS", browserTransport: "NATIVE_CHROME" }));
+      expect(f.close).toHaveBeenCalledOnce();
+      expect(f.fetch).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+  it.each([undefined, new Date(NaN), new Date(0)])("requires a valid, future deadline for a second read: %s", async deadlineAt => {
+    const f = fixture();
+    expect(await executeAccessRecipe(recipe(), input, { ...f.deps, deadlineAt, mindbodySecondRead: true }))
+      .toMatchObject({ complete: false, slots: [] });
+    expect(f.createMindbodySession).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+  it("never extends inspection or accepts an incomplete grid with the second-read allowance", async () => {
+    const current = grid(); current.completion!.pendingRelevantRequests = 1;
+    const f = fixture(catalog(), current), now = +f.deps.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const deps = { ...f.deps, deadlineAt: new Date(now + 150_000), mindbodySecondRead: true as const };
+      await inspectExistingAdapter(source, deps);
+      expect(f.createMindbodySession).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ deadlineAt: new Date(now + 120_000) }), expect.anything());
+      expect(await executeAccessRecipe(recipe(), input, deps)).toMatchObject({ status: "INCOMPLETE", complete: false, slots: [] });
+      expect(f.close).toHaveBeenCalledTimes(2);
+      expect(f.fetch).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
   it("inspects and replays fresh controller captures through central dispatch without a generic provider fetch", async () => {
     const f = fixture();
     const inspected = await inspectExistingAdapter(source, f.deps);

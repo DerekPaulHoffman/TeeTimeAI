@@ -68,6 +68,8 @@ export type AccessExecutorDependencies = {
   localCapabilities?: readonly "LOCAL_CHROME"[];
   readNativeOfficialPage?: NativeOfficialPageReader;
   createMindbodySession?: MindbodyAppointmentReaderDeps["createSession"];
+  /** Controller-only allowance for the second scheduled simulator read. */
+  mindbodySecondRead?: true;
   requestLease?: <T>(family: string, work: () => Promise<T>) => Promise<{ acquired: true; value: T } | { acquired: false }>;
 };
 type Extracted = { venue: unknown; date: unknown; complete: unknown; empty: unknown; players: unknown; duration: unknown;
