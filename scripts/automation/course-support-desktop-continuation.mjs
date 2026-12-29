@@ -107,7 +107,10 @@ function contractImplementationPrompt({ item, worker, branch, turn, currentSha, 
     `Run the normal production-wrapped recover --batch-ref ${item.batchReference} once as the original owner. Require outcome ready and recovered=true before requesting any packet or importing main.`,
     `Only after recovery, require unchanged qualified origin/main ${currentSha} and fast-forward only to that exact commit. Then run the production-wrapped packet --batch-ref ${item.batchReference}.`,
     `Require fresh matching ownership, source, incident cycle and exactly the retained IMPLEMENT_REUSABLE_SUPPORT and INSPECT_PROVIDER_CONTRACT actions. Verify retainedContractPaths has ${item.plannedPaths.length} entries and SHA-256 ${digest} of UTF-8 JSON.stringify([...retainedContractPaths].sort()).`,
-    "Work only on those already claimed paths. No additional paths, research, replay of earlier operations, customer rechecks or email. Stop on drift, conflict, expired authority, ambiguous results or a failed check.",
+    `Before editing, require a future ownedLeaseSnapshotAt. Run production-wrapped heartbeat --batch-ref ${item.batchReference} --status IMPLEMENTING. Require ready, heartbeatRecorded=true, IMPLEMENTING, releaseSha=null and a fresh future leaseExpiresAt. Renew at least every four minutes while working. Recheck the packet and scope after renewal and before committing.`,
+    "Work only on those already claimed paths. No additional paths, research, replay of earlier operations, customer rechecks or email. Do not send or queue email. Retain each handle and terminal result. Stop on drift, conflict, expired authority, ambiguous results or a failed protected check.",
+    "After focused offline tests pass, follow the guide to checkpoint only your authorized changes. Test success alone is unfinished. Preserve the exact commit and registration outcome separately.",
+    `Only with existing registration authority, capture git rev-parse HEAD as a standalone command and use the exact SHA once in production-wrapped heartbeat --batch-ref ${item.batchReference} --status VERIFYING --release-sha <sha>. This wake grants no authority to publish, verify a release or recheck a course. Never repeat a rejected or uncertain operation.`,
   ].join("\n");
 }
 

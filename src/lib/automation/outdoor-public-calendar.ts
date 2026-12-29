@@ -3,7 +3,7 @@ import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
 import {advertisesPublicPlay,readMembershipCalendar,dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
-import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
+import {directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
 import {activeScheduledCalendar,type CalendarReplacement} from "./outdoor-directory-authority";
 import {outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
 import {inspectSignInSite} from "./outdoor-login-calendar";
@@ -68,20 +68,10 @@ function enabledTeeLink(html:string,page:string,url:string) {
 // from the review queue. Read the same receipt again at the write boundary.
 export async function currentCityEntry(db:Prisma.TransactionClient,c:Venue & {updatedAt:Date},now:Date) {
   if(c.family!=="SOURCE_MISSING" || c.detectedBookingUrl || directoryFor(c)!=="omaha") return null;
-  const since=new Date(+now-3600000);
-  const job=await db.localReaderJob.findFirst({
-    where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:omaha",bookingUrl:directories.omaha,
-      teeSearchId:null,createdAt:{gt:since,lte:now}},
-    orderBy:[{createdAt:"desc"},{id:"desc"}],
-    select:{id:true,status:true,deviceId:true,claimedAt:true,completedAt:true,result:true},
-  });
-  if(job?.status!=="COMPLETED" || !job.deviceId || !job.claimedAt || !job.completedAt ||
-      job.claimedAt<=since || job.claimedAt<=c.updatedAt || job.completedAt<job.claimedAt || job.completedAt>now) return null;
-  const parsed=directoryResult.safeParse(job.result);
-  if(!parsed.success || parsed.data.jobId!==job.id || parsed.data.paused ||
-     Date.parse(parsed.data.observedAt)!==+job.claimedAt) return null;
-  const url=omahaDirectoryHint(c,parsed.data);
-  return url ? {url,jobId:job.id,observedAt:job.claimedAt} : null;
+  const read=await latestOmahaDirectoryRead(db,now);
+  if(!read || read.reading.paused || read.reading.readFailure || !(read.proof.observed>+c.updatedAt)) return null;
+  const url=omahaDirectoryHint(c,read.reading);
+  return url ? {url,jobId:read.proof.job,observedAt:new Date(read.proof.observed)} : null;
 }
 
 export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch=fetch) {

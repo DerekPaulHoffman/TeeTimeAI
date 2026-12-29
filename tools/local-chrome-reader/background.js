@@ -453,7 +453,12 @@ async function signedFetch(path, options = {}) {
   }
 }
 
-async function setLastStatus(status, detail) {
+// finishJob immediately polls for more work. Keep the last directory result
+// visible through an empty refill without hiding a new job or poll failure.
+let directoryStatusUntil = 0;
+async function setLastStatus(status, detail, directory = false) {
+  if (status === "IDLE" && Date.now() < directoryStatusUntil) return;
+  directoryStatusUntil = directory ? Date.now() + 60_000 : 0;
   await chrome.storage.local.set({
     lastStatus: status,
     lastDetail: detail,
@@ -725,7 +730,15 @@ async function submitPendingResult(tabId, pending) {
       await setLastStatus("RESULT_REJECTED", "Invalid calendar evidence. No times were recorded.");
       return true;
     }
-    const sourceResult = result.purpose === "OFFICIAL_SOURCE_DISCOVERY" || result.purpose==="OUTDOOR_DIRECTORY";
+    if (result.purpose === "OUTDOOR_DIRECTORY") {
+      const detail = result.readFailure === "HTTP_403" ? "The city directory refused the browser request (HTTP 403)." :
+        result.readFailure ? "The reader could not verify the city directory." :
+        result.paused ? "The city reported a pause in online reservations." :
+        "Directory observation submitted. Availability still needs verification.";
+      await setLastStatus(result.readFailure || "COMPLETED", detail, true);
+      return true;
+    }
+    const sourceResult = result.purpose === "OFFICIAL_SOURCE_DISCOVERY";
     const resultDetail = sourceResult ? "Official course source observation submitted." :
       result.status === "AVAILABLE" || result.status === "NO_AVAILABILITY"
         ? `${pending.job.courseKey} ${pending.job.targetDate}: ${result.slots.length} slots`

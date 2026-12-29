@@ -208,6 +208,52 @@ describe("original Desktop full-repair continuation", () => {
         prepareOwnedDesktopContinuation({ context: f.context, item: { ...item, ...change } }, f.deps) };
     }
 
+    it("binds renewal, offline tests and the authorized pre-push checkpoint to the recovered owner in order", async () => {
+      const f = contract();
+      const guide = readFileSync(resolve("docs", "course-support-full-repair-continuation.md"));
+      writeFileSync(join(f.selected, "docs", "course-support-full-repair-continuation.md"), guide);
+      const { prompt } = await f.run();
+      const section = guide.toString("utf8").split("## CONTRACT_IMPLEMENTATION")[1].split("## Other continuation modes")[0];
+      expect(prompt).toContain(createHash("sha256").update(guide).digest("hex"));
+      for (const [text, ref] of [[prompt, f.item.batchReference], [section, "<reference>"]]) {
+        let previous = -1;
+        for (const step of [`recover --batch-ref ${ref}`, `packet --batch-ref ${ref}`, "ownedLeaseSnapshotAt",
+          `heartbeat --batch-ref ${ref} --status IMPLEMENTING`, "heartbeatRecorded=true", "releaseSha=null", "leaseExpiresAt",
+          "every four minutes", "focused offline tests", "git rev-parse HEAD",
+          `heartbeat --batch-ref ${ref} --status VERIFYING --release-sha <sha>`]) {
+          const offset = text.indexOf(step);
+          expect(offset, step).toBeGreaterThan(previous);
+          previous = offset;
+        }
+        expect(text).toContain("send or queue email");
+        expect(text).toContain("failed protected");
+        expect(text).not.toMatch(/--current-runtime|--watch|git push|--force|verify-release/);
+      }
+      expect(section).toContain("Never renew while idle or after a stop");
+      expect(section).toContain("including other edits in a claimed file");
+      expect(section).toContain("Only if the original assignment already authorizes pre-push registration");
+      expect(section).toContain("Never repeat a rejected or ambiguous operation");
+      expect(section).toContain("Registration does not prove deployment or monitoring");
+    });
+
+    it("never spends the one wake on a missing guide or repeats it after an interrupted checkpoint", async () => {
+      const f = contract();
+      const guidePath = join(f.selected, "docs", "course-support-full-repair-continuation.md");
+      const guide = readFileSync(guidePath);
+      rmSync(guidePath);
+      await expect(f.run()).rejects.toMatchObject({ code: "ENOENT" });
+      expect(existsSync(f.marker)).toBe(false);
+      writeFileSync(guidePath, guide);
+      await expect(f.run()).resolves.toMatchObject({ messageRequired: true, monitoringVerified: false });
+      const prior = readFileSync(f.marker);
+      f.client.request.mockClear().mockRejectedValue(new Error("Must not inspect the interrupted original again"));
+      const git = f.deps.git.getMockImplementation()!;
+      f.deps.git.mockImplementation((cwd, args) => cwd === f.worker && args[1] === "HEAD" ? "c".repeat(40) : git(cwd, args));
+      await expect(f.run()).resolves.toEqual({ outcome: "already_requested", messageRequired: false, monitoringVerified: false });
+      expect(f.client.request).not.toHaveBeenCalled();
+      expect(readFileSync(f.marker)).toEqual(prior);
+    });
+
     it("binds one wake to the same original owner, path set and assignment across later deployments", async () => {
       const f = contract();
       writeFileSync(f.launcherPath, JSON.stringify({ ...f.launcher, model: "gpt-6.1-sol" }));

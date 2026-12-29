@@ -4,6 +4,19 @@
   let finished = false;
   const startedAt = Date.now();
   let retryTimer;
+  // A generic booking instruction can coexist with a current citywide pause.
+  // Only an explicit statement of availability contradicts the pause. Do not
+  // turn an old, negated or conflicting notice into a reopening signal.
+  function omahaPause(text) {
+    const mentionsPause = /\bonline (?:reservations?|bookings?)\b[^.!?]{0,48}\b(?:temporarily unavailable|paused|suspended)\b/i.test(text);
+    if (!mentionsPause) return false;
+    const paused = /\bonline (?:reservations?|bookings?) (?:(?:is|are|will be|will remain|remains?|have been|has been) )?(?:(?:now|currently) )?(?:temporarily unavailable|(?:temporarily )?(?:paused|suspended))\b/i.test(text);
+    if (!paused ||
+        /\bonline (?:reservations?|bookings?)\b[^.!?]{0,32}\b(?:no longer|not|never|was|were|previously|formerly|may be|might be)\b[^.!?]{0,24}\b(?:temporarily unavailable|paused|suspended)\b/i.test(text) ||
+        /\bonline (?:reservations?|bookings?) (?:(?:is|are|have|has) )?(?:(?:now|currently|again) )?(?:available|open|reopened|resumed|restored)\b/i.test(text) ||
+        /\b(?:reservations?|bookings?) (?:is|are) (?:now )?(?:available|open) online\b/i.test(text)) return null;
+    return true;
+  }
   function retry() {
     if (finished || retryTimer || Date.now() - startedAt >= 20_000) return;
     retryTimer = setTimeout(() => { retryTimer = undefined; void read(); }, 500);
@@ -19,8 +32,9 @@
       if (job.purpose==="OUTDOOR_DIRECTORY") {
         const city=job.directory==="albuquerque";
         const here=location.href.replace(/\/$/,"");
+        const text=document.body.innerText.replace(/\s+/gu," ").trim();
         if(here!==job.bookingUrl.replace(/\/$/,"") || Date.parse(job.expiresAt)<=Date.now() ||
-            /captcha|security verification|verify you are human/i.test(document.body.innerText)) return;
+            /captcha|security verification|verify you are human/i.test(text)) return;
         const entries=[];
         if(city) {
           for(const a of document.querySelectorAll("a[href]")) {
@@ -36,7 +50,8 @@
             entries.push({name,code,holes});
           }
         }
-        const paused=!city && /online (?:reservations?|booking)\b.{0,35}(?:temporarily unavailable|paused|suspended)/i.test(document.body.innerText);
+        if(city ? !entries.length : !/Omaha Parks & Recreation operates/i.test(text)) {retry();return;}
+        const paused=city ? false : omahaPause(text);
         const bookingLinks=[];
         if(!city && job.directory==="omaha" && here==="https://parks.omaha.gov/golf-course") {
           // Only public booking links explicitly labeled with a course.
@@ -57,11 +72,11 @@
             if(bookingLinks.length>40) return;
           }
         }
-        if(city ? !entries.length : !/Omaha Parks & Recreation operates/i.test(document.body.innerText)) {retry();return;}
         if(entries.length>60) return;
         await chrome.runtime.sendMessage({type:"LOCAL_READER_RESULT",result:{
           purpose:"OUTDOOR_DIRECTORY",directory:job.directory,jobId:job.id,observedAt:new Date().toISOString(),
-          readerVersion:"directory-v1",entries,paused,...(bookingLinks.length?{bookingLinks}:{})
+          readerVersion:"directory-v1",entries,...(paused===null ? {paused:false,readFailure:"NO_RESULT"} :
+            {paused,...(bookingLinks.length?{bookingLinks}:{})})
         }});
         finished=true;
         return;

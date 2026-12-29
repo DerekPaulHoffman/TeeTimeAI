@@ -650,6 +650,7 @@ function loadBackgroundHarness(initialPendingJobs: Record<string, unknown> = {})
   return {
     context,
     getPendingJobs: () => clone(storage.pendingJobs),
+    getLastStatus: () => ({status: storage.lastStatus, detail: storage.lastDetail}),
     claims,
     submittedResults,
     submittedJobIds
@@ -874,7 +875,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.55");
+    expect(manifest.version).toBe("1.13.56");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
@@ -1238,6 +1239,30 @@ describe("local Chrome reader contract", () => {
     }
     document.querySelector(".dateFormat")!.textContent="Sat, Aug 29, 2026";
     expect(reader.readSnapshot(document,bookingUrl,job).status).toBe("PAGE_MISMATCH");
+  });
+
+  it.each([
+    [{readFailure:"HTTP_403",paused:false}, "HTTP_403", /refused.+403/],
+    [{readFailure:"NO_RESULT",paused:false}, "NO_RESULT", /could not verify/],
+    [{paused:true}, "COMPLETED", /pause in online reservations/],
+    [{paused:false}, "COMPLETED", /still needs verification/],
+  ] as const)("distinguishes submitted directory results through the immediate idle refill (%j)", async (reading, status, detail) => {
+    const job = {id:"directory-test",leaseToken:"lease"};
+    const result = {jobId:job.id, purpose:"OUTDOOR_DIRECTORY",directory:"omaha",readerVersion:"directory-v1",
+      observedAt:new Date().toISOString(), entries:[], ...reading};
+    const pending = {job,result};
+    const h = loadBackgroundHarness({1:pending});
+    const submit = h.context.submitPendingResult as (id:number,entry:typeof pending)=>Promise<boolean>;
+    const poll = h.context.poll as ()=>Promise<void>;
+    const setStatus = h.context.setLastStatus as (status:string,detail:string)=>Promise<void>;
+    await expect(submit(1,pending)).resolves.toBe(true);
+    expect(h.submittedResults).toEqual([result]);
+    expect(h.getPendingJobs()).toEqual({});
+    await poll();
+    expect(h.claims).toHaveLength(1);
+    expect(h.getLastStatus()).toEqual({status,detail:expect.stringMatching(detail)});
+    await setStatus("READING","Another course");
+    expect(h.getLastStatus()).toEqual({status:"READING",detail:"Another course"});
   });
 
   it.each([422, 503])("drops only permanently rejected results (%s)", async status => {

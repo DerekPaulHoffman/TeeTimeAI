@@ -109,7 +109,16 @@ const calendar="https://omaha.book.teeitup.com/?course=41";
 const entry={name:"Knolls",url:calendar};
 const source={purpose:"OUTDOOR_DIRECTORY",directory:"omaha",readerVersion:"directory-v1",
   jobId:"signed",observedAt:now.toISOString(),paused:false,entries:[],bookingLinks:[entry]};
-const job={id:"signed",deviceId:"device",claimedAt:now,completedAt:now,status:"COMPLETED",result:source};
+function directoryJob(at:Date) {
+  const expiry=new Date(+at+240000);
+  return {id:"signed",deviceId:"device",claimedAt:at,completedAt:at,status:"COMPLETED",
+    createdAt:at,jobExpiresAt:expiry,resultExpiresAt:expiry,teeSearchId:null,
+    verificationKey:"directory:omaha:v2:"+Math.floor(+at/3600000),courseKey:"directory:omaha",
+    purpose:"OFFICIAL_SOURCE_DISCOVERY",bookingUrl:"https://parks.omaha.gov/golf-course/",
+    requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",requiredParserVersion:3,readerVersion:"directory-v1",
+    players:1,result:{...source,observedAt:at.toISOString()}};
+}
+const job=directoryJob(now);
 type Store=Parameters<typeof currentCityEntry>[0];
 const db=(record:unknown)=>({localReaderJob:{findFirst:async()=>record}} as unknown as Store);
 const scheduled={...city,id:"test",incidentId:"incident",cycle:3,revision:4,incidentStatus:"AUTO_INVESTIGATING" as const};
@@ -211,7 +220,7 @@ it("refreshes an expired Omaha directory only for a current unowned review and c
   const {store,event,find,reserved}=scheduledReview(scheduled,calendar);
   const enqueue=vi.fn(async({create}:{create:object})=>({id:"signed",...create}));
   const client={...store,$queryRaw:async()=>[{now:new Date()}],localReaderJob:{
-    findFirst:async()=>null,upsert:enqueue,findUnique:async()=>({...job,jobExpiresAt:new Date(Date.now()+20000)})}} as unknown as Store;
+    findFirst:async()=>null,upsert:enqueue,findUnique:async()=>directoryJob(new Date())}} as unknown as Store;
   expect((await inspectDirectories(client,[scheduled])).get(scheduled.id)).toBe("CHECK_NEW_BOOKING_LINK");
   expect(enqueue).toHaveBeenCalledOnce();
   expect(find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
@@ -239,7 +248,7 @@ it("will not fall back to a stale Omaha hint, a paused receipt or a different ca
   expect(await check(job,new Date(+now+59*60000))).toMatchObject({city:{jobId:job.id,url:calendar}});
   const later=new Date(+now+61*60000);
   expect(await check(job,later)).toBeNull();
-  const fresh={...job,claimedAt:later,completedAt:later,result:{...source,observedAt:later.toISOString()}};
+  const fresh=directoryJob(later);
   expect(await check({...fresh,result:{...fresh.result,paused:true}},later)).toBeNull();
   expect(await check({...fresh,result:{...fresh.result,bookingLinks:[{...entry,url:calendar+"2"}]}},later)).toBeNull();
   expect(await check(fresh,later)).toMatchObject({city:{url:calendar,observedAt:later}});
@@ -287,6 +296,11 @@ it("uses the current official county page after a scheduled review without repla
 it("requires a fresh, uniquely named signed entry on an unpaused directory",async()=>{
   expect(await currentCityEntry(db(job),city,now)).toEqual({jobId:job.id,url:calendar,observedAt:now});
   for(const delta of [{deviceId:null},{status:"LEASED"},{claimedAt:new Date(+now-1)},{completedAt:null},
+    {status:"EXPIRED"},{teeSearchId:"customer"},{verificationKey:"stale"},{purpose:"COURSE_VERIFICATION"},
+    {courseKey:"directory:albuquerque"},{readerVersion:"other"},{requiredParserVersion:2},{players:2},
+    {requiredCapabilityKey:"UNKNOWN"},{bookingUrl:calendar},{jobExpiresAt:now,resultExpiresAt:now},
+    {resultExpiresAt:new Date(+job.jobExpiresAt+1)},{createdAt:new Date(+now+1)},
+    {completedAt:new Date(+now+1)},{result:{...source,observedAt:new Date(+now-1).toISOString()}},
     {result:{...source,paused:true}},{result:{...source,jobId:"another"}},
     {result:{...source,bookingLinks:[entry,{...entry,name:"Benson"}]}},
     {result:{...source,bookingLinks:[entry,{...entry,url:calendar+"2"}]}}])
@@ -294,6 +308,17 @@ it("requires a fresh, uniquely named signed entry on an unpaused directory",asyn
   expect(await currentCityEntry(db(job),city,new Date(+now+3600000))).toBeNull();
   expect(await currentCityEntry(db(job),{...city,updatedAt:now},now)).toBeNull();
   expect(await currentCityEntry(db(job),{...city,detectedBookingUrl:calendar},now)).toBeNull();
+});
+it("rejects a replaced city link on the second read even if an older result remains usable",async()=>{
+  const latest=vi.fn().mockResolvedValueOnce(job).mockResolvedValueOnce({...job,status:"PENDING",deviceId:null});
+  const client={localReaderJob:{findFirst:latest}} as unknown as Store;
+  expect(await currentCityEntry(client,city,now)).toMatchObject({jobId:job.id,url:calendar});
+  expect(await currentCityEntry(client,city,new Date(+now+3000))).toBeNull();
+  for(const [{where,orderBy}] of latest.mock.calls) {
+    expect(where).not.toHaveProperty("status");
+    expect(where).not.toHaveProperty("deviceId");
+    expect(orderBy).toEqual([{createdAt:"desc"},{id:"desc"}]);
+  }
 });
 it("corroborates the exact public provider identity before trying a dated read",async()=>{
   const facility={id:41,name:city.name,address:city.address,timeZone:city.timeZone};

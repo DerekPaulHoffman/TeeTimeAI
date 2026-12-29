@@ -12,7 +12,7 @@ import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {dueReaderRefreshes,sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
-import {inspectDirectories,lateDirectoryNotices} from "@/lib/automation/outdoor-directory-recovery";
+import {inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
@@ -108,7 +108,8 @@ async function main() {
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55"].includes(manifest.version)?"1.13.50":manifest.version;
+  // Normalizing city notice wording in 1.13.56 preserves all current deadlines.
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
@@ -135,18 +136,12 @@ async function main() {
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarVersion+"-calendar-v3",+plannedAt,(id,attempt,next)=>{
       const c=courses.find(row=>row.id===id);
       if(!c) return;
-      if(late.has(id) && !c.lateRead && process.env.SCHEDULED_VERIFICATION==="1") {
-        confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:attempt.checked});
-        return;
-      }
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
-      if(row) {
-        watches.push(row);
-        if(process.env.SCHEDULED_VERIFICATION==="1" && sourceReviewDue(attempt,next,+plannedAt) &&
-           c.incidentStatus==="NEEDS_HUMAN" && !c.lateRead)
-          confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next});
-      }
+      if(row) watches.push(row);
+      if(process.env.SCHEDULED_VERIFICATION==="1" && !c.lateRead && c.incidentStatus==="NEEDS_HUMAN" &&
+          (late.has(id) || (row && sourceReviewDue(attempt,next,+plannedAt))))
+        confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:late.has(id)?attempt.checked:next});
     });
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:openingCheckFingerprint(c,calendarVersion)}))
@@ -161,7 +156,7 @@ async function main() {
     ? await dueReaderRefreshes(prisma,watches,courses,prior,+plannedAt)
       .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
   const confirming=!group.length && !refreshes.length && confirmations.length>0;
-  const picks=confirming ? confirmations.sort((a,b)=>Number(b.ct)-Number(a.ct)||a.next-b.next||a.id.localeCompare(b.id)).slice(0,5)
+  const picks=confirming ? sourceConfirmationGroup(confirmations,courses)
     : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
   console.log({apply,eligible:work.length+follow.length+confirmations.length+refreshes.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
@@ -219,6 +214,9 @@ async function main() {
   // never enqueue a second directory job or launch a test search.
   const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id) &&
     !(confirming && late.has(c.id))),evidence);
+  // Date one server observation once. The signed reader claim has its own
+  // timestamp and remains mandatory for each eligible course in this group.
+  const directoryCheckedAt=Date.now();
   const sources=new Map<string,string>();
   const lookupVenue=async(venue:(typeof courses)[number])=> {
     if(!venue.address) return false;
@@ -240,6 +238,12 @@ async function main() {
     const notice=evidence.get(c.id);
     if(notice?.kind==="directory" || notice?.kind==="directoryDenied" || notice?.kind==="directoryProbe") {
       sources.set(c.id,notice.reason);
+      continue;
+    }
+    // A shared-source refresh must not turn a missing reply into a separate
+    // fetch of every old course URL. Changed links return to normal review.
+    if(confirming && venue?.directoryEligible && directoryFor(venue)==="omaha" && directory.has(c.id)) {
+      sources.set(c.id,directory.get(c.id)!);
       continue;
     }
     if(venue?.identityReview && !venue.website) {
@@ -315,7 +319,8 @@ async function main() {
     }
     const venue=courses.find(v=>v.id===c.id);
     let barrierChecked:number|undefined;
-    if(!probes.length && venue && !candidateFailed) {
+    if(confirming && sources.has(c.id)) outcome=sources.get(c.id)!;
+    else if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
           claimedAt:true,completedAt:true,result:true,courseId:true,players:true,targetDate:true,purpose:true,teeSearchId:true,
@@ -360,7 +365,8 @@ async function main() {
     const reopen=venue && balloonFiestaSource(venue) && outcome==="RECHECK_REOPENING"
       ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
     const observed=evidence.get(c.id);
-    const directoryStamp=observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
+    const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
+      observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
     const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
     let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&

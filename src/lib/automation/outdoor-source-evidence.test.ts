@@ -4,7 +4,7 @@ import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue,
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
 import { OfficialSiteHttpError } from "./search-monitoring-discovery";
-import { inspectDirectories,lateDirectoryNotices,signedCityNotice } from "./outdoor-directory-recovery";
+import { inspectDirectories,lateDirectoryNotices,signedCityNotice,sourceConfirmationGroup } from "./outdoor-directory-recovery";
 import { directoryResult } from "../local-reader/outdoor-directory";
 import type { LocalReaderJob } from "@prisma/client";
 
@@ -273,6 +273,60 @@ const row={id:"signed",deviceId:"reader",claimedAt:new Date(result.observedAt),c
   jobExpiresAt:new Date(checked+240000),resultExpiresAt:new Date(checked+240000)};
 const store=(job:unknown)=>({localReaderJob:{findFirst:async()=>job},
   $queryRaw:async()=>[{now:current}]} as unknown as Parameters<typeof inspectDirectories>[0]);
+it("confirms a shared city notice once without splitting the seven courses or delaying Connecticut",()=>{
+  const venues=Array.from({length:10},(_,i)=>({...city,id:"city"+i}));
+  const due=venues.map((c,i)=>({id:c.id,ct:false,next:checked+i}));
+  const other=Array.from({length:7},(_,i)=>({id:"independent"+i,ct:false,next:checked-50+i}));
+  const ct={id:"ct",ct:true,next:checked+500};
+  expect(sourceConfirmationGroup([...due,ct],venues)).toEqual([ct]);
+  expect(sourceConfirmationGroup([...due,...other],venues)).toEqual(other.slice(0,5));
+  expect(sourceConfirmationGroup([...due.slice(0,7)].reverse(),venues)).toEqual(due.slice(0,7));
+  expect(sourceConfirmationGroup(due,venues)).toEqual(due.slice(0,8));
+  const blocked=venues.map((c,i)=>i===1?{...c,directoryEligible:false}:c);
+  expect(sourceConfirmationGroup(due.slice(0,7),blocked)).toEqual(due.slice(0,7).filter(r=>r.id!=="city1"));
+});
+
+it("receives a single slow signed city response after the old 48 second limit",async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(checked);
+    const venues=Array.from({length:7},(_,i)=>({...city,id:"city"+i}));
+    const claimedAt=new Date(checked+30000),completedAt=new Date(checked+62500);
+    const delayed={...row,claimedAt,completedAt,
+      result:{...result,observedAt:claimedAt.toISOString(),paused:false,readFailure:"NO_RESULT"}};
+    const upsert=vi.fn(async()=>row);
+    const db={course:{findFirst:async()=>city},localReaderJob:{findFirst:async()=>null,upsert,
+      findUnique:async()=>Date.now()<+completedAt?{...delayed,status:"LEASED"}:delayed},
+      $queryRaw:async()=>[{now:new Date()}]} as unknown as Parameters<typeof inspectDirectories>[0];
+    const request=vi.fn(async()=>({status:403,url,redirected:false,body:null} as Response));
+    const evidence=new Map<string,SourceEvidence>();
+    const checking=inspectDirectories(db,venues,evidence,request);
+    await vi.advanceTimersByTimeAsync(49000);
+    expect(request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20000);
+    const notes=await checking;
+    expect(upsert).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect([...notes.values()]).toEqual(venues.map(()=>"DIRECTORY_SERVER_DENIED"));
+    expect(evidence.size).toBe(7);
+    expect(new Set(evidence.values()).size).toBe(1);
+  } finally {vi.useRealTimers();}
+});
+
+it("retains the original expiry while a delayed refresh is pending and accepts only a newer signed result",async()=>{
+  const prior={checked:checked-3600000,fingerprint:"city",outcome:"DIRECTORY_SERVER_DENIED",sourceReview:1 as const};
+  const attempt=recordSourceReview(prior,"city","DIRECTORY_UNAVAILABLE",checked+48000,true);
+  const waiting=sourceReviewResult(attempt,false,prior);
+  expect(waiting.checked+outdoorRetryDelay(waiting)).toBe(prior.checked+outdoorRetryDelay(prior));
+  expect(waiting.awaitingDirectoryAt).toBe(checked+48000);
+  const late=await lateDirectoryNotices(store(row),[city],{[city.id]:waiting},new Date(checked+10*60000));
+  expect(late.get(city.id)?.reason).toBe("CITY_BOOKING_PAUSED");
+  const stale=store({...row,completedAt:new Date(checked+47000)});
+  expect((await lateDirectoryNotices(stale,[city],{[city.id]:waiting},current)).size).toBe(0);
+  const renewed=recordSourceReview(waiting,"city","CITY_BOOKING_PAUSED",+row.claimedAt,true);
+  expect(sourceReviewResult(renewed,true,waiting).awaitingDirectoryAt).toBeUndefined();
+});
+
 it("requires a signed, dated city notice with no competing booking link",async()=>{
   for (const patch of [{deviceId:null},{claimedAt:null},{result:{...result,jobId:"other"}},
     {result:{...result,bookingLinks:[{name:"Another Course",url:"https://other.cps.golf/"}]}},{}]) {

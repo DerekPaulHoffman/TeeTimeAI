@@ -8,7 +8,10 @@ export async function loadOperatorSourceWatches(
   now: Date,
 ) {
   const report = await database.automationRun.findFirst({
-    where: { promptVersion: outdoorWatchVersion, status: "COMPLETED", outcome: "source_watch_planned" },
+    // An in-flight page may predate the latest published plan. Select the
+    // latest one at the page's cutoff, just as the progress sampler does.
+    where: { promptVersion: outdoorWatchVersion, status: "COMPLETED", outcome: "source_watch_planned",
+      startedAt: { lte: now } },
     orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     select: { completedAt: true, audit: true },
   });

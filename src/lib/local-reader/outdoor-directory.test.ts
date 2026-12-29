@@ -34,7 +34,8 @@ it("admits a signed, unambiguous Omaha lead for research only and strips unrelat
   const bookingUrl=directories.omaha, now=new Date();
   const job={id:"test",purpose:"OUTDOOR_DIRECTORY",directory:"omaha",bookingUrl,expiresAt:new Date(+now+50000).toISOString()};
   const name="Knolls Golf Course", url="https://omaha.book.teeitup.com/?course=123";
-  const venue={id:"c"+"a".repeat(24),name,website:"https://parks.cityofomaha.org/golf",address:"1 Main St, Omaha, NE 68101, USA",supportIncident:{cycle:3}};
+  const venue={id:"c"+"a".repeat(24),name,website:"https://parks.cityofomaha.org/golf",address:"1 Main St, Omaha, NE 68101, USA",
+    updatedAt:new Date(+now-1000),supportIncident:{cycle:3}};
   const links=[{innerText:"Book Tee Times at Knolls",href:url},{innerText:"Book Tee Times",href:url},
     {innerText:"Benson Tee Times",href:url+"&session=private"},{innerText:"Login",href:"https://omaha.cps.golf/"}];
   const sendMessage=vi.fn(async()=>({tabId:1}));
@@ -55,14 +56,31 @@ it("admits a signed, unambiguous Omaha lead for research only and strips unrelat
   expect(omahaDirectoryHint(venue,{...parsed,bookingLinks:[{name,url},{name,url:"https://town.cps.golf/"}]})).toBeNull();
   expect(directoryLink(venue,parsed)).toBeNull();
   expect(directoryResult.safeParse({...parsed,bookingLinks:[{name,url:url+"&session=private"}]}).success).toBe(false);
-  const saved={id:job.id,claimedAt:now,result:{...parsed,observedAt:now.toISOString()}};
-  const db={localReaderJob:{findFirst:async()=>saved},course:{findMany:async()=>[venue]}} as unknown as Parameters<typeof cityReviewLeads>[0];
+  const expiry=new Date(+now+240000);
+  const saved={id:job.id,claimedAt:now,result:{...parsed,observedAt:now.toISOString()},
+    createdAt:now,completedAt:now,jobExpiresAt:expiry,resultExpiresAt:expiry,teeSearchId:null,
+    bookingUrl,courseKey:"directory:omaha",requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",
+    purpose:"OFFICIAL_SOURCE_DISCOVERY",verificationKey:"directory:omaha:v2:"+Math.floor(+now/3600000),
+    status:"COMPLETED",readerVersion:"directory-v1",requiredParserVersion:3,players:1,deviceId:"reader"};
+  const latest=vi.fn().mockResolvedValue(saved),courses=vi.fn().mockResolvedValue([venue]);
+  const db={localReaderJob:{findFirst:latest},course:{findMany:courses}} as unknown as Parameters<typeof cityReviewLeads>[0];
   const row={id:venue.id,name,sourceWebsite:venue.website,cycle:3};
   expect(await cityReviewLeads(db,[row],now)).toMatchObject([{id:row.id,name,url,cycle:3,changedAt:now.toISOString()}]);
-  expect(await cityReviewLeads(db,[{...row,cycle:2}],now)).toEqual([]);
-  expect(await cityReviewLeads(db,[row],new Date(+now+3600001))).toEqual([]);
-  saved.id="different";
+  const {where,orderBy}=latest.mock.calls[0][0];
+  expect(where).not.toHaveProperty("status");
+  expect(where).not.toHaveProperty("deviceId");
+  expect(orderBy).toEqual([{createdAt:"desc"},{id:"desc"}]);
+  courses.mockResolvedValueOnce([{...venue,updatedAt:now}]);
   expect(await cityReviewLeads(db,[row],now)).toEqual([]);
+  for(const change of [{status:"PENDING"},{status:"EXPIRED"},{deviceId:null},{teeSearchId:"customer"},
+    {completedAt:expiry},{requiredParserVersion:1},{verificationKey:"other"},{id:"different"}]){
+    latest.mockResolvedValueOnce({...saved,...change});
+    expect(await cityReviewLeads(db,[row],new Date(+expiry+1000))).toEqual([]);
+  }
+  latest.mockResolvedValueOnce({...saved,result:{...saved.result,paused:false}});
+  expect(await cityReviewLeads(db,[row],new Date(+now+59*60000))).toMatchObject([{url,cycle:3}]);
+  expect(await cityReviewLeads(db,[{...row,cycle:2}],now)).toEqual([]);
+  expect(await cityReviewLeads(db,[row],new Date(+now+3600000))).toEqual([]);
 });
 it("extracts only public codes from a signed directory task and discards URL state",async()=>{
   const bookingUrl=directories.albuquerque;

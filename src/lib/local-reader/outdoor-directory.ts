@@ -32,6 +32,45 @@ export const directoryResult=z.object({
   : r.directory==="omaha"?r.entries.length===0:!r.bookingLinks && !r.paused && r.entries.length>0);
 export type DirectoryResult=z.infer<typeof directoryResult>;
 
+const cityHour=3600000;
+const omahaJobFields={
+  id:true,courseKey:true,purpose:true,bookingUrl:true,teeSearchId:true,deviceId:true,status:true,
+  verificationKey:true,requiredCapabilityKey:true,requiredParserVersion:true,readerVersion:true,players:true,
+  createdAt:true,claimedAt:true,completedAt:true,jobExpiresAt:true,resultExpiresAt:true,result:true,
+} as const;
+type OmahaJob=Pick<LocalReaderJob,keyof typeof omahaJobFields>;
+
+// The reader must have submitted while the four-minute job was valid.
+// A signed location or notice can guide research for one hour from creation.
+// It never proves current availability, even if the site is no longer paused.
+export function signedOmahaDirectory(job:OmahaJob|null,now:Date) {
+  if (!job || job.status!=="COMPLETED" || !job.deviceId || job.teeSearchId!==null ||
+      job.purpose!=="OFFICIAL_SOURCE_DISCOVERY" || job.courseKey!=="directory:omaha" ||
+      job.bookingUrl!==directories.omaha || job.requiredCapabilityKey!=="OFFICIAL_SOURCE_RENDERED" ||
+      job.requiredParserVersion!==3 || job.readerVersion!=="directory-v1" || job.players!==1 ||
+      !job.createdAt || !job.claimedAt || !job.completedAt || !job.jobExpiresAt || !job.resultExpiresAt ||
+      job.verificationKey!=="directory:omaha:v2:"+Math.floor(+job.createdAt/cityHour) ||
+      !(+job.createdAt>+now-cityHour && job.createdAt<=job.claimedAt && job.claimedAt<=job.completedAt &&
+        job.completedAt<=now && job.completedAt<job.jobExpiresAt && +job.resultExpiresAt===+job.jobExpiresAt &&
+        +job.jobExpiresAt-+job.createdAt<=300000)) return;
+  const parsed=directoryResult.safeParse(job.result);
+  if(!parsed.success || parsed.data.directory!=="omaha" || parsed.data.jobId!==job.id ||
+      Date.parse(parsed.data.observedAt)!==+job.claimedAt) return;
+  const proof={url:"https://parks.omaha.gov/golf-course/",job:job.id,observed:+job.claimedAt} as const;
+  return {proof,reading:parsed.data};
+}
+
+// Filter by assignment, not outcome. A newer pending or failed attempt
+// supersedes an earlier useful result at dispatch and again at verification.
+export async function latestOmahaDirectoryRead(db:Prisma.TransactionClient,now:Date) {
+  const job=await db.localReaderJob.findFirst({
+    where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:omaha",bookingUrl:directories.omaha,
+      teeSearchId:null,createdAt:{gt:new Date(+now-cityHour)}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],select:omahaJobFields,
+  });
+  return signedOmahaDirectory(job,now);
+}
+
 // Research only. Never a WebTrac binding or a successful availability read.
 export function omahaDirectoryHint(c:{name:string;address:string|null;website:string|null},r:DirectoryResult) {
   if(directoryFor(c)!=="omaha" || r.directory!=="omaha" || !r.bookingLinks?.length) return null;

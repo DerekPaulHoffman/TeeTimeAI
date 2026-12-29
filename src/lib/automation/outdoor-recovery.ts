@@ -144,7 +144,7 @@ export type Review = {id:string; reason:string; cycle:number; checked:string; ve
   evidenceKey?:string; changedAt?:string|null};
 type Item = Course & {id:string; cycle:number; website:string|null;ct?:boolean;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
-  sourceReview?:1; recheckAt?:number; reviewRetryAt?:number };
+  sourceReview?:1; recheckAt?:number; reviewRetryAt?:number; awaitingDirectoryAt?:number };
 
 const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
   "RECHECK_REOPENING","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE",
@@ -239,7 +239,8 @@ export function sourceReviewResult(attempt:Attempt,saved:boolean,refresh?:Attemp
     // the same blocked page on every idle sweep if recording the read fails.
     if (refresh.outcome==="READER_ACCESS_CHALLENGE" || refresh.outcome==="EMAIL_VERIFICATION_REQUIRED")
       return {...refresh,reviewRetryAt:refresh.checked+outdoorRetryDelay(refresh)};
-    return {...refresh,reviewRetryAt:attempt.checked+600000};
+    return {...refresh,reviewRetryAt:attempt.checked+600000,
+      ...(attempt.outcome==="DIRECTORY_UNAVAILABLE" ? {awaitingDirectoryAt:attempt.checked} : {})};
   }
   // Do not burn the entire source cooldown on a failed observation write.
   // The ordinary verifier always retains its own (possibly earlier) deadline.
