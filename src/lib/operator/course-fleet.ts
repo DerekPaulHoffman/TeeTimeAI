@@ -2,6 +2,7 @@ import { Prisma, type CourseProbe, type WebsiteTrafficClass } from "@prisma/clie
 
 import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
 import { classifyProviderCoverage } from "@/lib/automation/provider-coverage";
+import { latestPair, monitoringPair as checkMonitoringPair, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import {
@@ -10,8 +11,7 @@ import {
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
 import { loadOperatorSourceWatches } from "./source-watches";
-import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
-import { currentReaderRechecks } from "./outdoor-sheet-recheck";
+import { currentReaderRechecks, recentRestorationIds } from "./outdoor-sheet-recheck";
 
 import {
   buildCourseInventory,
@@ -140,6 +140,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   });
 
   const allCourseIds = allCourses.map((course) => course.id);
+  const signed = new Map<string,MonitoringPair>();
   const [
     reconfirmation,
     allLatestProbes,
@@ -149,7 +150,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     watches,
   ] = await Promise.all([
     currentReaderRechecks(prisma, recentRestorationIds(allCourses, now),
-      allCourses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now),
+      allCourses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now, signed),
     allCourseIds.length > 0
       ? prisma.$queryRaw<Pick<CourseProbe, "courseId" | "outcome" | "observedAt" | "message" | "evidenceUrl">[]>`
           SELECT latest.*
@@ -205,6 +206,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     }),
     loadOperatorSourceWatches(prisma, now).catch(() => new Map()),
   ]);
+  const history = await loadFleetPairs(prisma, allLatestProbes, now);
   const allLatestProbeByCourse = new Map(
     allLatestProbes.map((probe) => [probe.courseId, probe]),
   );
@@ -223,6 +225,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   const courses = buildCourseInventory(
     allCourses.map((course) => {
       const latestProbe = allLatestProbeByCourse.get(course.id);
+      const monitoringPair = latestPair(history.get(course.id), signed.get(course.id), latestProbe);
       const latestLocalReaderJob = course.localReaderJobs[0];
       const latestLocalReaderResult = localReaderResultSchema.safeParse(
         latestLocalReaderJob?.result,
@@ -233,6 +236,8 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           latestLocalReaderResult.data.status === "NO_AVAILABILITY");
       const coverageCategory = classifyProviderCoverage(
         {
+          monitoringPair,
+          monitoringStatus: course.monitoringStatus,
           isPublic: course.isPublic,
           website: course.website,
           detectedBookingUrl: course.detectedBookingUrl,
@@ -286,6 +291,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: selectionCountByCourse.get(course.id) ?? 0,
         monitoringStatus: course.monitoringStatus,
+        monitoringPair,
         readerReconfirmationPending: reconfirmation.has(course.id),
         sourceWatch: currentSourceWatch(watches.get(course.id), course,
           (activeAlertCountByCourse.get(course.id) ?? 0) + (activeSyntheticAlertCountByCourse.get(course.id) ?? 0)),
@@ -323,6 +329,56 @@ export type OperatorCourseFleetCountsReadDatabase = Pick<
   Prisma.TransactionClient,
   "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun" | "courseSupportVerificationRequest"
 >;
+
+// The acceptance reader measures all matching rows before it runs a query.
+// Read compact keys only for recent successes, then hydrate at most two
+// observations per course. Keep intervening failures in the ordered history.
+async function loadFleetPairs(
+  db: Pick<Prisma.TransactionClient, "courseProbe">,
+  latest: Pick<CourseProbe, "courseId" | "observedAt" | "outcome">[],
+  now: Date,
+) {
+  const pairs = new Map<string, MonitoringPair>();
+  const since = new Date(+now - 30 * 86400000);
+  const courseIds = latest.filter(p => p.observedAt >= since && p.observedAt <= now &&
+    (p.outcome === "MATCH_FOUND" || p.outcome === "NO_MATCH")).map(p => p.courseId);
+  if (!courseIds.length) return pairs;
+  const keys = await db.courseProbe.findMany({
+    where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" }, observedAt: { gte: since, lte: now } },
+    orderBy: [{ observedAt: "desc" }, { id: "desc" }],
+    select: { courseId: true, id: true, outcome: true, observedAt: true },
+  });
+  const byCourse = new Map<string, typeof keys>();
+  for (const key of keys) {
+    const probes = byCourse.get(key.courseId);
+    if (!probes) byCourse.set(key.courseId, [key]);
+    else if (probes.length === 1) probes.push(key);
+  }
+  const selected = Array.from(byCourse, ([id, probes]) => ({ id, probes }))
+    .filter(c => c.probes.length === 2 &&
+      c.probes.every(p => p.outcome === "MATCH_FOUND" || p.outcome === "NO_MATCH"));
+  if (!selected.length) return pairs;
+  const ids=selected.flatMap(c=>c.probes.map(p=>p.id));
+  if (new Set(ids).size!==ids.length || ids.some(id=>!id)) throw new Error("READ_FAILED");
+  const rows=await db.courseProbe.findMany({
+    where:{id:{in:ids},teeSearch:{mode:"OUTDOOR"}},
+    select:{id:true,courseId:true,teeSearchId:true,offeringId:true,runtimeVersion:true,observedAt:true,outcome:true,
+      message:true,rawSummary:true,automationRunId:true,automationRun:{select:{status:true,runtimeVersion:true}}},
+  });
+  const byId=new Map(rows.map(row=>[row.id,row]));
+  if(rows.length!==ids.length || byId.size!==ids.length) throw new Error("READ_FAILED");
+  for(const c of selected) {
+    const [latest,previous]=c.probes.map(p=>{
+      const row=byId.get(p.id);
+      if(!row || row.courseId!==c.id || row.outcome!==p.outcome || +row.observedAt!==+p.observedAt)
+        throw new Error("READ_FAILED");
+      return {...row,mode:"OUTDOOR" as const,week:null};
+    });
+    const pair=checkMonitoringPair(previous,latest,now);
+    if(pair)pairs.set(c.id,pair);
+  }
+  return pairs;
+}
 
 /** A supplied client must belong to the caller's read-only RepeatableRead snapshot. */
 export async function loadOperatorCourseFleetCounts(
@@ -473,10 +529,11 @@ export async function loadOperatorCourseFleetCounts(
   }
 
   const courseIds = courses.map((course) => course.id);
+  const signed = new Map<string,MonitoringPair>();
   const [reconfirmation, latestProbes, activeAlertCounts, activeSyntheticAlertCounts, watches] =
     await Promise.all([
       currentReaderRechecks(database, recentRestorationIds(courses, now),
-        courses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now),
+        courses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now, signed),
       courseIds.length > 0
         ? database.courseProbe.findMany({
             where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" } },
@@ -512,6 +569,7 @@ export async function loadOperatorCourseFleetCounts(
       }),
       loadOperatorSourceWatches(database, now),
     ]);
+  const history = await loadFleetPairs(database, latestProbes, now);
   const latestProbeByCourse = new Map(
     latestProbes.map((probe) => [probe.courseId, probe]),
   );
@@ -527,6 +585,7 @@ export async function loadOperatorCourseFleetCounts(
   const inventory = buildCourseInventory(
     courses.map((course) => {
       const latestProbe = latestProbeByCourse.get(course.id);
+      const monitoringPair = latestPair(history.get(course.id),signed.get(course.id),latestProbe);
       const selectedLocalReaderJob = course.localReaderJobs[0];
       const latestLocalReaderJob = selectedLocalReaderJob ? readerResultById.get(selectedLocalReaderJob.id) : undefined;
       const latestLocalReaderResult = localReaderResultSchema.safeParse(
@@ -563,6 +622,7 @@ export async function loadOperatorCourseFleetCounts(
           activeSyntheticAlertCountByCourse.get(course.id) ?? 0,
         selectionCount: 0,
         monitoringStatus: course.monitoringStatus,
+        monitoringPair,
         readerReconfirmationPending: reconfirmation.has(course.id),
         sourceWatch: currentSourceWatch(watches.get(course.id), course,
           activeAlertCountByCourse.get(course.id) ?? 0),
@@ -580,6 +640,8 @@ export async function loadOperatorCourseFleetCounts(
         profileSlug: null,
         coverageCategory: classifyProviderCoverage(
           {
+            monitoringPair,
+            monitoringStatus: course.monitoringStatus,
             isPublic: course.isPublic,
             website: course.website,
             detectedBookingUrl: course.detectedBookingUrl,
@@ -609,15 +671,6 @@ export async function loadOperatorCourseFleetCounts(
     now,
   );
   return summarizeCourseInventory(inventory);
-}
-
-function recentRestorationIds(courses: readonly { id: string; providerFamilyKey: string; supportIncident: {
-  status: string; resolution: string | null; resolvedAt: Date | null; engineeringOnly: boolean; activeRealSearchCount: number;
-} | null }[], now: Date) {
-  return courses.filter(({ supportIncident: i, providerFamilyKey }) => i?.status === "RESOLVED" && i.resolution === "MONITORING_RESTORED" &&
-    i.activeRealSearchCount === 0 && i.resolvedAt && i.resolvedAt <= now &&
-    (providerFamilyKey === "PUBLIC_SHEET" || +i.resolvedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart)))
-    .map(course => course.id);
 }
 
 function sanitizeOperatorUrl(value: string | null) {

@@ -296,7 +296,7 @@ export function Verification({
             )}
           </div>
           <p className="ops-caption">
-            Verified in the last 30 days. Empty calendars and tests count. Paused reservations stay unverified.
+            Verified means two independent checks in 30 days. Confirmed empty calendars count. Pauses and unopened dates do not.
           </p>
           <div className="ops-cohorts">
             {summaries
@@ -499,6 +499,7 @@ export function Verification({
                   [
                     "Not verified",
                     "Verified",
+                    "Awaiting confirmation",
                     "Awaiting reconfirmation",
                     "Review",
                     "Waiting for release",

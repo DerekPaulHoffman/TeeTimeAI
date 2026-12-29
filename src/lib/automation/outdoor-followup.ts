@@ -55,8 +55,8 @@ export function countyCoursePage(c:Venue) {
     "https://www.spokanecounty.gov/1210/Liberty-Lake";
 }
 
-// The official homepage links to a much smaller public play guide. Always
-// read its current content. A new booking link takes priority over past text.
+// The reviewed guide is a fallback, never a replacement for current home
+// navigation. These exact facts authorize a public read, not an access rule.
 export function publicPlayGuide(c:Venue) {
   return c.website==="https://www.pierceparkgreens.com/" && c.name==="Pierce Park Greens" &&
     c.address==="5812 N Pierce Park Ln, Boise, ID 83714, USA" && !c.detectedBookingUrl
@@ -66,7 +66,31 @@ export function publicPlayGuide(c:Venue) {
 // Use the reviewed host for reads only. Keep the stored website and revision
 // intact for ownership checks and never follow a generic cross-site redirect.
 export function outdoorReadTarget<T extends Venue>(course:T) {
-  return {...course,website:countyCoursePage(course)??publicPlayGuide(course)??course.website};
+  return {...course,website:countyCoursePage(course)??course.website};
+}
+
+export const publicPlayGuideStrategy="public-play-home-v2";
+
+// Reuse the selected page in each caller. Never fall back past an unknown,
+// competing or login tee-time button and accidentally renew an old notice.
+export async function readPublicPlayStart(c:Venue,read:NonNullable<SourceReaders["read"]>):Promise<
+  {page:{html:string;finalUrl:string}}|{reason:"SOURCE_UNAVAILABLE"|"NO_CORROBORATED_VENUE"}|null> {
+  const guide=publicPlayGuide(c);
+  if(!guide)return null;
+  const home=await read(c.website!,c.website!);
+  if(home.finalUrl!==c.website)return {reason:"SOURCE_UNAVAILABLE" as const};
+  const facts=inspectPage(home.html,home.finalUrl,c.name);
+  if(!facts.headings.length)return {reason:"NO_CORROBORATED_VENUE" as const};
+  const hints=outdoorSourceHints({linkCandidates:facts.links,observedUrls:facts.frames,
+    visibleText:facts.text,finalUrl:home.finalUrl});
+  const booking=teeTimeDestinations(facts.links).length || hints.urls.length ||
+    facts.links.some(l=>!l.url.startsWith("tel:") && /^(?:(?:book|reserve|find|view|online) )?(?:a |your |online )?tee times?$/iu.test(l.label));
+  if(booking)return {page:home};
+  const detail=await read(guide,home.finalUrl);
+  if(detail.finalUrl!==guide)return {reason:"SOURCE_UNAVAILABLE" as const};
+  if(!inspectPage(detail.html,detail.finalUrl,c.name).headings.length)
+    return {reason:"NO_CORROBORATED_VENUE" as const};
+  return {page:detail};
 }
 
 export function nextEvidence(text:string,booking:boolean) {
@@ -174,7 +198,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(!c.website) return await lookup()?"CHECK_MATCHING_VENUE":"NO_CORROBORATED_VENUE";
   const seasonalSource=balloonFiestaSource(c);
   const guide=publicPlayGuide(c);
-  let url=new URL(seasonalSource??guide??c.website);
+  let url=new URL(seasonalSource??c.website);
   url.protocol="https:";
   if(c.website==="https://www.tucsonestates.com/") url=new URL("https://engage.goenumerate.com/s/TucsonEstates/");
   if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA") {
@@ -187,8 +211,9 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       return alternateSource(url.href,c.name,home.finalUrl,info,read);
     url=new URL("about-the-pine/",url);
   }
-  const page=await read(url.href,url.href);
-  if(guide && page.finalUrl!==guide) return "SOURCE_UNAVAILABLE";
+  const start=guide?await readPublicPlayStart(c,read):null;
+  if(start && "reason" in start)return start.reason;
+  const page=start?.page??await read(url.href,url.href);
   const facts=inspectPage(page.html,page.finalUrl,c.name);
   const landing=new URL(page.finalUrl);
   const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&

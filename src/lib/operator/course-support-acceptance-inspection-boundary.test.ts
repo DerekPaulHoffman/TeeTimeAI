@@ -530,7 +530,7 @@ describe("full native campaign inspection through the acceptance read boundary",
     expect(counts).toMatchObject(fleetOnlyEvidence === "PARKING_AUDIT"
       ? { parked: 113, action: 0, working: 0 }
       : fleetOnlyEvidence === "LOCAL_READER_RESULT"
-        ? { parked: 112, action: 0, working: 1 }
+        ? { parked: 112, action: 0, working: 0, unchecked: 1 }
         : { parked: 112, action: 1, working: 0 });
     expect(JSON.stringify(result)).not.toMatch(/private-|https:\/\//u);
     expect(fixture.mutation).not.toHaveBeenCalled();
@@ -596,15 +596,27 @@ describe("full native campaign inspection through the acceptance read boundary",
     expect(fixture.probeMessageRead).not.toHaveBeenCalled();
     const nativeProbes = fixture.calls.filter((call) => call.model === "courseProbe" && call.method === "findMany" &&
       (call.args as Query).select?.outcome === true);
-    expect(nativeProbes).toHaveLength(1);
+    expect(nativeProbes).toHaveLength(2);
     expect(nativeProbes[0].args).toEqual({
       where: { teeSearch: { mode: "OUTDOOR" }, courseId: { in: expect.arrayContaining(["private-course-112", "private-probe-working", "private-probe-failed", "private-probe-tied", "private-probe-missing"]) } },
       orderBy: { observedAt: "desc" }, distinct: ["courseId"],
       select: { courseId: true, outcome: true, observedAt: true },
     });
     expect(((nativeProbes[0].args as Query).where!.courseId as Row).in).toHaveLength(116);
+    const candidates = successfulProbeTieFirst ? ["private-probe-working", "private-probe-tied"] : ["private-probe-working"];
+    expect(nativeProbes[1].args).toEqual({
+      where: { teeSearch: { mode: "OUTDOOR" }, courseId: { in: expect.arrayContaining(candidates) },
+        observedAt: { gte: new Date(+NOW - 30 * 86400000), lte: NOW } },
+      orderBy: [{ observedAt: "desc" }, { id: "desc" }],
+      select: { id: true, courseId: true, outcome: true, observedAt: true },
+    });
+    expect(((nativeProbes[1].args as Query).where!.courseId as Row).in).toHaveLength(candidates.length);
     const probeBytes = fixture.byteTotals.filter(({ statement }) => statement.text.includes('FROM "CourseProbe"'));
-    expect(probeBytes).toHaveLength(1);
+    expect(probeBytes).toHaveLength(2);
+    expect(probeBytes[1].matchedRows).toBe(successfulProbeTieFirst ? 3333n : 1666n);
+    expect(probeBytes[1].statement.text).toContain('acceptance_row."id"');
+    expect(probeBytes[1].statement.text).not.toContain('acceptance_row."message"');
+    expect(probeBytes[1].statement.text).not.toContain('acceptance_row."rawSummary"');
     expect(probeBytes[0].matchedRows).toBe(5_000n);
     expect(probeBytes[0].statement.text).toContain('acceptance_row."outcome"');
     expect(probeBytes[0].statement.text).toContain('acceptance_row."observedAt"');
@@ -618,12 +630,32 @@ describe("full native campaign inspection through the acceptance read boundary",
     expect(result.acceptanceProjection).toEqual(expected);
     const counts = await loadOperatorCourseFleetCounts({ now: NOW }, fixture.transaction);
     expect(counts).toEqual({ action: successfulProbeTieFirst ? 1 : 2, watch: 0, parked: 112, limitations: 0,
-      unchecked: 1, working: successfulProbeTieFirst ? 2 : 1, dueNow: 0, inProgress: 0,
+      unchecked: successfulProbeTieFirst ? 3 : 2, working: 0, dueNow: 0, inProgress: 0,
       recoveryRequired: 0, scheduledRetry: 0, engineeringNeeded: 0, needsHuman: successfulProbeTieFirst ? 1 : 2 });
     expect(fixture.probeMessageRead).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toMatch(/private-|https:\/\//u);
     expect(fixture.mutation).not.toHaveBeenCalled();
     expect(native.mutation).not.toHaveBeenCalled();
+    expect(globalMocks.escapedRead).not.toHaveBeenCalled();
+  });
+
+  it.each(["independent", "cached"] as const)("charges only two selected payloads for %s calendar readings", async pair => {
+    const fixture = campaignDatabase({ historicalProbeCount: 100, pair });
+    const counts = await loadOperatorCourseFleetCounts({ now: NOW }, createBoundedAcceptanceReadClient(fixture.transaction));
+    expect(counts).toMatchObject({ parked: 112, action: 2, working: pair === "independent" ? 1 : 0,
+      unchecked: pair === "independent" ? 1 : 2 });
+    const reads = fixture.calls.filter(call => call.model === "courseProbe" && call.method === "findMany" &&
+      (call.args as Query).select?.rawSummary === true);
+    expect(reads).toHaveLength(1);
+    expect(reads[0].args).toMatchObject({ where: { id: { in: ["private-history-probe-0", "private-history-probe-6"] },
+      teeSearch: { mode: "OUTDOOR" } }, select: { message: true, rawSummary: true, automationRunId: true,
+        automationRun: { select: { status: true, runtimeVersion: true } } } });
+    const charges = fixture.byteTotals.filter(({ statement }) => statement.text.includes('FROM "CourseProbe"'));
+    expect(charges.map(charge => charge.matchedRows)).toEqual([100n, 33n, 2n]);
+    expect(charges[2].statement.text).toContain('acceptance_row."message"');
+    expect(charges[2].statement.text).toContain('acceptance_row."rawSummary"');
+    expect(fixture.probeMessageRead).toHaveBeenCalledTimes(4); // Two rows sized and hydrated.
+    expect(fixture.mutation).not.toHaveBeenCalled();
     expect(globalMocks.escapedRead).not.toHaveBeenCalled();
   });
 
@@ -639,8 +671,11 @@ describe("full native campaign inspection through the acceptance read boundary",
     expect(legacy.probeMessageRead).toHaveBeenCalledTimes(10_000);
     const currentBytes = current.byteTotals.filter(({ statement }) => statement.text.includes('FROM "CourseProbe"'));
     const legacyBytes = legacy.byteTotals.filter(({ statement }) => statement.text.includes('FROM "CourseProbe"'));
-    expect(currentBytes).toHaveLength(1);
-    expect(legacyBytes).toHaveLength(1);
+    expect(currentBytes).toHaveLength(2);
+    expect(legacyBytes).toHaveLength(2);
+    expect(currentBytes[1].matchedRows).toBe(1666n);
+    expect(legacyBytes[1].matchedRows).toBe(1666n);
+    expect(currentBytes[1].bytes).toBe(legacyBytes[1].bytes);
     expect(currentBytes[0].matchedRows).toBe(5_000n);
     expect(legacyBytes[0].matchedRows).toBe(5_000n);
     // Each 500-character ASCII message adds 513 serialized bytes and the
@@ -723,7 +758,9 @@ function legacyProbeMessageReader(database: Prisma.TransactionClient): Prisma.Tr
     if (key !== "courseProbe") return Reflect.get(target, key);
     return new Proxy(target.courseProbe, { get(delegate, method) {
       if (method !== "findMany") return Reflect.get(delegate, method);
-      return (args: Query) => delegate.findMany({ ...args, select: { ...args.select, message: true } } as never);
+      // Only the original distinct display query used to fetch messages.
+      return (args: Query) => delegate.findMany((args.distinct?.includes("courseId")
+        ? { ...args, select: { ...args.select, message: true } } : args) as never);
     } });
   } });
 }
@@ -764,6 +801,7 @@ function campaignDatabase(input: {
   fleetOnlyEvidence?: "DISCOVERY" | "BOOKING_METADATA" | "LOCAL_READER_RESULT" | "PARKING_AUDIT";
   oversizedFleetOnlyEvidence?: boolean;
   historicalProbeCount?: number;
+  pair?: "independent" | "cached";
   successfulProbeTieFirst?: boolean;
   requiredProbeBudgetPressure?: boolean;
   unusedFleetHistoryCount?: number;
@@ -823,7 +861,7 @@ function campaignDatabase(input: {
       audit: { cycle, customerState: "NEEDS_HUMAN_REVIEW", automationStalled: true,
         parkedUntilMaterialChange: true, playbookExhausted: false },
     };
-    const ownerRun: Row = { id: `private-owner-${ordinal}`, promptVersion: "private-owner-v1", kind: "COURSE_SUPPORT",
+    const ownerRun: Row = { id: `private-owner-${ordinal}`, probes: [], promptVersion: "private-owner-v1", kind: "COURSE_SUPPORT",
       status: "FAILED", runtimeVersion: SOURCE_SHA, completedAt: PARKED_AT, outcome: "retryable_failed", notes: null };
     const batch: Row = {
       id: `private-batch-${ordinal}`, status: "RETRYABLE_FAILED", revision: 1,
@@ -958,7 +996,7 @@ function campaignDatabase(input: {
         kind: "MAINTENANCE", status: "COMPLETED", outcome: "deployment_observed" });
     }
   }
-  rows.get("AutomationRun")!.push({ id: "private-campaign", promptVersion: PARKED_COURSE_CAMPAIGN_PROMPT_VERSION,
+  rows.get("AutomationRun")!.push({ id: "private-campaign", probes: [], promptVersion: PARKED_COURSE_CAMPAIGN_PROMPT_VERSION,
     status: "RUNNING", completedAt: null, outcome: null, audit, notes: null, startedAt: CAPTURED_AT, supportBatches: [],
     errors: input.oversizedUnselectedRunErrors ? { message: `private-${"x".repeat(ACCEPTANCE_READ_LIMITS.evidenceBytes + 1)}` } : null });
   if (input.fleetOnlyEvidence) {
@@ -1065,6 +1103,16 @@ function campaignDatabase(input: {
       const probe: Row = { id: `private-history-probe-${index}`, courseId: course.id, course,
         teeSearchId: (course.preferences as Row[])[0].teeSearchId,
         teeSearch: (course.preferences as Row[])[0].teeSearch, outcome, observedAt, evidenceUrl: null };
+      // The newest two rows for the first course are indices 0 and 6.
+      if (input.pair && (index === 0 || index === 6)) {
+        const run = { id: `private-proof-run-${index}`, status: "COMPLETED", runtimeVersion: SOURCE_SHA, probes: [probe] };
+        const providerObservedAt = (input.pair === "cached" ? new Date(+CAPTURED_AT - 7 * 60_000) : observedAt).toISOString();
+        Object.assign(probe, { outcome: "NO_MATCH", offeringId: null, runtimeVersion: SOURCE_SHA,
+          automationRunId: run.id, automationRun: run,
+          rawSummary: { providerExecution: "RUNNABLE_PROVIDER_CHECK", providerObservedAt,
+            publicAvailability: { date: "2026-08-21", confirmedAt: providerObservedAt, times: [] } } });
+        rows.get("AutomationRun")!.push(run);
+      }
       Object.defineProperty(probe, "message", { enumerable: true, get: probeMessageRead });
       (course.probes as Row[]).push(probe);
       rows.get("CourseProbe")!.push(probe);

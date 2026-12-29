@@ -6,7 +6,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
-import { countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderProgress, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
+import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress,
+  originalCalendarEvidence, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
@@ -14,7 +15,7 @@ import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} fro
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
 import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
-import { loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
+import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
 import { readReaderProgress, liveReaderBuildId } from "@/lib/local-reader/heartbeat-gap";
@@ -86,13 +87,15 @@ async function main(){
       OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
       include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
     prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
+      automationEligibility:true,monitoringMode:true,bookingAccessMode:true,intelligenceVerifiedAt:true,
       preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
       monitoringStatus:{select:{state:true,lastFailureAt:true}},
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
         failureClass:true,humanReviewReason:true,nextAttemptAt:true,activeBatchId:true,resolvedAt:true,activeRealSearchCount:true}}}}),
     prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
       course:{select:{timeZone:true,updatedAt:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
-    prisma.automationRun.findFirst({where:{promptVersion:progressVersion},orderBy:{startedAt:"desc"},select:{audit:true}}),
+    prisma.automationRun.findFirst({where:{promptVersion:progressVersion,status:"COMPLETED",completedAt:{lte:proofUntil}},
+      orderBy:{startedAt:"desc"},select:{audit:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
       promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified",restoredRevalidation]},
       OR:[...roster.outdoor.map(id=>({audit:{path:["courseId"],equals:id}})),
@@ -134,7 +137,11 @@ async function main(){
   // already carry a signed five-minute observation. Other providers need a
   // fresh scheduled pair against the same venue, recipe and source.
   const recurring=rentals.filter(o=>!o.publicCalendar && o.providerFamilyKey!==browserFamily &&
-    receipts.some(r=>r.offeringId===o.id) && o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED");
+    o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED");
+  const calendarEvidence=new Map(rentals.flatMap(o=>{
+    const evidence=originalCalendarEvidence(o,o.publicCalendar,o.course.timeZone,checked,previous,receipts);
+    return evidence ? [[o.id,evidence] as const] : [];
+  }));
   const rentalCoverageSince=previous?.checked??checked;
   const [sheets,workers,confirmations]=await Promise.all([
     sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
@@ -152,19 +159,20 @@ async function main(){
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
     ?new Date(previous.ownerGapCheckedAt):undefined,previous?.ownerGapLastId);
-  const totals=countRecoveries([
-    ...outdoor.map(o=>({kind:"outdoor" as const,
+  const entries=[
+    ...outdoor.map(o=>({id:o.id,kind:"outdoor" as const,
       ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
-      pendingValidation:sheets.pending.has(o.id),
+      pendingValidation:sheets.pending.has(o.id) || !currentOutdoorPair(receipts,o,checked),
       healthy:!sheets.failures.has(o.id) && o.monitoringStatus?.state==="HEALTHY" && o.supportIncident?.status==="RESOLVED" &&
         o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
-    ...rentals.map(o=>({kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
+    ...rentals.map(o=>({id:o.id,kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
       ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),
-      pendingValidation:pending.has(o.id),
+      pendingValidation:o.providerFamilyKey===browserFamily ? !calendarEvidence.get(o.id)?.paired :
+        !confirmations.some(c=>c.id===o.id && c.current),
       healthy:o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED" &&
-        (o.providerFamilyKey!==browserFamily && !o.publicCalendar || !!o.publicCalendar &&
-          healthyProgressCalendar(o,o.publicCalendar,o.course.timeZone,checked))})),
-  ],checked);
+        (o.providerFamilyKey!==browserFamily && !o.publicCalendar || calendarEvidence.has(o.id))})),
+  ];
+  const totals=countRecoveries(entries,checked);
   const root=join(home,"worktrees"),disk=statfsSync(root);
   const reviewed=(name:string,ids:string[])=>{
     if(!existsSync(file(name))) return 0;
@@ -175,7 +183,8 @@ async function main(){
   const classifiedOutdoor=outdoor.filter(o=>o.supportIncident?.status==="RESOLVED" &&
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
-  const sample=measure({cohort,checked,...totals,complete:outdoor.length===27 && rentals.length===8,
+  const sample=measure({cohort,checked,...totals,
+    ...accountForVenues(roster,entries,[...calendarEvidence.values()].map(e=>e.read),checked,watchedLimits),
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerTransitionUnverified:readerGaps.unverifiedTransition,
     readerGapCheckedAt:readerGaps.checkedAt,readerObservedAt:readerGaps.observedAt,
@@ -209,6 +218,6 @@ async function main(){
   await prisma.automationRun.createMany({skipDuplicates:true,data:[{id,promptVersion:progressVersion,runtimeVersion,
     startedAt:new Date(checked),completedAt:new Date(),status:"COMPLETED",audit:sample,
     outcome:sample.since?"observed":"interrupted"}]});
-  if(!sample.interruptions.length) await enrollReviewedCalendars(roster.simulators,runtimeVersion);
+  if(canEnrollReviewedCalendars(sample)) await enrollReviewedCalendars(roster.simulators,runtimeVersion);
 }
 main().catch(()=>{console.error("Responder observation unavailable");process.exitCode=1}).finally(()=>prisma.$disconnect());

@@ -1,20 +1,24 @@
 import {expect,it,vi} from "vitest";
-import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget} from "./outdoor-followup";
+import {balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget,publicPlayGuide,publicPlayGuideStrategy} from "./outdoor-followup";
+import {chooseOutdoorWork,recordOutdoorAttempt} from "./outdoor-recovery";
 
 it("follows the exact course's play guide and rechecks for a new public tee sheet",async()=>{
   const c={name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
     website:"https://www.pierceparkgreens.com/"};
   const guide=c.website+"play-a-round";
-  expect(outdoorReadTarget(c).website).toBe(guide);
+  expect(outdoorReadTarget(c).website).toBe(c.website);
   for(const patch of [{address:"wrong"},{name:"Another course"},{website:"https://different.example/"},
     {detectedBookingUrl:"https://booking.example/"}]){
     const changed={...c,...patch};
     expect(outdoorReadTarget(changed).website).toBe(changed.website);
+    expect(publicPlayGuide(changed)).toBeNull();
   }
   const text="<h1>Pierce Park Greens</h1>Our course is a walk-on facility. No tee time required.";
   const observe=vi.fn();
   const test=(html:string,finalUrl=guide)=>checkOutdoorSource(c,async()=>false,{observe,read:async(url,site)=>{
-    expect([url,site]).toEqual([guide,guide]);
+    expect(site).toBe(c.website);
+    if(url===c.website)return {html:'<h1>Pierce Park Greens</h1><a href="/play-a-round">Play a round</a><a href="https://lessons.uschedule.com/">Book lessons</a>Closed Christmas Day.',finalUrl:c.website};
+    expect(url).toBe(guide);
     return {html,finalUrl};
   }});
   expect(await test(text)).toBe("WALK_IN");
@@ -23,6 +27,22 @@ it("follows the exact course's play guide and rechecks for a new public tee shee
   expect(await test(text,c.website+"different-course")).toBe("SOURCE_UNAVAILABLE");
   await test("Other venue. No tee times needed.");
   expect(observe).toHaveBeenCalledTimes(1);
+});
+
+it("gives only the exact previous play-guide strategy one early reconsideration",()=>{
+  const at=Date.parse("2026-12-26T12:00:00Z");
+  const item={id:"pierce",name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
+    website:"https://www.pierceparkgreens.com/",cycle:1,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const other={...item,id:"other",name:"Other Course",website:"https://other.example/"};
+  const reports=[item,other].map(c=>({id:c.id,cycle:1,version:4,reason:"CHECK_WALK_IN",urls:[],checked:new Date(at).toISOString()}));
+  const before=[{...item,strategyVersion:"public-play-guide-v1"},other];
+  const prior=Object.fromEntries(chooseOutdoorWork(before,reports,{},"stable",at).map(c=>
+    [c.id,recordOutdoorAttempt(undefined,c.fingerprint,"WALK_IN",at)]));
+  const after=[item,other].map(c=>({...c,strategyVersion:publicPlayGuide(c)?publicPlayGuideStrategy:undefined}));
+  const picked=chooseOutdoorWork(after,reports,prior,"stable",at+1);
+  expect(picked.map(c=>c.id)).toEqual([item.id]);
+  prior[item.id]=recordOutdoorAttempt(prior[item.id],picked[0].fingerprint,"WALK_IN",at+1);
+  expect(chooseOutdoorWork(after,reports,prior,"stable",at+2)).toEqual([]);
 });
 
 it("requires a named private-course statement and the right street, without contrary public play",()=>{

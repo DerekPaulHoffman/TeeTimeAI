@@ -15,7 +15,11 @@ export type StoredRecoveryProof = {
   startedAt: Date; completedAt: Date | null; audit: unknown;
 };
 export type { OutdoorProofProbe } from "./outdoor-monitoring-proof";
-export type RecoveryReceipt = { courseId?: string; offeringId?: string; cycle?: number; revision?: number; source?:string; at: number };
+export type RecoveryReceipt = {
+  courseId?: string; offeringId?: string; cycle?: number; revision?: number; source?:string; at: number;
+  outdoorReadAt?: number;
+  calendarPair?: {first:number; second:number; date:string; readerVersion:string};
+};
 const outdoorAudit = z.object({courseId:identity,cycle:z.number().int().positive(),searchId:identity,
   observations:z.tuple([z.iso.datetime(),z.iso.datetime()])});
 const rentalProof = z.object({offeringId:identity,revision,date:z.iso.date(),runtime,
@@ -54,13 +58,18 @@ export function verifyRecoveryReceipt(run: StoredRecoveryProof, checked: number,
     const pair=a.observations.map(at=>probes.filter(p=>p.courseId===a.courseId && p.teeSearchId===a.searchId &&
       +p.observedAt===Date.parse(at) && p.runtimeVersion===run.runtimeVersion));
     if (pair.some(p=>p.length!==1) || !independentOutdoorChecks(pair[0][0],pair[1][0])) return null;
-    return {courseId:a.courseId,cycle:a.cycle,at:completed};
+    // independentOutdoorChecks validated the provider timestamps. A delayed
+    // probe insert must not move a pre-failure read past the outage.
+    const first=pair[0][0].rawSummary as {providerObservedAt:string};
+    return {courseId:a.courseId,cycle:a.cycle,at:completed,outdoorReadAt:Date.parse(first.providerObservedAt)};
   }
   if (run.promptVersion===recoveryProofVersions[1] && run.outcome==="public_calendar_verified") {
     const parsed=calendarAudit.safeParse(run.audit);
     if (!parsed.success || parsed.data.version!==run.runtimeVersion || !ordered(parsed.data.previous,parsed.data.current) ||
         Date.parse(parsed.data.current)-Date.parse(parsed.data.previous)>600000) return null;
-    return {offeringId:parsed.data.offeringId,revision:parsed.data.revision,source:parsed.data.source,at:completed};
+    const a=parsed.data;
+    return {offeringId:a.offeringId,revision:a.revision,source:a.source,at:completed,
+      calendarPair:{first:Date.parse(a.previous),second:Date.parse(a.current),date:a.date,readerVersion:a.version}};
   }
   if (run.promptVersion!==recoveryProofVersions[2] || run.outcome!=="public_rental_verified") return null;
   // Rentals reserve the run before either read. Outdoor/calendar receipts are
@@ -105,6 +114,25 @@ export function recoveryTimes(receipts: readonly RecoveryReceipt[], target:
     p.revision===target.revision && (target.source===undefined || p.source===target.source));
   return {proof:current.length?Math.min(...current.map(p=>p.at)):null,
     firstRepair:history.length?Math.min(...history.map(p=>p.at)):null};
+}
+
+// Use the operator's 30-day outdoor coverage window, measured from the
+// earlier provider read. Keep firstRepair immutable when a later pair renews
+// that evidence. A classification, a new source, or a pre-outage pair cannot
+// stand in for the two checks.
+export function currentOutdoorPair(receipts:readonly RecoveryReceipt[],course:{
+  id:string; isPublic:boolean|null; bookingAccessMode:string; automationEligibility:string;
+  monitoringMode:string; intelligenceVerifiedAt:Date|null;
+  monitoringStatus:{lastFailureAt:Date|null}|null; supportIncident:{cycle:number}|null;
+},checked:number) {
+  if(!course.isPublic || course.bookingAccessMode!=="PUBLIC_SIGNED_OUT" ||
+      course.automationEligibility!=="ALLOWED" || course.monitoringMode==="CONTACT_ONLY" ||
+      !course.monitoringStatus || !course.supportIncident) return false;
+  const failed=+(course.monitoringStatus.lastFailureAt??0);
+  const floor=Math.max(checked-30*86400000,+(course.intelligenceVerifiedAt??0));
+  return receipts.some(p=>p.courseId===course.id && p.cycle===course.supportIncident?.cycle &&
+    p.at<=checked && p.outdoorReadAt!==undefined && p.outdoorReadAt>failed &&
+    p.outdoorReadAt>=floor && p.outdoorReadAt<p.at);
 }
 
 /** Cursor paging keeps all campaign receipts without a silently truncated tail. */

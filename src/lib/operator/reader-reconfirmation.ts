@@ -86,7 +86,8 @@ function validPriorReaderError(prior: PriorError, jobs: readonly Job[]) {
 
 /** No reads for ordinary fleet rows. Campaign membership does not expire into
  * working coverage. Select one latest restoration per course, then named jobs. */
-export async function loadOperatorReaderReconfirmation(database: ReconfirmationDatabase, courseIds: string[], now: Date) {
+export async function loadOperatorReaderReconfirmation(database: ReconfirmationDatabase, courseIds: string[], now: Date,
+  confirmed?: Map<string, {first: Date; last: Date}>) {
   const pending = new Set<string>();
   if (!courseIds.length) return pending;
   if (new Set(courseIds).size > 1024) throw new Error("READ_FAILED");
@@ -192,6 +193,7 @@ export async function loadOperatorReaderReconfirmation(database: ReconfirmationD
     if ((!prior || (prior.evidence.jobId !== pair.firstId && prior.evidence.jobId !== pair.secondId && validPriorReaderError(prior, jobs))) &&
         validOperatorReaderPair(pair, binding, jobs.filter(job => job.id === pair.firstId || job.id === pair.secondId), now)) {
       pending.delete(request.courseId);
+      confirmed?.set(request.courseId, { first:new Date(pair.firstObservedAt), last:new Date(pair.observedAt) });
     }
   }
   return pending;

@@ -2,8 +2,9 @@ import { z } from "zod";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { LOCAL_READER_MAX_CLOCK_SKEW_MS } from "@/lib/local-reader/contracts";
 import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
-import { calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
+import { calendarDates, calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
+import type { RecoveryReceipt } from "./responder-progress-proof";
 
 export const progressVersion = "responder-progress-v1";
 export const outdoorProofVersion = "responder-outdoor-proof-v1";
@@ -33,6 +34,17 @@ const nativeReaderSchema = z.object({
 });
 const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5),z.literal(6)]);
 const count=z.number().int().nonnegative();
+// Calendar storage is a rolling snapshot. Retain the last signed observation
+// per original offering so successive samples can demonstrate separate reads.
+const calendarRead=z.object({
+  offeringId:id, source:z.string().regex(/^[a-f0-9]{64}$/), revision:count,
+  observedAt:z.number().int().positive(), readerVersion:releaseSha, dates:calendarDates,
+}).strict();
+type CalendarRead=z.infer<typeof calendarRead>;
+const venueCoverage=z.object({
+  outdoor:z.array(id).max(27), simulators:z.array(id).max(8),
+  calendarReads:z.array(calendarRead).max(8),
+}).strict();
 export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),
   dispatch:z.number(), chrome:z.number(), calendars:z.number(),
@@ -62,10 +74,47 @@ export const sampleSchema = z.object({
   classifiedOutdoor:z.number().int().nonnegative().optional(),
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
+  venueCoverage:venueCoverage.optional(),
   priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int(),
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
+
+const outdoorPending="Outdoor courses awaiting paired checks or current source watches";
+const simulatorPending="Simulator venues awaiting paired checks";
+function watchedCourse(key:string, checked:number) {
+  const match=/^outdoor-source-observation-v1-(c[a-z0-9]{20,32})-([1-9]\d*)$/.exec(key);
+  return match && Number(match[2])<=checked ? match[1] : undefined;
+}
+
+// An aggregate count cannot distinguish one missing course from another
+// counted twice. observedSourceLimits has already checked every signed
+// source receipt against the live incident, revision and scheduled recheck.
+function venueGaps(sample:Pick<Progress,"outdoor"|"simulators"|"watchedLimits"|"unverifiedOutdoor"|
+    "classifiedOutdoor"|"venueCoverage"|"checked"|"revalidatedRentals">) {
+  const coverage=sample.venueCoverage;
+  const watches=sample.watchedLimits?.map(key=>watchedCourse(key,sample.checked));
+  const outdoor=[...(coverage?.outdoor??[]),...(watches??[])];
+  const simulators=coverage?.simulators??[];
+  const calendars=coverage?.calendarReads??[];
+  const gaps:string[]=[];
+  if(!watches) gaps.push("Outdoor verification schedule unavailable");
+  else if(!coverage || sample.unverifiedOutdoor!==0 || (sample.classifiedOutdoor??0)!==0 ||
+      sample.outdoor!==coverage.outdoor.length || outdoor.length!==27 || outdoor.includes(undefined) ||
+      new Set(outdoor).size!==27) gaps.push(outdoorPending);
+  if(sample.simulators!==8 || simulators.length!==8 || new Set(simulators).size!==8 ||
+      simulators.some(key=>outdoor.includes(key)) || calendars.length+(sample.revalidatedRentals??0)!==8 ||
+      new Set(calendars.map(c=>c.offeringId)).size!==calendars.length ||
+      calendars.some(c=>!simulators.includes(c.offeringId) || c.observedAt>sample.checked ||
+        sample.checked-c.observedAt>calendarMaxAge)) gaps.push(simulatorPending);
+  return gaps;
+}
+
+// Waiting for a missing calendar to enroll is the reason to run enrollment.
+// All other operational checks and the enrollment transaction still apply.
+export function canEnrollReviewedCalendars(sample:Progress) {
+  return sample.interruptions.every(issue=>issue===outdoorPending || issue===simulatorPending);
+}
 
 export function ownerReviewMessage(sample:Progress|null|undefined,now:number) {
   const names=sample?.ownerReviewCourses;
@@ -143,7 +192,9 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   else if(sample.nativeReader?.status==="overdue") interruptions.push("Native reader update overdue");
   if (worktrees+5>60 || freeGB<120) interruptions.push("Storage guard");
   if (!complete) interruptions.push("Incomplete venue list");
-  if (!sample.watchedLimits) interruptions.push("Outdoor verification schedule unavailable");
+  const coverageGaps=venueGaps(sample);
+  interruptions.push(...coverageGaps.filter(issue=>issue!==simulatorPending ||
+    sample.revalidatedRentals!==undefined && sample.unconfirmedRentals===0));
   if (intervention) interruptions.push("Manual intervention");
   if (!healthy) interruptions.push("Verified monitoring regressed");
   if (unhealthyGap) interruptions.push("Monitoring interruption since last report");
@@ -161,7 +212,8 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
     interruptions.push("Simulator coverage gap or unknown interval");
   // Historical owner deadlines were overwritten at closeout before v6. Keep
   // that observation, but never upgrade it into between-report owner proof.
-  const comparable = previous && previous.evidenceVersion===6 &&
+  const attested=previous?.evidenceVersion===6 && !venueGaps(previous).length;
+  const comparable = previous && attested &&
     !!sample.rentalCoverageSince && sample.rentalCoverageSince<=previous.checked &&
     previous.ownerGapCheckedAt && sample.ownerGapCheckedAt && sample.ownerGapCheckedAt>=previous.ownerGapCheckedAt &&
     previous.readerGapCheckedAt && sample.readerGapCheckedAt && sample.readerGapCheckedAt>=previous.readerGapCheckedAt &&
@@ -180,7 +232,7 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
     ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" : "Chrome reader build changed"
     : undefined;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
-  const priorObservation=previous?.evidenceVersion===6?previous.priorObservation:
+  const priorObservation=previous?.evidenceVersion===6 && (attested || !previous.since)?previous.priorObservation:
     previous?{since:previous.since,checked:previous.checked,samples:previous.samples,
       ...(previous.evidenceVersion?{evidenceVersion:previous.evidenceVersion}:{})}:undefined;
   return { ...sample, evidenceVersion:6, ...(priorObservation?{priorObservation}:{}), ...(restartReason?{restartReason}:{}),
@@ -188,8 +240,23 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
 }
 
 type Entry = { kind:"outdoor"|"simulator"; proof:number|null; firstRepair?:number|null; healthy:boolean;pendingValidation?:boolean };
+function confirmedRecovery(e:Entry,checked:number) {
+  return e.healthy && !e.pendingValidation && e.proof!==null && e.proof>0 && e.proof<=checked;
+}
+
+export function accountForVenues(roster:{outdoor:string[];simulators:string[]},entries:(Entry & {id:string})[],
+    calendarReads:CalendarRead[],checked:number,watchedLimits:readonly string[]|null) {
+  const ids=(kind:Entry["kind"])=>entries.filter(e=>e.kind===kind);
+  const sameIds=(expected:string[],rows:{id:string}[])=>expected.length===rows.length &&
+    new Set(rows.map(row=>row.id)).size===expected.length && rows.every(row=>expected.includes(row.id));
+  const complete=sameIds(roster.outdoor,ids("outdoor")) && sameIds(roster.simulators,ids("simulator")) &&
+    (!watchedLimits || watchedLimits.every(key=>roster.outdoor.includes(watchedCourse(key,checked)??"")));
+  const confirmed=(kind:Entry["kind"])=>ids(kind).filter(e=>confirmedRecovery(e,checked)).map(e=>e.id);
+  return {complete,venueCoverage:{outdoor:confirmed("outdoor"),simulators:confirmed("simulator"),calendarReads}};
+}
+
 export function countRecoveries(entries: Entry[], checked:number) {
-  const confirmed=entries.filter(e=>e.healthy && !e.pendingValidation && e.proof && e.proof<=checked);
+  const confirmed=entries.filter(e=>confirmedRecovery(e,checked));
   const date = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"}).format;
   return {
     outdoor:confirmed.filter(e=>e.kind==="outdoor").length,
@@ -206,12 +273,47 @@ export function countRecoveries(entries: Entry[], checked:number) {
 /** Same availability binding and five-minute TTL as the public consumer. */
 export function healthyProgressCalendar(row:CourseOffering,state:SimulatorCalendar,zone:string,checked:number) {
   const key=eligibleCalendar(row,zone,new Date(checked)), at=state.observedAt;
-  if (!key || row.monitoringState!=="HEALTHY" || row.automationEligibility!=="ALLOWED" || !at ||
-      !row.monitoringVerifiedAt || +row.monitoringVerifiedAt!==+at || state.failure || !state.readerVersion ||
+  if (!key || !row.id || state.offeringId!==row.id || row.monitoringState!=="HEALTHY" ||
+      row.automationEligibility!=="ALLOWED" || !at || !row.verifiedAt || row.verifiedAt>at ||
+      !row.monitoringVerifiedAt || +row.monitoringVerifiedAt!==+at || state.failure || !releaseSha.safeParse(state.readerVersion).success ||
       state.sourceFingerprint!==getSimulatorOfferingSourceFingerprint(row) || +at>checked || checked-+at>calendarMaxAge ||
       (row.lastFailureAt && row.lastFailureAt>=at)) return false;
   const days=calendarDays.safeParse(state.days);
   return days.success && validCalendarDays(key,days.data.map(d=>d.date),days.data);
+}
+
+/** A valid snapshot proves reader activity. For the original cohort also
+ * require a second observed lease for the same venue, source and date after
+ * its last failure. Neither a later report timestamp nor a new lease claim
+ * can make a repeated calendar snapshot into another observation. */
+export function originalCalendarEvidence(row:CourseOffering,state:SimulatorCalendar|null,zone:string,checked:number,
+    previous:Progress|null,receipts:readonly RecoveryReceipt[]) {
+  if (!state || !healthyProgressCalendar(row,state,zone,checked)) return null;
+  const parsed=calendarRead.safeParse({offeringId:row.id,source:state.sourceFingerprint,revision:row.monitoringRevision,
+    observedAt:+state.observedAt!,readerVersion:state.readerVersion,dates:calendarDays.parse(state.days).map(d=>d.date)});
+  if(!parsed.success) return null;
+  const read=parsed.data;
+  const after=+(row.lastFailureAt??0);
+  // A recent recovery already captured the prior read before the reader
+  // overwrote it. Reuse its exact proof, including sold-out days.
+  const fromReceipt=receipts.some(r=>{
+    const pair=r.calendarPair;
+    return r.offeringId===row.id && r.revision===read.revision && r.source===read.source && r.at<=checked &&
+      !!pair && pair.first>after && pair.first<pair.second && pair.second<=read.observedAt &&
+      read.observedAt-pair.second<=maxSampleGap+calendarMaxAge && read.dates.includes(pair.date) &&
+      (pair.second!==read.observedAt || pair.readerVersion===read.readerVersion);
+  });
+  // Each report samples a rolling five-minute result every ten minutes.
+  // Require both snapshots to have been fresh at their respective cutoffs.
+  // Accepted gaps between those cutoffs independently interrupt the streak.
+  const prior=previous?.venueCoverage?.calendarReads.filter(c=>c.offeringId===read.offeringId);
+  const first=prior?.length===1 ? prior[0] : null;
+  const fromHistory=!!previous && previous.evidenceVersion===6 && !!first &&
+    previous.checked<checked && checked-previous.checked<=maxSampleGap &&
+    first.observedAt<=previous.checked && previous.checked-first.observedAt<=calendarMaxAge &&
+    first.observedAt>after && first.observedAt<read.observedAt &&
+    first.source===read.source && first.revision===read.revision && first.dates.some(d=>read.dates.includes(d));
+  return {read,paired:fromReceipt || fromHistory};
 }
 
 export function progressCalendarStatus(rows:readonly {offering:CourseOffering & {course:{timeZone:string}};

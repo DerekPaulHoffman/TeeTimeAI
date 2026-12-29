@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { calendarActivitySummary, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, ownerReviewMessage, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
+import { accountForVenues, calendarActivitySummary, canEnrollReviewedCalendars, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, originalCalendarEvidence, ownerReviewMessage, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
@@ -9,12 +9,15 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
   expect(sampleWindow(t+100000)).toBe(sampleWindow(t-27000));
   expect(sampleWindow(t+100000)).not.toBe(sampleWindow(t+575000));
 });
+const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));
+const roster={outdoor:ids.slice(0,27),simulators:ids.slice(27)};
 function tick(checked=t) {
   return {cohort:"original",readerDeviceDigest:"d".repeat(64),readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,
-    workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:6,watchedLimits:[] as string[],
+    workerEvidenceAvailable:true,overdueWorkers:0,unconfirmedRentals:0,revalidatedRentals:8,watchedLimits:[] as string[],
+    venueCoverage:{...roster,calendarReads:[]},unverifiedOutdoor:0,classifiedOutdoor:0,
     rentalCoverageSince:t,rentalIntervalCovered:true,ownerGapCheckedAt:checked,
-    reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:0,simulators:0,today:0,week:0};
+    reviewedOutdoor:0,reviewedSimulators:0,regressions:0,outdoor:27,simulators:8,today:0,week:0};
 }
 it.each([[3,1470],[190,1630],[37,1684],[1700,1650]])(
   "uses the database observation for a signed poll %i ms ahead of the worker", (ahead,watermark)=>{
@@ -198,11 +201,48 @@ it("never clears a pending native update on invalid or unavailable evidence, and
   expect(expired).toMatchObject({since:null,interruptions:["Calendar reader overdue"]});
   expect(nativeTick(expired,t+1200000,firstRelease,[oldRelease]).nativeReader?.pending).toEqual(initial.nativeReader?.pending);
 });
-it("allows unattended continuity while never-repaired venues remain unverified or classified",()=>{
+it("interrupts unattended acceptance while never-repaired venues remain unverified or only classified",()=>{
   const a=measure({...tick(),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},null);
-  expect(measure({...tick(t+600000),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},a)).toMatchObject({since:t,samples:2});
+  expect(measure({...tick(t+600000),outdoor:0,classifiedOutdoor:2,unverifiedOutdoor:25},a)).toMatchObject({since:null,samples:0});
   expect(countRecoveries([{kind:"outdoor",proof:null,healthy:false}],t).regressions).toBe(0);
   expect(countRecoveries([{kind:"outdoor",proof:null,firstRepair:t-1000,healthy:true}],t).regressions).toBe(1);
+});
+it("requires exact roster membership and accepts each watched limit once without counting it as a repair",()=>{
+  const watch=(id:string,at=t-60000)=>"outdoor-source-observation-v1-"+id+"-"+at;
+  const entries=[
+    ...roster.outdoor.map(id=>({id,kind:"outdoor" as const,proof:null,healthy:false})),
+    ...roster.simulators.map(id=>({id,kind:"simulator" as const,proof:t-1000,healthy:true})),
+  ];
+  const watchedLimits=roster.outdoor.map(id=>watch(id));
+  const input={...tick(),...countRecoveries(entries,t),watchedLimits,...accountForVenues(roster,entries,[],t,watchedLimits)};
+  const prior=sampleSchema.parse(measure(input,null));
+  expect(prior).toMatchObject({since:t,outdoor:0,simulators:8,today:8,week:8,interruptions:[]});
+  expect(measure({...input,checked:t+600000,dispatch:t+590000,chrome:t+590000,calendars:t+590000},prior))
+    .toMatchObject({since:t,samples:2});
+  for(const rows of [entries.slice(1),[entries[1],...entries.slice(1)],
+    [{...entries[0],id:"c"+"9".repeat(24)},...entries.slice(1)]])
+    expect(accountForVenues(roster,rows,[],t,watchedLimits).complete).toBe(false);
+  expect(accountForVenues(roster,entries,[],t,[watch("c"+"9".repeat(24))]).complete).toBe(false);
+  for(const watched of [watchedLimits.slice(1),[watch(ids[1],t-1000),...watchedLimits.slice(1)],
+    [watch(ids[27]),...watchedLimits.slice(1)],[watch(ids[0],t+1),...watchedLimits.slice(1)]])
+    expect(measure({...input,watchedLimits:watched},null).since).toBeNull();
+  expect(measure({...input,outdoor:1,watchedLimits:watchedLimits.slice(1),
+    venueCoverage:{...input.venueCoverage,outdoor:[ids[1]]}},null).since).toBeNull();
+  const missing={...entries[27],proof:null,healthy:true};
+  const partial=[...entries.slice(0,27),missing,...entries.slice(28)];
+  const lag={...input,...countRecoveries(partial,t),...accountForVenues(roster,partial,[],t,watchedLimits),
+    revalidatedRentals:7};
+  const pending=measure(lag,null);
+  expect(pending).toMatchObject({since:null,samples:0,simulators:7,regressions:0,unconfirmedRentals:0});
+  expect(canEnrollReviewedCalendars(pending)).toBe(true);
+  expect(canEnrollReviewedCalendars(measure({...lag,overdueWorkers:1},null))).toBe(false);
+  expect(measure({...input,venueCoverage:{...input.venueCoverage,simulators:[ids[28],...ids.slice(28)]}},null).since).toBeNull();
+});
+it("keeps older v6 observations readable without inheriting unsupported venue coverage",()=>{
+  const legacy=sampleSchema.parse({...measure(tick(),null),venueCoverage:undefined});
+  expect(measure(tick(t+600000),legacy)).toMatchObject({since:t+600000,samples:1,
+    priorObservation:{evidenceVersion:6,since:t,checked:t,samples:1}});
+  expect(measure({...tick(),venueCoverage:undefined},null).since).toBeNull();
 });
 it("adopts optional calendar cursors without resetting a legitimate short v6 streak",()=>{
   const previous=measure(tick(),null);
@@ -264,16 +304,16 @@ it("reports fresh failed reads separately without proving coverage or advancing 
 });
 it("requires each calendar's current source, clock, read result and consumer verification binding",()=>{
   const at=new Date(t-100000);
-  const row={kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
+  const row={id:roster.simulators[0],monitoringRevision:3,kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
     monitoringState:"HEALTHY",automationEligibility:"ALLOWED",verifiedAt:new Date(t-86400000),
     monitoringVerifiedAt:at,providerFamilyKey:"PUBLIC_BROWSER_SIMULATOR",providerMetadata:{calendar:"berlin"},
     bookingUrl:calendars.berlin.booking,evidenceUrl:calendars.berlin.booking,supportedDurationsMinutes:[60],
     activeAccessRecipeId:null,observationToken:null} as unknown as CourseOffering;
-  const state={observedAt:at,readerVersion:"a".repeat(40),failure:null,
+  const state={offeringId:row.id,observedAt:at,readerVersion:"a".repeat(40),failure:null,
     sourceFingerprint:getSimulatorOfferingSourceFingerprint(row),days:[{date:"2026-12-24",starts:[]}]} as unknown as SimulatorCalendar;
   expect(healthyProgressCalendar(row,state,venueClock,t)).toBe(true);
   for(const patch of [{observedAt:new Date(t+1)},{observedAt:new Date(t-300001)},
-    {failure:"PAGE"},{sourceFingerprint:"old"},{readerVersion:null},{days:[]},
+    {failure:"PAGE"},{sourceFingerprint:"old"},{readerVersion:null},{readerVersion:"preview"},{offeringId:"wrong"},{days:[]},
     {days:[{date:"2026-12-24",starts:[{time:"10:00",resource:"1119"}]}]}])
     expect(healthyProgressCalendar(row,{...state,...patch},venueClock,t)).toBe(false);
   expect(healthyProgressCalendar({...row,monitoringVerifiedAt:new Date(t)},state,venueClock,t)).toBe(false);
@@ -288,17 +328,53 @@ it("requires each calendar's current source, clock, read result and consumer ver
   expect(progressCalendarStatus([good,recovered],t,t-600000)).toMatchObject({healthy:true,unhealthyGap:true});
   // This calendar need not be in the original simulator repair roster. A
   // successful optional calendar cannot erase a failure since the last tick.
-  const optional={...recovered,offering:{...recovered.offering,id:"optional-not-in-roster"}};
+  const optional={offering:{...recovered.offering,id:"optional-not-in-roster"},
+    calendar:{...state,offeringId:"optional-not-in-roster"}};
   const current=progressCalendarStatus([good,optional],t,t-600000);
   expect(measure({...tick(t),calendars:current.calendars,unhealthyGap:current.unhealthyGap},measure(tick(t-600000),null)))
     .toMatchObject({since:null,interruptions:["Monitoring interruption since last report"]});
 });
 it("rejects missing or duplicate IDs in the frozen list",()=>{
-  const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));
   const list={since:new Date(t).toISOString(),outdoor:ids.slice(0,27),simulators:ids.slice(27)};
   expect(rosterSchema.safeParse(list).success).toBe(true);
   expect(rosterSchema.safeParse({...list,simulators:ids.slice(0,8)}).success).toBe(false);
   expect(rosterSchema.safeParse({...list,outdoor:ids.slice(0,26)}).success).toBe(false);
+});
+it("pairs independent Berlin observations across reports or uses a current matching recovery, never the same snapshot twice",()=>{
+  const row={id:roster.simulators[0],monitoringRevision:3,kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",
+    monitoringMode:"AUTOMATIC",monitoringState:"HEALTHY",automationEligibility:"ALLOWED",verifiedAt:new Date(t-86400000),
+    monitoringVerifiedAt:new Date(t-60000),providerFamilyKey:"PUBLIC_BROWSER_SIMULATOR",providerMetadata:{calendar:"berlin"},
+    bookingUrl:calendars.berlin.booking,evidenceUrl:calendars.berlin.booking,supportedDurationsMinutes:[60]} as unknown as CourseOffering;
+  const source=getSimulatorOfferingSourceFingerprint(row);
+  const state={offeringId:row.id,observedAt:row.monitoringVerifiedAt,readerVersion:firstRelease,failure:null,
+    sourceFingerprint:source,days:[{date:"2026-12-24",starts:[]}]} as unknown as SimulatorCalendar;
+  const single=originalCalendarEvidence(row,state,venueClock,t,null,[])!;
+  expect(single.paired).toBe(false);
+  const prior=sampleSchema.parse(measure({...tick(),simulators:7,revalidatedRentals:7,venueCoverage:{
+    outdoor:roster.outdoor,simulators:roster.simulators.slice(1),calendarReads:[single.read]}},null));
+  expect(prior.since).toBeNull();
+  expect(originalCalendarEvidence(row,state,venueClock,t+60000,prior,[])?.paired).toBe(false);
+  const at=new Date(t+540000);
+  const next={...row,monitoringVerifiedAt:at};
+  const snapshot={...state,observedAt:at,readerVersion:nextRelease};
+  const verified=originalCalendarEvidence(next,snapshot,venueClock,t+600000,prior,[])!;
+  expect(verified.paired).toBe(true);
+  const current=measure({...tick(t+600000),revalidatedRentals:7,venueCoverage:{...roster,calendarReads:[verified.read]}},prior);
+  expect(current).toMatchObject({samples:1,since:t+600000});
+  for(const patch of [{revision:2},{source:"a".repeat(64)},{dates:["2026-12-23"]},{offeringId:ids[28]},
+    {observedAt:t-300001},{observedAt:t+1}]) {
+    const other={...prior,venueCoverage:{...prior.venueCoverage!,calendarReads:[{...single.read,...patch}]}};
+    expect(originalCalendarEvidence(next,snapshot,venueClock,t+600000,other,[])?.paired).toBe(false);
+  }
+  expect(originalCalendarEvidence({...next,lastFailureAt:new Date(t)},snapshot,venueClock,t+600000,prior,[])?.paired).toBe(false);
+  const pair={first:t-240000,second:t-60000,date:"2026-12-24",readerVersion:firstRelease};
+  const receipt={offeringId:row.id,source,revision:3,at:t-50000,calendarPair:pair};
+  expect(originalCalendarEvidence(row,state,venueClock,t,null,[receipt])?.paired).toBe(true);
+  for(const patch of [{revision:2},{source:"f".repeat(64)},{offeringId:ids[28]},{calendarPair:{...pair,readerVersion:nextRelease}},
+    {calendarPair:{...pair,first:pair.second}},{calendarPair:{...pair,date:"2026-12-25"}},
+    {calendarPair:{...pair,first:t-2500000,second:t-2400000}}])
+    expect(originalCalendarEvidence(row,state,venueClock,t,null,[{...receipt,...patch}])?.paired).toBe(false);
+  expect(originalCalendarEvidence({...row,lastFailureAt:new Date(t-200000)},state,venueClock,t,null,[receipt])?.paired).toBe(false);
 });
 it("excludes assignments, stale repairs, regressions and future receipts from today's fixes",()=>{
   expect(countRecoveries([

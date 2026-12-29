@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 import { currentReaderRechecks } from "./outdoor-sheet-recheck";
+import { currentPair, currentSimulatorSources, monitoringHistory, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 
 export type Evidence = {
   id: string;
@@ -24,6 +25,9 @@ export type Evidence = {
   repair?: string | null;
   repairedAt?: Date | null;
   readerReconfirmationPending?: boolean;
+  monitoringPair?: MonitoringPair;
+  incidentStart?: Date | null;
+  failedAt?: Date | null;
 };
 
 // Keep a paused check in the history and denominator. Filtering it out before
@@ -33,7 +37,7 @@ const pausedObservation = Prisma.sql`CASE WHEN s.mode='OUTDOOR' AND p.outcome='N
 
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
-  const [dispatch, rows, speed, trend] = await Promise.all([
+  const [dispatch, rows, speed, history] = await Promise.all([
     prisma.$queryRaw<{ startedAt: Date }[]>`
       SELECT "startedAt" FROM "AutomationRun"
       WHERE "promptVersion" = 'course-support-course-dispatch-v1'
@@ -45,7 +49,7 @@ export async function loadCoverage(now: Date) {
         SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
           coalesce(o."providerFamilyKey", c."providerFamilyKey") AS provider,
           o."publicAccessStatus"::text AS access, i.status::text AS support, i."retryAt" AS retry,
-          null::text AS repair, null::timestamp AS "repairedAt"
+          null::text AS repair, null::timestamp AS "repairedAt", null::timestamp AS "incidentStart", o."lastFailureAt" AS "failedAt"
         FROM "CourseOffering" o JOIN "Course" c ON c.id=o."courseId"
         LEFT JOIN "SimulatorSupportIncident" i ON i."offeringId"=o.id
         WHERE o.active AND o.kind='SIMULATOR'
@@ -60,8 +64,9 @@ export async function loadCoverage(now: Date) {
                       WHEN b.id IS NOT NULL THEN 'In progress'
                       WHEN i."nextAttemptAt" > ${now} THEN 'Scheduled'
                       ELSE 'Queued' END END,
-          i."resolvedAt"
+          i."resolvedAt", i."firstSeenAt", m."lastFailureAt"
         FROM "Course" c LEFT JOIN "CourseOffering" o ON o."courseId"=c.id AND o.kind='OUTDOOR'
+        LEFT JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
         LEFT JOIN "CourseSupportIncident" i ON i."courseId"=c.id
         LEFT JOIN "CourseSupportBatch" b ON b.id=i."activeBatchId" AND b."completedAt" IS NULL
         WHERE o.active OR NOT EXISTS (SELECT FROM "CourseOffering" x WHERE x."courseId"=c.id)
@@ -99,37 +104,57 @@ export async function loadCoverage(now: Date) {
         FROM "TeeSearch" s LEFT JOIN "CourseProbe" p ON p."teeSearchId"=s.id
         WHERE s."trafficClass" IN ('PUBLIC','TEST') AND s."createdAt" BETWEEN ${since} AND ${new Date(now.getTime() - 60000)}
         GROUP BY s.id) t GROUP BY source`,
-    prisma.$queryRaw<{ week: Date; checked: number; passed: number }[]>`
-      WITH latest AS (
-        SELECT DISTINCT ON (1,p."courseId",s.mode) date_trunc('week',p."observedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York') AS week,
-          p."courseId",s.mode,p.outcome,p.message,${pausedObservation} AS paused
-        FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
-        WHERE p."observedAt" BETWEEN ${new Date(now.getTime() - 90 * 86400000)} AND ${now} AND s.mode='OUTDOOR'
-        ORDER BY 1,p."courseId",s.mode,p."observedAt" DESC,p.id DESC)
-      SELECT week,count(*)::int AS checked,count(*) FILTER(WHERE outcome IN ('MATCH_FOUND','NO_MATCH') AND paused IS NOT TRUE
-        AND coalesce(message,'') NOT LIKE 'Booking for %' AND coalesce(message,'') NOT LIKE 'Based on recent releases,%')::int AS passed
-      FROM latest GROUP BY week ORDER BY week DESC`,
+    monitoringHistory(prisma, now, currentSimulatorSources(prisma)),
   ]);
+  const confirmed = new Map<string,MonitoringPair>();
   const pending = await currentReaderRechecks(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
     row.repair === "Restored" && row.repairedAt && row.repairedAt <= now &&
     (row.provider === "PUBLIC_SHEET" || +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart))).map(row => row.id),
-    rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now);
-  for (const row of rows) if (pending.has(row.id) && row.mode === "OUTDOOR") {
-    row.readerReconfirmationPending = true;
-    row.repair = "Awaiting reconfirmation";
+    rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed);
+  for (const row of rows) {
+    if (pending.has(row.id) && row.mode === "OUTDOOR") {
+      row.readerReconfirmationPending = true;
+      row.repair = "Awaiting reconfirmation";
+      continue;
+    }
+    const pair = (row.mode==="OUTDOOR" ? history.outdoor : history.indoor).get(row.id);
+    if (pair && row.last && +pair.last===+row.last && (!row.failedAt || pair.first>row.failedAt))
+      row.monitoringPair=pair;
+    if (row.repair === "Restored") {
+      const reader = confirmed.get(row.id);
+      applySignedConfirmation(row, reader, now);
+      const evidence = row.monitoringPair;
+      if (!evidence || !currentPair(evidence,now) || !row.incidentStart || evidence.first<=row.incidentStart ||
+          row.failedAt && evidence.first<=row.failedAt) row.repair="Awaiting confirmation";
+    }
   }
-  return { rows, speed, trend, lastOutdoorAssignment: dispatch[0]?.startedAt ?? null };
+  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch[0]?.startedAt ?? null };
+}
+
+// Detached verification jobs are independent signed checks with no customer
+// search. Attribute them explicitly and never overwrite a newer observation.
+export function applySignedConfirmation(row: Evidence, reader: MonitoringPair | undefined, now: Date) {
+  if (!reader || row.mode !== "OUTDOOR" || row.readerReconfirmationPending || !currentPair(reader, now) ||
+      !row.incidentStart || reader.first <= row.incidentStart || (row.last && reader.first <= row.last) ||
+      (row.failedAt && reader.first <= row.failedAt)) return;
+  row.monitoringPair = reader;
+  row.last = row.success = reader.last;
+  row.source = "Reader";
+  row.outcome = "CALENDAR_VERIFIED";
+  row.reservationsPaused = false;
 }
 
 export function verdict(r: Evidence, now: Date, days = 30) {
-  if (r.access === "NOT_PUBLIC") return "Restricted";
+  if (r.access === "NOT_PUBLIC" || r.access === "MEMBERS_ONLY") return "Restricted";
   if (r.readerReconfirmationPending) return "Awaiting reconfirmation";
   if (!r.last) return "Untested";
   if (r.last.getTime() < now.getTime() - days * 86400000) return "Stale";
   if (r.outcome === "BOOKING_NOT_OPEN") return "Waiting for release";
   if (r.reservationsPaused && r.outcome === "NO_MATCH") return "Online reservations paused";
-  if (r.outcome === "NO_MATCH" || r.outcome === "MATCH_FOUND")
-    return "Verified";
+  if (r.outcome === "NO_MATCH" || r.outcome === "MATCH_FOUND" || r.outcome === "CALENDAR_VERIFIED") {
+    const pair = r.monitoringPair;
+    return pair && +pair.last === +r.last && currentPair(pair, now, days) ? "Verified" : "Awaiting confirmation";
+  }
   return "Review";
 }
 

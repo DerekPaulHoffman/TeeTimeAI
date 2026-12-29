@@ -5,7 +5,7 @@ import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,directoryResult,omahaDirectoryHint} from "../local-reader/outdoor-directory";
 import {activeScheduledCalendar} from "./outdoor-directory-authority";
-import {outdoorReadTarget} from "./outdoor-followup";
+import {outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
 import {inspectSignInSite} from "./outdoor-login-calendar";
 import type {Prisma} from "@prisma/client";
 
@@ -151,9 +151,12 @@ async function livePublicCalendar(c:Venue,read:Read) {
   if(!c.website || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl) return null;
   const home=new URL(c.website);
   home.protocol="https:";
-  let page=home.href;
+  const start=await readPublicPlayStart(c,read);
+  if(start && "reason" in start)return null;
+  const initial=start?.page;
+  let page=initial?.finalUrl??home.href;
   for(let depth=0;depth<2;depth++) {
-    const result=await read(page,home.href);
+    const result=depth===0 && initial?initial:await read(page,home.href);
     const landing=new URL(result.finalUrl);
     // A public homepage may canonicalize www. Keep the selected child
     // address exact and verify its heading and facility independently.

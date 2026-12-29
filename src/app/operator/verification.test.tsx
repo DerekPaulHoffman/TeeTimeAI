@@ -6,7 +6,8 @@ import type { Evidence } from "@/lib/operator/coverage";
 import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
-function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false) {
+function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false, paired = true) {
+  const monitoringPair = paired ? { first: new Date(+now - 60_000), last: now } : undefined;
   const common = {
     mode: "OUTDOOR",
     provider: "PUBLIC_SHEET",
@@ -18,7 +19,7 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
     active: 0,
   };
   const rows = [
-    { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH",
+    { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH", monitoringPair,
       ...(reconfirming ? {repair: "Awaiting reconfirmation", readerReconfirmationPending: true} : {}) },
     { ...common, id: "b", name: "Waiting course", outcome: "BOOKING_NOT_OPEN" },
     { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED", repair: "Queued" },
@@ -28,6 +29,7 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       name: "Indoor venue",
       mode: "SIMULATOR",
       outcome: "NO_MATCH",
+      monitoringPair,
     },
   ] as Evidence[];
   const overview = {
@@ -92,6 +94,8 @@ describe("operator summary", () => {
       "/operator?tab=coverage&group=requested&result=Not+verified",
     );
     expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("link", {name: /Requested outdoor · 1 of 3 verified/})).toBeTruthy();
+    expect(screen.getByRole("link", {name: /CT public simulators · 1 of 1 verified/})).toBeTruthy();
   });
   it("keeps delivery issues visible even with no active searches", () => {
     report(true, 1);
@@ -104,5 +108,15 @@ describe("operator summary", () => {
     expect(screen.getByText("Failed course")).toBeTruthy();
     expect(screen.queryByText("Empty course")).toBeNull();
     expect(screen.queryByText("Indoor venue")).toBeNull();
+  });
+  it("keeps a single successful reading unverified in both outdoor and simulator coverage", () => {
+    report(true, 0, now, false, false);
+    expect(screen.getByRole("link", {name: /Requested outdoor · 0 of 3 verified/})).toBeTruthy();
+    expect(screen.getByRole("link", {name: /CT public simulators · 0 of 1 verified/})).toBeTruthy();
+    expect(screen.getByRole("link", {name: /Requested outdoor 3 unverified venues/})).toBeTruthy();
+    cleanup();
+    report(false, 0, now, false, false);
+    expect(screen.getByText("Empty course")).toBeTruthy();
+    expect(screen.getByText("Awaiting confirmation", {selector:"b"})).toBeTruthy();
   });
 });

@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { currentPair, latestPair, monitoringHistory, type MonitoringPair } from "./monitoring-pairs";
+import { currentReaderRechecks, recentRestorationIds } from "@/lib/operator/outdoor-sheet-recheck";
 
 import {
   aggregateCourseSupportActionTelemetry,
@@ -30,6 +32,8 @@ export type ProviderCoverageCategory =
 export const PROVIDER_COVERAGE_GROUP_LIMIT = 25;
 
 type CoverageCourse = {
+  monitoringPair?: MonitoringPair;
+  monitoringStatus?: { lastFailureAt: Date | null } | null;
   isPublic: boolean | null;
   website: string | null;
   detectedBookingUrl: string | null;
@@ -127,17 +131,19 @@ export function classifyProviderCoverage(
   if (hasCurrentOpenIncident) {
     return "SUPPORTED_DEGRADED";
   }
-  if (latestOutcome === "MATCH_FOUND" || latestOutcome === "NO_MATCH") {
-    return "MONITORED";
-  }
+  const successful = latestOutcome === "MATCH_FOUND" || latestOutcome === "NO_MATCH";
+  const pair = course.monitoringPair;
+  if (pair && currentPair(pair, now) &&
+      (!course.monitoringStatus?.lastFailureAt || course.monitoringStatus.lastFailureAt < pair.first) &&
+      (!latestObservedAt || latestObservedAt < pair.first || (successful && +latestObservedAt === +pair.last))) return "MONITORED";
   if (
     course.supportIncident?.resolution === "MONITORING_RESTORED" &&
     course.supportIncident.resolvedAt &&
     (!latestObservedAt || course.supportIncident.resolvedAt >= latestObservedAt)
   ) {
-    return "MONITORED";
+    return "SUPPORTED_READY";
   }
-  return latestOutcome ? "SUPPORTED_DEGRADED" : "SUPPORTED_READY";
+  return latestOutcome && !successful ? "SUPPORTED_DEGRADED" : "SUPPORTED_READY";
 }
 
 export function recommendProviderCoverageAction(
@@ -160,7 +166,10 @@ export async function getProviderCoverageDashboard(input?: { now?: Date }) {
   const actionWindowStartedAt =
     getCourseSupportActionTelemetryWindowStartedAt(now);
   const courses = await prisma.course.findMany({
+    where: { OR: [{ offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }] },
     select: {
+      id: true,
+      monitoringStatus: { select: { lastFailureAt: true } },
       isPublic: true,
       website: true,
       detectedBookingUrl: true,
@@ -174,7 +183,8 @@ export async function getProviderCoverageDashboard(input?: { now?: Date }) {
       intelligenceReviewAt: true,
       intelligenceConfidence: true,
       probes: {
-        orderBy: { observedAt: "desc" },
+        where: { teeSearch: { mode: "OUTDOOR" } },
+        orderBy: [{ observedAt: "desc" }, { id: "desc" }],
         take: 1,
         select: { outcome: true, observedAt: true }
       },
@@ -224,7 +234,16 @@ export async function getProviderCoverageDashboard(input?: { now?: Date }) {
   >();
   let sourceUnverifiedFinalCandidateCount = 0;
 
-  for (const course of courses as CoverageCourse[]) {
+  const signed = new Map<string, MonitoringPair>();
+  const [{ outdoor }, pending] = await Promise.all([
+    monitoringHistory(prisma, now),
+    currentReaderRechecks(prisma, recentRestorationIds(courses, now),
+      courses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now, signed),
+  ]);
+  for (const row of courses) {
+    const monitoringPair = pending.has(row.id) ? undefined :
+      latestPair(outdoor.get(row.id), signed.get(row.id), row.probes[0]);
+    const course = { ...row, monitoringPair };
     const category = classifyProviderCoverage(course, now);
     const strategy = recommendProviderCoverageAction(course, now);
     categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);

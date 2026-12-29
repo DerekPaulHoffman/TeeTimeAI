@@ -7,6 +7,67 @@ import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-repo
 import {outdoorEvidenceKey,outdoorReviewLeads} from "./outdoor-review-leads";
 
 const venue={family:"SOURCE_MISSING",address:null,website:"https://example.org/",name:"Green Valley Golf Club",detectedBookingUrl:null};
+const pierce={...venue,name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
+  website:"https://www.pierceparkgreens.com/"};
+const pierceGuide=pierce.website+"play-a-round";
+const pierceCalendar="https://pierce-park-greens.book.teeitup.com/?course=41";
+it.each(["home","guide","current walk-in"])("checks the canonical homepage before the reviewed play guide (%s)",async mode=>{
+  const observe=vi.fn();
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Pierce Park Greens</h1>'+
+    ((mode==="home"&&finalUrl===pierce.website || mode==="guide"&&finalUrl===pierceGuide)?
+      `<a href="${pierceCalendar}">Book Tee Times</a>`:
+      '<p>No tee time required.</p><a href="https://lessons.uschedule.com/">Book Lessons</a>Closed Christmas Day.')}));
+  expect(await checkOutdoorSource(pierce,async()=>false,{read,observe})).toBe(mode==="current walk-in"?"WALK_IN":"CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls.map(([url])=>url)).toEqual(mode==="home"?[pierce.website]:[pierce.website,pierceGuide]);
+  if(mode==="current walk-in")expect(observe).toHaveBeenCalledWith({kind:"official",reason:"WALK_IN",url:pierceGuide});
+  else expect(observe).not.toHaveBeenCalled();
+  read.mockClear();
+  const sheet=await findPublicCalendar(outdoorReadTarget(pierce),read);
+  expect(sheet?.metadata.bookingBaseUrl??null).toBe(mode==="current walk-in"?null:pierceCalendar);
+  expect(read.mock.calls.map(([url])=>url)).toEqual(mode==="home"?[pierce.website]:[pierce.website,pierceGuide]);
+});
+it("never falls back past conflicting or unsafe homepage calendars to renew walk-in",async()=>{
+  for(const links of [
+    `<a href="${pierceCalendar}">Book Tee Times</a><a href="https://other.cps.golf/">Book Tee Times</a>`,
+    '<a href="/account/tee-times/">Book Tee Times</a>',
+    '<a href="https://www.driverpos.io/fixture/sign-in">Book Tee Times</a>',
+    `<a href="${pierceCalendar}&token=secret">Book Tee Times</a>`]) {
+    const observe=vi.fn(),read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Pierce Park Greens</h1>'+links}));
+    expect(await checkOutdoorSource(pierce,async()=>false,{read,observe})).not.toBe("WALK_IN");
+    expect(read.mock.calls.map(([url])=>url)).toEqual([pierce.website]);
+    expect(observe).not.toHaveBeenCalled();
+    read.mockClear();
+    expect(await findPublicCalendar(outdoorReadTarget(pierce),read)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([pierce.website]);
+  }
+});
+it.each(["wrong home","redirect home","wrong guide","redirect guide"])("rejects an invalid public play page (%s)",async mode=>{
+  const observe=vi.fn(),read=vi.fn(async(url:string)=>({
+    finalUrl:mode==="redirect home"&&url===pierce.website?"https://other.example/":
+      mode==="redirect guide"&&url===pierceGuide?pierce.website+"other":url,
+    html:'<h1>'+((mode==="wrong home"&&url===pierce.website || mode==="wrong guide"&&url===pierceGuide)?"Other Course":"Pierce Park Greens")+'</h1>No tee time required.'}));
+  expect(await checkOutdoorSource(pierce,async()=>false,{read,observe})).toBe(mode.startsWith("wrong")?"NO_CORROBORATED_VENUE":"SOURCE_UNAVAILABLE");
+  expect(observe).not.toHaveBeenCalled();
+  read.mockClear();
+  expect(await findPublicCalendar(outdoorReadTarget(pierce),read)).toBeNull();
+  expect(read.mock.calls.length).toBe(mode.endsWith("home")?1:2);
+});
+it.each(["home","guide"])("independently verifies the current play-page facility and reuses a prior homepage read (%s)",async mode=>{
+  const course={...scheduled,...pierce,loginReview:true,timeZone:"America/Boise"};
+  const {store,event}=scheduledReview(course,pierceCalendar);
+  const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+  const request=vi.fn(async()=>Response.json([facility]));
+  const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Pierce Park Greens</h1>'+
+    ((mode==="home" || finalUrl===pierceGuide)?`<a href="${pierceCalendar}">Book Tee Times</a>`:'No tee time required.')}));
+  const check=()=>readCandidateCalendar(store as unknown as Store,course,now,read,request);
+  expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:pierceCalendar}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual(mode==="home"?[pierce.website]:[pierce.website,pierceGuide]);
+  request.mockResolvedValueOnce(Response.json([{...facility,id:42}]));
+  expect(await check()).toBeNull();
+  event.evidenceUrl=pierceCalendar+"2";
+  expect(await check()).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});
 it.each([
   ["Latah Creek","2210 E Hangman Valley Rd, Spokane, WA 99223, USA",
     "https://www.spokanecounty.org/1141/Hangman-Valley","1141/Latah-Creek"],

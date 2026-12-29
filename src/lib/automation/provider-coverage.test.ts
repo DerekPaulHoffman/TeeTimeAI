@@ -29,8 +29,14 @@ const baseCourse = {
 };
 
 describe("provider coverage classification", () => {
-  it("counts a runnable provider with successful evidence as monitored", () => {
-    expect(classifyProviderCoverage(baseCourse)).toBe("MONITORED");
+  it("requires a current pair ending at the latest success, after the last failure", () => {
+    const last = baseCourse.probes[0].observedAt, first = new Date(+last - 60000);
+    expect(classifyProviderCoverage(baseCourse,last)).toBe("SUPPORTED_READY");
+    const paired = {...baseCourse,monitoringPair:{first,last}};
+    expect(classifyProviderCoverage(paired,last)).toBe("MONITORED");
+    expect(classifyProviderCoverage({...paired,monitoringStatus:{lastFailureAt:first}},last)).toBe("SUPPORTED_READY");
+    expect(classifyProviderCoverage({...paired,monitoringPair:{first,last:first}},last)).toBe("SUPPORTED_READY");
+    expect(classifyProviderCoverage(paired,new Date(+last+30*86400000))).toBe("SUPPORTED_READY");
   });
 
   it("separates supported-but-degraded providers from unknown sources", () => {
@@ -73,7 +79,7 @@ describe("provider coverage classification", () => {
     ).toBe("SUPPORTED_READY");
   });
 
-  it("accepts a newer monitoring-restored resolution over stale failure history", () => {
+  it("retires a stale failure without counting the incident closure as a second read", () => {
     const observedAt = new Date("2026-07-22T08:00:00.000Z");
     expect(
       classifyProviderCoverage({
@@ -90,7 +96,7 @@ describe("provider coverage classification", () => {
           firstSeenAt: observedAt
         }
       })
-    ).toBe("MONITORED");
+    ).toBe("SUPPORTED_READY");
   });
 
   it("keeps manual and technical final states distinct", () => {

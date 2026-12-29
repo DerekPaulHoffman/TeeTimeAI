@@ -14,14 +14,98 @@ import {
 } from "./course-status";
 
 const NOW = new Date("2026-07-24T18:00:00.000Z");
+const pair = (last = "2026-07-24T17:45:00.000Z") => ({
+  first: new Date(Date.parse(last) - 60_000), last: new Date(last)
+});
 
 describe("operator course inventory", () => {
+  it("keeps unconfirmed successes out of both working and review counts", () => {
+    const inventory = buildCourseInventory([
+      course({ id: "coverage", coverageCategory: "MONITORED" }),
+      course({ id: "probe", coverageCategory: "MONITORED", latestProbe: probe("MATCH_FOUND", NOW.toISOString()) }),
+      course({ id: "reader", coverageCategory: "TECHNICAL_CONSTRAINT", localReaderSupported: true,
+        localReaderVerifiedAt: NOW }),
+      course({ id: "state", monitoringStatus: monitoringStatus("HEALTHY", { lastSuccessfulAt: NOW }) }),
+      course({ id: "resolved", monitoringStatus: monitoringStatus("AUTO_INVESTIGATING"),
+        incident: { id: "old", status: "RESOLVED", resolution: "MONITORING_RESTORED", resolvedAt: NOW,
+          kind: "FETCH_FAILED", activeRealSearchCount: 0, firstSeenAt: pair().first,
+          latestMessage: null, nextAction: null, failureClass: null } })
+    ], NOW);
+    for (const result of inventory) {
+      expect(result).toMatchObject({ statusKey: "NOT_CHECKED", statusLabel: "Awaiting confirmation",
+        priorityGroup: "UNCHECKED", tone: "neutral", automationQueueState: null });
+    }
+    expect(summarizeCourseInventory(inventory)).toMatchObject({ working: 0, unchecked: 5, action: 0, watch: 0 });
+  });
+
+  it("requires two ordered readings within 30 days, strictly after any failure", () => {
+    const first = new Date(+NOW - 30 * 86400000);
+    const status = (monitoringPair: NonNullable<CourseStatusInput["monitoringPair"]>, lastFailureAt: Date | null = null) =>
+      buildCourseInventory([course({ coverageCategory: "MONITORED", monitoringPair,
+        monitoringStatus: monitoringStatus("HEALTHY", { lastFailureAt }) })], NOW)[0];
+    const accepted = status({ first, last: NOW }, new Date(+first - 1));
+    expect(accepted.priorityGroup).toBe("WORKING");
+    expect(accepted).not.toHaveProperty("monitoringPair");
+    for (const invalid of [
+      { first: new Date(+first - 1), last: NOW }, { first, last: new Date(+NOW + 1) },
+      { first: NOW, last: NOW }, { first: NOW, last: first }, { first: new Date(NaN), last: NOW }
+    ]) expect(status(invalid).priorityGroup).toBe("UNCHECKED");
+    for (const failed of [first, new Date(+first + 1), NOW])
+      expect(status({ first, last: NOW }, failed).priorityGroup).toBe("UNCHECKED");
+  });
+
+  it("keeps newer failed probes actionable despite outdated coverage and other success stamps", () => {
+    const [result] = buildCourseInventory([course({ coverageCategory: "MONITORED", monitoringPair: pair(),
+      activeAlertCount: 1, latestProbe: probe("FETCH_FAILED", "2026-07-24T17:50:00.000Z"),
+      monitoringStatus: monitoringStatus("HEALTHY", { lastSuccessfulAt: NOW, lastFailureAt: null }) })], NOW);
+    expect(result).toMatchObject({ statusKey: "SITE_FAILED", priorityGroup: "ACTION" });
+  });
+
+  it("keeps waiting-window guidance without treating one observation as working", () => {
+    const [result] = buildCourseInventory([course({ coverageCategory: "MONITORED",
+      latestProbe: { ...probe("NO_MATCH", NOW.toISOString()), message: "Booking for Friday opens at 8 AM." } })], NOW);
+    expect(result).toMatchObject({ priorityGroup: "UNCHECKED", statusLabel: "Waiting for booking release" });
+  });
+
+  it("keeps a delayed calendar read stale even if its result was saved just now", () => {
+    const readAt = new Date("2026-07-23T16:00:00.000Z");
+    const [result] = buildCourseInventory([course({ activeAlertCount: 1, coverageCategory: "MONITORED",
+      monitoringPair: { first: new Date(+readAt - 60000), readAt, last: NOW },
+      latestProbe: probe("NO_MATCH", NOW.toISOString()),
+      monitoringStatus: monitoringStatus("HEALTHY", { lastSuccessfulAt: NOW, lastFailureAt: null }) })], NOW);
+    expect(result).toMatchObject({ priorityGroup: "ACTION", statusKey: "STALE" });
+  });
+
+  it("uses the last confirmed provider time for demand staleness", () => {
+    const [result] = buildCourseInventory([course({ activeAlertCount: 1, coverageCategory: "MONITORED",
+      monitoringPair: pair("2026-07-23T16:00:00.000Z"),
+      monitoringStatus: monitoringStatus("HEALTHY", { lastSuccessfulAt: NOW, lastFailureAt: null }) })], NOW);
+    expect(result).toMatchObject({ priorityGroup: "ACTION", statusKey: "STALE" });
+  });
+
+  it.each(["MATCH_FOUND", "NO_MATCH"])("still checks demand staleness for an unpaired %s in supported coverage", outcome => {
+    const read = (at: string) => buildCourseInventory([course({ coverageCategory: "SUPPORTED_READY", activeAlertCount: 1,
+      latestProbe: probe(outcome, at) })], NOW)[0];
+    expect(read("2026-07-23T17:59:59.999Z")).toMatchObject({ statusKey: "STALE", priorityGroup: "ACTION" });
+    expect(read(NOW.toISOString())).toMatchObject({ statusLabel: "Awaiting confirmation", priorityGroup: "UNCHECKED" });
+  });
+
+  it("keeps a restoration without paired proof neutral until another failure arrives", () => {
+    const read = (at: string) => buildCourseInventory([course({ coverageCategory: "SUPPORTED_READY",
+      latestProbe: probe("FETCH_FAILED", at),
+      incident: { id: "closed", status: "RESOLVED", resolution: "MONITORING_RESTORED", resolvedAt: pair().last,
+        kind: "FETCH_FAILED", activeRealSearchCount: 0, firstSeenAt: pair().first,
+        latestMessage: null, nextAction: null, failureClass: null } })], NOW)[0];
+    expect(read(pair().first.toISOString())).toMatchObject({ statusLabel: "Awaiting confirmation", priorityGroup: "UNCHECKED" });
+    expect(read(NOW.toISOString())).toMatchObject({ statusKey: "SITE_FAILED", priorityGroup: "WATCH" });
+  });
   it("puts active real-demand failures before healthy courses", () => {
     const inventory = buildCourseInventory(
       [
         course({
           id: "working",
           name: "Working Municipal",
+          monitoringPair: pair("2026-07-24T17:30:00.000Z"),
           coverageCategory: "MONITORED",
           latestProbe: probe("NO_MATCH", "2026-07-24T17:30:00.000Z")
         }),
@@ -701,6 +785,7 @@ describe("operator course inventory", () => {
     const [result] = buildCourseInventory(
       [
         course({
+          monitoringPair: pair("2026-07-24T17:55:00.000Z"),
           monitoringStatus: monitoringStatus("AUTO_INVESTIGATING"),
           incident: {
             id: "incident-restored",
@@ -819,6 +904,7 @@ describe("operator course inventory", () => {
     const [result] = buildCourseInventory(
       [
         course({
+          monitoringPair: pair("2026-07-24T17:30:00.000Z"),
           coverageCategory: "MONITORED",
           latestProbe: probe("NO_MATCH", "2026-07-24T17:30:00.000Z")
         })
@@ -872,6 +958,7 @@ describe("operator course inventory", () => {
         course({
           id: "foreup",
           name: "Pine Valley Municipal",
+          monitoringPair: pair("2026-07-24T17:30:00.000Z"),
           providerFamilyKey: "FOREUP",
           coverageCategory: "MONITORED",
           latestProbe: probe("NO_MATCH", "2026-07-24T17:30:00.000Z")
@@ -1008,6 +1095,7 @@ describe("operator course inventory", () => {
       [
         course({
           id: "restored",
+          monitoringPair: pair(),
           coverageCategory: "MONITORED",
           latestProbe: probe("FETCH_FAILED", "2026-07-24T17:30:00.000Z")
         }),
@@ -1045,6 +1133,7 @@ describe("operator course inventory", () => {
         }),
         course({
           id: "verified",
+          monitoringPair: pair(),
           coverageCategory: "TECHNICAL_CONSTRAINT",
           bookingAccessMode: "CAPTCHA_OR_QUEUE",
           localReaderSupported: true,
@@ -1079,6 +1168,7 @@ describe("operator course inventory", () => {
     const [result] = buildCourseInventory(
       [
         course({
+          monitoringPair: pair(),
           coverageCategory: "TECHNICAL_CONSTRAINT",
           localReaderSupported: true,
           localReaderVerifiedAt: new Date("2026-07-24T17:45:00.000Z"),
@@ -1106,6 +1196,7 @@ describe("operator course inventory", () => {
     const [result] = buildCourseInventory(
       [
         course({
+          monitoringPair: pair(),
           coverageCategory: "UNSUPPORTED_FAMILY",
           activeAlertCount: 1,
           localReaderSupported: true,
@@ -1160,10 +1251,11 @@ describe("operator course inventory", () => {
     });
   });
 
-  it("uses the durable monitoring success when the newest probe is an older failure", () => {
+  it("uses two confirmed observations when the newest probe is an older failure", () => {
     const [result] = buildCourseInventory(
       [
         course({
+          monitoringPair: pair(),
           coverageCategory: "UNSUPPORTED_FAMILY",
           latestProbe: probe("FETCH_FAILED", "2026-07-24T17:30:00.000Z"),
           monitoringStatus: {

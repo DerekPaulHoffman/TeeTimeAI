@@ -17,7 +17,7 @@ import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
-import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {cpsCheck,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck} from "@/lib/automation/outdoor-source-repair";
 
@@ -111,7 +111,7 @@ async function main() {
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
-    strategyVersion:publicPlayGuide(c) ? "public-play-guide-v1" :
+    strategyVersion:publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :

@@ -1,4 +1,5 @@
 import type { ProviderCoverageCategory } from "@/lib/automation/provider-coverage";
+import type { MonitoringPair } from "@/lib/automation/monitoring-pairs";
 import { hasDurableWaitForMaterialChangeProof } from "@/lib/customer-monitoring-status";
 
 export const COURSE_STATUS_GUIDE = [
@@ -156,6 +157,7 @@ export type CourseAutomationQueueState =
   | "NEEDS_HUMAN";
 
 export type CourseStatusInput = {
+  monitoringPair?: MonitoringPair;
   sourceWatch?: import("@/lib/automation/outdoor-watch").SourceWatch;
   id: string;
   name: string;
@@ -240,7 +242,7 @@ export type CourseStatusInput = {
   coverageCategory: ProviderCoverageCategory;
 };
 
-export type CourseInventoryItem = CourseStatusInput & {
+export type CourseInventoryItem = Omit<CourseStatusInput, "monitoringPair"> & {
   statusKey: CourseStatusKey;
   statusLabel: string;
   statusMeaning: string;
@@ -255,15 +257,17 @@ export type CourseInventoryItem = CourseStatusInput & {
   discoveryStatusLabel: string | null;
 };
 
-const STALE_WITH_DEMAND_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const STALE_WITH_DEMAND_MS = DAY_MS;
+const MONITORING_PROOF_WINDOW_MS = 30 * DAY_MS;
 
 export function buildCourseInventory(
   courses: CourseStatusInput[],
   now = new Date()
 ): CourseInventoryItem[] {
   return courses
-    .map((course) => {
-      const classified = classifyCourseStatus(course, now);
+    .map(({ monitoringPair, ...course }) => {
+      const classified = classifyCourseStatus(course, now, monitoringPair);
       const automationQueueState = deriveAutomationQueueState(classified, now);
       return applyAutomationQueueCopy(classified, automationQueueState);
     })
@@ -463,10 +467,49 @@ export function parseCourseStateFilter(value: string | undefined) {
   return /^[A-Z]{2}$/u.test(normalized) ? normalized : "all";
 }
 
+function currentMonitoringPair(course: CourseStatusInput, pair: CourseStatusInput["monitoringPair"], now: Date) {
+  if (!pair || !(pair.first instanceof Date) || !(pair.last instanceof Date) ||
+      !(+pair.first >= +now - MONITORING_PROOF_WINDOW_MS && pair.first < pair.last && pair.last <= now)) return false;
+  const failure = course.monitoringStatus?.lastFailureAt;
+  if (failure && !(failure < pair.first)) return false;
+  const probe = course.latestProbe;
+  if (!probe) return true;
+  return probe.outcome === "MATCH_FOUND" || probe.outcome === "NO_MATCH"
+    ? probe.observedAt <= pair.last
+    : probe.observedAt < pair.first;
+}
+
 function classifyCourseStatus(
   course: CourseStatusInput,
-  now: Date
+  now: Date,
+  pair: CourseStatusInput["monitoringPair"]
 ): Omit<CourseInventoryItem, "automationQueueState"> {
+  const confirmed = currentMonitoringPair(course, pair, now);
+  const successful = getLatestSuccessfulEvidence(course);
+  const restoredAt = course.incident?.status === "RESOLVED" && course.incident.resolution === "MONITORING_RESTORED"
+    ? course.incident.resolvedAt : null;
+  const monitoring = (key: CourseStatusKey) => {
+    const probe = course.latestProbe;
+    const lastSuccess = confirmed && pair ? pair.readAt ?? pair.last : successful?.observedAt;
+    // Closing the old incident retires its failure, but cannot prove the next check.
+    const superseded = !pair && restoredAt && restoredAt <= now && probe && probe.observedAt < restoredAt;
+    if (probe && !superseded && probe.outcome !== "MATCH_FOUND" && probe.outcome !== "NO_MATCH" &&
+        (!lastSuccess || probe.observedAt >= lastSuccess || (pair && probe.observedAt >= pair.last))) {
+      return failedProbeStatus(course, probe.outcome);
+    }
+    if (lastSuccess && hasActivePriorityAlert(course) && +now - +lastSuccess > STALE_WITH_DEMAND_MS) {
+      return withStatus(course, "STALE", { priorityGroup: "ACTION", priorityScore: 1, tone: "critical" });
+    }
+    if (!confirmed) {
+      return withStatus(course, "NOT_CHECKED", {
+        priorityGroup: "UNCHECKED", priorityScore: 4, tone: "neutral",
+        labelOverride: "Awaiting confirmation",
+        meaningOverride: "Monitoring needs two successful checks in the past 30 days after the latest failure.",
+        actionOverride: "No action needed while waiting for the next check."
+      });
+    }
+    return withStatus(course, key, { priorityGroup: "WORKING", priorityScore: 5, tone: "positive" });
+  };
   if (course.readerReconfirmationPending) {
     return withStatus(course, "LOCAL_READER_READY", {
       priorityGroup: "WATCH", priorityScore: 1, tone: "warning",
@@ -551,11 +594,7 @@ function classifyCourseStatus(
     isStaleInvestigationState(course.monitoringStatus?.state)
   ) {
     if (course.incident.resolution === "MONITORING_RESTORED") {
-      return withStatus(course, "MONITORING_RESTORED", {
-        priorityGroup: "WORKING",
-        priorityScore: 5,
-        tone: "positive"
-      });
+      return monitoring("MONITORING_RESTORED");
     }
     if (course.incident.resolution === "IDENTITY_CLASSIFIED") {
       return withStatus(course, "PRIVATE_OR_INVALID", {
@@ -625,29 +664,11 @@ function classifyCourseStatus(
     });
   }
 
-  const latestSuccessfulEvidence = getLatestSuccessfulEvidence(course);
   if (
-    latestSuccessfulEvidence &&
-    (course.monitoringStatus?.state === "HEALTHY" ||
-      isRecoverableMonitoringState(course.monitoringStatus?.state)) &&
-    (!course.monitoringStatus?.lastFailureAt ||
-      latestSuccessfulEvidence.observedAt > course.monitoringStatus.lastFailureAt)
+    (course.monitoringStatus?.state === "HEALTHY" && (successful || pair)) ||
+    (confirmed && isRecoverableMonitoringState(course.monitoringStatus?.state))
   ) {
-    if (
-      hasActivePriorityAlert(course) &&
-      now.getTime() - latestSuccessfulEvidence.observedAt.getTime() > STALE_WITH_DEMAND_MS
-    ) {
-      return withStatus(course, "STALE", {
-        priorityGroup: "ACTION",
-        priorityScore: 1,
-        tone: "critical"
-      });
-    }
-    return withStatus(course, latestSuccessfulEvidence.statusKey, {
-      priorityGroup: "WORKING",
-      priorityScore: 5,
-      tone: "positive"
-    });
+    return monitoring(successful?.statusKey ?? "MONITORING_RESTORED");
   }
 
   if (course.monitoringStatus?.state === "DEGRADED_RETRYING") {
@@ -757,49 +778,23 @@ function classifyCourseStatus(
       (course.latestProbe.outcome === "MATCH_FOUND" || course.latestProbe.outcome === "NO_MATCH")
         ? course.latestProbe
         : null;
-    if (
-      latestSuccessfulProbe &&
-      hasActivePriorityAlert(course) &&
-      now.getTime() - latestSuccessfulProbe.observedAt.getTime() > STALE_WITH_DEMAND_MS
-    ) {
-      return withStatus(course, "STALE", {
-        priorityGroup: "ACTION",
-        priorityScore: 1,
-        tone: "critical"
-      });
-    }
-    return withStatus(
-      course,
+    return monitoring(
       latestSuccessfulProbe?.outcome === "MATCH_FOUND"
         ? "WORKING_MATCH"
         : latestSuccessfulProbe?.outcome === "NO_MATCH"
           ? "WORKING_NO_MATCH"
-          : "MONITORING_RESTORED",
-      {
-        priorityGroup: "WORKING",
-        priorityScore: 5,
-        tone: "positive"
-      }
+          : "MONITORING_RESTORED"
     );
   }
 
   if (course.coverageCategory === "TECHNICAL_CONSTRAINT") {
     if (course.localReaderSupported) {
-      return withStatus(
-        course,
-        course.localReaderVerifiedAt ? "LOCAL_READER_VERIFIED" : "LOCAL_READER_READY",
-        course.localReaderVerifiedAt
-          ? {
-              priorityGroup: "WORKING",
-              priorityScore: 5,
-              tone: "positive"
-            }
-          : {
-              priorityGroup: hasActivePriorityAlert(course) ? "ACTION" : "UNCHECKED",
-              priorityScore: hasActivePriorityAlert(course) ? 1 : 4,
-              tone: hasActivePriorityAlert(course) ? "critical" : "neutral"
-            }
-      );
+      if (course.localReaderVerifiedAt) return monitoring("LOCAL_READER_VERIFIED");
+      return withStatus(course, "LOCAL_READER_READY", {
+        priorityGroup: hasActivePriorityAlert(course) ? "ACTION" : "UNCHECKED",
+        priorityScore: hasActivePriorityAlert(course) ? 1 : 4,
+        tone: hasActivePriorityAlert(course) ? "critical" : "neutral"
+      });
     }
     if (course.localReaderCandidate) {
       return withStatus(course, "READER_CANDIDATE", {
@@ -864,6 +859,7 @@ function classifyCourseStatus(
   }
 
   if (course.coverageCategory === "SUPPORTED_READY") {
+    if (successful || pair || course.latestProbe || restoredAt) return monitoring(successful?.statusKey ?? "MONITORING_RESTORED");
     return withStatus(course, "NOT_CHECKED", {
       priorityGroup: "UNCHECKED",
       priorityScore: 4,
@@ -873,40 +869,10 @@ function classifyCourseStatus(
 
   if (course.latestProbe) {
     if (course.latestProbe.outcome === "MATCH_FOUND" || course.latestProbe.outcome === "NO_MATCH") {
-      if (
-        hasActivePriorityAlert(course) &&
-        now.getTime() - course.latestProbe.observedAt.getTime() > STALE_WITH_DEMAND_MS
-      ) {
-        return withStatus(course, "STALE", {
-          priorityGroup: "ACTION",
-          priorityScore: 1,
-          tone: "critical"
-        });
-      }
-      return withStatus(
-        course,
-        course.latestProbe.outcome === "MATCH_FOUND" ? "WORKING_MATCH" : "WORKING_NO_MATCH",
-        {
-          priorityGroup: "WORKING",
-          priorityScore: 5,
-          tone: "positive"
-        }
-      );
+      return monitoring(course.latestProbe.outcome === "MATCH_FOUND" ? "WORKING_MATCH" : "WORKING_NO_MATCH");
     }
 
-    const statusKey = statusKeyForFailure(course.latestProbe.outcome, course.bookingAccessMode);
-    const isKnownLimitation =
-      (statusKey === "CAPTCHA_OR_QUEUE" || statusKey === "ACCOUNT_REQUIRED") &&
-      course.activeAlertCount === 0;
-    return withStatus(course, statusKey, {
-      priorityGroup: isKnownLimitation
-        ? "LIMITATION"
-        : hasActivePriorityAlert(course)
-          ? "ACTION"
-          : "WATCH",
-      priorityScore: isKnownLimitation ? 3 : hasActivePriorityAlert(course) ? 1 : 2,
-      tone: isKnownLimitation ? "neutral" : hasActivePriorityAlert(course) ? "critical" : "warning"
-    });
+    return failedProbeStatus(course, course.latestProbe.outcome);
   }
 
   if (
@@ -1001,6 +967,17 @@ function classifyCourseStatus(
   });
 }
 
+function failedProbeStatus(course: CourseStatusInput, outcome: string) {
+  const key = statusKeyForFailure(outcome, course.bookingAccessMode);
+  const limitation = (key === "CAPTCHA_OR_QUEUE" || key === "ACCOUNT_REQUIRED") && course.activeAlertCount === 0;
+  const active = hasActivePriorityAlert(course);
+  return withStatus(course, key, {
+    priorityGroup: limitation ? "LIMITATION" : active ? "ACTION" : "WATCH",
+    priorityScore: limitation ? 3 : active ? 1 : 2,
+    tone: limitation ? "neutral" : active ? "critical" : "warning"
+  });
+}
+
 function statusKeyForFailure(value: string, bookingAccessMode: string): CourseStatusKey {
   if (value === "NEEDS_ADAPTER") return "NEEDS_ADAPTER";
   if (value === "FETCH_FAILED") return "SITE_FAILED";
@@ -1034,7 +1011,8 @@ function withStatus(
     throw new Error(`Missing operator course status guide for ${statusKey}`);
   }
   const discoveryCopy = getLatestDiscoveryOperatorCopy(course);
-  const waiting = statusKey === "WORKING_NO_MATCH" &&
+  const waiting = (statusKey === "WORKING_NO_MATCH" ||
+    (statusKey === "NOT_CHECKED" && course.latestProbe?.outcome === "NO_MATCH")) &&
     /^(Booking for .* (opens at|is expected to open)|Based on recent releases, online tee times)/.test(course.latestProbe?.message ?? "");
   const statusMeaning = waiting ? "Booking was not open at the last check. Check again after release." : options.meaningOverride ?? guide.meaning;
   return {

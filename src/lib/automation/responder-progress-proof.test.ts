@@ -1,7 +1,7 @@
 // @vitest-environment node
 import {expect,it} from "vitest";
 import {restoredRevalidation,revalidationVersion} from "./simulator-revalidation-observation";
-import {loadRecoveryProofPages,recoveryTimes,verifyRecoveryReceipt,type StoredRecoveryProof,type OutdoorProofProbe} from "./responder-progress-proof";
+import {currentOutdoorPair,loadRecoveryProofPages,recoveryTimes,verifyRecoveryReceipt,type StoredRecoveryProof,type OutdoorProofProbe} from "./responder-progress-proof";
 const t=Date.parse("2026-12-24T03:00:00Z"), runtime="a".repeat(40), digest="b".repeat(64);
 const iso=(offset:number)=>new Date(t+offset).toISOString();
 const run=(audit:unknown,patch:Partial<StoredRecoveryProof>={}):StoredRecoveryProof=>({id:"receipt",startedAt:new Date(t-120000),
@@ -79,7 +79,8 @@ it("accepts adjacent dates only for the numbered-bay writer's exact strategy and
 it("supports calendar signed pairs including sold-out dates, without accepting duplicate reads",()=>{
   const audit={offeringId:"offering",revision:5,source:digest,date:"2026-12-27",version:runtime,previous:iso(-600000),current:iso(-10000)};
   const record=run(audit,{promptVersion:"simulator-calendar-recovery-v1",outcome:"public_calendar_verified"});
-  expect(verifyRecoveryReceipt(record,t)?.revision).toBe(5);
+  expect(verifyRecoveryReceipt(record,t)).toMatchObject({revision:5,
+    calendarPair:{first:t-600000,second:t-10000,date:audit.date,readerVersion:runtime}});
   expect(verifyRecoveryReceipt({...record,startedAt:new Date(t+10)},t)?.revision).toBe(5);
   for(const patch of [{previous:audit.current},{current:iso(1)},{source:"missing"},{version:"c".repeat(40)},
     {previous:iso(-700000)}]) expect(verifyRecoveryReceipt({...record,audit:{...audit,...patch}},t)).toBeNull();
@@ -92,7 +93,7 @@ it("corroborates legacy outdoor timestamp receipts with distinct completed produ
     rawSummary:{providerExecution:"RUNNABLE_PROVIDER_CHECK",providerObservedAt:at,
       publicAvailability:{date:"2026-12-27",confirmedAt:at,times:[]}},
     outcome:"NO_MATCH",message:null,runtimeVersion:runtime,automationRunId:"check"+i,automationRun:{status:"COMPLETED",runtimeVersion:runtime}}));
-  expect(verifyRecoveryReceipt(record,t,probes)).toEqual({courseId:"course",cycle:2,at:t});
+  expect(verifyRecoveryReceipt(record,t,probes)).toEqual({courseId:"course",cycle:2,at:t,outdoorReadAt:t-60000});
   expect(verifyRecoveryReceipt({...record,startedAt:new Date(t+10)},t,probes)?.courseId).toBe("course");
   expect(verifyRecoveryReceipt(record,t)).toBeNull();
   for(const patch of [{automationRunId:"check0"},{runtimeVersion:"old"},{outcome:"FETCH_FAILED"},
@@ -101,6 +102,22 @@ it("corroborates legacy outdoor timestamp receipts with distinct completed produ
     ...[{reservationsPaused:true},{unsafeBookingUrlCount:1},{providerExecution:"SKIPPED"},{publicAvailability:null}].map(
       change=>({rawSummary:{...probes[1].rawSummary as object,...change}}))])
     expect(verifyRecoveryReceipt(record,t,[probes[0],{...probes[1],...patch}])).toBeNull();
+});
+it("requires the first independent outdoor read to follow the latest failure and current source",()=>{
+  const row={id:"course",isPublic:true,bookingAccessMode:"PUBLIC_SIGNED_OUT",automationEligibility:"ALLOWED",
+    monitoringMode:"AUTOMATIC",monitoringStatus:{lastFailureAt:new Date(t-70000)},intelligenceVerifiedAt:null,
+    supportIncident:{cycle:2}};
+  const receipt={courseId:"course",cycle:2,at:t,outdoorReadAt:t-60000};
+  expect(currentOutdoorPair([receipt],row,t)).toBe(true);
+  expect(currentOutdoorPair([receipt],row,t+30*86400000)).toBe(false);
+  for(const patch of [{isPublic:false},{bookingAccessMode:"ACCOUNT_REQUIRED"},{automationEligibility:"BLOCKED"},
+    {monitoringMode:"CONTACT_ONLY"},{intelligenceVerifiedAt:new Date(t-45000)},{supportIncident:{cycle:3}},
+    {monitoringStatus:{lastFailureAt:new Date(t-60000)}}])
+    expect(currentOutdoorPair([receipt],{...row,...patch},t)).toBe(false);
+  const prior={...receipt,at:t-80000,outdoorReadAt:t-90000};
+  expect(currentOutdoorPair([prior],row,t)).toBe(false);
+  expect(currentOutdoorPair([prior,receipt],row,t)).toBe(true);
+  expect(recoveryTimes([prior,receipt],{courseId:row.id,cycle:2}).firstRepair).toBe(prior.at);
 });
 it("keeps the first repair time while requiring proof of the current cycle or revision",()=>{
   const receipts=[{offeringId:"a",revision:1,at:t-86400000},{offeringId:"a",revision:2,at:t},

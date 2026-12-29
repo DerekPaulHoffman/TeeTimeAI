@@ -84,7 +84,7 @@ describe("operator course fleet loader", () => {
     expect(await loadOperatorCourseFleetCounts({ now: guardNow })).toEqual(detail.counts);
     expect((await loadOperatorCourseFleet({ now: new Date(+guardNow + 8 * 86400000) })).counts).toMatchObject({ working: 0, watch: 1 });
     prismaMocks.verificationRequestFindMany.mockResolvedValue([]);
-    expect((await loadOperatorCourseFleet({ now: guardNow })).counts).toMatchObject({ working: 1, watch: 0 });
+    expect((await loadOperatorCourseFleet({ now: guardNow })).counts).toMatchObject({ working: 0, unchecked: 1, watch: 0 });
   });
 
   it("keeps aggregate evidence and the detailed fleet aligned for a source recheck after parking", async () => {
@@ -348,14 +348,15 @@ describe("operator course fleet loader", () => {
     const counts = await loadOperatorCourseFleetCounts({ now: NOW }, supplied as unknown as OperatorCourseFleetCountsReadDatabase);
 
     expect(counts).toEqual({
-      action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 1, working: 1,
+      action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 2, working: 1,
       dueNow: 1, inProgress: 1, recoveryRequired: 1, scheduledRetry: 1,
       engineeringNeeded: 1, needsHuman: 1,
     });
     expect(supplied.course.findMany).toHaveBeenCalledTimes(1);
     expect(supplied.localReaderJob.findMany).toHaveBeenCalledTimes(1);
     expect(supplied.courseMonitoringEvent.findMany).toHaveBeenCalledTimes(1);
-    expect(supplied.courseProbe.findMany).toHaveBeenCalledTimes(1);
+    expect(supplied.courseProbe.findMany).toHaveBeenCalledTimes(3);
+    expect(supplied.courseProbe.findMany.mock.calls[2][0].where.id.in).toEqual(["verified-1","verified-2"]);
     expect(supplied.coursePreference.groupBy).toHaveBeenCalledTimes(2);
     expect(supplied.course.findMany.mock.invocationCallOrder[0]).toBeLessThan(supplied.localReaderJob.findMany.mock.invocationCallOrder[0]!);
     expect(supplied.localReaderJob.findMany.mock.invocationCallOrder[0]).toBeLessThan(supplied.courseMonitoringEvent.findMany.mock.invocationCallOrder[0]!);
@@ -376,7 +377,7 @@ describe("operator course fleet loader", () => {
       const counts = await loadOperatorCourseFleetCounts({ now: NOW });
 
       expect(full.counts).toEqual({
-        action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 1, working: 1,
+        action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 2, working: 1,
         dueNow: 1, inProgress: 1, recoveryRequired: 1, scheduledRetry: 1,
         engineeringNeeded: 1, needsHuman: 1,
       });
@@ -443,7 +444,7 @@ describe("operator course fleet loader", () => {
     const counts = await loadOperatorCourseFleetCounts({ now: NOW });
 
     expect(counts).toEqual({
-      action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 1, working: 1,
+      action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 2, working: 1,
       dueNow: 1, inProgress: 1, recoveryRequired: 1, scheduledRetry: 1,
       engineeringNeeded: 1, needsHuman: 1,
     });
@@ -470,7 +471,7 @@ describe("operator course fleet loader", () => {
     expect(counts).toEqual(full.counts);
     // The invalid reader proof leaves this course's active synthetic demand in
     // attention; the unproven parking endpoint also remains a human handoff.
-    expect(counts).toMatchObject({ action: 6, parked: 0, unchecked: 1, working: 0, needsHuman: 3 });
+    expect(counts).toMatchObject({ action: 6, parked: 0, unchecked: 1, working: 1, needsHuman: 3 });
     const query = prismaMocks.courseFindMany.mock.calls[1]![0];
     expect(query.select.localReaderJobs.select).not.toHaveProperty("result");
     expect(query.select.supportIncident.select.monitoringEvents.select).not.toHaveProperty("audit");
@@ -496,17 +497,17 @@ describe("operator course fleet loader", () => {
       const full = await loadOperatorCourseFleet({ now: NOW });
       const counts = await loadOperatorCourseFleetCounts({ now: NOW });
       const expected = {
-        action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 1, working: 1,
+        action: 4, watch: 2, parked: 1, limitations: 1, unchecked: 2, working: 1,
         dueNow: 1, inProgress: 1, recoveryRequired: 1, scheduledRetry: 1,
         engineeringNeeded: 1, needsHuman: 1,
-        ...(kind === "missing" ? { unchecked: 2 }
+        ...(kind === "missing" ? { unchecked: 3 }
           : failureFirst || kind === "stale success" ? { action: 5, needsHuman: 2 }
-            : { working: 2 }),
+            : { unchecked: 3 }),
       };
       expect(full.counts).toEqual(expected);
       expect(counts).toEqual(expected);
       expect(Object.values(counts).every((count) => count > 0)).toBe(true);
-      expect(full.courses).toHaveLength(11);
+      expect(full.courses).toHaveLength(12);
       const displayed = full.courses.find((course) => course.id === "probe-course")!;
       if (kind === "missing") expect(displayed.latestProbe).toBeNull();
       else expect(displayed.latestProbe).toMatchObject({ outcome: first.outcome, observedAt: latestAt });
@@ -518,7 +519,7 @@ describe("operator course fleet loader", () => {
       expect(query).toContain('ORDER BY p."observedAt" DESC, p.id DESC');
       expect(query).toContain("LIMIT 1");
       expect(selectedIds).toEqual(rows.map((row) => row.id));
-      const [[countsQuery]] = prismaMocks.courseProbeFindMany.mock.calls;
+      const countsQuery = prismaMocks.courseProbeFindMany.mock.calls.find(([query]) => query.distinct)![0];
       expect(countsQuery.where).toEqual({courseId:{in:selectedIds},teeSearch:{mode:"OUTDOOR"}});
       expect(countsQuery.orderBy).toEqual({ observedAt: "desc" });
       expect(countsQuery.distinct).toEqual(["courseId"]);
@@ -568,7 +569,10 @@ describe("operator course fleet loader", () => {
       const counts = await loadOperatorCourseFleetCounts({ now: NOW });
 
       expect(counts).toEqual(full.counts);
-      expect(counts.working).toBe(kind === "valid first" ? 1 : 0);
+      expect(counts.working).toBe(1);
+      expect(full.courses.find(c => c.id === "working")?.localReaderVerifiedAt).toEqual(
+        kind === "valid first" ? valid.completedAt : null);
+      expect(full.courses.filter(c => c.priorityGroup === "WORKING").map(c => c.id)).toEqual(["verified"]);
       expect(prismaMocks.localReaderJobFindMany.mock.calls[0]![0].where.id.in).toEqual([
         kind === "valid first" ? "job-test" : "job-invalid",
       ]);
@@ -626,7 +630,7 @@ describe("operator course fleet loader", () => {
     const counts = await loadOperatorCourseFleetCounts({ now: NOW });
 
     expect(counts).toEqual(full.counts);
-    expect(counts).toMatchObject({ working: 0, parked: 0, needsHuman: 3 });
+    expect(counts).toMatchObject({ working: 1, parked: 0, needsHuman: 3 });
     expect(prismaMocks.localReaderJobFindMany).toHaveBeenCalledTimes(1);
     expect(prismaMocks.courseMonitoringEventFindMany).toHaveBeenCalledTimes(1);
   });
@@ -876,10 +880,23 @@ function installSelectedFleetReads(rows: Record<string, unknown>[], input: {
     () => rows.flatMap((row) => row.localReaderJobs as Record<string, unknown>[]));
   installPayloadRead(prismaMocks.courseMonitoringEventFindMany,
     () => rows.flatMap((row) => (row.supportIncident as { monitoringEvents: Record<string, unknown>[] } | null)?.monitoringEvents ?? []));
-  const probes = input.probes ?? [{
+  const probes: Record<string, unknown>[] = [1, 2].map(i => {
+    const at = new Date(+NOW - i * 60000);
+    const runtimeVersion = "a".repeat(40);
+    return {
+      courseId: "verified", id: "verified-" + i, outcome: "NO_MATCH", observedAt: at, message: null,
+      evidenceUrl: null, teeSearchId: "same-search", offeringId: null, runtimeVersion,
+      automationRunId: "run-" + i, automationRun: { status: "COMPLETED", runtimeVersion },
+      rawSummary: {
+        providerExecution: "RUNNABLE_PROVIDER_CHECK", providerObservedAt: at.toISOString(),
+        publicAvailability: { date: "2026-08-24", confirmedAt: at.toISOString(), times: [] },
+      },
+    };
+  });
+  probes.push(...(input.probes ?? [{
     courseId: "working", outcome: "FETCH_FAILED", observedAt: new Date("2026-08-22T13:00:00.000Z"),
     message: "Older read failed.", evidenceUrl: "https://example.test/evidence",
-  }];
+  }]));
   prismaMocks.latestProbeQuery.mockImplementation(async (_sql, ids:string[]) =>
     ids.flatMap(id => matchingFleetRows(probes, {
       where: {courseId:id}, orderBy: [{observedAt:"desc"},{id:"desc"}],
@@ -888,12 +905,17 @@ function installSelectedFleetReads(rows: Record<string, unknown>[], input: {
       courseId:true, outcome:true, observedAt:true, message:true, evidenceUrl:true,
     }))));
   prismaMocks.courseProbeFindMany.mockImplementation(async (query: {
-    where: { courseId: { in: string[] } }; select: FleetTestSelect;
+    where: { courseId: { in: string[] }; id?: { in: string[] }; observedAt?: {gte: Date; lte: Date} }; select: FleetTestSelect;
     orderBy: FleetTestRelation["orderBy"]; distinct: string[];
   }) => {
+    if (query.where.id) return probes.filter(p => query.where.id!.in.includes(p.id as string))
+      .map(row => projectFleetRow(row, query.select));
     const projected = matchingFleetRows(probes, {orderBy:query.orderBy, select:{}})
+      .filter(row => !query.where.observedAt ||
+        (row.observedAt as Date) >= query.where.observedAt.gte && (row.observedAt as Date) <= query.where.observedAt.lte)
       .filter((row) => query.where.courseId.in.includes(row.courseId as string))
       .map((row) => projectFleetRow(row, query.select));
+    if (!query.distinct) return projected;
     const seen = new Set<string>();
     return projected.filter((row) => {
       const key = JSON.stringify(query.distinct.map((field) => row[field]));
@@ -975,6 +997,7 @@ function fleetParityRows(discovery: Record<string, unknown> | null): Record<stri
     detectedBookingUrl: "https://foreupsoftware.com/index.php/booking/21017#/teetimes",
     bookingMetadata: { scheduleId: 6654, bookingBaseUrl: "https://foreupsoftware.com/index.php/booking/21017#/teetimes" },
   });
+  rows.push({ ...find("ready"), id: "verified", name: "Verified" });
   Object.assign(find("working"), {
     detectedPlatform: "PROPHET", providerFamilyKey: "PROPHET", supportIncident: null,
     detectedBookingUrl: "https://secure.east.prophetservices.com/FrearParkV3/Home/NIndex",
