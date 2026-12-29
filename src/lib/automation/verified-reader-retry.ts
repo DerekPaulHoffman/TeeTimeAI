@@ -5,6 +5,8 @@ import { getLocalReaderCourseKey, getLocalReaderCourseVerification } from "@/lib
 import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitoring-target";
 import { assessAutomationPlaybook } from "./course-monitoring-playbook";
 import { lastSuccessUsedReader, type ActiveAutomationSearch } from "./db-service";
+import { reopenedOutdoorCheck } from "./outdoor-tenfore-reopening";
+import { prisma } from "@/lib/prisma";
 
 type Preference = ActiveAutomationSearch["preferences"][number];
 
@@ -68,6 +70,10 @@ export async function verifiedReaderRetry(
         !("facilityIds" in metadata) || !Array.isArray(metadata.facilityIds) ||
         metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
   } else if (tenFore || webTrac) {
+    if(tenFore && course.providerFamilyKey==="TENFORE" && course.monitoringMode==="LOCAL_READER_ONLY" &&
+        course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
+        !course.activeAccessRecipeId && course.automationEligibility==="NEEDS_REVIEW" &&
+        search.trafficClass==="TEST" && await reopenedOutdoorCheck(prisma,search,preference,source,now)) return source;
     if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== (tenFore ? "TENFORE" : "WEBTRAC") ||
         course.activeAccessRecipeId || course.bookingAccessMode !== (scoped ? "PUBLIC_SIGNED_OUT" : "CAPTCHA_OR_QUEUE") ||
         course.automationEligibility !== "NEEDS_REVIEW" || course.automationReason !== "OTHER" ||

@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
+import { tenForeReopening } from "@/lib/automation/outdoor-tenfore-reopening";
+import { tenForeOutdoorPair } from "@/lib/automation/outdoor-tenfore-proof";
 import { reconfirmLegacyOutdoorReaders } from "@/lib/automation/outdoor-reader-reconfirmation";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -58,10 +60,10 @@ async function main() {
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
-    incidentUpdatedAt:Date;directoryEligible:boolean;
+    incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;
     googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
-      c."providerFamilyKey" family,c."detectedBookingUrl",
+      c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,
       i."updatedAt" AS "incidentUpdatedAt",
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
         AND c."activeAccessRecipeId" IS NULL AND i."decisionActorId" IS NULL AND i."resolvedAt" IS NULL
@@ -79,7 +81,9 @@ async function main() {
         AND j."completedAt" > (now() AT TIME ZONE 'UTC') - interval '1 hour'
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
-    WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
+    ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1")}
+    WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL)
+    AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
     AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()
       OR ((c.id||':'||i.cycle::text)=ANY(${leads}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING'
@@ -87,7 +91,8 @@ async function main() {
         AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA'))))
       OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
     AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
-    AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
+    AND (reopening.outdoor IS NOT NULL OR NOT EXISTS
+      (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR'))
     AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
       WHERE p."courseId"=c.id AND t.status IN ('ACTIVE','PAUSED'))
     AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
@@ -113,7 +118,8 @@ async function main() {
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
-    strategyVersion:publicPlayGuide(c) ? publicPlayGuideStrategy :
+    strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
+      publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
@@ -135,7 +141,7 @@ async function main() {
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarVersion+"-calendar-v3",+plannedAt,(id,attempt,next)=>{
       const c=courses.find(row=>row.id===id);
-      if(!c) return;
+      if(!c || c.outdoor) return;
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
       if(row) proposed.push(row);
@@ -235,6 +241,10 @@ async function main() {
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
+    if(venue?.outdoor) {
+      if(!confirming) runnable.push(c);
+      continue;
+    }
     const cached=confirming && late.get(c.id);
     if(cached) {
       evidence.set(c.id,cached);
@@ -301,8 +311,11 @@ async function main() {
         user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
+    const venue=courses.find(v=>v.id===c.id);
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
-      probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id);
+      probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id) &&
+      (!venue?.outdoor || (venue.detectedBookingUrl && verifiedSearch &&
+        await tenForeOutdoorPair(prisma,c.id,venue.outdoor,venue.detectedBookingUrl,verifiedSearch,runtime,before)));
     const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||
       courses.some(v=>v.id===c.id && (v.family==="TENFORE" || reviewedPublicCalendar(v)))) &&
       probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
@@ -322,7 +335,6 @@ async function main() {
             observations:probes.map(p=>p.observedAt.toISOString()).sort().slice(-2)}}});
       }
     }
-    const venue=courses.find(v=>v.id===c.id);
     let barrierChecked:number|undefined;
     if(confirming && sources.has(c.id)) outcome=sources.get(c.id)!;
     else if(!probes.length && venue && !candidateFailed) {
@@ -340,7 +352,7 @@ async function main() {
         evidence.set(c.id,barrier.reason==="READER_ACCESS_CHALLENGE"
           ? {kind:"challenge",reason:barrier.reason,...proof} : {kind:"redirect",reason:barrier.reason,...proof});
       }
-      else if(!job) {
+      else if(!job && !venue.outdoor) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";
         else outcome=sources.get(c.id) ?? await inspectSource(venue);
       }

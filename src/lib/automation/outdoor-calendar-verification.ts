@@ -9,6 +9,7 @@ import { createAddressPinnedPublicFetch, createClubCaddieIdentityPublicFetch, re
 import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/clubcaddie";
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
+import { parsePublicUSBusinessAddress } from "../course-discovery/public-us-business-address";
 
 // Discovery and independent verification must agree on the exact facility
 // link. Its presence alone proves neither course identity nor availability.
@@ -239,6 +240,83 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
   const links=facts.links.filter(l=>/^book (?:a )?tee times?$/i.test(l.label));
   return (facts.headings.length>0 || inspectPage(html,page,name).headings.length>0) &&
     links.length>0 && links.every(l=>l.url===url);
+}
+
+// A stored outdoor tenant may be linked with a trailing slash. This is an
+// identity check only. A dated read still has to prove public availability.
+export function namedTenForeOutdoorPage(
+  course:{name:string;address:string|null;website:string|null;detectedBookingUrl:string|null},page:OfficialPage,
+):boolean {
+  const {website,detectedBookingUrl:tenant}=course;
+  if(!website || !URL.canParse(website) || !tenant ||
+      !/^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/u.test(tenant))return false;
+  const root=new URL(website);
+  if(root.protocol!=="https:" || root.origin+"/"!==website || page.finalUrl!==website ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(root.hostname) ||
+      /(?:^|\.)(?:localhost|local|localdomain|internal|tenfore\.golf)$/u.test(root.hostname))return false;
+  const address=parsePublicUSBusinessAddress(course.address);
+  if(!address || address.unit)return false;
+  const {street,locality,region,postalCode}=address.canonicalAddress;
+  const words=(s:string)=>s.toLowerCase().replace(/[\s,.]+/gu," ").trim()
+    .replace(/\b(?:east|west|north|south)\b/gu,direction=>direction[0]).replace(/\broad\b/gu,"rd");
+  const expected=words([street,locality,region,postalCode].join(" "));
+  const name=course.name.toLowerCase().replace(/\s+/gu," ").trim();
+  if(!name || /\b(?:simulator|indoor|virtual)\b/u.test(name))return false;
+
+  let named=false,linked=false,conflict=false;
+  const nonOutdoor=/\b(?:indoor|simulators?|virtual|lessons?)\b/iu;
+  // Preserve raw hrefs. URL normalization would silently accept another
+  // path followed by "..", credentials, or an explicit default port.
+  function visit(node:DefaultTreeAdapterMap["node"],otherActivity=false):string {
+    if("value" in node)return node.value;
+    if(!("childNodes" in node))return "";
+    if(!("tagName" in node))return node.childNodes.map(child=>visit(child)).join(" ");
+    const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
+    const tag=node.tagName;
+    if(["head","script","style","template","noscript"].includes(tag) ||
+        ["hidden","disabled","inert"].some(key=>attr(key)!==undefined) ||
+        ["aria-hidden","aria-disabled"].some(key=>attr(key)?.trim().toLowerCase()==="true") ||
+        /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|(?:^|;)\s*opacity\s*:\s*0\b/iu.test(attr("style")??"") ||
+        /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??""))return "";
+    const scope=[attr("id"),attr("class"),attr("aria-label")].join(" ");
+    if(/\b(?:captcha|g-recaptcha|h-captcha|cf-turnstile|challenge-form)\b/iu.test(scope))conflict=true;
+    if(tag==="form"){
+      if(/challenge|captcha|tee[-_]?times?|tenfore\.golf/iu.test(attr("action")??""))conflict=true;
+      return "";
+    }
+    if(tag==="iframe"){
+      if(/challenge|captcha|tenfore\.golf|tee[-_]?times?/iu.test(attr("src")??""))conflict=true;
+      return "";
+    }
+    otherActivity ||= nonOutdoor.test(scope);
+    const text=node.childNodes.map(child=>visit(child,otherActivity)).join(" ").replace(/\s+/gu," ").trim();
+    if(tag==="h1" || tag==="h2") {
+      if(text.toLowerCase()===name)named=true;
+      else if(/\bgolf (?:club|course)$/iu.test(text))conflict=true;
+    }
+    if(tag==="a" || tag==="button") {
+      const href=attr("href");
+      const context=[text,attr("aria-label"),attr("title")].join(" ");
+      // A tenant may also have an online store or indoor bays. Ignore a
+      // separately labelled activity only on that tenant's exact route.
+      // It can neither establish the outdoor link nor hide a second tee sheet.
+      const separate=tag==="a" && (
+        ((href===tenant+"/shop" || href===tenant+"/shop/") && /^(?:online store|memberships)$/iu.test(text)) ||
+        (href===tenant+"/activities/simulator-bays" && /^book a sim$/iu.test(text)));
+      if(/\b(?:tee times?|golf reservations?|check openings|book now|book online)\b/iu.test(context) ||
+          (!separate && /tenfore\.golf/iu.test(href??""))) {
+        if(tag!=="a" || otherActivity || (href!==tenant && href!==tenant+"/") ||
+            !/^book (?:a )?tee times?$/iu.test(text) ||
+            nonOutdoor.test(context) || /\b(?:members?|private|events?|outings?|leagues?|waitlist|cancel|gift cards?)\b/iu.test(context))conflict=true;
+        else linked=true;
+      }
+    }
+    return text;
+  }
+  const text=visit(parse(page.html));
+  return named && linked && !conflict && (" "+words(text)+" ").includes(" "+expected+" ") &&
+    !/\b(?:captcha|recaptcha|verify (?:that )?you(?:'re| are) human|security verification|checking your browser|access denied|waiting room|members?[- ]only|private golf (?:course|club)|closed for (?:the )?season|sign[- ]?in required)\b/iu.test(text) &&
+    !/\b(?:tee times?|online (?:booking|reservations?))\b.{0,35}\b(?:unavailable|closed|paused|suspended)\b/iu.test(text);
 }
 
 // Follow only the official site's own named course info or tee-time page.

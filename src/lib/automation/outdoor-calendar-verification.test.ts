@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { exactPublicSheet, findNamedReader, linkedClubPage, proveOutdoorCalendar } from "./outdoor-calendar-verification";
+import { exactPublicSheet, findNamedReader, linkedClubPage, namedPublicCalendar, namedTenForeOutdoorPage, proveOutdoorCalendar } from "./outdoor-calendar-verification";
 
 const { read } = vi.hoisted(() => ({
   read: vi.fn<(url: string, website: string) => Promise<{finalUrl: string; html: string}>>(),
@@ -23,6 +23,69 @@ it("rediscovers an explicitly public, named calendar on the exact membership ove
   for(const bad of [html.replace("Public play","Members only"),html.replace("Town","Other"),
       html+" Private club",html+'<a href="/other">Tee Times</a>'])
     expect(await check(bad)).toBeNull();
+});
+
+describe("official outdoor TenFore booking links",()=>{
+  const venue={name:"Raceway Golf Club",website:"https://racewaygolf.com/",
+    address:"205 E Thompson Rd, Thompson, CT 06277, USA",detectedBookingUrl:"https://fox.tenfore.golf/raceway"};
+  const heading="<h2>Raceway Golf Club</h2>";
+  const address="<footer>205 East Thompson Road<br>Thompson, CT 06277</footer>";
+  const link='<a href="https://fox.tenfore.golf/raceway/"><span>Book a Tee Time</span></a>';
+  const body=heading+address+link;
+  const check=(html:string,finalUrl=venue.website)=>namedTenForeOutdoorPage(venue,{html,finalUrl});
+  it("corroborates the named root and one tenant with either displayed slash form",()=>{
+    const home=body+link.replace("Book a","Book");
+    expect(check(home)).toBe(true);
+    expect(check(body.replace("raceway/","raceway").replace("East Thompson Road","E. Thompson Rd."))).toBe(true);
+    expect(namedPublicCalendar(home,venue.website,venue.name,venue.detectedBookingUrl)).toBe(false);
+  });
+  it("does not rely on a tenant or course exception",()=>{
+    const other={name:"Pines Golf Course",website:"https://pines.example/",
+      address:"34 Pine Rd, Perry, GA 31069, USA",detectedBookingUrl:"https://fox.tenfore.golf/pines"};
+    expect(namedTenForeOutdoorPage(other,{finalUrl:other.website,
+      html:'<h1>Pines Golf Course</h1>34 Pine Road Perry GA 31069<a href="https://fox.tenfore.golf/pines">Book Tee Time</a>'})).toBe(true);
+  });
+  it("separates that tenant's labelled shop and indoor bays from its outdoor tee sheet",()=>{
+    const shop='<a href="https://fox.tenfore.golf/raceway/shop/">Online Store</a>';
+    const memberships='<a href="https://fox.tenfore.golf/raceway/shop">Memberships</a>';
+    const indoor='<a href="https://fox.tenfore.golf/raceway/activities/simulator-bays">Book A Sim</a>';
+    expect(check(body+shop+memberships+indoor)).toBe(true);
+    expect(check(heading+address+shop+memberships+indoor)).toBe(false);
+    expect(check(body+shop.replace("Online Store","Book Tee Time"))).toBe(false);
+    expect(check(body+indoor.replace("Book A Sim","Book A Tee Time"))).toBe(false);
+    expect(check(body+indoor.replace("raceway","other"))).toBe(false);
+    expect(check(body+indoor.replace("<a ","<a aria-label='Tee Times' "))).toBe(false);
+  });
+  it.each(["http://racewaygolf.com/","https://www.racewaygolf.com/","https://racewaygolf.com:443/",
+    venue.website+"?lang=en",venue.website+"#book",venue.website+"login/","https://user@racewaygolf.com/"])
+    ("rejects changed or noncanonical landings %#",finalUrl=>expect(check(body,finalUrl)).toBe(false));
+  it.each([null,"http://racewaygolf.com/","https://user@racewaygolf.com/",venue.website+"book",venue.website+"?x"])
+    ("requires a secure official root %#",website=>expect(namedTenForeOutdoorPage({...venue,website},
+      {html:body,finalUrl:website??venue.website})).toBe(false));
+  it.each([null,venue.detectedBookingUrl+"/",venue.detectedBookingUrl+"?x","https://fox.tenfore.golf/other"])
+    ("requires the canonical stored tenant %#",detectedBookingUrl=>expect(namedTenForeOutdoorPage({...venue,detectedBookingUrl},
+      {html:body,finalUrl:venue.website})).toBe(false));
+  it.each([
+    body.replace("Raceway Golf Club","Other Golf Club"),body+"<h2>Other Golf Club</h2>",
+    body.replace(heading,"<title>Raceway Golf Club</title>"),
+    body.replace("205","1205"),body.replace("East","West"),body.replace("Road","Street"),
+    body.replace("Thompson,","East Thompson,"),body.replace("CT","MA"),body.replace("06277","06278"),
+    body.replace("06277","062771"),body.replace(address,""),body.replace("Book a","Indoor Simulator"),
+    body.replace("Book a Tee Time","Book Online"),body.replace("Book a Tee Time","Tee Times"),
+    body.replace("<a ","<a aria-label='Book a Simulator' "),body.replace("<a ","<a aria-disabled='true' "),
+    body.replace("<h2>","<h2 hidden>"),body.replace("<footer>","<footer style='display: none'>"),
+    heading+address+'<div aria-hidden="true">'+link+"</div>",heading+address+'<div class="d-none">'+link+"</div>",
+    heading+address+'<template>'+link+"</template>",body+" Verify you are human.",body+" Members only.",
+    body+"<iframe src='https://challenges.cloudflare.com/widget'></iframe>",body+" Access denied.",
+    body+'<form action="/challenge/verify"></form>',body+'<div class="cf-turnstile"></div>',
+    body+" Online booking is temporarily suspended.",heading+address+'<section aria-label="Golf Simulators">'+link+'</section>',
+    body.replace("Book a Tee Time","Book Simulator Tee Time"),body.replace("<a ","<a title='Virtual Golf' "),
+    body+link.replace("raceway","other"),body+'<a href="/other">Reserve a Tee Time</a>',
+    body+'<a href="https://fox.tenfore.golf/other">Calendar</a>',
+    body.replace("raceway/","raceway//"),body.replace("raceway/","other/../raceway"),
+    body.replace("raceway/","raceway?date=2026-12-30"),body.replace("raceway/","raceway#times"),
+    body.replace("https:","http:"),body.replace("fox.","user@fox."),body.replace(".golf/",".golf:443/"),
+  ])("rejects missing, hidden, competing or restricted evidence %#",html=>expect(check(html)).toBe(false));
 });
 
 describe("municipal club calendars", () => {

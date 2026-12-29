@@ -29,6 +29,9 @@ import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-author
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
+import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
+import { tenForeReopening, sameReopening, type Reopening } from "@/lib/automation/outdoor-tenfore-reopening";
+import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
@@ -129,7 +132,7 @@ async function reviewCandidates(
         AND c."bookingAccessMode"='ACCOUNT_REQUIRED' AND c."automationReason"='ACCOUNT_REQUIRED'
         AND c."automationEligibility"='NEEDS_REVIEW')))`;
   return db.$queryRaw<
-    {
+    (Reopening & {
       id: string;
       name: string;
       timeZone: string;
@@ -146,14 +149,15 @@ async function reviewCandidates(
       revision: number;
       family: string;
       incidentStatus: "AUTO_INVESTIGATING" | "NEEDS_HUMAN";
-    }[]
+    })[]
   >`
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus",
-      scope."loginReview"
+      scope."loginReview", reopening.outdoor, reopening.binding, reopening.previous, reopening.latest
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+    ${tenForeReopening(rotation && process.env.SCHEDULED_VERIFICATION==="1")}
     CROSS JOIN LATERAL (SELECT coalesce(${loginReview},false) AS "loginReview") scope
-    WHERE c."isPublic" AND (scope."loginReview" OR (c."monitoringMode"='AUTOMATIC'
+    WHERE c."isPublic" AND (reopening.outdoor IS NOT NULL OR scope."loginReview" OR (c."monitoringMode"='AUTOMATIC'
       AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
         AND c."automationReason"='OTHER' AND c."bookingAccessMode"='UNKNOWN')
         OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
@@ -217,7 +221,8 @@ async function reviewCandidates(
       AND i.resolution IS NULL AND i."decisionAt" IS NULL AND i."resolvedAt" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
-      AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
+      AND (reopening.outdoor IS NOT NULL OR NOT EXISTS
+        (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR'))
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
           (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours'
@@ -338,6 +343,7 @@ export async function verifyOutdoor() {
   const calendarWrites=new Set<string>();
   const cityPages=new Map<string,{url:string;website:string}>();
   const namedPages=new Map<string,{url:string;family:"TENFORE"|"CPS"}>();
+  const reopened=new Map<string,CalendarCandidate>();
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
@@ -459,7 +465,8 @@ export async function verifyOutdoor() {
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, officialSite!);
             if(seasonal && balloonFiestaReview(c,page,new Date())?.kind!=="review")throw Error("Seasonal source changed");
-            if (namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
+            if (c.outdoor ? !namedTenForeOutdoorPage(c,page) :
+                namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
                 !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
@@ -478,9 +485,24 @@ export async function verifyOutdoor() {
               return;
             }
           }
-          const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since };
+          if(c.outdoor) {
+            if(!c.previous || !c.binding || !c.latest) throw Error("Unconfirmed outdoor source");
+            reopened.set(c.id,c);
+            const late=await prisma.localReaderJob.findFirst({where:{
+              id:c.latest,courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,bookingUrl:url,
+              targetDate,players:2,createdAt:{gt:c.updatedAt},resultExpiresAt:{gt:since}
+            }});
+            if(late && validTenForeReading(late,bookingUrl,2)) {
+              dated.set(c.id,{id:late.id,url,since:late.createdAt,revision:c.revision,
+                updatedAt:c.updatedAt,cycle:c.cycle,incidentId:c.incidentId});
+              return;
+            }
+          }
+          const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since,
+            ...(c.outdoor && c.previous ? {evidenceRenewal:{historicalVerificationKey:c.previous}} : {}) };
           const job = await queueLocalReaderCourseVerification(req);
-          if (!job || job.bookingUrl !== url) throw Error("Calendar changed");
+          if (!job || job.bookingUrl !== url || (c.outdoor && (job.createdAt<since ||
+              job.purpose!=="COURSE_VERIFICATION" || job.teeSearchId || job.sourceContext!==null))) throw Error("Calendar changed");
           for (let n=0;n<36;n++) {
             await wait(2500);
             const read = await getLocalReaderCourseVerification(req);
@@ -491,7 +513,7 @@ export async function verifyOutdoor() {
                 targetDate,observed:+read.observedAt,since:+since,incidentId:c.incidentId,
                 cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
             }
-            if (read.status !== "COMPLETED" || (!read.slots.length && c.family==="MEMBERSPORTS")) break;
+            if (read.status !== "COMPLETED" || (!read.slots.length && (c.family==="MEMBERSPORTS" || c.outdoor))) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId });
             return;
@@ -931,7 +953,11 @@ export async function verifyOutdoor() {
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
             const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
-            if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result)) {
+            const original=reopened.get(candidate.id);
+            if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result) ||
+                ((candidate.outdoor || original) && (!original || !candidate.detectedBookingUrl ||
+                  !sameReopening(original,candidate,courses[i].id,job) || job.createdAt<=candidate.updatedAt ||
+                  !validTenForeReading(job,candidate.detectedBookingUrl,2)))) {
               courses.splice(i,1);
               continue;
             }
@@ -941,7 +967,9 @@ export async function verifyOutdoor() {
               courses.splice(i,1);
               continue;
             }
-            await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
+            // A reopened calendar already has its correct browser-only binding.
+            // Updating Course here would invalidate the sibling's verification.
+            if(!original) await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
                 ...(city?{website:city.website,detectedBookingUrl:city.url,detectedPlatform:"CHRONOGOLF" as const,
                   providerFamilyKey:"CHRONOGOLF",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
@@ -953,7 +981,8 @@ export async function verifyOutdoor() {
             await tx.courseMonitoringEvent.create({data:{courseId:candidate.id, incidentId:candidate.incidentId,
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,
               message:"Chrome verified the named public calendar for the requested date. Checking normal monitoring.",
-              audit:{action:"verify_dated_outdoor_sheet",cycle:candidate.cycle+
+              audit:{action:original?"verify_reopened_tenant":"verify_dated_outdoor_sheet",
+                ...(original?{verificationStartedAt:createdAt.toISOString(),offeringId:courses[i].id}:{}),cycle:candidate.cycle+
                 (candidate.incidentStatus==="NEEDS_HUMAN" && sheet.family==="TENFORE"?1:0),jobId:receipt.id}}});
             continue;
           }
