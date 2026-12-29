@@ -208,6 +208,72 @@ describe("original Desktop full-repair continuation", () => {
         prepareOwnedDesktopContinuation({ context: f.context, item: { ...item, ...change } }, f.deps) };
     }
 
+    const tick = "course-3155760";
+    function writers() {
+      const first = contract(), second = fixture();
+      const otherId = "dddddddd-cccc-4eee-8fff-aaaaaaaaaaaa";
+      const ref = "course-assignment-12345678-1234-4234-8234-123456789abd";
+      const launcher = { ...second.launcher, threadId: otherId };
+      writeFileSync(second.launcherPath, JSON.stringify(launcher));
+      second.deps.approvedCheckouts = [first.selected];
+      const request = second.client.request.getMockImplementation()!;
+      second.client.request.mockImplementation(async method => method === "thread/read"
+        ? { thread: { id: otherId, cwd: second.worker, status: { type: "idle" } } } : request(method));
+      const item = { ...second.item, assignmentRef: ref, threadId: otherId, batchReference: "other-batch",
+        continuationMode: "PENDING_IMPLEMENTATION", continuationTrigger: "UNFINISHED_FULL_REPAIR", releaseSha: null };
+      const dir = join(first.selected, ".codex-artifacts");
+      return { first, second, item, gate: join(dir, `desktop-writer-${tick}.private.json`),
+        secondMarker: join(dir, `desktop-pending-implementation-${ref}.private.json`),
+        runSecond: (sharedWriterTick = tick) => prepareOwnedDesktopContinuation({
+          context: first.context, item: { ...item, sharedWriterTick },
+        }, second.deps) };
+    }
+
+    it("lets only one qualified writer consume an intent in a race and keeps the other wake for a later plan", async () => {
+      const f = writers();
+      const results = await Promise.all([f.first.run({ sharedWriterTick: tick }), f.runSecond()]);
+      expect(results.filter((r: { messageRequired: boolean }) => r.messageRequired)).toHaveLength(1);
+      const winner = results[0].messageRequired ? 0 : 1;
+      const markers = [f.first.marker, f.secondMarker];
+      expect(results[1 - winner]).toEqual({ outcome: "deferred_busy", messageRequired: false, monitoringVerified: false });
+      expect(existsSync(markers[1 - winner])).toBe(false);
+      const saved = readFileSync(markers[winner]);
+      expect(JSON.parse(readFileSync(f.gate, "utf8"))).toMatchObject({ sharedWriterTick: tick,
+        assignmentRef: winner === 0 ? REF : f.item.assignmentRef });
+      const next = "course-3155761";
+      const runs = [(sharedWriterTick: string) => f.first.run({ sharedWriterTick }), f.runSecond];
+      expect(await runs[winner](next)).toMatchObject({ outcome: "already_requested", messageRequired: false });
+      expect(await runs[1 - winner](next)).toMatchObject({ messageRequired: true, receiptPath: markers[1 - winner] });
+      expect(readFileSync(markers[winner])).toEqual(saved);
+    });
+
+    it("ignores an active owner, skips a spent tick before native inspection and lets data-only work proceed", async () => {
+      const f = writers(), request = f.first.client.request.getMockImplementation()!;
+      f.first.client.request.mockImplementation(async method => method === "thread/read"
+        ? { thread: { id: CHILD, cwd: f.first.worker, status: { type: "active" } } } : request(method));
+      expect(await f.first.run({ sharedWriterTick: tick })).toMatchObject({ outcome: "original_worker_active" });
+      expect(existsSync(f.gate)).toBe(false);
+      expect(await f.runSecond()).toMatchObject({ messageRequired: true });
+      f.first.client.request.mockImplementation(request);
+      expect(await f.first.run({ sharedWriterTick: tick })).toMatchObject({ outcome: "deferred_busy", messageRequired: false });
+      expect(f.first.deps.clientFactory).toHaveBeenCalledOnce();
+      expect(existsSync(f.first.marker)).toBe(false);
+      const data = { ...f.first.item, plannedPaths: undefined, releaseSha: BEFORE, continuationMode: "DATA_ONLY" };
+      const run = (change = {}) => prepareOwnedDesktopContinuation({
+        context: f.first.context, item: { ...data, ...change },
+      }, f.first.deps);
+      await expect(run({ sharedWriterTick: tick })).rejects.toThrow("INVALID_SHARED_WRITER_TICK");
+      expect(await run()).toMatchObject({ messageRequired: true });
+    });
+
+    it.each(["../outside", "course-1/other", "course-01", "course-123456789000", 123, null])(
+      "refuses a malformed shared gate %j before inspecting the worker", async sharedWriterTick => {
+        const f = contract();
+        await expect(f.run({ sharedWriterTick })).rejects.toThrow("INVALID_SHARED_WRITER_TICK");
+        expect(f.deps.clientFactory).not.toHaveBeenCalled();
+        expect(existsSync(f.marker)).toBe(false);
+      });
+
     it("binds renewal, offline tests and the authorized pre-push checkpoint to the recovered owner in order", async () => {
       const f = contract();
       const guide = readFileSync(resolve("docs", "course-support-full-repair-continuation.md"));

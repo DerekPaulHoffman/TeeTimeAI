@@ -1009,6 +1009,7 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
   const audits = originalRuns.map(run => parseCourseDispatchAudit(run.audit)).filter((audit): audit is CourseDispatchAudit =>
     Boolean(audit && audit.state === "CONSUMED" && audit.target.mode === undefined && audit.childThreadId && audit.launcherReceiptPath));
   const items = [];
+  const writerPriority = new Map<string, number>();
   let simulatorImplementationBusy: boolean | undefined;
   for (const batch of batches) {
     const summary = batch.summary && typeof batch.summary === "object" && !Array.isArray(batch.summary) ? batch.summary : {};
@@ -1110,6 +1111,13 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     if (correctedAfterExpiry && !publishedDemandEnded) continue;
     if (runtimeHold && !expiredDemandRecoveryOnly) continue;
     if (!currentDemand && !expiredDemandRecoveryOnly) continue;
+    const observeOnly = pendingImplementation && batch.revision === 1 && audit.target.detachedOutdoor &&
+      entry.incident.engineeringOnly && summary.backgroundRecoveryRunV1 && batch.leaseExpiresAt <= now;
+    // A pathless assigned claim does not yet reserve the checkout. Its first
+    // claim-path would nevertheless be refused by any live implementation.
+    if (pendingImplementation && !observeOnly && activeBatches.some(other =>
+      other.id !== batch.id && ["CLAIMED", "IMPLEMENTING", "VERIFYING"].includes(other.status) &&
+      !(other.leaseExpiresAt < now) && courseSupportBatchReservesCheckout(other))) continue;
     if ((pendingImplementation || contract || continuationMode === "DATA_ONLY") && sourcePurpose === "CONTINUE_REPAIR") {
       simulatorImplementationBusy ??= await hasSimulatorSupportImplementationOwnership(tx);
       if (simulatorImplementationBusy) continue;
@@ -1131,11 +1139,15 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
       batchStatus: batch.status, result: entry.result, allowedActions: claim.actionPlan?.allowedActions ?? [],
       pendingVerificationStopped: Boolean(failedLearningProgress) || hasStoppedFullRepairVerification({ summary: batch.summary,
         batchCreatedAt: batch.createdAt, deployedAt: batch.deployedAt, now }) })) continue;
+    if (!observeOnly && !expiredDemandRecoveryOnly && continuationMode !== "DATA_ONLY" &&
+        (pendingImplementation || courseSupportBatchReservesCheckout(batch))) {
+      writerPriority.set(audit.assignmentRef, boundSources.length && audit.target.trafficClass === "REAL" ? 0 :
+        entry.course.stateCode === "CT" ? 1 : 2);
+    }
     items.push({ kind: "OWNED_OUTDOOR_FULL_REPAIR" as const, assignmentRef: audit.assignmentRef,
       threadId: audit.childThreadId!, launcherReceiptPath: audit.launcherReceiptPath!, batchReference: batch.reference,
       baseSha: batch.baseSha, releaseSha: batch.releaseSha,
-      ...(pendingImplementation && batch.revision === 1 && audit.target.detachedOutdoor && entry.incident.engineeringOnly &&
-        summary.backgroundRecoveryRunV1 && batch.leaseExpiresAt <= now
+      ...(observeOnly
         ? { observeExpiredRecovery: { revision: 1, leaseExpiresAt: batch.leaseExpiresAt.toISOString() } } : {}),
       continuationTrigger: "UNFINISHED_FULL_REPAIR" as const,
       ...(sourcePurpose === "RECONCILE_SOURCE" ? { sourceReconciliationOnly: true as const } : {}),
@@ -1147,7 +1159,14 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     // markers are qualified locally; an early cutoff would let the same idle
     // or already-requested owners hide later eligible repairs on every tick.
   }
-  return items;
+  if (writerPriority.size < 2) return items;
+  // Only the local helper knows which owners can actually wake. Keep all
+  // candidates, with one shared gate for writers from this database tick.
+  const sharedWriterTick = tickRef(now);
+  const writers = items.filter(item => writerPriority.has(item.assignmentRef))
+    .sort((a, b) => writerPriority.get(a.assignmentRef)! - writerPriority.get(b.assignmentRef)!);
+  let nextWriter = 0;
+  return items.map(item => writerPriority.has(item.assignmentRef) ? { ...writers[nextWriter++], sharedWriterTick } : item);
 }
 
 /** Only the same original Desktop owner may close an expired, completed-alert

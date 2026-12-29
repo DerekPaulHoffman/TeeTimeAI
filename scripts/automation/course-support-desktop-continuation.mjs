@@ -180,8 +180,17 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     fail("DATA_ONLY_SOURCE_RECONCILIATION_REQUIRED");
   }
   if (![undefined, "DATA_ONLY", "PUBLISHED_IMPLEMENTATION", "CLAIMED_IMPLEMENTATION", "REGISTERED_IMPLEMENTATION", "PENDING_IMPLEMENTATION", "CONTRACT_IMPLEMENTATION"].includes(item?.continuationMode)) fail("ORIGINAL_FULL_REPAIR_ITEM_REQUIRED");
+  // A contended plan supplies this denial-only gate. It never authorizes a
+  // message, substitutes for an assignment marker or grants checkout access.
+  const contended = item && Object.hasOwn(item, "sharedWriterTick");
+  const sharedWriterTick = contended ? item.sharedWriterTick : undefined;
+  if (contended &&
+      (simulator || !(pendingImplementation || contractImplementation || claimedImplementation || registeredImplementation || publishedImplementation) ||
+        expiredDemandRecoveryOnly || item.observeExpiredRecovery !== undefined ||
+        item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" || typeof sharedWriterTick !== "string" ||
+        !/^course-(?:0|[1-9][0-9]{0,10})$/u.test(sharedWriterTick))) fail("INVALID_SHARED_WRITER_TICK");
   // No late-learning, verification, release, source-reconciliation or additional recovery payload.
-  if (contractImplementation && (Object.keys(item).sort().join(",") !==
+  if (contractImplementation && (Object.keys(item).filter(key => key !== "sharedWriterTick").sort().join(",") !==
       "assignmentRef,baseSha,batchReference,continuationMode,continuationTrigger,kind,launcherReceiptPath,plannedPaths,releaseSha,threadId" ||
       item.continuationTrigger !== "UNFINISHED_FULL_REPAIR" || item.releaseSha !== null || !validPaths(item.plannedPaths) ||
       new Set(item.plannedPaths.map(path => path.toLowerCase())).size !== item.plannedPaths.length ||
@@ -369,6 +378,9 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     marker = join(selected, ".codex-artifacts", `desktop-repair-followthrough-${item.assignmentRef}-${progress.fingerprint}.private.json`);
     if (existsSync(marker)) return { outcome: "already_requested", messageRequired: false };
   }
+  const writerGate = sharedWriterTick && join(selected, ".codex-artifacts", `desktop-writer-${sharedWriterTick}.private.json`);
+  const busy = { outcome: "deferred_busy", messageRequired: false, monitoringVerified: false };
+  if (writerGate && existsSync(writerGate)) return busy;
   const cli = (dependencies.inspectCli ?? inspectPinnedWorkerCli)(selected);
   const runtime = (dependencies.resolveRuntime ?? resolveCourseSupportWorkerRuntime)();
   if (cli.status !== "current" || runtime.status !== "available" || !isAbsolute(runtime.nodePath ?? "")) fail("PARENT_RUNTIME_UNAVAILABLE");
@@ -464,6 +476,18 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       : simulator
       ? `Resume your SAME original simulator Desktop assignment ${item.assignmentRef}, at durable WAITING_IMPLEMENTATION revision ${item.claimRevision}. The human authorized your original ChatGPT Desktop continuation. Implementation capacity was available at planning. Use First user Chrome if needed. On your original clean branch fast-forward to the exact reviewed main. Revalidate your existing claim, source, expired lease and pending path with the normal simulator commands, recover only that original owner, and request only the saved pending implementation path. This wake grants no path, provider read, source change or additional learning attempt. Stop on a changed claim or a fresh busy result. Continue the full original mission after an actual path grant.${commonInstruction}`
       : `This is an automatic continuation of your SAME owned ${pendingImplementation ? "implementation" : "full repair"}, not a new assignment. The human authorized Desktop worker continuation.\nOriginal assignment: ${item.assignmentRef}\nOwned batch reference: ${item.batchReference}\nContinuation mode: ${item.continuationMode ?? "DATA_ONLY"}\nContinuation purpose: ${purpose}\nOriginal registered release: ${item.releaseSha ?? "none"}${candidateInstruction}${commonInstruction}`, item.threadId, runtime.nodePath);
+    // Only a fully qualified owner competes. Exclusive creation also fences
+    // two helpers that both passed the early check. A crash here can delay
+    // the next writer until the next plan but cannot spend another wake.
+    if (writerGate) {
+      try {
+        privateWrite(writerGate, { schemaVersion: 1, kind: "DESKTOP_WRITER_TICK", sharedWriterTick,
+          assignmentRef: item.assignmentRef, preparedAt: new Date(now).toISOString() }, true);
+      } catch (error) {
+        if (error?.code === "EEXIST") return busy;
+        throw error;
+      }
+    }
     privateWrite(marker, { schemaVersion: 1, kind: "OWNED_DESKTOP_CONTINUATION_REQUESTED", status: "REQUESTED_NOT_ACKNOWLEDGED",
       parentThreadId: environment.CODEX_THREAD_ID, childThreadId: item.threadId, assignmentRef: item.assignmentRef,
       batchReference: item.batchReference ?? null, priorTurnId: turn.id, priorTurnStatus: turn.status, priorTurnError: turn.error,

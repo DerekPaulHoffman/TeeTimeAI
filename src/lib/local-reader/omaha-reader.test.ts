@@ -6,22 +6,33 @@ import {directories,directoryResult,omahaDirectoryHint} from "./outdoor-director
 const script=readFileSync("tools/local-chrome-reader/official-source-content.js","utf8");
 const heading="Omaha\u00a0Parks   &\nRecreation operates eight public courses. ";
 const link={innerText:"Book Tee Times at Knolls",href:"https://omaha.book.teeitup.com/?course=123"};
-async function read(notice:string,links:typeof link[]=[],location=directories.omaha) {
-  const job={id:"omaha-test",purpose:"OUTDOOR_DIRECTORY",directory:"omaha",bookingUrl:directories.omaha,
-    expiresAt:new Date(Date.now()+60000).toISOString()};
-  const sendMessage=vi.fn<(message:unknown)=>Promise<{tabId:number}>>().mockResolvedValue({tabId:1});
-  runInNewContext(script,{
-    document:{body:{innerText:heading+notice},querySelectorAll:()=>links},
-    location:new URL(location),URL,Date,setTimeout:vi.fn(),clearTimeout,
-    chrome:{runtime:{sendMessage,onMessage:{addListener:()=>{}}},storage:{local:{get:async()=>({pendingJobs:{"1":{job}}})}}}
-  });
-  await new Promise(resolve=>setImmediate(resolve));
-  expect(sendMessage).toHaveBeenCalledWith({type:"LOCAL_READER_IDENTIFY_TAB"});
-  if(sendMessage.mock.calls.length===1) return null;
-  expect(sendMessage).toHaveBeenCalledTimes(2);
-  const {type,result}=JSON.parse(JSON.stringify(sendMessage.mock.calls[1][0]));
-  expect(type).toBe("LOCAL_READER_RESULT");
-  return directoryResult.parse(result);
+async function read(notice:string,links:typeof link[]=[],{
+  location=directories.omaha,intro=heading,late,
+}:{location?:string;intro?:string;late?:{notice:string;links?:typeof link[]}}={}) {
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+  try {
+    const job={id:"omaha-test",purpose:"OUTDOOR_DIRECTORY",directory:"omaha",bookingUrl:directories.omaha,
+      expiresAt:new Date(Date.now()+60000).toISOString()};
+    const sendMessage=vi.fn<(message:{type:string})=>Promise<{tabId:number}>>().mockResolvedValue({tabId:1});
+    const document={body:{innerText:intro+notice},querySelectorAll:()=>links};
+    runInNewContext(script,{
+      document,location:new URL(location),URL,Date,setTimeout,clearTimeout,
+      chrome:{runtime:{sendMessage,onMessage:{addListener:()=>{}}},storage:{local:{get:async()=>({pendingJobs:{"1":{job}}})}}}
+    });
+    if(late) setTimeout(()=>{
+      document.body.innerText=intro+late.notice;
+      links=late.links??[];
+    },1250);
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(sendMessage).toHaveBeenCalledWith({type:"LOCAL_READER_IDENTIFY_TAB"});
+    expect(vi.getTimerCount()).toBe(0);
+    const submissions=sendMessage.mock.calls.filter(([message])=>message.type!=="LOCAL_READER_IDENTIFY_TAB");
+    if(!submissions.length) return null;
+    expect(submissions).toHaveLength(1);
+    const {type,result}=JSON.parse(JSON.stringify(submissions[0][0]));
+    expect(type).toBe("LOCAL_READER_RESULT");
+    return directoryResult.parse(result);
+  } finally { vi.useRealTimers(); }
 }
 
 it.each([
@@ -57,5 +68,39 @@ it("keeps an ordinary directory separate from a pause and ignores a challenge or
   expect(result).toMatchObject({paused:false,bookingLinks:[{name:"Knolls",url:link.href}]});
   expect(result).not.toHaveProperty("readFailure");
   expect(await read("Verify\nyou are human. Online booking is paused.",[link])).toBeNull();
-  expect(await read("Online booking is paused.",[link],directories.omaha+"?other")).toBeNull();
+  expect(await read("Online booking is paused.",[link],{location:directories.omaha+"?other"})).toBeNull();
+});
+
+it.each([
+  "Omaha Parks and Recreation operates eight public golf courses. ",
+  "Omaha Parks & Recreation manages 8 municipal golf courses. ",
+  "Omaha Parks and\nRecreation manages public golf courses. ",
+])("requires a golf directory for the heading variant %s",async intro=>{
+  expect(await read("Online booking is paused.",[],{intro})).toMatchObject({paused:true});
+});
+
+it.each([
+  "Omaha Parks and Recreation manages eight aquatic centers. Golf courses nearby. ",
+  "Omaha Parks and Recreation manages parks. ",
+  "Omaha Parks & Recreation Center operates public golf courses. ",
+  "NotOmaha Parks & Recreation operates eight golf courses. ",
+])("ignores unrelated notices with heading %s",async intro=>{
+  expect(await read("Online booking is paused.",[link],{intro})).toBeNull();
+});
+
+it("waits for the city notice instead of treating a heading as a reopening",async()=>{
+  expect(await read("",[],{late:{notice:"Online reservations are paused."}})).toMatchObject({paused:true});
+  expect(await read("",[],{late:{notice:"Online bookings were suspended."}}))
+    .toMatchObject({readFailure:"NO_RESULT",paused:false});
+  expect(await read("",[],{late:{notice:"Verify you are human. Online reservations are paused."}})).toBeNull();
+});
+
+it("waits for late named booking links and keeps the same URL restrictions",async()=>{
+  const result=await read("",[],{late:{notice:"",links:[link,{...link,href:link.href+"&private=value"}]}});
+  expect(result).toMatchObject({paused:false,bookingLinks:[{name:"Knolls",url:link.href}]});
+  expect(result).not.toHaveProperty("readFailure");
+});
+
+it("leaves an empty city directory unverified after bounded retries",async()=>{
+  expect(await read("")).toMatchObject({paused:false,entries:[],readFailure:"NO_RESULT"});
 });

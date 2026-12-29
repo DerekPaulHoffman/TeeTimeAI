@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import type { Attempt } from "./outdoor-recovery";
+import { sourceReviewDue, type Attempt } from "./outdoor-recovery";
 import { z } from "zod";
 import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 
@@ -102,6 +102,48 @@ export async function dueReaderRefreshes(db:Store, watches:WatchPlan[],
     .filter((c,i,all)=>all.findIndex(other=>other.name===c.name)===i).slice(0,5);
 }
 
+// A plan records work and its deadline. Prove the result separately against
+// the course version the caller actually loaded, using one indexed lookup.
+export async function observedWatchPlans(db:Store, watches:ReadonlyMap<string,WatchPlan>,
+    courses:readonly {id:string;updatedAt:Date}[]) {
+  const bound=new Map<string,{watch:WatchPlan;updatedAt:Date}>();
+  const verified=new Map<string,WatchPlan>();
+  for(const course of courses) {
+    const watch=watches.get(course.id);
+    if(watch && watch.courseId===course.id && +course.updatedAt<=watch.checked)
+      bound.set(idFor(course.id,watch.checked),{watch,updatedAt:course.updatedAt});
+  }
+  if(!bound.size)return verified;
+  const rows=await db.automationRun.findMany({where:{id:{in:[...bound.keys()]},promptVersion:sourceEvidenceVersion,
+    status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
+  for(const row of rows) {
+    const b=bound.get(row.id);
+    if(b && matchesObservation(row,b.watch,b.updatedAt)) verified.set(b.watch.courseId,b.watch);
+  }
+  return verified;
+}
+
+// Cached attempts are bound to the original venue and incident. A planner
+// can reconstruct the same fingerprint after an address edit or a revision
+// change. In that case keep the old deadline, but allow a new source read
+// on the next idle pass. A store failure is not evidence of a missing row.
+export async function reconcileSourceWatches(db:Store, watches:WatchPlan[],
+    courses:readonly {id:string;updatedAt:Date}[], prior:Record<string,Attempt>, now:number) {
+  const verified=await observedWatchPlans(db,new Map(watches.map(w=>[w.courseId,w])),courses);
+  const due=new Set<string>();
+  const attempts={...prior};
+  for(const watch of watches) {
+    const previous=prior[watch.courseId];
+    if(!previous || previous.checked!==watch.checked || previous.outcome!==watch.reason)continue;
+    const attempt={...previous};
+    if(verified.has(watch.courseId))attempt.sourceReview=1;
+    else delete attempt.sourceReview;
+    attempts[watch.courseId]=attempt;
+    if(sourceReviewDue(attempt,watch.next,now))due.add(watch.courseId);
+  }
+  return {verified,due,attempts};
+}
+
 type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};
 export async function observedSourceLimits(db:Store, courses:Current[], now:Date) {
   // The scheduler and progress sampler run concurrently. A plan written
@@ -112,17 +154,12 @@ export async function observedSourceLimits(db:Store, courses:Current[], now:Date
     orderBy:[{startedAt:"desc"},{id:"desc"}],select:{completedAt:true,audit:true}});
   const plan=checkedSourceWatches(report,now);
   if (!plan) return null;
-  const bound=new Map<string,{watch:WatchPlan;updatedAt:Date}>();
+  const eligible=new Map<string,WatchPlan>();
   for (const c of courses) {
     const watch=plan.get(c.id);
     if (watch && watch.reason!=="VERIFY_REOPENED_COUNTY_PORTAL" && currentSourceWatch(watch,c,c.preferences.length))
-      bound.set(idFor(c.id,watch.checked),{watch,updatedAt:c.updatedAt});
+      eligible.set(c.id,watch);
   }
-  if (!bound.size) return [];
-  const rows=await db.automationRun.findMany({where:{id:{in:[...bound.keys()]},promptVersion:sourceEvidenceVersion,
-    status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
-  return rows.flatMap(r=>{
-    const b=bound.get(r.id);
-    return b && matchesObservation(r,b.watch,b.updatedAt) ? [r.id] : [];
-  });
+  const verified=await observedWatchPlans(db,eligible,courses);
+  return Array.from(verified.values(),w=>idFor(w.courseId,w.checked));
 }

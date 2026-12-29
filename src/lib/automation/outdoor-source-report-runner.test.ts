@@ -3,12 +3,12 @@ import { detachedSourceCursor, runOutdoorSourceReport } from "../../../scripts/a
 import { outdoorSourceFacts } from "./outdoor-source-report";
 import { outdoorReviewLeads } from "./outdoor-review-leads";
 
-const mocks=vi.hoisted(()=>({read:vi.fn(),write:vi.fn(),rename:vi.fn(),query:vi.fn(),collect:vi.fn()}));
+const mocks=vi.hoisted(()=>({read:vi.fn(),write:vi.fn(),rename:vi.fn(),query:vi.fn(),collect:vi.fn(),official:vi.fn()}));
 vi.mock("node:fs",()=>({readFileSync:mocks.read,writeFileSync:mocks.write,renameSync:mocks.rename}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:mocks.query}}));
 vi.mock("@/lib/automation/search-monitoring-discovery",async importOriginal=>({
   ...await importOriginal<typeof import("./search-monitoring-discovery")>(),collectOfficialSiteEvidence:mocks.collect,
-  readOfficialOutdoorPage:vi.fn(()=>{throw Error("External calls forbidden");})}));
+  readOfficialOutdoorPage:mocks.official}));
 
 const now=new Date("2026-12-24T15:00:00Z");
 const id=(n:number)=>"c"+String(n).padStart(24,"0");
@@ -25,6 +25,7 @@ beforeEach(()=>{
   originalArgv=process.argv;process.argv=["node","unrelated-test.ts"];
   vi.spyOn(console,"log").mockImplementation(()=>{});
   vi.stubGlobal("fetch",vi.fn(()=>{throw Error("External calls forbidden");}));
+  mocks.official.mockRejectedValue(Error("Unexpected official read"));
   mocks.collect.mockResolvedValue({observedUrls:[],visibleText:"Public golf course"});
 });
 afterEach(()=>{process.argv=originalArgv;vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();});
@@ -33,6 +34,26 @@ function setup(originals:number[],rows:ReturnType<typeof row>[],cache:ReturnType
   mocks.read.mockImplementation((path:string)=>JSON.stringify(path.endsWith("outdoor-ids.json")?originals.map(id):cache));
   mocks.query.mockResolvedValue(rows);
 }
+
+it.each(["winter","spring","redirect","other venue"])("checks only the reviewed seasonal page (%s)",async mode=>{
+  const course={...row(1),name:"Golf & Event Center at Balloon Fiesta Park",
+    address:"9401 Balloon Museum Dr NE, Albuquerque, NM 87113, USA",website:"http://www.cabq.gov/golf/golf-training-center"};
+  const official="https://www.cabq.gov/parksandrecreation/recreation/golf/golf-center-at-balloon-fiesta-park";
+  const link="https://golf-event-center-at-balloon-fiesta-park.book.teeitup.com/?course=41";
+  vi.setSystemTime(new Date(mode==="winter"?"2027-04-01T05:59:59Z":"2027-04-01T06:00:00Z"));
+  mocks.official.mockResolvedValue({finalUrl:mode==="redirect"?"https://www.cabq.gov/golf/":official,
+    html:'<h1>'+(mode==="other venue"?"Other Course":"Golf Center at Balloon Fiesta Park")+'</h1>'+
+      '<p>Fall/Winter 2026-2027 | November 1 to March 31 CLOSED For our golf customers seeking alternatives</p>'+
+      '<a href="'+link+'">Book a Tee Time</a>'});
+  setup([1],[course]);
+  await runOutdoorSourceReport();
+  expect(mocks.official).toHaveBeenCalledExactlyOnceWith(official,official);
+  expect(mocks.collect).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(output()[0]).toMatchObject({sourceWebsite:course.website,urls:mode==="spring"?[link]:[],
+    reason:mode==="spring"?"CHECK_COURSE_IDENTITY":mode==="winter"?"RESERVATIONS_PAUSED":"NEEDS_RENDERED_REVIEW"});
+  expect(outdoorReviewLeads(output(),Date.now()).map(lead=>lead.url)).toEqual(mode==="spring"?[link]:[]);
+});
 
 it("refreshes detached official sites without inflating original ledger counts",async()=>{
   setup([1],[row(1),row(2)]);

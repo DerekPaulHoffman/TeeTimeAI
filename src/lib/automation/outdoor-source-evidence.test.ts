@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { dueReaderRefreshes, matchesObservation, observedSourceLimits, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
+import { dueReaderRefreshes, matchesObservation, observedSourceLimits, reconcileSourceWatches, sourceObservation, type SourceEvidence } from "./outdoor-source-evidence";
 import { outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import type { WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
@@ -14,6 +14,58 @@ const venue={id:"course",name:"Range Golf Course",incidentId:"support",cycle:2,r
 const watch:WatchPlan={courseId:venue.id,incidentId:venue.incidentId,cycle:2,revision:3,checked,next,reason:"PHONE"};
 const evidence:SourceEvidence={kind:"official",reason:"PHONE",url:"https://example.org/"};
 const receipt=sourceObservation(venue,evidence,checked,next,sha)!;
+
+it("immediately rechecks a stale local cooldown without hiding the course or resetting its neighbors",async()=>{
+  const attempt={fingerprint:"same-homepage",checked,outcome:"PHONE",sourceReview:1 as const,unchangedAttempts:5};
+  const deadline=checked+outdoorRetryDelay(attempt);
+  const cases=["current","revision","identity","incident","missing","writeFailed","browser","renewed"];
+  const venues=cases.map(id=>({...venue,id}));
+  const watches=venues.map(c=>({...watch,courseId:c.id,next:deadline}));
+  const prior=Object.fromEntries(cases.map(id=>[id,{...attempt}]));
+  const receipts=venues.filter(v=>!["missing","browser","writeFailed"].includes(v.id))
+    .map(c=>sourceObservation(c,evidence,checked,deadline,sha)!);
+  watches[1].revision++;
+  venues[2].updatedAt=new Date(+venue.updatedAt+1);
+  watches[3].incidentId="new";
+  watches[6].reason="READER_ACCESS_CHALLENGE";
+  prior.browser.outcome=watches[6].reason;
+  const attempts={...prior,writeFailed:{...attempt,reviewRetryAt:+current+3600000},
+    renewed:{...attempt,sourceReview:undefined}};
+  const findMany=vi.fn().mockResolvedValue(receipts);
+  const db={automationRun:{findMany}} as unknown as Parameters<typeof reconcileSourceWatches>[0];
+  const result=await reconcileSourceWatches(db,watches,venues,attempts,+current);
+  expect(findMany).toHaveBeenCalledOnce();
+  expect([...result.verified.keys()]).toEqual(["current","renewed"]);
+  expect([...result.due]).toEqual(["revision","identity","incident","missing"]);
+  expect(result.attempts.renewed.sourceReview).toBe(1);
+  expect(result.attempts.revision.sourceReview).toBeUndefined();
+  expect(prior.revision.sourceReview).toBe(1);
+  const renewed=recordSourceReview(result.attempts.revision,attempt.fingerprint,attempt.outcome,+current,true);
+  expect(renewed.checked+outdoorRetryDelay(renewed)).toBe(deadline);
+  expect(renewed.unchangedAttempts).toBe(attempt.unchangedAttempts);
+  const later=await reconcileSourceWatches(db,watches,venues,attempts,+current+3600000);
+  expect(later.due.has("writeFailed")).toBe(true);
+  expect(later.due.has("browser")).toBe(false);
+});
+
+it("returns to ordinary verification after a stale watch discovers a public calendar",async()=>{
+  const previous={fingerprint:"source",checked,outcome:"PHONE",sourceReview:1 as const};
+  const db={automationRun:{findMany:vi.fn().mockResolvedValue([])}} as unknown as Parameters<typeof reconcileSourceWatches>[0];
+  const review=await reconcileSourceWatches(db,[watch],[venue],{[venue.id]:previous},+current);
+  expect(review.due.has(venue.id)).toBe(true);
+  const changed=recordSourceReview(review.attempts[venue.id],"source","CHECK_NEW_BOOKING_LINK",+current,true);
+  expect(sourceReviewResult(changed,false,review.attempts[venue.id]).fingerprint).toBe("source-changed:source");
+});
+
+it("never treats a database timeout as proof that every source is missing",async()=>{
+  const findMany=vi.fn().mockRejectedValue(Error("store unavailable"));
+  const db={automationRun:{findMany}} as unknown as Parameters<typeof reconcileSourceWatches>[0];
+  const prior={course:{fingerprint:"source",checked,outcome:"PHONE",sourceReview:1 as const}};
+  await expect(reconcileSourceWatches(db,[watch],[venue],prior,+current)).rejects.toThrow("store unavailable");
+  expect(prior.course.sourceReview).toBe(1);
+  await reconcileSourceWatches(db,[],[venue],prior,+current);
+  expect(findMany).toHaveBeenCalledOnce();
+});
 
 it("keeps the previous portal 404 separate from a refused county page",async()=>{
   const course={...venue,name:"Latah Creek Golf Course",address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA",

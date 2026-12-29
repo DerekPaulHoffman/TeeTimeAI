@@ -5,7 +5,7 @@ import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
 import {activeScheduledCalendar,type CalendarReplacement} from "./outdoor-directory-authority";
-import {outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
+import {balloonFiestaReview,balloonFiestaSource,outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
 import {inspectSignInSite} from "./outdoor-login-calendar";
 import {completeUSAddress,deriveTeeItUpOfficialIdentityProof,matchesOfficialFacility} from "../course-discovery/teeitup-official-identity";
 import {parse,type DefaultTreeAdapterMap} from "parse5";
@@ -151,7 +151,7 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
   }
   if(retained)return null;
   let verifiedAlternate:string|undefined;
-  const sheet=await livePublicCalendar(target,read,async(page,facts,url)=>{
+  const sheet=await livePublicCalendar(target,read,now,async(page,facts,url)=>{
     if(!c.address || !target.website || facts.frames.length || !advertisesPublicPlay(facts.text) ||
         /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(facts.text) ||
         authority && authority.url!==url)return false;
@@ -182,10 +182,10 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
 export async function findPublicCalendar(c:Venue,read:Read=readOfficialOutdoorPage) {
   const known=reviewedPublicCalendar(c);
   if(known) return known;
-  return livePublicCalendar(c,read);
+  return livePublicCalendar(outdoorReadTarget(c),read,new Date());
 }
 
-async function livePublicCalendar(c:Venue,read:Read,
+async function livePublicCalendar(c:Venue,read:Read,now:Date,
   verifyAlternate?:(page:{html:string;finalUrl:string},facts:ReturnType<typeof inspectPage>,url:string)=>Promise<boolean>) {
   if(!c.website || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl) return null;
   const home=new URL(c.website);
@@ -206,10 +206,13 @@ async function livePublicCalendar(c:Venue,read:Read,
       home.hostname=landing.hostname;
     if(landing.origin!==home.origin || landing.username || landing.password ||
         ((depth>0 || teeTimeInstructions(new URL(page))) && result.finalUrl!==page)) return null;
-    let facts=inspectPage(result.html,result.finalUrl,c.name);
-    // readPublicPlayStart already checked the exact public page, brand and
-    // venue. That proof is never inherited by a linked page.
-    if(!facts.headings.length && !(depth===0 && result===initial)) return null;
+    const seasonal=depth===0 && balloonFiestaSource(c);
+    const review=seasonal ? balloonFiestaReview(c,result,now) : null;
+    if(seasonal && review?.kind!=="review")return null;
+    let facts=review?.kind==="review"?review.facts:inspectPage(result.html,result.finalUrl,c.name);
+    // The seasonal page and play guide check their own headings. A linked
+    // page must still establish its own identity.
+    if(!facts.headings.length && !seasonal && !(depth===0 && result===initial)) return null;
     const overview=depth===0 && !teeTimeDestinations(facts.links).length
       ? await readMembershipCalendar(landing,facts,c.name,read) : null;
     if(overview) facts=inspectPage(overview.html,overview.finalUrl,c.name);
@@ -227,6 +230,7 @@ async function livePublicCalendar(c:Venue,read:Read,
         dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l)))) return null;
     const target=teeItUp(frames[0]??urls[0]);
     if(target) {
+      if(seasonal && !enabledTeeLink(result.html,result.finalUrl,target.metadata.bookingBaseUrl).enabled)return null;
       const slug=c.name.toLowerCase().replace(/ golf (course|club)$/,"").replace(/[^a-z0-9]+/g,"-");
       if(slug.length>=5 && target.metadata.aliases[0]===slug)return target;
       // Hints retain their conservative name rule. Only the independently

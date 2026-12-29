@@ -3,13 +3,13 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prisma } from "@/lib/prisma";
-import { collectOfficialSiteEvidence } from "@/lib/automation/search-monitoring-discovery";
+import { collectOfficialSiteEvidence, readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import { outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
-import { countyCoursePage } from "@/lib/automation/outdoor-followup";
+import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget } from "@/lib/automation/outdoor-followup";
 import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 
@@ -144,7 +144,8 @@ export async function runOutdoorSourceReport() {
   async function worker() {
     while (pending.length) {
       const { website, address, detectedBookingUrl, metadata, timeZone, ...course } = pending.shift()!;
-      const official=countyCoursePage({website,address,name:course.name})??website;
+      const venue={website,address,name:course.name,detectedBookingUrl};
+      const official=outdoorReadTarget(venue).website;
       let hints: { reason: string; urls: string[] } = {
         reason: "NO_SITE",
         urls: [],
@@ -156,8 +157,20 @@ export async function runOutdoorSourceReport() {
         previous?.signInReviewVersion===1;
       if (official)
         try {
-          const inspected=signInSite ? await signInSourceReport({name:course.name,website,address,detectedBookingUrl},observe) : null;
-          if(inspected) hints=inspected;
+          const seasonal=!detectedBookingUrl && balloonFiestaSource(venue);
+          const inspected=!seasonal && signInSite ? await signInSourceReport(venue,observe) : null;
+          if(seasonal) {
+            // Read the named page before following any city navigation. The
+            // report still binds to the original stored website below.
+            const page=await readOfficialOutdoorPage(official,official);
+            const review=balloonFiestaReview(venue,page,new Date());
+            if(!review)hints={reason:"NEEDS_RENDERED_REVIEW",urls:[]};
+            else if(review.kind==="closed")hints={reason:"RESERVATIONS_PAUSED",urls:[]};
+            else hints=await followOutdoorSourceHints(official,course.name,{
+              finalUrl:page.finalUrl, observedUrls:review.facts.frames,
+              linkCandidates:review.facts.links, visibleText:review.facts.text,
+            },undefined,observe);
+          } else if(inspected) hints=inspected;
           else {
             const evidence = await collectOfficialSiteEvidence(official,undefined,course.name,pages,wp,official);
             hints = await followOutdoorSourceHints(official,course.name,evidence,undefined,observe);

@@ -23,7 +23,7 @@ import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-disc
 import { calendarLead, outdoorTestStarted, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
-import {countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
@@ -398,6 +398,13 @@ export async function verifyOutdoor() {
         pages.set(key,request);
         return request;
       };
+      // A failed or closed seasonal page must stop all detector fallbacks
+      // for this course. The calendar detector reuses this exact page.
+      const seasonal=rotation && !c.detectedBookingUrl && balloonFiestaSource(c);
+      if(seasonal) {
+        const page=await readPage(seasonal,seasonal).catch(()=>null);
+        if(!page || balloonFiestaReview(c,page,observedAt)?.kind!=="review")continue;
+      }
       if(rotation && !m && (c.loginReview || (c.bookingMethod==="UNKNOWN" &&
           (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")))) {
         let signInSite=false;
@@ -451,6 +458,7 @@ export async function verifyOutdoor() {
             const home=new URL(officialSite!);
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, officialSite!);
+            if(seasonal && balloonFiestaReview(c,page,new Date())?.kind!=="review")throw Error("Seasonal source changed");
             if (namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
                 !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }

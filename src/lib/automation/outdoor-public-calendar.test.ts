@@ -103,6 +103,41 @@ it.each([
 });
 
 const now=new Date("2026-12-24T18:00:00Z");
+it("honors the current seasonal closure before independently matching the reopened calendar",async()=>{
+  const course={...scheduled,name:"Golf & Event Center at Balloon Fiesta Park",
+    address:"9401 Balloon Museum Dr NE, Albuquerque, NM 87113, USA",website:"http://www.cabq.gov/golf/golf-training-center",
+    timeZone:"America/Denver"};
+  const official="https://www.cabq.gov/parksandrecreation/recreation/golf/golf-center-at-balloon-fiesta-park";
+  const link="https://golf-event-center-at-balloon-fiesta-park.book.teeitup.com/?course=41";
+  const {store,event}=scheduledReview(course,link,new Date("2027-04-01T05:58:00Z"));
+  const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+  const provider=vi.fn(async()=>Response.json([facility]));
+  const html='<h1 class="documentFirstHeading">Golf Center at Balloon Fiesta Park</h1>'+
+    '<p>Fall/Winter 2026-2027 | November 1 to March 31 CLOSED For our golf customers seeking alternatives</p>'+
+    '<a href="'+link+'">Book a Tee Time</a>';
+  const read=vi.fn(async()=>({finalUrl:official,html}));
+  const check=(when="2027-04-01T06:00:00Z")=>readCandidateCalendar(store as unknown as Store,course,new Date(when),read,provider);
+  expect(await check("2027-04-01T05:59:59Z")).toBeNull();
+  expect(read).toHaveBeenCalledExactlyOnceWith(official,official);
+  read.mockResolvedValueOnce({finalUrl:"https://www.cabq.gov/golf/",html});
+  expect(await check()).toBeNull();
+  for(const different of [html.replace("Balloon Fiesta","Other"),html.replaceAll("h1","h2"),
+    html.replace("<h1","<h1 hidden"),html.replace("<a href","<a hidden href"),
+    html+"<h1>Another Venue</h1>",html+"<p>Closed for the season</p>"]) {
+    read.mockResolvedValueOnce({finalUrl:official,html:different});
+    expect(await check()).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+  expect(await check()).toMatchObject({sheet:{metadata:{bookingBaseUrl:link}}});
+  for (const changed of [{id:42},{name:"Different Venue"},{address:"3200 Other St, Albuquerque, NM 87113"}]) {
+    provider.mockResolvedValueOnce(Response.json([{...facility,...changed}]));
+    expect(await check()).toBeNull();
+  }
+  event.evidenceUrl=link+"2";
+  expect(await check()).toBeNull();
+  expect(provider).toHaveBeenCalledTimes(4);
+  expect(course.website).toBe("http://www.cabq.gov/golf/golf-training-center");
+});
 const city={...venue,name:"Knolls Golf Course",website:"https://parks.cityofomaha.org/golf/knolls",
   address:"11630 Sahler St, Omaha, NE 68164, USA",timeZone:"America/Chicago",updatedAt:new Date(+now-7200000)};
 const calendar="https://omaha.book.teeitup.com/?course=41";
@@ -122,11 +157,11 @@ const job=directoryJob(now);
 type Store=Parameters<typeof currentCityEntry>[0];
 const db=(record:unknown)=>({localReaderJob:{findFirst:async()=>record}} as unknown as Store);
 const scheduled={...city,id:"test",incidentId:"incident",cycle:3,revision:4,incidentStatus:"AUTO_INVESTIGATING" as const};
-function scheduledReview(course:typeof scheduled,url:string) {
+function scheduledReview(course:typeof scheduled,url:string,at=now) {
   const event={courseId:course.id,incidentId:course.incidentId,eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
-    evidenceUrl:url,toState:"AUTO_INVESTIGATING",occurredAt:now,
+    evidenceUrl:url,toState:"AUTO_INVESTIGATING",occurredAt:at,
     audit:{action:"outdoor_scheduled_review_v1",cycle:course.cycle,priorReason:"AUTOMATION_STALLED"}};
-  const current={website:course.website,address:course.address,bookingMetadata:null,monitoringStatus:{stateChangedAt:now}};
+  const current={website:course.website,address:course.address,bookingMetadata:null,monitoringStatus:{stateChangedAt:at}};
   const find=vi.fn(async():Promise<typeof current|null>=>current);
   const reserved=vi.fn(async():Promise<{id:string}|null>=>null);
   const store={course:{findFirst:find},automationRun:{findFirst:reserved},courseMonitoringEvent:{findUnique:async()=>event}};

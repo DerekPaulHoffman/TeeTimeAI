@@ -33,6 +33,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     orderBy: { name: "asc" },
     select: {
       id: true,
+      updatedAt: true,
       name: true,
       address: true,
       city: true,
@@ -204,7 +205,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
         _all: true,
       },
     }),
-    loadOperatorSourceWatches(prisma, now).catch(() => new Map()),
+    loadOperatorSourceWatches(prisma, now, allCourses).catch(() => new Map()),
   ]);
   const history = await loadFleetPairs(prisma, allLatestProbes, now);
   const allLatestProbeByCourse = new Map(
@@ -400,6 +401,7 @@ export async function loadOperatorCourseFleetCounts(
     where: { OR: [{ offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }] },
     select: {
       id: true,
+      updatedAt: true,
       isPublic: true,
       detectedPlatform: true,
       providerFamilyKey: true,
@@ -567,7 +569,7 @@ export async function loadOperatorCourseFleetCounts(
         },
         _count: { _all: true },
       }),
-      loadOperatorSourceWatches(database, now),
+      loadOperatorSourceWatches(database, now, courses),
     ]);
   const history = await loadFleetPairs(database, latestProbes, now);
   const latestProbeByCourse = new Map(

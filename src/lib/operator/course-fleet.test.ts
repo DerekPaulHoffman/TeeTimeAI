@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sourceObservation } from "../automation/outdoor-source-evidence";
 
 const prismaMocks = vi.hoisted(() => ({
   courseFindMany: vi.fn(),
@@ -43,6 +44,13 @@ const realProviderCoverage = await vi.importActual<
 >("@/lib/automation/provider-coverage");
 
 const NOW = new Date("2026-08-22T14:00:00.000Z");
+const courseUpdated = new Date(+NOW - 120_000);
+
+function cityReceipt(id: string, incidentId: string) {
+  return sourceObservation({id, name:id, updatedAt:courseUpdated, incidentId, cycle:1, revision:7},
+    {kind:"directory", reason:"CITY_BOOKING_PAUSED", url:"https://parks.omaha.gov/golf-course/",
+      job:"job", observed:+NOW-60000}, +NOW-60000, +NOW+3600000, "a".repeat(40));
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -92,6 +100,7 @@ describe("operator course fleet loader", () => {
     const row = rows.find(c => c.id === "parked")!;
     Object.assign(row.supportIncident as object, { revision: 7, decisionAt: null });
     installSelectedFleetReads(rows);
+    prismaMocks.reconfirmationReport.mockResolvedValue([cityReceipt("parked", "incident-parked")]);
     prismaMocks.watchReport.mockResolvedValue({completedAt: NOW, audit: {rows: [{
       courseId: row.id, incidentId: "incident-parked", cycle: 1, revision: 7,
       reason: "CITY_BOOKING_PAUSED", checked: +NOW - 60_000, next: +NOW + 3_600_000,
@@ -103,6 +112,12 @@ describe("operator course fleet loader", () => {
     });
     expect(counts).toEqual(full.counts);
     expect(counts).toMatchObject({parked: 0, scheduledRetry: 2, working: 1});
+
+    row.updatedAt = NOW;
+    const edited = await loadOperatorCourseFleet({now: NOW});
+    expect(edited.courses.find(c => c.id === row.id)?.sourceWatch).toBeUndefined();
+    expect(await loadOperatorCourseFleetCounts({now: NOW})).toEqual(edited.counts);
+    row.updatedAt = courseUpdated;
 
     Object.assign(row.supportIncident as object, {decisionAt: NOW});
     const manual = await loadOperatorCourseFleet({now: NOW});
@@ -127,6 +142,7 @@ describe("operator course fleet loader", () => {
     const row=courseRow();
     const incident={...row.supportIncident,revision:7,decisionAt:null,kind:"NEEDS_ADAPTER",
       failureClass:"MISSING_SOURCE",humanReviewReason:"SOURCE_UNVERIFIED"};
+    prismaMocks.reconfirmationReport.mockResolvedValue([cityReceipt(row.id, incident.id)]);
     prismaMocks.courseFindMany.mockResolvedValue([{...row,supportIncident:incident}]);
     prismaMocks.watchReport.mockResolvedValue({completedAt:NOW,audit:{rows:[{
       courseId:row.id,incidentId:incident.id,cycle:incident.cycle,revision:7,reason:"CITY_BOOKING_PAUSED",
@@ -137,6 +153,10 @@ describe("operator course fleet loader", () => {
     expect(result.courses[0]).toMatchObject({priorityGroup:"WATCH",automationQueueState:"SCHEDULED_RETRY",
       problemSummary:"The city has paused online reservations.",incident:{status:"NEEDS_HUMAN"},
       sourceWatch:{nextAt:new Date(+NOW+3600000)}});
+    prismaMocks.reconfirmationReport.mockResolvedValueOnce([]);
+    const missing = await loadOperatorCourseFleet({now:NOW});
+    expect(missing.courses[0].sourceWatch).toBeUndefined();
+    expect(missing.counts).toMatchObject({working:0,needsHuman:1,scheduledRetry:0});
     prismaMocks.courseFindMany.mockResolvedValue([{...row,supportIncident:{...incident,decisionAt:NOW}}]);
     expect((await loadOperatorCourseFleet({now:NOW})).counts).toMatchObject({working:0,needsHuman:1});
     prismaMocks.courseFindMany.mockResolvedValue([{...row,supportIncident:incident}]);
@@ -1019,6 +1039,7 @@ function fleetParityRows(discovery: Record<string, unknown> | null): Record<stri
 function courseRow() {
   return {
     id: "course-sensitive",
+    updatedAt: courseUpdated,
     name: "Sensitive Course Name",
     address: "1 Private Lane",
     city: "Example",

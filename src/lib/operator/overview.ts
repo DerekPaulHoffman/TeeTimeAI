@@ -106,7 +106,7 @@ async function countOutdoorQueue(now: Date) {
       revision: true, decisionAt: true, resolution: true, resolvedAt: true,
       activeRealSearchCount: true, failureClass: true,
       course: { select: {
-        id: true, isPublic: true,
+        id: true, updatedAt: true, isPublic: true,
         monitoringStatus: { select: { state: true, nextAutomaticAttemptAt: true, revalidationRequestedAt: true } },
         _count: { select: { preferences: { where: { teeSearch: {
           mode: "OUTDOOR", status: "ACTIVE", trafficClass: NON_SYNTHETIC_TRAFFIC
@@ -117,7 +117,7 @@ async function countOutdoorQueue(now: Date) {
         select: { incidentId: true, eventType: true, occurredAt: true, audit: true } }
     }
   });
-  const watches = await loadOperatorSourceWatches(prisma, now).catch(() => new Map());
+  const watches = await loadOperatorSourceWatches(prisma, now, rows.map(i => i.course)).catch(() => new Map());
   return rows.filter(i => {
     const activeAlertCount = i.course._count.preferences;
     return !isCourseWaitingForMaterialChange({

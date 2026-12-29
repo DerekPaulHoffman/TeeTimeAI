@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { observedWatchPlans } from "@/lib/automation/outdoor-source-evidence";
 import { outdoorWatchVersion, readSourceWatches } from "@/lib/automation/outdoor-watch";
 
 // Use the same scheduler evidence in the inventory, aggregate reports and detail.
@@ -6,6 +7,7 @@ import { outdoorWatchVersion, readSourceWatches } from "@/lib/automation/outdoor
 export async function loadOperatorSourceWatches(
   database: Pick<Prisma.TransactionClient, "automationRun">,
   now: Date,
+  courses: readonly { id: string; updatedAt: Date }[],
 ) {
   const report = await database.automationRun.findFirst({
     // An in-flight page may predate the latest published plan. Select the
@@ -15,5 +17,7 @@ export async function loadOperatorSourceWatches(
     orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     select: { completedAt: true, audit: true },
   });
-  return readSourceWatches(report, now);
+  // The scheduler can publish a retry even if its finding was never saved.
+  // Only show a check bound to the same course snapshot as the caller.
+  return observedWatchPlans(database, readSourceWatches(report, now), courses);
 }

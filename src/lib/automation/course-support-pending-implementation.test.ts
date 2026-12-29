@@ -177,12 +177,15 @@ describe("scheduled implementation follow-through", () => {
     } else expect(await f.run()).toEqual([]);
   });
 
-  function cohort(count: number) {
+  function cohort(count: number, create = fixture) {
     const members = Array.from({ length: count }, (_, index) => {
-      const f = fixture(), suffix = String(index + 1).padStart(12, "0");
+      const f = create(), suffix = String(index + 1).padStart(12, "0");
       f.batch.id += suffix;
       f.batch.reference += suffix;
       f.batch.ownerThreadId = `aaaaaaaa-bbbb-4ccc-8ddd-${suffix}`;
+      if ("ownershipLineageV1" in f.batch.summary) {
+        f.batch.summary.ownershipLineageV1 = createCourseSupportLineage("run-" + suffix, f.batch.ownerThreadId, f.batch.createdAt);
+      }
       const entry = f.batch.incidents[0];
       entry.course.id += suffix;
       entry.courseId = entry.course.id;
@@ -207,10 +210,69 @@ describe("scheduled implementation follow-through", () => {
     const f = cohort(count), before = f.members.map(member => structuredClone(member.batch));
     const first = await f.run();
     expect(first.map(item => item.assignmentRef)).toEqual(f.members.map(member => member.audit.assignmentRef));
+    for (const item of first) expect(item).toMatchObject({ sharedWriterTick: "course-" + Math.floor(+f.members[0].now / 600000) });
     // The server cannot see that the local helper already requested the first
     // five wakes. Repeated projection must still expose the sixth and later.
     expect(await f.run()).toEqual(first);
     expect(f.members.map(member => member.batch)).toEqual(before);
+  });
+
+  it("offers an active alert the first chance at the shared checkout even with unrelated expired contract paths", async () => {
+    const f = cohort(2, contractFixture), [ct, active] = f.members;
+    const entry = ct.batch.incidents[0];
+    Object.assign(entry.course, { stateCode: "CT" });
+    ct.batch.summary.claim.providerSnapshotFingerprint = buildCourseSupportProviderSnapshotFingerprint(entry.course as never);
+    active.batch.summary.plannedPaths = ["src/independent.ts"];
+    const ref = { id: "active", scheduleVersion: 1, alertGeneration: 1 };
+    Object.assign(active.audit.target, { detachedOutdoor: undefined, formerDemand: undefined, trafficClass: "REAL", searchRefs: [ref] });
+    Object.assign(active.batch.incidents[0].incident, { activeRealSearchCount: 1 });
+    ct.tx.coursePreference.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ teeSearch: {
+      ...ref, status: "ACTIVE", mode: "OUTDOOR", trafficClass: "PUBLIC", date: new Date("2030-01-02T00:00:00Z"),
+      endTime: "16:00", userTimeZone: "America/New_York", syntheticMultiCycle: false,
+    } }] as never);
+    expect(await f.run()).toMatchObject([active, ct].map(member => ({
+      assignmentRef: member.audit.assignmentRef, continuationMode: "CONTRACT_IMPLEMENTATION",
+      sharedWriterTick: "course-" + Math.floor(+ct.now / 600000),
+    })));
+  });
+
+  it("gates only competing writers and gives Connecticut priority over other background repairs", async () => {
+    const f = cohort(4);
+    const [first, observation, data, priority] = f.members.map(member => member.batch);
+    Object.assign(observation, { revision: 1 });
+    Object.assign(observation.summary, { backgroundRecoveryRunV1: { ownerThreadId: observation.ownerThreadId } });
+    Object.assign(data, { status: "VERIFYING", deployedAt: data.createdAt, releaseSha: data.baseSha });
+    data.summary.remediation.reason = "FAILED_LEARNER_IMPLEMENTATION_HANDOFF";
+    data.summary.claim.actionPlan.allowedActions.push("INVESTIGATE_PUBLIC_SOURCE");
+    data.incidents[0].result = "STALE_EVIDENCE";
+    Object.assign(priority.incidents[0].course, { stateCode: "CT" });
+    priority.summary.claim.providerSnapshotFingerprint = buildCourseSupportProviderSnapshotFingerprint(priority.incidents[0].course as never);
+    const items = await f.run();
+    expect(items.map(item => item.batchReference)).toEqual([priority, observation, data, first].map(batch => batch.reference));
+    expect(items[0]).toMatchObject({ sharedWriterTick: "course-" + Math.floor(+f.members[0].now / 600000) });
+    expect(items[1]).toHaveProperty("observeExpiredRecovery");
+    expect(items[2].continuationMode).toBe("DATA_ONLY");
+    expect(items[1]).not.toHaveProperty("sharedWriterTick");
+    expect(items[2]).not.toHaveProperty("sharedWriterTick");
+    priority.summary.claim.providerSnapshotFingerprint = "f".repeat(64);
+    expect((await f.run()).find(item => item.batchReference === first.reference)).not.toHaveProperty("sharedWriterTick");
+  });
+
+  it("preserves the first pathless wake while another checkout is live without blocking an idle observation", async () => {
+    const { batch, now, tx } = fixture();
+    Object.assign(batch.summary, { dispatchCourseDigest: "a".repeat(64) });
+    const other = { ...batch, id: "other", status: "IMPLEMENTING", providerFamilyKey: "OTHER", failureFingerprint: "other",
+      summary: { plannedPaths: ["src/another.ts"] }, leaseExpiresAt: new Date(+now + 60000) };
+    const run = () => collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient, [batch, other] as never, now);
+    expect(await run()).toEqual([]);
+    other.leaseExpiresAt = now;
+    expect(await run()).toEqual([]);
+    other.leaseExpiresAt = new Date(+now - 1);
+    expect(await run()).toMatchObject([{ continuationMode: "PENDING_IMPLEMENTATION" }]);
+    other.leaseExpiresAt = new Date(+now + 60000);
+    Object.assign(batch, { revision: 1 });
+    Object.assign(batch.summary, { backgroundRecoveryRunV1: { ownerThreadId: batch.ownerThreadId } });
+    expect(await run()).toMatchObject([{ observeExpiredRecovery: { revision: 1 } }]);
   });
 
   it("retains source and original-owner rejection after the fifth projected repair", async () => {

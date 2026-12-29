@@ -4,6 +4,12 @@
   let finished = false;
   const startedAt = Date.now();
   let retryTimer;
+  function omahaDirectory(text) {
+    // Keep the original city heading. Alternate wording must explicitly
+    // identify the golf courses the city operates in the same clause.
+    return /\bOmaha Parks & Recreation operates\b/i.test(text) ||
+      /\bOmaha Parks (?:&|and) Recreation (?:manages|operates) (?:(?:[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten) )?(?:(?:public|municipal) )?golf courses?\b/i.test(text);
+  }
   // A generic booking instruction can coexist with a current citywide pause.
   // Only an explicit statement of availability contradicts the pause. Do not
   // turn an old, negated or conflicting notice into a reopening signal.
@@ -50,8 +56,8 @@
             entries.push({name,code,holes});
           }
         }
-        if(city ? !entries.length : !/Omaha Parks & Recreation operates/i.test(text)) {retry();return;}
-        const paused=city ? false : omahaPause(text);
+        if(city ? !entries.length : !omahaDirectory(text)) {retry();return;}
+        let paused=city ? false : omahaPause(text);
         const bookingLinks=[];
         if(!city && job.directory==="omaha" && here==="https://parks.omaha.gov/golf-course") {
           // Only public booking links explicitly labeled with a course.
@@ -70,6 +76,14 @@
             if(!/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(u.href)) continue;
             bookingLinks.push({name,url:u.href});
             if(bookingLinks.length>40) return;
+          }
+          // The heading can render before the notice or the course links.
+          // Recheck this document only. An empty page never proves reopening.
+          if(paused===false && !bookingLinks.length) {
+            if(Date.now()-startedAt<19_500 && Date.parse(job.expiresAt)-Date.now()>1_000) {
+              retry();return;
+            }
+            paused=null;
           }
         }
         if(entries.length>60) return;

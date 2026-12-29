@@ -151,7 +151,7 @@ export async function loadOperatorCourseMonitoringDetail(reference: string, inpu
         },
       },
     }),
-    loadOperatorSourceWatches(prisma, now).catch(() => new Map()),
+    loadOperatorSourceWatches(prisma, now, [status.course]).catch(() => new Map()),
   ]);
 
   return {

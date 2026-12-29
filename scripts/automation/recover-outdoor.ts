@@ -9,8 +9,8 @@ import { outdoorWatchVersion, sourceWatchPlan, sourceWatchRunId, type WatchPlan 
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { openingCheckFingerprint, openingCheckRetryDelay, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
-import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewDue, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
-import {dueReaderRefreshes,sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
+import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import {dueReaderRefreshes,reconcileSourceWatches,sourceObservation,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
@@ -103,13 +103,13 @@ async function main() {
   const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt,
     apply && process.env.SCHEDULED_VERIFICATION==="1" ? createAddressPinnedPublicFetch() : undefined)
     .catch(()=>new Map<string,never>());
-  const watches: WatchPlan[] = [];
-  const confirmations:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
+  const proposed: WatchPlan[] = [];
+  const deferred:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
   // Do not reset unrelated cooldowns when only one source strategy changes.
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
-  // Normalizing city notice wording in 1.13.56 preserves all current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56"].includes(manifest.version)?"1.13.50":manifest.version;
+  // Reading delayed city notices in 1.13.57 preserves all current deadlines.
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const work=chooseOutdoorWork(courses.filter(c=>!openings.some(o=>o.id===c.id)).map(c=>({...c,
@@ -138,11 +138,17 @@ async function main() {
       if(!c) return;
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
         reason:attempt.outcome,checked:attempt.checked,next},+plannedAt);
-      if(row) watches.push(row);
-      if(process.env.SCHEDULED_VERIFICATION==="1" && !c.lateRead && c.incidentStatus==="NEEDS_HUMAN" &&
-          (late.has(id) || (row && sourceReviewDue(attempt,next,+plannedAt))))
-        confirmations.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:late.has(id)?attempt.checked:next});
+      if(row) proposed.push(row);
+      if(!c.lateRead && c.incidentStatus==="NEEDS_HUMAN" && (late.has(id) || row))
+        deferred.push({id,name:c.name,fingerprint:attempt.fingerprint,ct:c.ct,next:late.has(id)?attempt.checked:next});
     });
+  const review=process.env.SCHEDULED_VERIFICATION==="1"
+    ? await reconcileSourceWatches(prisma,proposed,courses,prior,+plannedAt).catch(()=>{
+      console.warn("Source history unavailable. Deferring confirmations without extending deadlines.");
+      return null;
+    }) : null;
+  const watches=review ? [...review.verified.values()] : [];
+  const confirmations=review ? deferred.filter(c=>late.has(c.id) || review.due.has(c.id)) : [];
   const follow=openings.map(c=>({...c,reason:"awaiting_openings",
     fingerprint:openingCheckFingerprint(c,calendarVersion)}))
     .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint ||
@@ -153,7 +159,7 @@ async function main() {
   const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   const refreshes=!group.length && process.env.SCHEDULED_VERIFICATION==="1"
-    ? await dueReaderRefreshes(prisma,watches,courses,prior,+plannedAt)
+    ? await dueReaderRefreshes(prisma,watches,courses,review?.attempts??prior,+plannedAt)
       .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
   const confirming=!group.length && !refreshes.length && confirmations.length>0;
   const picks=confirming ? sourceConfirmationGroup(confirmations,courses)
@@ -167,8 +173,7 @@ async function main() {
       id:sourceWatchRunId(+plannedAt,picks.length>0),
       promptVersion:outdoorWatchVersion,runtimeVersion:git("rev-parse","HEAD"),startedAt:plannedAt,
       status:"COMPLETED",completedAt:plannedAt,outcome:"source_watch_planned",
-      audit:{rows:watches.filter(row=>refreshes.length>0 || !picks.some(c=>c.id===row.courseId) ||
-        (confirming && prior[row.courseId]?.sourceReview===1))}
+      audit:{rows:watches}
     }]}).catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
   if(!picks.length) {
@@ -367,7 +372,8 @@ async function main() {
     const observed=evidence.get(c.id);
     const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
       observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
-    const attempt=recordSourceReview(prior[c.id],c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
+    const previous=review?.attempts[c.id]??prior[c.id];
+    const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
     let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&
         process.env.SCHEDULED_VERIFICATION==="1" && enabled() && runtime===git("rev-parse","HEAD")) {
@@ -377,7 +383,7 @@ async function main() {
         .then(r=>r.count===1).catch(()=>false);
       if (!saved) console.warn("Source evidence unavailable. Keep this course unconfirmed.");
     }
-    prior[c.id]=sourceReviewResult(attempt,saved,confirming || refreshes.length ? prior[c.id]:undefined);
+    prior[c.id]=sourceReviewResult(attempt,saved,confirming || refreshes.length ? previous:undefined);
   }
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));

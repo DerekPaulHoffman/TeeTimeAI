@@ -68,6 +68,14 @@ run the selected checkout's sealed helper once:
 course-support-desktop-continuation.mjs --context-file <actual-context-file> --item-file <actual-item-file>
 ```
 
+Process these items in the returned order. If multiple owners need exclusive
+implementation access, their items share the same `sharedWriterTick`. Keep
+that field unchanged. The first eligible writer takes the tick just before
+recording its one-use request. A busy or previously requested owner does not
+take another tick. On `deferred_busy`, send no message and preserve the
+assignment for the next normal plan. Continue processing independent items.
+The gate grants no lease, path, replay or monitoring credit.
+
 Retain its process handle through terminal success. `original_worker_active`,
 `unchanged_runtime`, `original_recovery_unconfirmed`, `original_recovery_completed`
 and `already_requested` require no message. For an expired background handoff,
