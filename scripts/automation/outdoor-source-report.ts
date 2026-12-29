@@ -10,9 +10,10 @@ import { isForeupMetadata } from "@/lib/adapters/foreup";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public-configuration";
 import { calendarKey, outdoorEvidenceKey, outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
-import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget } from "@/lib/automation/outdoor-followup";
+import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget, publicPlayGuide, readPublicPlayStart } from "@/lib/automation/outdoor-followup";
 import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
-import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
+import { recentlyRestoredWebsite } from "@/lib/automation/outdoor-source-repair";
+import { driverSignIn, inspectSignInPage, teeTimeDestinations } from "@/lib/automation/outdoor-calendar-verification";
 
 type Row = {
   id: string;
@@ -225,6 +226,7 @@ export async function runOutdoorSourceReport() {
       const facts:OutdoorSourceFacts[]=[];
       const observe=(page:Parameters<typeof outdoorSourceFacts>[0])=>facts.push(outdoorSourceFacts(page,course.name));
       const previous=observations.get(course.id);
+      const readStarted=new Date();
       const signInSite=driverSignIn.test(detectedBookingUrl??"") || previous?.reason==="SIGN_IN_LINK" ||
         previous?.signInReviewVersion===1;
       if (official)
@@ -243,7 +245,24 @@ export async function runOutdoorSourceReport() {
               linkCandidates:review.facts.links, visibleText:review.facts.text,
             },undefined,observe);
           } else if(inspected) hints=inspected;
-          else {
+          else if(publicPlayGuide(venue)) {
+            // "Play a Round" is not generic booking navigation. Use the
+            // verifier's exact homepage-first decision, including its vetoes.
+            const start=await readPublicPlayStart(venue,readOfficialOutdoorPage);
+            if(!start || "reason" in start) {
+              hints={reason:start?.reason==="SOURCE_UNAVAILABLE"?"READ_FAILED":"NEEDS_RENDERED_REVIEW",urls:[]};
+            } else {
+              const {html,finalUrl}=start.page;
+              const page=inspectSignInPage(html,finalUrl,course.name);
+              const evidence={finalUrl,observedUrls:page.frames,linkCandidates:page.links,visibleText:page.text};
+              if(page.ambiguous || teeTimeDestinations(page.links).length>1) {
+                hints={reason:"NEEDS_RENDERED_REVIEW",urls:[]};
+              } else if(outdoorSourceFacts(evidence).paused) {
+                observe(evidence);
+                hints={reason:"RESERVATIONS_PAUSED",urls:[]};
+              } else hints=await followOutdoorSourceHints(official,course.name,evidence,readOfficialOutdoorPage,observe);
+            }
+          } else {
             const evidence = await collectOfficialSiteEvidence(official,undefined,course.name,pages,wp,official);
             hints = await followOutdoorSourceHints(official,course.name,evidence,undefined,observe);
           }
@@ -278,6 +297,14 @@ export async function runOutdoorSourceReport() {
       const checked = new Date().toISOString();
       const observation=outdoorEvidenceObservation(hints,previous,checked);
       const semantic=outdoorSemanticObservation(facts,previous,checked,observation.changedAt);
+      if(!previous && !detectedBookingUrl && website && official===website &&
+          hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 && facts.length &&
+          !facts.some(f=>f.paused || f.privateMention || f.signInLink)) {
+        // Never cache a failed evidence lookup as a permanent baseline.
+        const restored=await recentlyRestoredWebsite(prisma,course,website,readStarted).catch(()=>null);
+        if(restored===null) continue;
+        if(restored) semantic.changedAt=checked;
+      }
       if(!previous && !ids.includes(course.id)) {
         const displaced=comparisons.get(siteKey(course,website));
         if(displaced && displaced.facts!==factsKey({...hints,...semantic}))semantic.changedAt=checked;

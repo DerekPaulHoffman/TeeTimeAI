@@ -3,6 +3,8 @@ import { accountForVenues, calendarActivitySummary, canEnrollReviewedCalendars, 
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
+import { calendarReturnSummary, verifiedCalendarReturn } from "./responder-progress";
+import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 
 const t=Date.parse("2026-12-24T03:00:00Z");
 it("keeps successive scheduled runs distinct when the first one is slightly late",()=>{
@@ -301,6 +303,49 @@ it("reports fresh failed reads separately without proving coverage or advancing 
   }
   expect(measure({...tick(),calendars:0,calendarActivity:[]},null).interruptions)
     .toContain("No recent calendar activity confirmed");
+});
+it("reports an outage and one good read separately from a verified return without changing repair totals",()=>{
+  const second=new Date(t-100000), previous=new Date(t-185000), lastFailureAt=new Date(t-398000);
+  const offering={id:ids[0],monitoringRevision:7,kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",
+    monitoringMode:"AUTOMATIC",monitoringState:"HEALTHY",automationEligibility:"ALLOWED",verifiedAt:new Date(t-86400000),
+    monitoringVerifiedAt:second,lastFailureAt,providerFamilyKey:"PUBLIC_BROWSER_SIMULATOR",providerMetadata:{calendar:"concord"},
+    bookingUrl:calendars.concord.booking,evidenceUrl:calendars.concord.booking,supportedDurationsMinutes:[60],
+    activeAccessRecipeId:null,observationToken:null,course:{timeZone:venueClock}} as unknown as CourseOffering & {course:{timeZone:string}};
+  const source=getSimulatorOfferingSourceFingerprint(offering), version="a".repeat(40);
+  const calendar={offeringId:offering.id,observedAt:second,readerVersion:version,failure:null,
+    sourceFingerprint:source,days:[{date:"2026-12-24",starts:[]}]} as unknown as SimulatorCalendar;
+  const first={offering:{...offering,monitoringState:"VERIFYING" as const,monitoringVerifiedAt:new Date(t-490000)},
+    calendar:{...calendar,observedAt:previous,nextCheckAt:new Date(t+30000)}};
+  const pending=progressCalendarStatus([first],t);
+  expect(pending).toMatchObject({healthy:false,calendars:0,calendarActivity:[{key:"concord",awaitingConfirmation:true}]});
+  const sample=sampleSchema.parse(measure({...tick(),calendars:0,calendarActivity:pending.calendarActivity},null));
+  expect(calendarActivitySummary(sample,t)).toMatchObject({confirming:["Concord"],failed:[],nextRetry:null});
+  expect(sample.since).toBeNull();
+  expect(progressCalendarStatus([{...first,calendar:{...first.calendar,days:[]}}],t).calendarActivity).toEqual([]);
+  expect(progressCalendarStatus([{...first,offering:{...first.offering,monitoringVerifiedAt:null}}],t).calendarActivity).toEqual([]);
+  const audit={key:"concord",offeringId:offering.id,revision:7,source,date:"2026-12-24",version,
+    previous:previous.toISOString(),current:second.toISOString(),lastFailureAt:lastFailureAt.toISOString(),
+    failureRunId:"outage",failure:"PAGE",failureObservedAt:new Date(t-417000).toISOString()};
+  const run={promptVersion:calendarRestorationVersion,outcome:calendarRestorationOutcome,status:"COMPLETED",
+    runtimeVersion:"b".repeat(40),startedAt:second,completedAt:new Date(t-90000),audit};
+  const rows=[{offering,calendar}];
+  const calendarReturn=verifiedCalendarReturn(rows,run,t);
+  expect(calendarReturn).toMatchObject({key:"concord",accepted:t-90000});
+  const reported=sampleSchema.parse(measure({...tick(),calendarReturn,unhealthyGap:true},null));
+  expect(reported).toMatchObject({today:0,week:0,since:null,interruptions:["Monitoring interruption since last report"]});
+  expect(calendarReturnSummary(reported,t)).toEqual({name:"Concord",at:t-90000});
+  expect(calendarReturnSummary(reported,t+maxSampleGap+1)).toBeNull();
+  expect(calendarReturnSummary({...reported,calendarActivity:pending.calendarActivity},t)).toBeNull();
+  for(const patch of [{offeringId:"wrong"},{source:"f".repeat(64)},{revision:8},{key:"berlin"},{version:"c".repeat(40)},
+    {current:audit.previous},{previous:audit.lastFailureAt},{failureRunId:""},{failure:"OTHER"}])
+    expect(verifiedCalendarReturn(rows,{...run,audit:{...audit,...patch}},t)).toBeUndefined();
+  for(const patch of [{status:"RUNNING"},{completedAt:new Date(t+1)},{startedAt:previous},{runtimeVersion:"local"},
+    {completedAt:previous},{outcome:"public_calendar_verified"}])
+    expect(verifiedCalendarReturn(rows,{...run,...patch},t)).toBeUndefined();
+  expect(verifiedCalendarReturn([first],run,t)).toBeUndefined();
+  expect(verifiedCalendarReturn([...rows,...rows],run,t)).toBeUndefined();
+  expect(verifiedCalendarReturn([{offering:{...offering,lastFailureAt:new Date(t-110000)},calendar}],run,t)).toBeUndefined();
+  expect(verifiedCalendarReturn(rows,run,t+300000)).toBeUndefined();
 });
 it("requires each calendar's current source, clock, read result and consumer verification binding",()=>{
   const at=new Date(t-100000);

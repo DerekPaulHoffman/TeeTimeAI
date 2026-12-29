@@ -5,6 +5,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { browserFamily, calendars } from "./browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "./source-fingerprint";
 import { calendarCoverageGapVersion } from "./calendar-coverage-gap";
+import { calendarFailureVersion, calendarRestorationVersion, calendarRestorationOutcome, calendarRestorationSchema } from "./calendar-restoration";
+import { calendarRecoveryVersion } from "./calendar-recovery";
 
 const mocks=vi.hoisted(()=>({findMany:vi.fn(),transaction:vi.fn(),claim:vi.fn(),owned:vi.fn(),enabled:vi.fn()}));
 vi.mock("@/lib/prisma",()=>({prisma:{courseOffering:{findMany:mocks.findMany},$transaction:mocks.transaction}}));
@@ -15,9 +17,9 @@ vi.mock("@/lib/course-discovery/service",()=>({DiscoveryConflictError:class exte
 import {nextPublicCalendar,settlePublicCalendar} from "./browser-calendar-service";
 
 const tx={
-  $queryRaw:vi.fn(),courseOffering:{findUnique:vi.fn(),update:vi.fn()},
+  $queryRaw:vi.fn(),courseOffering:{findUnique:vi.fn(),findFirst:vi.fn(),update:vi.fn()},
   simulatorCalendar:{upsert:vi.fn(),update:vi.fn()},providerRequestLease:{deleteMany:vi.fn()},
-  simulatorSupportIncident:{updateMany:vi.fn()},automationRun:{create:vi.fn()},
+  simulatorSupportIncident:{updateMany:vi.fn()},automationRun:{findFirst:vi.fn(),create:vi.fn()},
 };
 const now=new Date("2026-12-30T17:00:00Z"),version="a".repeat(40),date="2026-12-31";
 function row(age=100000) {
@@ -25,7 +27,7 @@ function row(age=100000) {
   const offering={id:"offering",kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",providerFamilyKey:browserFamily,
     providerMetadata:{calendar:"anthony"},bookingUrl:calendars.anthony.booking,evidenceUrl:calendars.anthony.booking,
     verifiedAt:new Date(+now-86400000),monitoringMode:"AUTOMATIC",monitoringState:"HEALTHY",automationEligibility:"ALLOWED",
-    monitoringVerifiedAt:previous,supportedDurationsMinutes:[60],activeAccessRecipeId:null,observationToken:null,
+    monitoringVerifiedAt:previous,monitoringRevision:3,supportedDurationsMinutes:[60],activeAccessRecipeId:null,observationToken:null,
     lastFailureAt:null,course:{timeZone:"America/New_York"}} as unknown as CourseOffering & {course:{timeZone:string}};
   const source=getSimulatorOfferingSourceFingerprint(offering);
   const state={offeringId:offering.id,observedAt:previous,readerVersion:version,sourceFingerprint:source,failure:null,
@@ -39,9 +41,11 @@ beforeEach(()=>{
   mocks.transaction.mockImplementation(callback=>callback(tx));
   tx.$queryRaw.mockResolvedValue([]);tx.providerRequestLease.deleteMany.mockResolvedValue({count:2});
   tx.simulatorSupportIncident.updateMany.mockResolvedValue({count:0});
+  tx.automationRun.findFirst.mockResolvedValue(null);
+  tx.courseOffering.findFirst.mockResolvedValue(null);
 });
 import {afterEach} from "vitest";
-afterEach(()=>vi.useRealTimers());
+afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 it("signals only due calendars denied a background slot, without taking the real-alert slot",async()=>{
   const offering=row();
   mocks.findMany.mockResolvedValue([{id:offering.id,publicCalendar:{nextCheckAt:new Date(+now-1)}}]);
@@ -87,6 +91,20 @@ it("preserves a real job response when a later due calendar can acquire capacity
   expect(result.job?.offeringId).toBe(offering.id);
   expect(result).not.toHaveProperty("retryCalendar");
 });
+it("wakes only for a previously healthy calendar awaiting a post-failure confirmation",async()=>{
+  const candidate={id:"offering",monitoringMode:"AUTOMATIC",monitoringState:"VERIFYING",
+    monitoringVerifiedAt:new Date(+now-900000),lastFailureAt:new Date(+now-360000),
+    publicCalendar:{nextCheckAt:new Date(+now+15000),observedAt:new Date(+now-45000),failure:null,leaseExpiresAt:null}};
+  mocks.findMany.mockResolvedValue([candidate]);
+  expect(await nextPublicCalendar()).toEqual({job:null,calendarDueInMs:15000});
+  for(const change of [{monitoringVerifiedAt:null},{lastFailureAt:null},{lastFailureAt:candidate.monitoringVerifiedAt},
+    {lastFailureAt:candidate.publicCalendar.observedAt},{publicCalendar:{...candidate.publicCalendar,failure:"PAGE"}},
+    {publicCalendar:{...candidate.publicCalendar,leaseExpiresAt:new Date(+now+5000)}}]){
+    mocks.findMany.mockResolvedValue([{...candidate,...change}]);
+    expect(await nextPublicCalendar()).toEqual({job:null});
+  }
+  expect(mocks.transaction).not.toHaveBeenCalled();
+});
 async function settle(offering:ReturnType<typeof row>,failure=false) {
   tx.courseOffering.findUnique.mockResolvedValue(offering);
   const state=offering.publicCalendar;
@@ -118,4 +136,86 @@ it("refreshes healthy successes after 180 seconds and leaves failure/initial ver
     publicCalendar:{...offering.publicCalendar,observedAt:null}});
   expect(tx.simulatorCalendar.update.mock.calls.at(-1)?.[0].data.nextCheckAt)
     .toEqual(new Date(+offering.publicCalendar.leaseStartedAt!+210000));
+});
+
+const runtime="b".repeat(40);
+function restoring(legacy=false) {
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+  const verified=new Date(+now-900000);
+  const offering={...row(),monitoringVerifiedAt:verified,lastFailureAt:new Date(+now-300000),
+    monitoringState:"VERIFYING" as const};
+  const run={id:"failed-read",runtimeVersion:"c".repeat(40),auditSchemaVersion:1,
+    startedAt:new Date(+now-600000),completedAt:new Date(+now-595000),audit:{
+      offeringId:offering.id,calendar:"anthony",failure:"TIMEOUT",readerVersion:"d".repeat(40),
+      sourceFingerprint:offering.publicCalendar.sourceFingerprint,previousObservedAt:verified.toISOString(),
+      ...(legacy?{}:{revision:offering.monitoringRevision,priorVerifiedAt:verified.toISOString()}),
+    }};
+  tx.automationRun.findFirst.mockResolvedValue(run);
+  tx.courseOffering.findFirst.mockResolvedValue({id:offering.id});
+  return {offering,run};
+}
+it.each([true,false])("links two signed reads after repeated failures without incident credit (legacy %s)",async legacy=>{
+  const {offering,run}=restoring(legacy);
+  await settle(offering);
+  const state=offering.publicCalendar;
+  const audit={key:"anthony",offeringId:offering.id,revision:3,source:state.sourceFingerprint,date,version,
+    previous:state.observedAt!.toISOString(),current:state.leaseStartedAt!.toISOString(),
+    failure:"TIMEOUT",failureRunId:run.id,failureObservedAt:run.startedAt.toISOString(),
+    lastFailureAt:offering.lastFailureAt.toISOString()};
+  expect(tx.automationRun.findFirst).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    where:expect.objectContaining({promptVersion:calendarFailureVersion,status:"COMPLETED",outcome:"public_calendar_read_failed",
+      startedAt:{gt:offering.monitoringVerifiedAt,gte:new Date(+state.leaseStartedAt!-7*86400000),lte:state.leaseStartedAt},
+      audit:{path:["offeringId"],equals:offering.id}}),orderBy:[{startedAt:"desc"},{id:"desc"}]}));
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:{
+    promptVersion:calendarRestorationVersion,outcome:calendarRestorationOutcome,status:"COMPLETED",
+    startedAt:state.leaseStartedAt,completedAt:now,auditSchemaVersion:1,runtimeVersion:runtime,audit}});
+  expect(calendarRestorationSchema.safeParse(audit).success).toBe(true);
+  for(const invalid of [{lastFailureAt:audit.previous},{current:audit.previous},{failureObservedAt:audit.current},
+    {current:new Date(+now+900000).toISOString()},{extraData:true}])
+    expect(calendarRestorationSchema.safeParse({...audit,...invalid}).success).toBe(false);
+});
+it("requires explicit absence of demand, discovery and any linked incident even if zero incidents closed",async()=>{
+  const {offering}=restoring();
+  tx.courseOffering.findFirst.mockResolvedValue(null);
+  await settle(offering);
+  expect(tx.courseOffering.findFirst).toHaveBeenCalledExactlyOnceWith({where:{
+    id:offering.id,monitoringRevision:3,monitoringState:"HEALTHY",monitoringVerifiedAt:offering.publicCalendar.leaseStartedAt,
+    lastFailureAt:offering.lastFailureAt,simulatorSupportIncident:null,
+    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},discoveryJobs:{none:{activeTargetKey:{not:null}}},
+  },select:{id:true}});
+  expect(tx.automationRun.create).not.toHaveBeenCalled();
+});
+it("retains the separate incident receipt when recovery actually closes a support incident",async()=>{
+  const {offering}=restoring();
+  tx.simulatorSupportIncident.updateMany.mockResolvedValue({count:1});
+  await settle(offering);
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:expect.objectContaining({
+    promptVersion:calendarRecoveryVersion,outcome:"public_calendar_verified"})});
+  expect(tx.automationRun.findFirst).not.toHaveBeenCalled();
+});
+it("cannot infer a calendar restoration from a missing, stale, different or superseded failure",async()=>{
+  const {offering,run}=restoring();
+  const audit=run.audit;
+  for(const other of [null,{...run,runtimeVersion:"local"},{...run,completedAt:offering.publicCalendar.observedAt},
+    {...run,startedAt:offering.monitoringVerifiedAt},{...run,startedAt:offering.publicCalendar.observedAt},
+    ...[{offeringId:"other"},{revision:2},{sourceFingerprint:"a".repeat(64)},{calendar:"concord"},
+      {priorVerifiedAt:null},{priorVerifiedAt:run.startedAt.toISOString()},{failure:"UNDEFINED"}]
+      .map(change=>({...run,audit:{...audit,...change}}))]){
+    tx.automationRun.findFirst.mockResolvedValue(other);
+    await settle(offering);
+  }
+  const legacy=restoring(true).run;
+  tx.automationRun.findFirst.mockResolvedValue({...legacy,audit:{...legacy.audit,
+    previousObservedAt:new Date(+offering.monitoringVerifiedAt+1000).toISOString()}});
+  await settle(offering);
+  expect(tx.automationRun.create).not.toHaveBeenCalled();
+});
+it("excludes enrollment, one good read, an intervening failure and unrelated builds",async()=>{
+  const {offering}=restoring();
+  for(const change of [{monitoringVerifiedAt:null},{lastFailureAt:null},{lastFailureAt:offering.publicCalendar.observedAt},
+    {publicCalendar:{...offering.publicCalendar,failure:"PAGE",days:null}},
+    {publicCalendar:{...offering.publicCalendar,readerVersion:"c".repeat(40)}}])
+    await settle({...offering,...change});
+  expect(tx.automationRun.findFirst).not.toHaveBeenCalled();
+  expect(tx.automationRun.create).not.toHaveBeenCalled();
 });

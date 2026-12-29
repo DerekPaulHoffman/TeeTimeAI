@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detachedSourceCursor, runOutdoorSourceReport } from "../../../scripts/automation/outdoor-source-report";
 import { outdoorSourceFacts } from "./outdoor-source-report";
 import { outdoorReviewLeads } from "./outdoor-review-leads";
+import { isUnprocessedOutdoorReviewSignal } from "./outdoor-responder-maintenance";
 
 const mocks=vi.hoisted(()=>({read:vi.fn(),write:vi.fn(),rename:vi.fn(),query:vi.fn(),collect:vi.fn(),official:vi.fn()}));
 vi.mock("node:fs",()=>({readFileSync:mocks.read,writeFileSync:mocks.write,renameSync:mocks.rename}));
@@ -35,6 +36,91 @@ function setup(originals:number[],rows:ReturnType<typeof row>[],cache:ReturnType
   mocks.read.mockImplementation((path:string)=>JSON.stringify(path.endsWith("outdoor-ids.json")?originals.map(id):cache));
   mocks.query.mockResolvedValue(rows);
 }
+
+it.each(["confirmed","unrelated","lookup failure","paused"])("requires exact site evidence on a first calendar hint (%s)",async mode=>{
+  const course={...row(9),failure:"MISSING_METADATA"};
+  const url="https://test.cps.golf/";
+  setup([9],[course]);
+  mocks.collect.mockResolvedValue({observedUrls:[],visibleText:mode==="paused"?"Online booking is paused":"Public golf course",
+    linkCandidates:[{url,label:"Book Tee Times"}]});
+  mocks.query.mockResolvedValueOnce([course]);
+  if(mode==="lookup failure")mocks.query.mockRejectedValueOnce(Error("unavailable"));
+  else mocks.query.mockResolvedValueOnce(mode==="confirmed"?[{matched:true}]:[]);
+  await runOutdoorSourceReport();
+  if(mode==="lookup failure") {
+    expect(output()).toEqual([]);
+    setup([9],[course]);mocks.query.mockResolvedValueOnce([course]).mockResolvedValueOnce([{matched:true}]);
+    await runOutdoorSourceReport();
+  }
+  if(mode==="paused"){
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(output()[0].changedAt).toBeNull();
+    return;
+  }
+  const [lead]=outdoorReviewLeads(output(),+now);
+  expect(lead).toMatchObject({url,sourceWebsite:course.website,changedAt:mode==="unrelated"?null:now.toISOString()});
+  expect(isUnprocessedOutdoorReviewSignal(lead,[],now)).toBe(mode!=="unrelated");
+});
+
+const pierce={...row(1),name:"Pierce Park Greens",state:"ID",timeZone:"America/Boise",failure:"MISSING_SOURCE",
+  address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",website:"https://www.pierceparkgreens.com/"};
+const guide=pierce.website+"play-a-round";
+const sheet="https://pierce-park-greens.book.teeitup.com/?course=41";
+const button='<a href="'+sheet+'">Book Tee Times</a>';
+const home='<title>Pierce Park Greens | Boise</title><h1>Pierce Park Greens:</h1>'+
+  '<p>5812 N Pierce Park Ln. Boise, Idaho 83714</p><a href="/play-a-round">Play a Round</a>';
+const detail='<title>Play a Round | Pierce Park Greens</title><h1>Play a Round at Pierce Park Greens</h1>'+
+  '<p>5812 N Pierce Park Ln. Boise, Idaho 83714</p>';
+
+it.each(["home","guide"])("routes a new Pierce %s calendar from a previous walk-in report to review once",async mode=>{
+  let opened=false;
+  mocks.official.mockImplementation(async(finalUrl:string)=>({finalUrl,html:
+    (finalUrl===guide?detail:home)+(opened && (mode==="home")===(finalUrl===pierce.website)
+      ?button:"<p>First come, first served. No tee time required.</p>")}));
+  setup([1],[pierce]);
+  await runOutdoorSourceReport();
+  expect(output()[0]).toMatchObject({reason:"CHECK_WALK_IN",sourceWebsite:pierce.website,urls:[],changedAt:null});
+  opened=true;
+  const changedAt=new Date(+now+86400000).toISOString();
+  const history:Parameters<typeof isUnprocessedOutdoorReviewSignal>[1][number][]=[];
+  for(const days of [1,2]) {
+    vi.setSystemTime(new Date(+now+days*86400000));
+    mocks.official.mockClear();
+    setup([1],[pierce],output());
+    await runOutdoorSourceReport();
+    expect(mocks.official.mock.calls).toEqual(mode==="home"?[[pierce.website,pierce.website]]:
+      [[pierce.website,pierce.website],[guide,pierce.website]]);
+    const leads=outdoorReviewLeads(output(),Date.now());
+    expect(leads).toMatchObject([{id:pierce.id,cycle:1,sourceWebsite:pierce.website,url:sheet,changedAt}]);
+    expect(isUnprocessedOutdoorReviewSignal(leads[0],history,new Date())).toBe(days===1);
+    history.push({courseId:pierce.id,evidenceUrl:sheet,occurredAt:new Date(),
+      audit:{action:"outdoor_scheduled_review_v1",sourceEvidenceKey:leads[0].evidenceKey,sourceSemanticKey:leads[0].semanticKey}});
+  }
+  expect(mocks.collect).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["wrong home","wrong guide","redirect","competing","login","hidden","paused"] as const)(
+  "does not grant an alternate Pierce lead for a %s page",async mode=>{
+    setup([1],[pierce]);
+    const isHome=["wrong home","competing","login"].includes(mode);
+    const html={
+      "wrong home":home.replace("5812","5813")+button,
+      "wrong guide":detail.replace("Boise","Nampa")+button,
+      redirect:detail+button,
+      competing:home+button+'<a href="https://other.cps.golf/">Book Tee Times</a>',
+      login:home+'<a href="/account/tee-times/">Book Tee Times</a>',
+      hidden:detail+'<section hidden>'+button+'</section>',
+      paused:detail+"<p>Online reservations are paused.</p>"+button,
+    }[mode];
+    mocks.official.mockImplementation(async(url:string)=>({html:isHome||url===guide?html:home,
+      finalUrl:mode==="redirect"&&url===guide?pierce.website+"different":url}));
+    await runOutdoorSourceReport();
+    expect(outdoorReviewLeads(output(),Date.now())).toEqual([]);
+    expect(mocks.official.mock.calls.map(([url])=>url)).toEqual(isHome?[pierce.website]:[pierce.website,guide]);
+    expect(mocks.collect).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
 it.each(["winter","spring","redirect","other venue"])("checks only the reviewed seasonal page (%s)",async mode=>{
   const course={...row(1),name:"Golf & Event Center at Balloon Fiesta Park",

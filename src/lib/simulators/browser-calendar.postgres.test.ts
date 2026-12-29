@@ -10,6 +10,8 @@ import { claimProviderRequestLease, GLOBAL_PROVIDER_REQUEST_KEY, releaseProvider
 import { browserFamily, calendars } from "./browser-calendar";
 import { readBrowserCalendar } from "./browser-calendar-availability";
 import { calendarFailureVersion } from "./browser-calendar-service";
+import { calendarRestorationOutcome, calendarRestorationSchema, calendarRestorationVersion } from "./calendar-restoration";
+import { calendarRecoveryVersion } from "./calendar-recovery";
 import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
 
 const url = process.env.SIMULATOR_TEST_DATABASE_URL;
@@ -26,6 +28,8 @@ it.skipIf(!url)(
     const device = randomUUID();
     vi.stubEnv("COURSE_DISCOVERY_DEVICE_TOKEN", device);
     vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    const runtime = "d".repeat(40);
+    vi.stubEnv("VERCEL_GIT_COMMIT_SHA", runtime);
     const path = "/api/course-discovery/public-calendars";
     const post = (data: unknown, token = device) => {
       const body = JSON.stringify(data);
@@ -53,13 +57,15 @@ it.skipIf(!url)(
           publicAccessStatus: "PUBLIC",
           bookingUrl,
           evidenceUrl: bookingUrl,
-          verifiedAt: new Date(),
+          verifiedAt: new Date(Date.now() - 86400000),
           providerFamilyKey: browserFamily,
           providerMetadata: { calendar: "anthony" },
           supportedDurationsMinutes: [60],
         },
       });
       offeringId=id;
+      const restorations=()=>prisma.automationRun.findMany({where:{promptVersion:calendarRestorationVersion,
+        audit:{path:["offeringId"],equals:id}}});
       expect((await post({ next: true }, randomUUID())).status).toBe(401);
       const history = randomUUID();
       await prisma.providerRequestLease.create({data:{
@@ -191,6 +197,7 @@ it.skipIf(!url)(
       expect((await post({ ...report, job: refresh.job })).status).toBe(409);
       expect(await prisma.automationRun.count({where:{promptVersion:calendarCoverageGapVersion,
         audit:{path:["offeringId"],equals:id}}})).toBe(1);
+      expect(await restorations()).toHaveLength(0);
       await prisma.courseOffering.update({ where: { id }, data: { monitoringVerifiedAt: stale } });
       await prisma.simulatorCalendar.update({where:{offeringId:id},data:{observedAt:stale,nextCheckAt:stale}});
       const next = await (await post({ next: true })).json();
@@ -210,14 +217,32 @@ it.skipIf(!url)(
       expect(+verifying.nextCheckAt).toBeGreaterThanOrEqual(before + 60_000);
       expect(+verifying.nextCheckAt).toBeLessThanOrEqual(Date.now() + 60_000);
       expect((await sessions()).status).toBe("UNAVAILABLE");
+      expect(await restorations()).toHaveLength(0);
       expect((await post({ ...report, job: await recheck() })).status).toBe(200);
       expect((await sessions()).status).toBe("CHECKED");
-      expect(await prisma.automationRun.findMany({ where: { promptVersion: calendarFailureVersion,
-        audit: { path: ["offeringId"], equals: id } } })).toMatchObject([
+      const failures=await prisma.automationRun.findMany({ where: { promptVersion: calendarFailureVersion,
+        audit: { path: ["offeringId"], equals: id } } });
+      expect(failures).toMatchObject([
         { outcome: "public_calendar_read_failed", audit: { calendar: "anthony", failure: "PAGE" } },
       ]);
+      const restored=await prisma.courseOffering.findUniqueOrThrow({where:{id}});
+      const runs=await restorations();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({runtimeVersion:runtime,startedAt:restored.monitoringVerifiedAt,
+        status:"COMPLETED",outcome:calendarRestorationOutcome});
+      expect(calendarRestorationSchema.parse(runs[0].audit)).toEqual({
+        key:"anthony",offeringId:id,revision:restored.monitoringRevision,source:verifying.sourceFingerprint,
+        date,version:report.version,previous:verifying.observedAt!.toISOString(),current:restored.monitoringVerifiedAt!.toISOString(),
+        failure:"PAGE",failureRunId:failures[0].id,failureObservedAt:failures[0].startedAt.toISOString(),
+        lastFailureAt:restored.lastFailureAt!.toISOString(),
+      });
+      expect((await post({ ...report, job: await recheck() })).status).toBe(200);
+      expect(await restorations()).toHaveLength(1);
+      expect(await prisma.simulatorSupportIncident.count({where:{offeringId:id}})).toBe(0);
+      expect(await prisma.automationRun.count({where:{promptVersion:calendarRecoveryVersion,
+        audit:{path:["offeringId"],equals:id}}})).toBe(0);
     } finally {
-      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:{in:[calendarCoverageGapVersion,calendarFailureVersion]},
+      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:{in:[calendarCoverageGapVersion,calendarFailureVersion,calendarRestorationVersion]},
         audit:{path:["offeringId"],equals:offeringId}}});
       await prisma.course.delete({ where: { id: course.id } });
       vi.unstubAllEnvs();

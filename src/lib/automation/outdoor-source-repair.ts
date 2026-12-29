@@ -22,7 +22,7 @@ export async function saveCorroboratedWebsite(db:PrismaClient, candidate:Candida
     if(await tx.googlePlaceReview.findFirst({where:{googlePlaceId:c.googlePlaceId!,active:true},select:{id:true}}) ||
         await tx.automationRun.findFirst({where:{status:"RUNNING",promptVersion:"course-support-course-dispatch-v1",
           audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}))return false;
-    const updated=await tx.course.updateMany({where:{
+    const updated=await tx.course.updateManyAndReturn({where:{
       id:c.id,googlePlaceId:c.googlePlaceId,name:c.name,address:c.address,latitude:c.latitude,longitude:c.longitude,
       updatedAt:c.updatedAt,isPublic:true,website:null,detectedBookingUrl:null,providerFamilyKey:"SOURCE_MISSING",
       activeAccessRecipeId:null,bookingMethod:"UNKNOWN",monitoringMode:"AUTOMATIC",
@@ -34,17 +34,48 @@ export async function saveCorroboratedWebsite(db:PrismaClient, candidate:Candida
       monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
       offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
       preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
-    },data:{website}});
-    if(updated.count!==1)return false;
+    },data:{website},select:{updatedAt:true}});
+    if(updated.length!==1)return false;
     const discovery=await tx.courseAutomationDiscovery.create({data:{courseId:c.id,status:"NEEDS_REVIEW",
       sourceUrl:website,evidence:{learnedFrom:"outdoor-exact-place-website",cycle:c.cycle,
         publicPageIdentityMatched:true,calendarVerified:false}},select:{id:true}});
     await tx.courseMonitoringEvent.create({data:{courseId:c.id,incidentId:c.incidentId,eventType:"AUTOMATION_ATTEMPTED",
       source:"COURSE_SUPPORT_RESPONDER",evidenceUrl:website,
       message:"The official site matches the course and address. A public calendar still needs verification.",
-      audit:{action:"outdoor_official_site_recovered",cycle:c.cycle,discoveryId:discovery.id,monitoringProofRecorded:false}}});
+      audit:{action:"outdoor_official_site_recovered",cycle:c.cycle,discoveryId:discovery.id,monitoringProofRecorded:false,
+        revision:c.revision,siteUpdatedMs:+updated[0].updatedAt}}});
     return true;
   },{isolationLevel:"Serializable",timeout:10000});
+}
+
+// A website change intentionally invalidates the local comparison. For a first
+// calendar lead after a no-site recovery, require the exact committed website,
+// incident and discovery. This proves a source change only, never a calendar.
+export async function recentlyRestoredWebsite(db:Pick<PrismaClient,"$queryRaw">,
+  row:{id:string;name:string;cycle:number;failure:string},website:string,before:Date) {
+  if(!["MISSING_SOURCE","MISSING_METADATA"].includes(row.failure) || !Number.isFinite(+before))return false;
+  const [e]=await db.$queryRaw<{matched:boolean}[]>`
+    SELECT true AS matched FROM "Course" c
+      JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+      JOIN "CourseMonitoringEvent" e ON e."courseId"=c.id AND e."incidentId"=i.id
+      JOIN "CourseAutomationDiscovery" d ON d."courseId"=c.id AND d.id=e.audit->>'discoveryId'
+    WHERE c.id=${row.id} AND c.name=${row.name} AND c.website=${website}
+      AND c."isPublic" AND c."detectedBookingUrl" IS NULL AND c."activeAccessRecipeId" IS NULL
+      AND c."providerFamilyKey"='SOURCE_MISSING' AND c."monitoringMode"='AUTOMATIC'
+      AND i.status='NEEDS_HUMAN' AND i.cycle=${row.cycle} AND i."failureClass"::text=${row.failure}
+      AND i."activeRealSearchCount"=0 AND i."activeBatchId" IS NULL AND i."decisionAt" IS NULL
+      AND i."decisionActorId" IS NULL AND i.resolution IS NULL AND i."resolvedAt" IS NULL
+      AND e."eventType"='AUTOMATION_ATTEMPTED' AND e.source='COURSE_SUPPORT_RESPONDER'
+      AND e."evidenceUrl"=c.website AND e.audit->>'action'='outdoor_official_site_recovered'
+      AND e.audit->'cycle'=to_jsonb(i.cycle) AND e.audit->'revision'=to_jsonb(i.revision)
+      AND e.audit->'siteUpdatedMs'=to_jsonb((extract(epoch FROM c."updatedAt")*1000)::bigint)
+      AND e.audit->'monitoringProofRecorded'='false'::jsonb
+      AND c."updatedAt"<=${before} AND e."occurredAt"<=${before} AND e."occurredAt"> ${new Date(+before-86400000)}
+      AND d."sourceUrl"=c.website AND d.status='NEEDS_REVIEW' AND d."createdAt"<=${before}
+      AND d.evidence->>'learnedFrom'='outdoor-exact-place-website' AND d.evidence->'cycle'=to_jsonb(i.cycle)
+      AND d.evidence @> '{"publicPageIdentityMatched":true,"calendarVerified":false}'::jsonb
+    LIMIT 1`;
+  return e?.matched===true;
 }
 
 // The signed receipt must be from this verification attempt and this exact

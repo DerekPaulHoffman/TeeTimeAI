@@ -4,6 +4,7 @@ import { LOCAL_READER_MAX_CLOCK_SKEW_MS } from "@/lib/local-reader/contracts";
 import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
 import { calendarDates, calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
+import { calendarRestorationOutcome, calendarRestorationSchema, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 import type { RecoveryReceipt } from "./responder-progress-proof";
 
 export const progressVersion = "responder-progress-v1";
@@ -25,8 +26,14 @@ const readerVersions = z.array(releaseSha).max(8);
 const calendarAttempt = z.object({
   key:calendarKey, observedAt:z.number().int().positive(), readerVersion:releaseSha,
   failure:z.enum(["PAGE","IDENTITY","CALENDAR","TIMEOUT"]).nullable(),
+  awaitingConfirmation:z.literal(true).optional(),
   nextCheckAt:z.number().int().positive().optional(),
-}).strict();
+}).strict().refine(a=>!a.awaitingConfirmation || a.failure===null);
+const calendarReturn = z.object({
+  key:calendarKey,failed:z.number().int().positive(),first:z.number().int().positive(),
+  second:z.number().int().positive(),accepted:z.number().int().positive(),
+}).strict().refine(r=>r.failed<r.first && r.first<r.second && r.second<=r.accepted &&
+  r.second-r.first<=2*calendarMaxAge && r.accepted-r.second<=90_000);
 const nativeReaderSchema = z.object({
   expected:releaseSha, observed:readerVersions,
   status:z.enum(["current","updating","overdue","unavailable"]),
@@ -68,6 +75,7 @@ export const sampleSchema = z.object({
   readerTransitionIds:z.array(z.string().min(1).max(128)).max(5).optional(),
   nativeReader:nativeReaderSchema.optional(),
   calendarActivity:z.array(calendarAttempt).max(8).optional(),
+  calendarReturn:calendarReturn.optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerObservedAt:z.number().int().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
@@ -133,12 +141,23 @@ export function calendarActivitySummary(sample:Progress,now:number) {
   if (!attempts?.length) return null;
   const latest=Math.max(...attempts.map(a=>a.observedAt));
   const failed=attempts.filter(a=>a.failure!==null);
+  const pending=attempts.filter(a=>a.awaitingConfirmation);
   const next=Math.min(...failed.map(a=>a.nextCheckAt ?? Infinity));
   return {
     recent:now-latest<=calendarMaxAge,
     failed:[...new Set(failed.map(a=>venueNames[a.key]))].sort(),
+    ...(pending.length?{confirming:[...new Set(pending.map(a=>venueNames[a.key]))].sort()}:{}),
     nextRetry:Number.isFinite(next) && next>now ? next : null,
   };
+}
+
+export const calendarReturnWindow=24*60*minute;
+export function calendarReturnSummary(sample:Progress,now:number) {
+  const r=sample.calendarReturn;
+  if(!r || sample.evidenceVersion!==6 || now<sample.checked || now-sample.checked>maxSampleGap ||
+      r.accepted>sample.checked || now-r.accepted>calendarReturnWindow ||
+      sample.calendarActivity?.some(a=>a.key===r.key && (a.failure || a.awaitingConfirmation))) return null;
+  return {name:venueNames[r.key],at:r.accepted};
 }
 
 /** Only fresh, fully validated calendar observations can prove an update.
@@ -316,8 +335,34 @@ export function originalCalendarEvidence(row:CourseOffering,state:SimulatorCalen
   return {read,paired:fromReceipt || fromHistory};
 }
 
-export function progressCalendarStatus(rows:readonly {offering:CourseOffering & {course:{timeZone:string}};
-  calendar:SimulatorCalendar|null}[],checked:number,previousChecked?:number) {
+type CalendarSnapshot={offering:CourseOffering & {course:{timeZone:string}};calendar:SimulatorCalendar|null};
+
+// A reader returning after an outage is operational history, separate from
+// incident resolutions, original-venue repair totals and continuity evidence.
+export function verifiedCalendarReturn(rows:readonly CalendarSnapshot[],run:{
+  promptVersion:string;outcome:string|null;status:string;runtimeVersion:string|null;
+  startedAt:Date;completedAt:Date|null;audit:unknown;
+}|null,checked:number) {
+  if(!run || run.status!=="COMPLETED" || run.promptVersion!==calendarRestorationVersion ||
+      run.outcome!==calendarRestorationOutcome || !releaseSha.safeParse(run.runtimeVersion).success ||
+      !run.completedAt || +run.completedAt>checked || checked-+run.completedAt>calendarReturnWindow) return;
+  const parsed=calendarRestorationSchema.safeParse(run.audit);
+  if(!parsed.success) return;
+  const a=parsed.data, second=Date.parse(a.current);
+  const matches=rows.filter(r=>r.offering.id===a.offeringId);
+  if(matches.length!==1 || +run.startedAt!==second) return;
+  const {offering,calendar}=matches[0], zone=offering.course.timeZone;
+  if(!calendar || !calendar.observedAt || !offering.lastFailureAt || !offering.verifiedAt ||
+      !healthyProgressCalendar(offering,calendar,zone,checked) || offering.monitoringRevision!==a.revision ||
+      eligibleCalendar(offering,zone,new Date(checked))!==a.key || calendar.sourceFingerprint!==a.source ||
+      +offering.lastFailureAt!==Date.parse(a.lastFailureAt) || +offering.verifiedAt>Date.parse(a.failureObservedAt) ||
+      +calendar.observedAt<second || (+calendar.observedAt===second && calendar.readerVersion!==a.version)) return;
+  const result=calendarReturn.safeParse({key:a.key,failed:+offering.lastFailureAt,
+    first:Date.parse(a.previous),second,accepted:+run.completedAt});
+  return result.success ? result.data : undefined;
+}
+
+export function progressCalendarStatus(rows:readonly CalendarSnapshot[],checked:number,previousChecked?:number) {
   const healthy=rows.length>0 && rows.every(({offering,calendar})=>
     !!calendar && healthyProgressCalendar(offering,calendar,offering.course.timeZone,checked));
   // Only settled reads can explain an interrupted report. A failed read
@@ -329,12 +374,20 @@ export function progressCalendarStatus(rows:readonly {offering:CourseOffering & 
         calendar.sourceFingerprint!==getSimulatorOfferingSourceFingerprint(offering)) continue;
     const key=eligibleCalendar(offering,offering.course.timeZone,new Date(checked));
     if (!key || !offering.verifiedAt || offering.verifiedAt>at) continue;
-    if (calendar.failure===null) {
+    const confirming=calendar.failure===null && offering.monitoringState==="VERIFYING" &&
+      !!offering.monitoringVerifiedAt && !!offering.lastFailureAt &&
+      offering.monitoringVerifiedAt<offering.lastFailureAt && offering.lastFailureAt<at;
+    if (confirming) {
+      const days=calendarDays.safeParse(calendar.days);
+      if (offering.automationEligibility!=="ALLOWED" || !days.success ||
+          !validCalendarDays(key,days.data.map(d=>d.date),days.data)) continue;
+    } else if (calendar.failure===null) {
       if (!healthyProgressCalendar(offering,calendar,offering.course.timeZone,checked)) continue;
     } else if (offering.monitoringState!=="DEGRADED_RETRYING" || calendar.days!==null ||
         !offering.lastFailureAt || offering.lastFailureAt<at || +offering.lastFailureAt>checked) continue;
     const attempt=calendarAttempt.safeParse({key,observedAt:+at,readerVersion:calendar.readerVersion,
-      failure:calendar.failure,...(!calendar.leaseToken && +calendar.nextCheckAt>checked ?
+      failure:calendar.failure,...(confirming?{awaitingConfirmation:true}:{}),
+      ...(!calendar.leaseToken && +calendar.nextCheckAt>checked ?
         {nextCheckAt:+calendar.nextCheckAt}:{})});
     if (attempt.success) calendarActivity.push(attempt.data);
   }

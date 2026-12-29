@@ -73,6 +73,28 @@ it("shows failed calendars and pending updates without implying a stale reader i
     cleanup();
   }
 });
+it("shows the pending confirmation and later automatic recovery apart from original venue counts",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(0), key="concord";
+  const recovering={...row,audit:{...row.audit,calendars:0,calendarActivity:[{key,observedAt:+now-30000,
+    readerVersion:"a".repeat(40),failure:null,awaitingConfirmation:true}]}};
+  report.mockResolvedValueOnce(recovering);
+  await show({});
+  expect(screen.getByText(/Waiting for a second check at Concord/)).toBeTruthy();
+  expect(screen.queryByText(/calendar recovered automatically/)).toBeNull();
+  cleanup();
+  const verified={...row,audit:{...row.audit,calendarReturn:{key,failed:+now-400000,
+    first:+now-180000,second:+now-96000,accepted:+now-80000}}};
+  report.mockResolvedValueOnce(verified);
+  await show({});
+  expect(screen.getByText(/Concord calendar recovered automatically/)).toBeTruthy();
+  expect(screen.getByText(/0 today · 8 in 7 days/)).toBeTruthy();
+  cleanup();
+  vi.setSystemTime(+now+17*60000);
+  report.mockResolvedValueOnce(verified);
+  await show({});
+  expect(screen.queryByText(/calendar recovered automatically/)).toBeNull();
+});
 it("warns on the overview even when dispatch is current and another interruption is present",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
   report.mockResolvedValueOnce(receipt(22*3600000));

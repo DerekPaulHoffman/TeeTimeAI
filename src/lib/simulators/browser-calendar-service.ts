@@ -20,8 +20,9 @@ import { calendarRecoveryVersion, confirmCalendarPair } from "./calendar-recover
 import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion } from "./calendar-coverage-gap";
+import { calendarFailureVersion, calendarRestoration, calendarRestorationOutcome, calendarRestorationVersion } from "./calendar-restoration";
 
-export const calendarFailureVersion = "simulator-calendar-failure-v1";
+export { calendarFailureVersion };
 const include = { course: { select: { timeZone: true } }, publicCalendar: true } as const;
 
 export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; retryCalendar?:true; calendarDueInMs?:number }> {
@@ -34,8 +35,8 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
       publicAccessStatus: "PUBLIC",
       bookingUrl: { in: Object.values(calendars).map((v) => v.booking) },
     },
-    select: { id: true, monitoringState:true, monitoringMode:true,
-      publicCalendar: { select: { nextCheckAt: true, failure:true, leaseExpiresAt:true } } },
+    select: { id: true, monitoringState:true, monitoringMode:true, monitoringVerifiedAt:true, lastFailureAt:true,
+      publicCalendar: { select: { nextCheckAt: true, observedAt:true, failure:true, leaseExpiresAt:true } } },
     take: 8,
   });
   candidates.sort(
@@ -48,9 +49,12 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
     if (calendar && until>0) {
       // Empty polls normally sleep 30s and may then wait another 15s for
       // a tick. Give the reader a relative wake hint for the nearest
-      // healthy refresh. A wake must still request a new server lease.
+      // healthy refresh or post-failure confirmation. A wake still needs a lease.
+      const confirming = candidate.monitoringState === "VERIFYING" && candidate.monitoringVerifiedAt &&
+        candidate.lastFailureAt && candidate.monitoringVerifiedAt < candidate.lastFailureAt &&
+        calendar.observedAt && calendar.observedAt > candidate.lastFailureAt;
       if (!retryCalendar && until<=45_000 && candidate.monitoringMode==="AUTOMATIC" &&
-          candidate.monitoringState==="HEALTHY" && calendar.failure===null && !calendar.leaseExpiresAt)
+          (candidate.monitoringState==="HEALTHY" || confirming) && calendar.failure===null && !calendar.leaseExpiresAt)
         return {job:null,calendarDueInMs:until};
       break;
     }
@@ -161,6 +165,8 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           startedAt: observedAt, completedAt: acceptedAt, audit: {
             offeringId: row.id, calendar: job.key, failure: result.failure, readerVersion: version,
             sourceFingerprint: state.leaseSource, previousObservedAt: state.observedAt?.toISOString() ?? null,
+            revision: row.monitoringRevision,
+            priorVerifiedAt: state.sourceFingerprint === state.leaseSource ? row.monitoringVerifiedAt?.toISOString() ?? null : null,
           },
         } });
       }
@@ -213,6 +219,21 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           promptVersion:calendarRecoveryVersion, runtimeVersion:getAutomationRuntimeVersion(),
           status:"COMPLETED", completedAt:now, outcome:"public_calendar_verified", audit:pair,
         } });
+        else {
+          // Zero closures can also mean an active alert or a protected incident.
+          // Recheck the detached scope before recording a calendar-only recovery.
+          const runtimeVersion = getAutomationRuntimeVersion();
+          const audit = await calendarRestoration(tx, row, job.key, pair, acceptedAt, runtimeVersion);
+          if (audit && await tx.courseOffering.findFirst({
+            where: { id: row.id, monitoringRevision: row.monitoringRevision, monitoringState: "HEALTHY",
+              monitoringVerifiedAt: observedAt, lastFailureAt: row.lastFailureAt,
+              simulatorSupportIncident: null, ...detached.offering },
+            select: { id: true },
+          })) await tx.automationRun.create({ data: {
+            promptVersion: calendarRestorationVersion, runtimeVersion, auditSchemaVersion: 1,
+            status: "COMPLETED", startedAt: observedAt, completedAt: acceptedAt, outcome: calendarRestorationOutcome, audit,
+          } });
+        }
       } else if (!days) {
         await tx.simulatorSupportIncident.updateMany({
           where:{ ...detached, status:"RESOLVED", reason:{ in:["DISCOVERY_CODE_REPAIR","PUBLIC_CALENDAR_FAILED"] } },
