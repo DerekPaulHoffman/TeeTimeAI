@@ -85,9 +85,37 @@ describe("signed-out simulator calendar evidence", () => {
       const browser = { newContext: async () => context, close: vi.fn(async () => {}) } as unknown as
         Awaited<ReturnType<typeof browserLauncher.launchPublicReadBrowser>>;
       const run = () => readCalendar(job(), controller.signal, stage => events.push(stage));
-      return { prepare, launch, first, second, browser, goto, controller, createProxy, proxy, events, run,
+      return { prepare, launch, first, second, browser, page, goto, controller, createProxy, proxy, events, run,
         elapsed: (ms: number) => clock.mockReturnValue(start + ms) };
     }
+    it.each(["shattuck", "anthony"] as const)("allows a delayed exact name at %s without a second visit", async key => {
+      const t = isolatedRead();
+      const venue = calendars[key];
+      t.prepare.mockResolvedValue(t.first);
+      t.launch.mockResolvedValue(t.browser);
+      t.goto.mockResolvedValue({ status: () => 200 });
+      const waitFor = vi.fn(async ({ timeout = 5000 } = {}) => {
+        if (timeout < 6100) throw new Error("Name still loading");
+        t.elapsed(7100);
+      });
+      const getByText = vi.fn(() => ({ first: () => ({ waitFor }) }));
+      const innerText = vi.fn().mockResolvedValue(venue.address);
+      Object.assign(t.page, { url: () => venue.root, getByText, locator: () => ({ innerText }) });
+      const run = () => readCalendar({ ...job(), key }, t.controller.signal, phase => {
+        t.events.push(phase);
+        if (phase === "CALENDAR") throw new Error("Stop before the sheet");
+      });
+      expect(await run()).toEqual({ failure: "CALENDAR" });
+      expect(t.events).toContain("CALENDAR");
+      expect(getByText).toHaveBeenCalledExactlyOnceWith(venue.name, { exact: true });
+      expect(waitFor).toHaveBeenCalledExactlyOnceWith({ timeout: 12000 });
+      expect(t.goto).toHaveBeenCalledOnce();
+      expect(t.first.cleanup).toHaveBeenCalledOnce();
+      innerText.mockResolvedValue("Wrong address");
+      expect(await run()).toEqual({ failure: "IDENTITY" });
+      expect(t.goto).toHaveBeenCalledTimes(2);
+      expect(t.first.cleanup).toHaveBeenCalledTimes(2);
+    });
     it.each([25_000, 27_000])("recreates Chrome before navigation after %i ms without resetting the lease", async elapsed => {
       const t = isolatedRead();
       t.prepare.mockResolvedValueOnce(t.first).mockImplementationOnce(async () => {
@@ -161,6 +189,11 @@ describe("signed-out simulator calendar evidence", () => {
     expect(calendarPhaseBudget("navigation", 65000)).toBe(35000);
     expect(calendarPhaseBudget("navigation", 45000)).toBe(25000);
     expect(calendarPhaseBudget("navigation", 2000)).toBe(2000);
+    expect(calendarPhaseBudget("identity", 65000)).toBe(12000);
+    expect(calendarPhaseBudget("identity", 23500)).toBe(8500);
+    expect(calendarPhaseBudget("identity", 20000)).toBe(5000);
+    expect(calendarPhaseBudget("identity", 2900)).toBe(2900);
+    expect(() => calendarPhaseBudget("identity", 900)).toThrow();
     for (const left of [0, -100, Number.NaN, 999]) expect(() => calendarPhaseBudget("launch", left)).toThrow();
   });
   it("accepts Snap's default-hour dated URL while rejecting changed intent or unknown query values", () => {

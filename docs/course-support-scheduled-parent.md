@@ -106,6 +106,11 @@ report retained the first read, both reads match the same source, reader,
 revision and date, and the second began within one lease of the report.
 An active lease by itself never counts as a completed read.
 
+At The Shattuck and Mount Anthony, the name can load after the page
+appears. The reader may spend up to twelve seconds waiting for the exact
+venue name when there is spare time. It still checks the street address
+and dated sheet in the same visit and keeps the original deadline.
+
 Spokane County lists three public courses on one booking service. The
 responder checks each named course independently, including MeadowWood
 when it is present only on the larger outdoor roster. Within one sweep,

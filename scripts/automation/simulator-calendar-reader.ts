@@ -213,10 +213,15 @@ export function calendarPageMatches(key: CalendarKey, raw: string, date: string)
 // Spend only the unused part of this lease. Never navigate twice or extend it.
 const afterLaunchReserve = 35_000;
 const minimumRelaunchWindow = afterLaunchReserve + 5_000;
-export function calendarPhaseBudget(phase: "launch" | "navigation", left: number) {
-  const reserve = phase === "launch" ? afterLaunchReserve : 20_000;
+const phaseLimits = {
+  launch: { cap: 25_000, reserve: afterLaunchReserve },
+  navigation: { cap: 35_000, reserve: 20_000 },
+  identity: { cap: 12_000, reserve: 15_000 },
+};
+export function calendarPhaseBudget(phase: keyof typeof phaseLimits, left: number) {
+  const { cap, reserve } = phaseLimits[phase];
   if (!Number.isFinite(left) || left < 1000) throw Error("Calendar deadline elapsed");
-  return Math.min(phase === "launch" ? 25_000 : 35_000, Math.max(Math.min(left, 5000), left - reserve));
+  return Math.min(cap, Math.max(Math.min(left, 5000), left - reserve));
 }
 export async function readCalendar(input: unknown, signal: AbortSignal,
   progress?: (stage: "LAUNCH" | "RELAUNCH" | "NAVIGATION" | "IDENTITY" | "CALENDAR") => void): Promise<Result> {
@@ -355,7 +360,11 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
     phase = "IDENTITY";
     progress?.(phase);
     if (snap) {
-      await page.getByText(calendars[key].name, { exact: true }).first().waitFor();
+      // The venue name can render well after DOMContentLoaded. Spend only
+      // spare time on this same page and still require the exact address.
+      await page.getByText(calendars[key].name, { exact: true }).first().waitFor({
+        timeout: calendarPhaseBudget("identity", finishBy - Date.now()),
+      });
       requireProof((await page.locator("body").innerText()).includes(calendars[key].address));
     } else if (backNineKey) {
       await page.getByText("Members Only", { exact: true }).first().waitFor({ timeout: 12000 });
