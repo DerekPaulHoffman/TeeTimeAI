@@ -17,6 +17,7 @@ import {
   type CalendarJob,
 } from "./browser-calendar";
 import { calendarRecoveryVersion, confirmCalendarPair } from "./calendar-recovery";
+import { calendarReaderTransition } from "./calendar-reader-transition";
 import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion } from "./calendar-coverage-gap";
@@ -239,6 +240,15 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           where:{ ...detached, status:"RESOLVED", reason:{ in:["DISCOVERY_CODE_REPAIR","PUBLIC_CALENDAR_FAILED"] } },
           data:{ status:"AUTO_INVESTIGATING", reason:"PUBLIC_CALENDAR_FAILED", firstSeenAt:now, resolvedAt:null, retryAt:now },
         });
+      }
+      if (days && alreadyVerified && !state.failure && state.readerVersion !== version &&
+          state.observedAt && +row.monitoringVerifiedAt! === +state.observedAt && state.observedAt < observedAt) {
+        const change = calendarReaderTransition({
+          offeringId: row.id, source: state.leaseSource, revision: row.monitoringRevision,
+          observedAt: +observedAt, dates: days.map(day => day.date),
+          previousVersion: state.readerVersion, readerVersion: version,
+        }, acceptedAt, getAutomationRuntimeVersion());
+        if (change) await tx.automationRun.create({ data: change });
       }
       if (coverageGap) await tx.automationRun.create({data:{
         promptVersion:calendarCoverageGapVersion,runtimeVersion:getAutomationRuntimeVersion(),auditSchemaVersion:1,

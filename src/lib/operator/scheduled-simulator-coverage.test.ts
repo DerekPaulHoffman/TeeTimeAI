@@ -7,6 +7,7 @@ import {
 import { browserFamily, calendarMaxAge, calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint as fingerprint } from "@/lib/simulators/source-fingerprint";
 import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+import { calendarReaderTransition } from "@/lib/simulators/calendar-reader-transition";
 
 const db = vi.hoisted(() => ({
   automationRun: { findMany: vi.fn() }, courseOffering: { findMany: vi.fn() },
@@ -66,7 +67,7 @@ function run(id: string, at = +now - 30 * minute) {
 }
 const recipe = { id: "recipe", hash, courseId: offering(local).courseId, offeringId: local };
 function seed(reports: unknown[], rows: unknown[] = [], history: unknown[] = [], recipes: unknown[] = []) {
-  db.automationRun.findMany.mockImplementation(({ where }) => where.promptVersion === progressVersion ? reports : history);
+  db.automationRun.findMany.mockImplementation(async ({ where }) => where.promptVersion === progressVersion ? reports : history);
   db.courseOffering.findMany.mockResolvedValue(rows);
   db.courseAccessRecipe.findMany.mockResolvedValue(recipes);
 }
@@ -199,5 +200,53 @@ describe("rolling calendar coverage", () => {
       seed([report([berlin], [{ ...live.read, ...change }]), prior], [live.row]);
       expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
     }
+  });
+
+  it("confirms the next read after a reader update before a second ten-minute report", async () => {
+    const before = "b".repeat(40);
+    const old = report([berlin], [{...earlier.read,readerVersion:before}], checked - 10 * minute);
+    const first = calendar(checked - 4 * minute);
+    const receipt = calendarReaderTransition({...first.read,previousVersion:before},
+      new Date(first.read.observedAt + 8000), "d".repeat(40))!;
+    const pair = {first:new Date(first.read.observedAt),last:new Date(live.read.observedAt)};
+    seed([old], [first.row], [receipt]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    seed([old], [live.row], [receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual(pair);
+    seed([latest,old], [live.row], [receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual(pair);
+    seed([latest,old], [live.row], [receipt, {...receipt,audit:{offeringId:local}}]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual(pair);
+    seed([latest,old], [live.row], [receipt, {...receipt,audit:{offeringId:receipt.audit.offeringId}}]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    // An intermediate sample can have the first new reading only.
+    const waiting = report([], [first.read], checked - 3 * minute);
+    seed([waiting,old], [live.row]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual(pair);
+    seed([waiting], [live.row]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+  });
+
+  it("rejects duplicate, wrong, stale or failed transition evidence without hiding other coverage", async () => {
+    const before = "b".repeat(40), first = calendar(checked - 4 * minute);
+    const old = report([berlin], [{...earlier.read,readerVersion:before}], checked - 10 * minute);
+    const receipt = calendarReaderTransition({...first.read,previousVersion:before},
+      new Date(first.read.observedAt + 8000), "d".repeat(40))!;
+    const stale = calendar(live.read.observedAt - 2 * calendarMaxAge - 1);
+    for (const history of [
+      [], [receipt, receipt], [{...receipt,status:"FAILED"}], [{...receipt,completedAt:new Date(live.read.observedAt)}],
+      [calendarReaderTransition({...stale.read,previousVersion:before},new Date(stale.read.observedAt+8000),runtime)],
+      ...[{offeringId:local},{source:"e".repeat(64)},{revision:1},{previousVersion:runtime},
+        {previousVersion:"e".repeat(40)},{readerVersion:"e".repeat(40)},{dates:["2026-12-25"]},
+        {observedAt:live.read.observedAt}].map(change=>[{...receipt,audit:{...receipt.audit,...change}}]),
+    ]) {
+      seed([latest, old], [live.row], history);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+    seed([latest,old], [{...live.row,lastFailureAt:receipt.startedAt}], [receipt]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    seed([latest,old], [live.row]);
+    db.automationRun.findMany.mockResolvedValueOnce([latest,old]).mockRejectedValueOnce(new Error("unavailable"));
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
   });
 });

@@ -45,6 +45,7 @@ function fixture() {
     readProductionProof: vi.fn(() => ({ source: "git", state: "READY", branch: "main", commitSha: CURRENT,
       deploymentId: "dpl_qualified", aliases: ["teetimespot.com", "www.teetimespot.com"] })),
     git: vi.fn((cwd: string, args: string[]) => {
+      if (args[0] === "ls-remote") return CURRENT + "\trefs/heads/main";
       if (args[0] === "merge-base") return "";
       if (args[0] === "status") return "";
       if (args[0] === "branch") return launcher.branch;
@@ -274,6 +275,19 @@ describe("original Desktop full-repair continuation", () => {
         expect(existsSync(f.marker)).toBe(false);
       });
 
+    it.each(["different deployment", "changed alias", "no proof"])("preserves the single wake on %s after native observation", async reason => {
+      const f = contract(), proof = f.deps.readProductionProof.getMockImplementation()!();
+      f.deps.readProductionProof.mockReturnValueOnce(proof);
+      if (reason === "no proof") f.deps.readProductionProof.mockImplementationOnce(() => { throw Error("timeout"); });
+      else f.deps.readProductionProof.mockReturnValueOnce(reason === "changed alias"
+        ? { ...proof, aliases: ["teetimespot.com"] } : { ...proof, deploymentId: "dpl_other" });
+      await expect(f.run({sharedWriterTick:tick})).resolves.toMatchObject({messageRequired:false,monitoringVerified:false});
+      expect(f.deps.readProductionProof).toHaveBeenCalledTimes(2);
+      expect(existsSync(f.marker)).toBe(false);
+      expect(existsSync(join(f.selected, ".codex-artifacts", `desktop-writer-${tick}.private.json`))).toBe(false);
+      expect(f.client.close).toHaveBeenCalledOnce();
+    });
+
     it("binds renewal, offline tests and the authorized pre-push checkpoint to the recovered owner in order", async () => {
       const f = contract();
       const guide = readFileSync(resolve("docs", "course-support-full-repair-continuation.md"));
@@ -281,9 +295,11 @@ describe("original Desktop full-repair continuation", () => {
       const { prompt } = await f.run();
       const section = guide.toString("utf8").split("## CONTRACT_IMPLEMENTATION")[1].split("## Other continuation modes")[0];
       expect(prompt).toContain(createHash("sha256").update(guide).digest("hex"));
+      expect(prompt).toContain("Ready Git deployment dpl_qualified");
       for (const [text, ref] of [[prompt, f.item.batchReference], [section, "<reference>"]]) {
         let previous = -1;
-        for (const step of [`recover --batch-ref ${ref}`, `packet --batch-ref ${ref}`, "ownedLeaseSnapshotAt",
+        for (const step of ["Before recovery, check remote main and both production aliases", `recover --batch-ref ${ref}`,
+          "After recovery, recheck remote main and both production aliases", `packet --batch-ref ${ref}`, "ownedLeaseSnapshotAt",
           `heartbeat --batch-ref ${ref} --status IMPLEMENTING`, "heartbeatRecorded=true", "releaseSha=null", "leaseExpiresAt",
           "every four minutes", "focused offline tests", "git rev-parse HEAD",
           `heartbeat --batch-ref ${ref} --status VERIFYING --release-sha <sha>`]) {
@@ -340,6 +356,7 @@ describe("original Desktop full-repair continuation", () => {
       expect(prompt).not.toContain(path);
       expect(f.deps.git).toHaveBeenCalledWith(f.selected,
         ["log", "-1", "--full-history", "--format=%H", BEFORE + ".." + CURRENT, "--", ":(icase,literal)" + path]);
+      expect(f.deps.git).toHaveBeenCalledWith(f.selected, ["ls-remote", "--exit-code", "origin", "refs/heads/main"]);
       expect(JSON.parse(readFileSync(f.marker, "utf8"))).toMatchObject({ continuationMode: "CONTRACT_IMPLEMENTATION",
         plannedPathCount: 1, priorTurnId: TURN, childThreadId: CHILD, status: "REQUESTED_NOT_ACKNOWLEDGED" });
       const next = "c".repeat(40), git = f.deps.git.getMockImplementation()!;
@@ -374,7 +391,7 @@ describe("original Desktop full-repair continuation", () => {
       expect(await f.run(change)).toEqual({ messageRequired: false, monitoringVerified: false,
         outcome: ["imported", "dirty"].includes(scenario) ? "already_requested" : "original_recovery_unconfirmed" });
       expect(f.deps.clientFactory).toHaveBeenCalledOnce();
-      expect(f.deps.readProductionProof).toHaveBeenCalledOnce();
+      expect(f.deps.readProductionProof).toHaveBeenCalledTimes(2);
       expect(readFileSync(f.marker, "utf8")).toBe(saved);
     });
 
@@ -390,11 +407,18 @@ describe("original Desktop full-repair continuation", () => {
     });
 
     it.each(["changed-base", "dirty", "branch", "other-worker", "active", "failed", "future", "path-history",
-      "not-ready", "worker-moved", "main-moved", "dirty-after-read", "origin-moved"])("preserves the contract wake on %s", async scenario => {
+      "not-ready", "worker-moved", "main-moved", "dirty-after-read", "origin-moved",
+      "remote-moved", "remote-absent", "remote-ambiguous", "remote-error"])("preserves the contract wake on %s", async scenario => {
       const f = contract(), git = f.deps.git.getMockImplementation()!, request = f.client.request.getMockImplementation()!;
       if (scenario === "not-ready") f.deps.readProductionProof.mockReturnValue(null as never);
       f.deps.git.mockImplementation((cwd, args) => {
         if (scenario === "path-history" && args[0] === "log") return "d".repeat(40);
+        if (args[0] === "ls-remote") {
+          if (scenario === "remote-error") throw Error("unavailable");
+          if (scenario === "remote-absent") return "";
+          if (scenario === "remote-moved") return BEFORE + "\trefs/heads/main";
+          if (scenario === "remote-ambiguous") return CURRENT + "\trefs/heads/main\n" + BEFORE + "\trefs/heads/main";
+        }
         if (f.deps.clientFactory.mock.calls.length && scenario === "dirty-after-read" && cwd === f.worker && args[0] === "status") return " M changed.ts";
         if (f.deps.clientFactory.mock.calls.length && scenario === "origin-moved" && args[1] === "origin/main") return BEFORE;
         if (cwd === f.worker && args[0] === "status" && scenario === "dirty") return " M changed.ts";

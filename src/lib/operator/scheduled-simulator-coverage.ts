@@ -11,6 +11,7 @@ import {
 } from "@/lib/automation/simulator-revalidation-observation";
 import { prisma } from "@/lib/prisma";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { previousCalendarReads, type TransitionCandidate } from "@/lib/simulators/calendar-reader-transition";
 
 type Offering = RevalidationCurrentOffering & { publicCalendar: SimulatorCalendar | null };
 type Report = { startedAt: Date; completedAt: Date | null; audit: unknown };
@@ -26,7 +27,8 @@ function report(row: Report | undefined, cutoff: number) {
   return sample;
 }
 
-function calendarPair(row: Offering, latest: Progress, previous: Progress | null, now: Date): MonitoringPair | undefined {
+function calendarPair(row: Offering, latest: Progress, previous: Progress | null, now: Date,
+  updates: TransitionCandidate[]): MonitoringPair | undefined {
   const state = row.publicCalendar, zone = row.course.timeZone;
   if (!state?.observedAt || !healthyProgressCalendar(row, state, zone, +now)) return;
   const retained = latest.venueCoverage?.calendarReads.filter(r => r.offeringId === row.id);
@@ -40,10 +42,12 @@ function calendarPair(row: Offering, latest: Progress, previous: Progress | null
   if (!prior || prior.cohort !== latest.cohort) return;
   const proof = originalCalendarEvidence(row, state, zone, same ? latest.checked : +now, prior, []);
   const first = prior.venueCoverage?.calendarReads.find(r => r.offeringId === row.id);
-  if (!proof?.paired || !first || first.readerVersion !== proof.read.readerVersion) return;
+  if (!proof || !first) return;
   if (same && (retained[0].source !== proof.read.source || retained[0].revision !== proof.read.revision ||
       retained[0].readerVersion !== proof.read.readerVersion ||
       retained[0].dates.join() !== proof.read.dates.join())) return;
+  if (proof.transition) updates.push(proof.transition);
+  if (!proof.paired || first.readerVersion !== proof.read.readerVersion) return;
   return { first: new Date(first.observedAt), last: state.observedAt };
 }
 
@@ -96,9 +100,22 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
     select: { startedAt: true, completedAt: true, audit: true },
   });
   const latest = report(reports[0], +now);
-  const ids = latest?.venueCoverage?.simulators;
-  if (!latest || !ids?.length) return pairs;
+  if (!latest?.venueCoverage) return pairs;
   const previous = report(reports[1], latest.checked);
+  // If the first new observation was sampled before its confirmation, the
+  // latest report still nominates the rolling calendar, but no longer lists
+  // it as verified. Retain the prior membership only across that transition.
+  const ids = [...latest.venueCoverage.simulators];
+  if (previous?.cohort === latest.cohort) {
+    for (const read of latest.venueCoverage.calendarReads) {
+      const before = previous.venueCoverage?.calendarReads.filter(r => r.offeringId === read.offeringId);
+      if (!ids.includes(read.offeringId) && !latest.venueCoverage.outdoor.includes(read.offeringId) &&
+          previous.venueCoverage?.simulators.includes(read.offeringId) && before?.length === 1 &&
+          before[0].readerVersion !== read.readerVersion && before[0].source === read.source &&
+          before[0].revision === read.revision && before[0].observedAt < read.observedAt) ids.push(read.offeringId);
+    }
+  }
+  if (!ids.length || ids.length > 8) return pairs;
   const offerings = await prisma.courseOffering.findMany({
     where: {
       id: { in: ids }, active: true, kind: "SIMULATOR", monitoringState: "HEALTHY",
@@ -111,16 +128,21 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
     },
   });
   const rentals: Offering[] = [];
+  const updates: TransitionCandidate[] = [];
   for (const row of offerings) {
     if (!ids.includes(row.id) || row.simulatorSupportIncident?.status !== "RESOLVED" ||
         offerings.some(other => other !== row && other.courseId === row.courseId)) continue;
     if (row.providerFamilyKey === browserFamily) {
-      const pair = calendarPair(row, latest, previous, now);
+      const pair = calendarPair(row, latest, previous, now, updates);
       if (pair) pairs.set(row.courseId, pair);
     } else if (!row.publicCalendar && !latest.venueCoverage?.calendarReads.some(r => r.offeringId === row.id)) {
       rentals.push(row);
     }
   }
-  await scheduledRentals(rentals, now, pairs);
+  const [, firstReads] = await Promise.all([scheduledRentals(rentals, now, pairs), previousCalendarReads(prisma, updates, +now)]);
+  for (const row of offerings) {
+    const first = firstReads.get(row.id), last = row.publicCalendar?.observedAt;
+    if (first && last) pairs.set(row.courseId, { first, last });
+  }
   return pairs;
 }

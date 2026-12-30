@@ -19,6 +19,7 @@ import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { previousCalendarReads } from "@/lib/simulators/calendar-reader-transition";
 import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
 import { readReaderProgress, liveReaderBuildId } from "@/lib/local-reader/heartbeat-gap";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
@@ -155,7 +156,7 @@ async function main(){
     return evidence ? [[o.id,evidence] as const] : [];
   }));
   const rentalCoverageSince=previous?.checked??checked;
-  const [sheets,workers,confirmations]=await Promise.all([
+  const [sheets,workers,confirmations,readerPairs]=await Promise.all([
     sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
@@ -167,6 +168,7 @@ async function main(){
       return {id:o.id,current:result.proof,delayed:result.delayed,
         covered:!!history && recurringIntervalCovered(history,o,rentalCoverageSince,checked)};
     })),
+    previousCalendarReads(prisma,[...calendarEvidence.values()].flatMap(e=>e.transition?[e.transition]:[]),checked),
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
@@ -179,7 +181,7 @@ async function main(){
         o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
     ...rentals.map(o=>({id:o.id,kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
       ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),
-      pendingValidation:o.providerFamilyKey===browserFamily ? !calendarEvidence.get(o.id)?.paired :
+      pendingValidation:o.providerFamilyKey===browserFamily ? !calendarEvidence.get(o.id)?.paired && !readerPairs.has(o.id) :
         !confirmations.some(c=>c.id===o.id && c.current),
       healthy:o.monitoringState==="HEALTHY" && o.simulatorSupportIncident?.status==="RESOLVED" &&
         (o.providerFamilyKey!==browserFamily && !o.publicCalendar || calendarEvidence.has(o.id))})),

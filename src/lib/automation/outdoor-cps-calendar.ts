@@ -49,7 +49,25 @@ export function detachedCpsReview(scheduled:boolean) {
       AND EXISTS (SELECT FROM "CourseMonitoringStatus" m WHERE m."courseId"=c.id
         AND m.state='ENGINEERING_VERIFICATION_NEEDED' AND m."revalidationRequestedAt" IS NULL))
       OR ${interrupted})
-    AND i."decisionActorId" IS NULL
+    AND ${unownedCpsSource})`;
+}
+
+// A first-time discovery must come from an approved scheduled review.
+// The event's exact URL is checked separately before queueing and binding.
+export function missingCpsReview(scheduled:boolean) {
+  return Prisma.sql`(${scheduled} AND c."isPublic" AND c."providerFamilyKey"='SOURCE_MISSING'
+    AND c."detectedBookingUrl" IS NULL AND c."activeAccessRecipeId" IS NULL
+    AND c.website LIKE 'https://%' AND c.address IS NOT NULL AND i."bookingUrlSnapshot"=c.website
+    AND c."monitoringMode"='AUTOMATIC' AND c."bookingMethod"='UNKNOWN' AND c."bookingAccessMode"='UNKNOWN'
+    AND c."automationEligibility"='UNKNOWN' AND c."automationReason"='NONE'
+    AND c."bookingMetadata" IS NULL AND c."bookingWindowDaysAhead" IS NULL
+    AND c."bookingWindowEvidenceUrl" IS NULL AND c."bookingReleaseTimeLocal" IS NULL
+    AND c."observedInventoryHorizonDaysAhead" IS NULL AND i."courseNameSnapshot"=c.name
+    AND i.status='AUTO_INVESTIGATING' AND i."failureClass"='MISSING_SOURCE' AND i."humanReviewReason" IS NULL
+    AND ${unownedCpsSource})`;
+}
+
+const unownedCpsSource=Prisma.sql`(i."decisionActorId" IS NULL
     AND i."decisionAt" IS NULL AND i.resolution IS NULL AND i."resolvedAt" IS NULL
     AND i."ownerNotifiedAt" IS NULL AND i."escalationNotifiedAt" IS NULL AND i."resolutionNotifiedAt" IS NULL
     AND i."activeRealSearchCount"=0 AND i."activeBatchId" IS NULL
@@ -66,4 +84,3 @@ export function detachedCpsReview(scheduled:boolean) {
     AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
       WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
         (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'utc') - interval '12 hours'))))`;
-}

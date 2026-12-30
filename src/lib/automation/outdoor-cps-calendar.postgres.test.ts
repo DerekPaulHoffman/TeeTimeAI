@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {PrismaPg} from "@prisma/adapter-pg";
 import {PrismaClient} from "@prisma/client";
 import {expect,it} from "vitest";
-import {detachedCpsReview} from "./outdoor-cps-calendar";
+import {detachedCpsReview,missingCpsReview} from "./outdoor-cps-calendar";
 import {outdoorVerificationEmail as email,outdoorVerificationOwner as owner} from "./outdoor-verification-owner";
 
 const database=process.env.OUTDOOR_TEST_DATABASE_URL;
@@ -28,6 +28,27 @@ it.skipIf(!database)("admits a detached calendar and one interrupted follow-up w
       const eligible=async(scheduled=true)=>(await db.$queryRaw`SELECT c.id FROM "Course" c JOIN "CourseSupportIncident" i
         ON i."courseId"=c.id WHERE c.id=${courseId} AND ${detachedCpsReview(scheduled)}`);
       expect(await eligible(false)).toHaveLength(0);
+      expect(await eligible()).toHaveLength(1);
+      const discovered=async(scheduled=true)=>db.$queryRaw`SELECT c.id FROM "Course" c JOIN "CourseSupportIncident" i
+        ON i."courseId"=c.id WHERE c.id=${courseId} AND ${missingCpsReview(scheduled)}`;
+      expect(await discovered()).toHaveLength(0);
+      await db.course.update({where:{id:courseId},data:{providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:null,
+        automationEligibility:"UNKNOWN",automationReason:"NONE"}});
+      await db.courseSupportIncident.update({where:{courseId},data:{status:"AUTO_INVESTIGATING",
+        bookingUrlSnapshot:website,humanReviewReason:null,providerFamilyKey:"town.example.org"}});
+      expect(await discovered(false)).toHaveLength(0);
+      expect(await discovered()).toHaveLength(1);
+      for(const patch of [{activeRealSearchCount:1},{decisionAt:createdAt},{ownerNotifiedAt:createdAt},
+        {bookingUrlSnapshot:"https://other.example.org/"},{nextAttemptAt:new Date(Date.now()+3600000)}]) {
+        await db.courseSupportIncident.update({where:{courseId},data:patch});
+        expect(await discovered()).toHaveLength(0);
+        await db.courseSupportIncident.update({where:{courseId},data:{activeRealSearchCount:0,decisionAt:null,
+          ownerNotifiedAt:null,nextAttemptAt:null,bookingUrlSnapshot:website}});
+      }
+      await db.course.update({where:{id:courseId},data:{providerFamilyKey:"CPS",detectedBookingUrl:url,
+        automationEligibility:"NEEDS_REVIEW",automationReason:"OTHER"}});
+      await db.courseSupportIncident.update({where:{courseId},data:{status:"NEEDS_HUMAN",providerFamilyKey:"CPS",
+        bookingUrlSnapshot:url+"onlineresweb/search-teetime",humanReviewReason:"SOURCE_UNVERIFIED"}});
       expect(await eligible()).toHaveLength(1);
       for(const patch of [{activeRealSearchCount:1},{decisionAt:createdAt},{ownerNotifiedAt:createdAt},
         {bookingUrlSnapshot:"https://another.cps.golf/"},{nextAttemptAt:new Date(Date.now()+3600000)}]) {

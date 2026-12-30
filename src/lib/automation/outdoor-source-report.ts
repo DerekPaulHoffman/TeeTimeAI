@@ -1,4 +1,5 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
+import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 import { dailyRatesTeeTimes, inspectPage, inspectTeeInstructions, publicMembershipOverview, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
@@ -160,7 +161,8 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     if (!tee && !provider && !/\/publicteetime\//i.test(u.pathname)) continue;
     if (u.hash && !/^#\/?teetimes$/i.test(u.hash)) continue;
     if (
-      !webTimes && [...u.searchParams].some(
+      !webTimes && !(u.search && /^book (?:a )?tee times?$/i.test(link.label.trim()) &&
+        !excluded.has(link.url) && cpsSearchRoot(link.url)) && [...u.searchParams].some(
         ([k, v]) =>
           !/^utm_(?:source|medium|campaign|content)$/i.test(k) &&
           !(/^[a-z0-9-]+\.book\.teeitup\.(?:golf|com)$/.test(u.hostname) &&

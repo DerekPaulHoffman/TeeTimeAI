@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { confirmedCpsLink } from "./outdoor-cps-link";
+import { confirmedCpsLink, discoveredCpsCalendar } from "./outdoor-cps-link";
 
 const website = "https://www.minneapolisparks.org/golf/courses/hiawatha_golf_club/";
 const root = "https://minneapolishiawatha.cps.golf/";
@@ -20,6 +20,21 @@ function page(link = control, title = heading, address = location) {
 }
 
 describe("Official public calendar for a detached course", () => {
+  it("derives a new reader destination only from one unambiguous named public search", () => {
+    const missing={...course, detectedBookingUrl:null};
+    for(const cpsUrl of [search,search+fullDay,search+"?TeeOffTimeMin=0&TeeOffTimeMax=23"]) {
+      expect(discoveredCpsCalendar(missing,page(button(cpsUrl.replace("&","&amp;")))))
+        .toEqual({url:root,cpsUrl,family:"CPS"});
+    }
+    expect(discoveredCpsCalendar(course,page())).toBeNull();
+    for(const invalid of [page(button(root)),page(control,heading,""),page(control,"<h1>Other Golf Club</h1>"),
+      page(control+button(search)),page(control+button("https://other.cps.golf/")),
+      page(button(search+fullDay+"&course=1")),page("<div hidden>"+control+"</div>"),
+      page(control+" Golf course is closed for the season."),page(control+" Members only"),
+      page(button(search.replace(".golf/",".golf:443/"))),{...page(),finalUrl:website+"other"}])
+      expect(discoveredCpsCalendar(missing,invalid)).toBeNull();
+  });
+
   it("checks the full public course page and ignores an unrelated gift shop", () => {
     expect(confirmedCpsLink(course, page())).toBe(true);
     for (const link of [button(root), button(search), button(search + "?TeeOffTimeMin=0&TeeOffTimeMax=23"),

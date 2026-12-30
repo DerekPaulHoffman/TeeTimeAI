@@ -169,6 +169,22 @@ function scheduledReview(course:typeof scheduled,url:string,at=now) {
 }
 
 const sharedTarget="https://county-network.book.teeitup.com/?course=41";
+it("binds a new public CPS calendar only within its exact active scheduled review",async()=>{
+  const cpsUrl="https://town.cps.golf/onlineresweb/search-teetime?TeeOffTimeMin=0&TeeOffTimeMax=23";
+  const {store,event,reserved}=scheduledReview(scheduled,cpsUrl);
+  const audit={...event.audit,priorCycle:scheduled.cycle-1,sourceEvidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[cpsUrl]])};
+  const check=(change:object={},url=cpsUrl,at=now)=>matchesScheduledCalendar(
+    {...store,courseMonitoringEvent:{findUnique:async()=>({...event,fromState:"ENGINEERING_VERIFICATION_NEEDED",
+      evidenceUrl:url,audit,...change})}} as unknown as Store,scheduled,cpsUrl,now,{login:null,cpsUrl,at});
+  expect(await check()).toBe(true);
+  reserved.mockResolvedValueOnce({id:"new-owner"});
+  expect(await check()).toBe(false);
+  for(const patch of [{fromState:"MONITORING"},{audit:{...audit,priorCycle:3}},
+    {audit:{...audit,sourceEvidenceKey:undefined}},{audit:{...audit,priorReason:"OTHER_TECHNICAL_LIMITATION"}}])
+    expect(await check(patch)).toBe(false);
+  expect(await check({},cpsUrl.replace("town","another"))).toBe(false);
+  expect(await check({},cpsUrl,new Date(+now-1))).toBe(false);
+});
 const sharedCourse={...scheduled,...venue,website:"https://green.example/",address:"1 Main St, Dallas, TX 75001, USA"};
 const sharedPage=(course:{name:string;address:string|null},url=sharedTarget)=>
   `<title>${course.name} | Public golf</title><h1>${course.name}</h1><p>Public golf course. Visitors welcome.</p>`+

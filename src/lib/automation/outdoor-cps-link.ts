@@ -5,6 +5,16 @@ import { inspectTeeInstructions } from "./outdoor-calendar-verification";
 
 type Course = { name: string; website: string | null; address: string | null; detectedBookingUrl: string | null };
 const fullDay = "?TeeOffTimeMin=0&TeeOffTimeMax=23.999722222222225";
+const searchSuffixes = ["", fullDay, "?TeeOffTimeMin=0&TeeOffTimeMax=23"];
+
+// Compare the original text. Do not silently drop extra filters or normalize
+// credentials, ports, redirects or path traversal into a trusted calendar.
+export function cpsSearchRoot(url: string) {
+  const key = getLocalReaderCourseKey(url);
+  if (!key || !isDynamicCpsCourseKey(key)) return null;
+  const root = "https://" + key.slice(4) + "/";
+  return searchSuffixes.some(suffix => url === root + "onlineresweb/search-teetime" + suffix) ? root : null;
+}
 const booking = /^(?:(?:book|reserve|view|find|public|online) )?(?:(?:a|your) )?tee times?$/iu;
 const competing = /\btee[- ]?times?\b|^(?:book now|book online|golf reservations?|reserve now|check openings)$/iu;
 const restricted = /\b(?:members?[- ]only|residents?[- ]only|private (?:golf|course|club|tee|booking)|(?:members?|residents?) (?:tee times?|booking|reservations?)|(?:sign[- ]?in|log[- ]?in|membership|account) (?:required|to (?:book|reserve)))\b/iu;
@@ -19,7 +29,7 @@ const closed = /\b(?:(?:golf (?:course|club)|course) (?:is |has )?(?:currently |
 // a port, embedded whitespace or path traversal before a comparison.
 function calendarMarkup(html: string, site: string, root: string, name: string) {
   const search = root + "onlineresweb/search-teetime";
-  const allowed = new Set([root, search, search + fullDay, search + "?TeeOffTimeMin=0&TeeOffTimeMax=23"]);
+  const allowed = new Set([root, ...searchSuffixes.map(suffix => search + suffix)]);
   const links = new Set<string>();
   const primary: string[] = [], secondary: string[] = [];
   let ambiguous = false;
@@ -55,7 +65,7 @@ function calendarMarkup(html: string, site: string, root: string, name: string) 
 
 // This confirms only which public calendar the named course advertises.
 // The dated reader results must establish identity and coverage separately.
-export function confirmedCpsLink(c: Course, page: {html: string; finalUrl: string}): boolean {
+export function confirmedCpsLink(c: Course, page: {html: string; finalUrl: string}, expectedUrl?: string): boolean {
   const {website, address, detectedBookingUrl: root} = c;
   const key = getLocalReaderCourseKey(root);
   if (!root || !key || !isDynamicCpsCourseKey(key) || root !== "https://" + key.slice(4) + "/" ||
@@ -67,7 +77,7 @@ export function confirmedCpsLink(c: Course, page: {html: string; finalUrl: strin
       !/^\/(?:[\w-]+\/)*[\w-]*(?:\.html?)?$/u.test(site.pathname) || /[?#]/u.test(website) ||
       /(?:^|[./_-])(?:members?|private|login|sign[-_]?in|account|checkout|session|token)(?:[./_-]|$)/iu.test(website)) return false;
   const source = calendarMarkup(page.html, website, root, c.name);
-  if (!source) return false;
+  if (!source || (expectedUrl !== undefined && source.destination !== expectedUrl)) return false;
   // inspectTeeInstructions compares visible, enabled markup with inspectPage's
   // complete destination list. Hidden markup can veto a link but cannot prove it.
   const facts = inspectTeeInstructions(page.html, website, source.heading);
@@ -76,4 +86,16 @@ export function confirmedCpsLink(c: Course, page: {html: string; finalUrl: strin
     !restricted.test(facts.text) && !closed.test(facts.text) &&
     (" " + postal(facts.text) + " ").includes(" " + expected + " ") &&
     facts.links.some(l => l.url === source.destination && booking.test(l.label));
+}
+
+// A missing source needs a single advertised search page. The verifier
+// separately checks the exact URL against the current scheduled review.
+export function discoveredCpsCalendar(c: Course, page: {html: string; finalUrl: string}) {
+  if (c.detectedBookingUrl !== null || page.finalUrl !== c.website || page.html.length > 2_000_000) return null;
+  const links = inspectTeeInstructions(page.html, page.finalUrl, c.name).links;
+  const urls = new Set(links.filter(l => booking.test(l.label) && cpsSearchRoot(l.url)).map(l => l.url));
+  if (urls.size !== 1) return null;
+  const cpsUrl = [...urls][0], url = cpsSearchRoot(cpsUrl);
+  return url && confirmedCpsLink({...c, detectedBookingUrl: url}, page, cpsUrl)
+    ? {url, cpsUrl, family: "CPS" as const} : null;
 }

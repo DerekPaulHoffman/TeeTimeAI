@@ -320,7 +320,7 @@ export function originalCalendarEvidence(row:CourseOffering,state:SimulatorCalen
     return r.offeringId===row.id && r.revision===read.revision && r.source===read.source && r.at<=checked &&
       !!pair && pair.first>after && pair.first<pair.second && pair.second<=read.observedAt &&
       read.observedAt-pair.second<=maxSampleGap+calendarMaxAge && read.dates.includes(pair.date) &&
-      (pair.second!==read.observedAt || pair.readerVersion===read.readerVersion);
+      pair.readerVersion===read.readerVersion;
   });
   // Each report samples a rolling five-minute result every ten minutes.
   // Require both snapshots to have been fresh at their respective cutoffs.
@@ -332,7 +332,11 @@ export function originalCalendarEvidence(row:CourseOffering,state:SimulatorCalen
     first.observedAt<=previous.checked && previous.checked-first.observedAt<=calendarMaxAge &&
     first.observedAt>after && first.observedAt<read.observedAt &&
     first.source===read.source && first.revision===read.revision && first.dates.some(d=>read.dates.includes(d));
-  return {read,paired:fromReceipt || fromHistory};
+  // A healthy first refresh on a new reader is activity. A second read on
+  // that release is required before coverage can be credited.
+  const transition=fromHistory && first.readerVersion!==read.readerVersion
+    ? {previous:first,live:read,lastFailure:after} : undefined;
+  return {read,paired:fromReceipt || (fromHistory && !transition),transition};
 }
 
 type CalendarSnapshot={offering:CourseOffering & {course:{timeZone:string}};calendar:SimulatorCalendar|null};

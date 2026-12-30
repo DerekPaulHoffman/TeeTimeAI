@@ -7,6 +7,7 @@ import { getSimulatorOfferingSourceFingerprint } from "./source-fingerprint";
 import { calendarCoverageGapVersion } from "./calendar-coverage-gap";
 import { calendarFailureVersion, calendarRestorationVersion, calendarRestorationOutcome, calendarRestorationSchema } from "./calendar-restoration";
 import { calendarRecoveryVersion } from "./calendar-recovery";
+import { transitionVersion } from "./calendar-reader-transition";
 
 const mocks=vi.hoisted(()=>({findMany:vi.fn(),transaction:vi.fn(),claim:vi.fn(),owned:vi.fn(),enabled:vi.fn()}));
 vi.mock("@/lib/prisma",()=>({prisma:{courseOffering:{findMany:mocks.findMany},$transaction:mocks.transaction}}));
@@ -139,6 +140,35 @@ it("refreshes healthy successes after 180 seconds and leaves failure/initial ver
 });
 
 const runtime="b".repeat(40);
+it("keeps only the first new reader observation and gives no restoration credit",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+  const offering=row();
+  const before="c".repeat(40);
+  offering.publicCalendar.readerVersion=before;
+  await settle(offering);
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:{
+    promptVersion:transitionVersion,runtimeVersion:runtime,auditSchemaVersion:1,
+    status:"COMPLETED",outcome:"calendar_reader_changed",startedAt:offering.publicCalendar.leaseStartedAt,
+    completedAt:now,audit:{offeringId:offering.id,source:offering.publicCalendar.sourceFingerprint,
+      revision:3,readerVersion:version,previousVersion:before,observedAt:+offering.publicCalendar.leaseStartedAt!,dates:[date]},
+  }});
+  await settle(row());
+  expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
+});
+it("does not record an incomplete or failed reader change as a new observation",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+  for (const previous of [null,"invalid",version]) {
+    const offering=row();
+    offering.publicCalendar.readerVersion=previous;
+    await settle(offering);
+  }
+  const offering=row();
+  offering.publicCalendar.readerVersion="c".repeat(40);
+  await settle(offering,true);
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:expect.objectContaining({
+    promptVersion:calendarFailureVersion})});
+});
 function restoring(legacy=false) {
   vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
   const verified=new Date(+now-900000);

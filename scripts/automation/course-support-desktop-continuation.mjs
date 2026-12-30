@@ -15,7 +15,8 @@ const same = (a, b) => typeof a === "string" && typeof b === "string" &&
   (process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
 const git = (cwd, args) => {
   const value = execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true,
-    timeout: 40000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    timeout: args[0] === "ls-remote" ? 8000 : 40000,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } });
   return args[0] === "diff" ? value : value.trim();
 };
 const validPaths = paths => Array.isArray(paths) && paths.length > 0 && paths.length <= 32 &&
@@ -96,7 +97,7 @@ function previousContractRequest(marker, item, now) {
   return { outcome: "original_recovery_unconfirmed", ...withheld };
 }
 
-function contractImplementationPrompt({ item, worker, branch, turn, currentSha, guide, guideBytes }) {
+function contractImplementationPrompt({ item, worker, branch, turn, currentSha, deploymentId, guide, guideBytes }) {
   // Bind scope without embedding untrusted file names in a worker instruction.
   const digest = contractScopeDigest(item);
   return [
@@ -104,8 +105,9 @@ function contractImplementationPrompt({ item, worker, branch, turn, currentSha, 
     `Original assignment: ${item.assignmentRef}. Original batch: ${item.batchReference}. Completed native turn: ${turn.id}.`,
     `After the native identity check, verify SHA-256 ${createHash("sha256").update(guideBytes).digest("hex")} for ${guide}. Follow only its CONTRACT_IMPLEMENTATION section.`,
     `Require your original clean checkout ${worker} on unchanged branch ${branch} at exact base ${item.baseSha}. Do not import newer main before recovery.`,
+    `Before recovery, check remote main and both production aliases read-only. Require main ${currentSha} and Ready Git deployment ${deploymentId} for that commit on teetimespot.com and www.teetimespot.com. Stop if either changed or proof is unavailable. Keep the original base.`,
     `Run the normal production-wrapped recover --batch-ref ${item.batchReference} once as the original owner. Require outcome ready and recovered=true before requesting any packet or importing main.`,
-    `Only after recovery, require unchanged qualified origin/main ${currentSha} and fast-forward only to that exact commit. Then run the production-wrapped packet --batch-ref ${item.batchReference}.`,
+    `After recovery, recheck remote main and both production aliases against the same release. Require unchanged qualified origin/main ${currentSha} and fast-forward only to that exact commit. Then run the production-wrapped packet --batch-ref ${item.batchReference}.`,
     `Require fresh matching ownership, source, incident cycle and exactly the retained IMPLEMENT_REUSABLE_SUPPORT and INSPECT_PROVIDER_CONTRACT actions. Verify retainedContractPaths has ${item.plannedPaths.length} entries and SHA-256 ${digest} of UTF-8 JSON.stringify([...retainedContractPaths].sort()).`,
     `Before editing, require a future ownedLeaseSnapshotAt. Run production-wrapped heartbeat --batch-ref ${item.batchReference} --status IMPLEMENTING. Require ready, heartbeatRecorded=true, IMPLEMENTING, releaseSha=null and a fresh future leaseExpiresAt. Renew at least every four minutes while working. Recheck the packet and scope after renewal and before committing.`,
     "Work only on those already claimed paths. No additional paths, research, replay of earlier operations, customer rechecks or email. Do not send or queue email. Retain each handle and terminal result. Stop on drift, conflict, expired authority, ambiguous results or a failed protected check.",
@@ -384,8 +386,8 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   const cli = (dependencies.inspectCli ?? inspectPinnedWorkerCli)(selected);
   const runtime = (dependencies.resolveRuntime ?? resolveCourseSupportWorkerRuntime)();
   if (cli.status !== "current" || runtime.status !== "available" || !isAbsolute(runtime.nodePath ?? "")) fail("PARENT_RUNTIME_UNAVAILABLE");
-  if (recoverAtBase || sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
-      (item.continuationMode === "DATA_ONLY" && currentSha !== item.baseSha)) {
+  let deploymentId;
+  async function checkProduction() {
     let proof;
     try { proof = await (dependencies.readProductionProof ?? readDesktopContinuationProduction)({ selected, nodePath: runtime.nodePath, currentSha }); }
     catch { return { outcome: "production_qualification_unavailable", messageRequired: false, monitoringVerified: false }; }
@@ -394,9 +396,16 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
         !["teetimespot.com", "www.teetimespot.com"].every(alias => proof.aliases.includes(alias))) {
       return { outcome: "production_not_ready", messageRequired: false, monitoringVerified: false };
     }
-    if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(selected, ["rev-parse", "origin/main"]) !== currentSha) {
+    if ((deploymentId && deploymentId !== proof.deploymentId) ||
+        execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(selected, ["rev-parse", "origin/main"]) !== currentSha) {
       return { outcome: "production_runtime_changed", messageRequired: false, monitoringVerified: false };
     }
+    deploymentId = proof.deploymentId;
+  }
+  if (recoverAtBase || sourceReconciliationOnly || registeredImplementation || simulator || firstClaimedImplementation ||
+      (item.continuationMode === "DATA_ONLY" && currentSha !== item.baseSha)) {
+    const failure = await checkProduction();
+    if (failure) return failure;
   }
   let client;
   try {
@@ -424,6 +433,22 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       return { outcome: "prior_continuation_not_observed", messageRequired: false };
     if (simulatorLearning && progress && !prior && (turn.completedAt + 1) * 1000 < Date.parse(progress.completedAt))
       return { outcome: "original_admission_turn_not_observed", messageRequired: false };
+    // Native observation can span a publication. Before spending the
+    // original owner's only wake, revalidate the exact deployment and
+    // then repeat the local branch checks after that network round trip.
+    if (contractImplementation) {
+      if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead)
+        fail("CONTINUATION_RUNTIME_CHANGED");
+      const failure = await checkProduction();
+      if (failure) return failure;
+      // The tracking ref can lag behind the server while a build is queued.
+      try {
+        if (execute(selected, ["ls-remote", "--exit-code", "origin", "refs/heads/main"]) !== currentSha + "\trefs/heads/main")
+          return { outcome: "production_runtime_changed", messageRequired: false, monitoringVerified: false };
+      } catch {
+        return { outcome: "production_qualification_unavailable", messageRequired: false, monitoringVerified: false };
+      }
+    }
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
     if (contractImplementation && (turn.completedAt * 1000 > now || execute(worker, ["branch", "--show-current"]) !== launcher.branch ||
         execute(worker, ["status", "--porcelain"]) || execute(selected, ["rev-parse", "origin/main"]) !== currentSha ||
@@ -464,7 +489,7 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       ? `A linked late learner just failed. ${retainedMethodInstruction} If the evidence is insufficient, diagnose the failure and claim only the reusable tooling paths needed for a new, tested correction. This wake grants no provider reads. Do not repeat the failed learner or send email.`
       : `${retainedMethodInstruction} If the deployed repair adds missing browser evidence and the retained captures cannot establish a method, complete one unspent source-read only if a fresh inspection of your recovered claim explicitly lists it in researchGuide.suggestedReads. Follow the current source and mode exactly with the qualified browser. Keep the existing read count, source, access and provider limits. This is the original assignment's next authorized observation; no new budget, replay of a denied or uncertain read, or provider route supplied by the operator. If no method can be established, use recover-learning without a recipe only for a registered change to reader or discovery behavior relevant to a recorded failure. A reporting-only repair does not qualify an unchanged learner. Otherwise retain the original diagnosis. Do not edit configuration, request manual checks or send email. Keep the original failed clock. A queued result proves admission only.`;
     const message = buildWorkerFirstTurnPrompt(contractImplementation
-      ? contractImplementationPrompt({ item, worker, branch: launcher.branch, turn, currentSha, guide, guideBytes })
+      ? contractImplementationPrompt({ item, worker, branch: launcher.branch, turn, currentSha, deploymentId, guide, guideBytes })
       : simulatorRelease
       ? `Resume only your SAME original simulator Desktop assignment ${item.assignmentRef}, with expired VERIFYING revision ${item.claimRevision}. Your preserved, registered candidate is ${item.releaseSha}. Revalidate your native identity and current original lease, source and planned paths before any writes. Continue its release using the existing exact-head CI run, ownership and production proof commands. If that CI failed, correct the proven defect within your existing claimed paths and qualify the new exact head. If main advanced, preserve committed code, merge the qualified main in your same branch, re-register the exact reviewed result and validate it. Verify First user Chrome. Do not replay any failed source read or run a second build of the same healthy candidate. This wake grants no provider reads, source changes, new claims, or email. After the existing release is qualified, hand a reusable method to independent replay only under the simulator full-repair guide.${commonInstruction}`
       : simulatorLearning

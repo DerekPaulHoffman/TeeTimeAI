@@ -401,7 +401,10 @@ it("pairs independent Berlin observations across reports or uses a current match
   expect(originalCalendarEvidence(row,state,venueClock,t+60000,prior,[])?.paired).toBe(false);
   const at=new Date(t+540000);
   const next={...row,monitoringVerifiedAt:at};
-  const snapshot={...state,observedAt:at,readerVersion:nextRelease};
+  const snapshot={...state,observedAt:at};
+  const changed=originalCalendarEvidence(next,{...snapshot,readerVersion:nextRelease},venueClock,t+600000,prior,[])!;
+  expect(changed.paired).toBe(false);
+  expect(changed.transition).toMatchObject({previous:single.read,live:{readerVersion:nextRelease}});
   const verified=originalCalendarEvidence(next,snapshot,venueClock,t+600000,prior,[])!;
   expect(verified.paired).toBe(true);
   const current=measure({...tick(t+600000),revalidatedRentals:7,venueCoverage:{...roster,calendarReads:[verified.read]}},prior);
@@ -414,6 +417,7 @@ it("pairs independent Berlin observations across reports or uses a current match
   expect(originalCalendarEvidence({...next,lastFailureAt:new Date(t)},snapshot,venueClock,t+600000,prior,[])?.paired).toBe(false);
   const pair={first:t-240000,second:t-60000,date:"2026-12-24",readerVersion:firstRelease};
   const receipt={offeringId:row.id,source,revision:3,at:t-50000,calendarPair:pair};
+  expect(originalCalendarEvidence(next,{...snapshot,readerVersion:nextRelease},venueClock,t+600000,prior,[receipt])?.paired).toBe(false);
   expect(originalCalendarEvidence(row,state,venueClock,t,null,[receipt])?.paired).toBe(true);
   for(const patch of [{revision:2},{source:"f".repeat(64)},{offeringId:ids[28]},{calendarPair:{...pair,readerVersion:nextRelease}},
     {calendarPair:{...pair,first:pair.second}},{calendarPair:{...pair,date:"2026-12-25"}},

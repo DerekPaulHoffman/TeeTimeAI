@@ -5,6 +5,24 @@ import { outdoorSourceHints, followOutdoorSourceHints, outdoorSourceFacts, outdo
 import { outdoorEvidenceObservation,outdoorReviewLeads } from "./outdoor-review-leads";
 
 const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
+it("keeps exact linked all-day public searches through the next scheduled review", () => {
+  const home="https://example.org/golf/", path="https://town.cps.golf/onlineresweb/search-teetime";
+  const hint=(url:string,label="Book a Tee Time")=>outdoorSourceHints({observedUrls:[url],
+    visibleText:"Call for tee times",linkCandidates:[{url,label}]});
+  for (const suffix of ["23","23.999722222222225"]) {
+    const url=path+"?TeeOffTimeMin=0&TeeOffTimeMax="+suffix;
+    const h=hint(url);
+    expect(h).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[url]});
+    const report={...h,version:4,navigationVersion:2,id:"c"+"a".repeat(24),name:"Town Golf Course",
+      cycle:2,sourceWebsite:home,checked:new Date().toISOString(),evidenceKey:JSON.stringify([h.reason,h.urls])};
+    expect(outdoorReviewLeads([report])).toMatchObject([{url,sourceWebsite:home}]);
+    for(const label of ["","Sign In","Members Only","Shop","Waitlist"])expect(hint(url,label).urls).toEqual([]);
+    for(const bad of [url+"&course=1",url+"&TeeOffTimeMin=0",url+"0",url.replace("https:","http:"),
+      url.replace("Min=0","Min=9"),url.replace(".golf/",".golf:443/")])
+      expect(hint(bad).urls).toEqual([]);
+  }
+});
+
 it("keeps explicit public booking calendars without stale dates, waitlists or extra parameters", () => {
   const url = "https://booking.noteefy.app/e/9fbb9fe9-28e1-45f1-9a13-3b4df8bf6326";
   const get = (label:string, suffix:string) => outdoorSourceHints({observedUrls:[],
