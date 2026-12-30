@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
+import { detachedCpsReview } from "@/lib/automation/outdoor-cps-calendar";
+import { signedCpsCalendar } from "@/lib/automation/outdoor-cps-proof";
+import { confirmedCpsLink } from "@/lib/automation/outdoor-cps-link";
 import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
@@ -145,6 +148,7 @@ async function reviewCandidates(
       bookingMethod: string;
       automationEligibility: string;
       loginReview: boolean;
+      cpsReview: boolean;
       incidentId: string;
       cycle: number;
       revision: number;
@@ -154,12 +158,13 @@ async function reviewCandidates(
   >`
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus",
-      scope."loginReview", reopening.outdoor, reopening.binding, reopening.previous, reopening.latest
+      scope."loginReview", scope."cpsReview", reopening.outdoor, reopening.binding, reopening.previous, reopening.latest
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     ${tenForeReopening(rotation && process.env.SCHEDULED_VERIFICATION==="1")}
     CROSS JOIN LATERAL (SELECT coalesce(${loginReview},false) AS "loginReview",
+      coalesce(${detachedCpsReview(rotation && process.env.SCHEDULED_VERIFICATION==="1")},false) AS "cpsReview",
       ${municipalCalendarReview(rotation && process.env.SCHEDULED_VERIFICATION==="1")} AS municipal) scope
-    WHERE c."isPublic" AND (scope.municipal OR reopening.outdoor IS NOT NULL OR scope."loginReview" OR (c."monitoringMode"='AUTOMATIC'
+    WHERE c."isPublic" AND (scope.municipal OR scope."cpsReview" OR reopening.outdoor IS NOT NULL OR scope."loginReview" OR (c."monitoringMode"='AUTOMATIC'
       AND (c."automationReason"='NONE' OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
         AND c."automationReason"='OTHER' AND c."bookingAccessMode"='UNKNOWN')
         OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='TENFORE'
@@ -172,7 +177,7 @@ async function reviewCandidates(
               AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
               AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
-      AND (scope.municipal OR scope."loginReview" OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
+      AND (scope.municipal OR scope."cpsReview" OR scope."loginReview" OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
           AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='NEEDS_REVIEW'
           AND i."humanReviewReason"='SOURCE_UNVERIFIED' AND i.status='NEEDS_HUMAN')
         OR (c.id=ANY(${selected}::text[]) AND c.website IS NOT NULL AND c."providerFamilyKey" IN ('TENFORE','NOTEEFY')
@@ -245,7 +250,7 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
-async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & {updatedAt?:Date},
+async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & Partial<Pick<CalendarCandidate,"updatedAt"|"cpsReview"|"detectedBookingUrl">>,
   createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;signIn?:{prior:string|null}}) {
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
   const scheduled=(source.family==="TEEITUP" || source.family==="TEEQUEST") &&
@@ -253,6 +258,12 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
+  if(candidate.cpsReview && (source.family!=="CPS" || !source.jobId ||
+      source.url!==candidate.detectedBookingUrl || !state || state.stateChangedAt>source.observedAt ||
+      incident?.courseId!==candidate.id || incident.bookingUrlSnapshot!==source.url+"onlineresweb/search-teetime" ||
+      incident.status!=="NEEDS_HUMAN" || incident.humanReviewReason!=="SOURCE_UNVERIFIED" ||
+      incident.failureClass!=="MISSING_SOURCE" || incident.decisionActorId || incident.ownerNotifiedAt ||
+      (incident.nextAttemptAt && incident.nextAttemptAt>source.observedAt)))return false;
   if (source.family==="WEBTRAC" && (!state || state.stateChangedAt>source.observedAt ||
       !source.jobId || incident?.courseId!==candidate.id || incident.bookingUrlSnapshot!==source.url ||
       !incident.engineeringOnly || incident.status!=="NEEDS_HUMAN" || incident.decisionActorId)) return false;
@@ -277,7 +288,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !((source.family==="QUICK18" || source.signIn || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
+          !((source.family==="QUICK18" || source.signIn || candidate.cpsReview || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
             incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
@@ -341,7 +352,7 @@ export async function verifyOutdoor() {
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const openingChecks=await dueOpeningChecks(prisma,selected);
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
-  const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string }>();
+  const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string; cpsReview?:boolean }>();
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
@@ -479,7 +490,8 @@ export async function verifyOutdoor() {
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, officialSite!);
             if(seasonal && balloonFiestaReview(c,page,new Date())?.kind!=="review")throw Error("Seasonal source changed");
-            if (c.outdoor ? !namedTenForeOutdoorPage(c,page) :
+            if (c.cpsReview ? bookingUrl!==c.detectedBookingUrl || !confirmedCpsLink(c,page) :
+                c.outdoor ? !namedTenForeOutdoorPage(c,page) :
                 namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
                 !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
@@ -537,7 +549,7 @@ export async function verifyOutdoor() {
             }
             if (read.status !== "COMPLETED" || (!read.slots.length && (c.family==="MEMBERSPORTS" || c.outdoor))) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
-              cycle:c.cycle, incidentId:c.incidentId });
+              cycle:c.cycle, incidentId:c.incidentId, cpsReview:c.cpsReview });
             return;
           }
           throw Error("No named public tee times");
@@ -964,6 +976,7 @@ export async function verifyOutdoor() {
               city?.url??named?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
                 reviewedSheet(candidate,sheetReports.get(candidate.id+":"+candidate.cycle)??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
+                !!candidate.cpsReview!==!!receipt.cpsReview ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
                 +candidate.updatedAt !== +receipt.updatedAt) {
               courses.splice(i,1);
@@ -977,6 +990,7 @@ export async function verifyOutdoor() {
             const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
             const original=reopened.get(candidate.id);
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result) ||
+                (candidate.cpsReview && !signedCpsCalendar(candidate,job,date.toISOString().slice(0,10),receipt.since,createdAt)) ||
                 (sheet.family==="WEBTRAC" && (!key || !candidate.detectedBookingUrl ||
                   job.createdAt<receipt.since || job.createdAt<=candidate.updatedAt ||
                   job.courseKey!==key || job.requiredCapabilityKey!=="WEBTRAC_RENDERED" ||
@@ -996,7 +1010,8 @@ export async function verifyOutdoor() {
             }
             // A reopened calendar already has its correct browser-only binding.
             // Updating Course here would invalidate the sibling's verification.
-            if(!original) await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
+            const cpsFollowup=candidate.cpsReview && candidate.incidentStatus==="AUTO_INVESTIGATING";
+            if(!original && !cpsFollowup) await tx.course.update({where:{id:candidate.id,updatedAt:candidate.updatedAt},
               data:{monitoringMode:"LOCAL_READER_ONLY",automationEligibility:"NEEDS_REVIEW",
                 ...(city?{website:city.website,detectedBookingUrl:city.url,detectedPlatform:"CHRONOGOLF" as const,
                   providerFamilyKey:"CHRONOGOLF",bookingAccessMode:"PUBLIC_SIGNED_OUT" as const,bookingMethod:"PUBLIC_ONLINE" as const}:{}),
@@ -1010,8 +1025,9 @@ export async function verifyOutdoor() {
               source:"COURSE_SUPPORT_RESPONDER", eventType:"AUTOMATION_ATTEMPTED", evidenceUrl:sheet.detectedBookingUrl,
               message:"Chrome verified the named public calendar for the requested date. Checking normal monitoring.",
               audit:{action:original?"verify_reopened_tenant":"verify_dated_outdoor_sheet",
+                ...(candidate.cpsReview?{detachedCps:cpsFollowup?"followup":"initial",website:candidate.website,address:candidate.address}:{}),
                 ...(original?{verificationStartedAt:createdAt.toISOString(),offeringId:courses[i].id}:{}),cycle:candidate.cycle+
-                (candidate.incidentStatus==="NEEDS_HUMAN" && (sheet.family==="TENFORE" || sheet.family==="WEBTRAC")?1:0),jobId:receipt.id}}});
+                (candidate.incidentStatus==="NEEDS_HUMAN" && (candidate.cpsReview || sheet.family==="TENFORE" || sheet.family==="WEBTRAC")?1:0),jobId:receipt.id}}});
             continue;
           }
           const proof = verifiedReaders.get(courses[i].courseId);

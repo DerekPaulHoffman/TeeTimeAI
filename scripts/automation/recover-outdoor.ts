@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources, reserveParkedSourceSlot } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
+import { detachedCpsReview } from "@/lib/automation/outdoor-cps-calendar";
 import { municipalCalendarReview, municipalDeferralReason } from "@/lib/automation/outdoor-municipal-calendar";
 import { municipalCheck, signedMunicipalBarrier, type MunicipalCheck } from "@/lib/automation/outdoor-municipal-barrier";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
@@ -86,6 +87,7 @@ async function main() {
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1",true)}
     WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL OR
+      ${detachedCpsReview(process.env.SCHEDULED_VERIFICATION==="1")} OR
       ${municipalCalendarReview(process.env.SCHEDULED_VERIFICATION==="1")})
     AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0

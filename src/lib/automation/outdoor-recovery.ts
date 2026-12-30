@@ -147,7 +147,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.readerVersion === "cps-rendered-v2" &&
     url === c.detectedBookingUrl+"onlineresweb/search-teetime" &&
-    (result.pageUrl===url || result.pageUrl===url+"?TeeOffTimeMin=0&TeeOffTimeMax=23.999722222222225") &&
+    (result.pageUrl===url || result.pageUrl===url+"?TeeOffTimeMin=0&TeeOffTimeMax=23" ||
+      result.pageUrl===url+"?TeeOffTimeMin=0&TeeOffTimeMax=23.999722222222225") &&
     (sameName||par3);
 }
 

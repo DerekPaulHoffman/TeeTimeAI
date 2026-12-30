@@ -193,6 +193,44 @@ function ratesReview(c:Venue,landing:URL,facts:ReturnType<typeof inspectPage>,re
   return alternateSource(landing.href,c.name,landing.href,facts,read);
 }
 
+// The shared portal sometimes returns an error document with HTTP 200.
+// Inspect only this response, within the pinned transport's existing limit.
+// Its body can veto a reachability signal, never supply a facility or link.
+async function readableCountyPortal(response:Response) {
+  const limit=1_500_000;
+  const type=response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if(response.redirected || (response.url && response.url!==county) ||
+      response.headers.get("cf-mitigated")?.toLowerCase()==="challenge" ||
+      /^(?:challenge|captcha)$/i.test(response.headers.get("x-amzn-waf-action")??"") ||
+      (type && !["text/html","application/xhtml+xml","text/plain"].includes(type)) ||
+      Number(response.headers.get("content-length"))>limit || !response.body) {
+    await response.body?.cancel();
+    return false;
+  }
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let html="",bytes=0;
+  try {
+    for(;;) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      bytes+=value.byteLength;
+      if(bytes>limit) {
+        await reader.cancel();
+        return false;
+      }
+      html+=decoder.decode(value,{stream:true});
+    }
+    html+=decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  if(/\/cdn-cgi\/challenge-platform\/|\bcf-chl-|id=["']challenge-form["']/iu.test(html))return false;
+  const {text}=inspectPage(html,county,"");
+  const challenge=/\b(?:just a moment|access denied|request blocked|checking your browser|verify (?:that )?you(?:'re| are) (?:human|not a robot)|human verification|security (?:check|verification)|waiting room)\b/iu;
+  const error=/\b(?:not found|404 error|error \d{3}|bad gateway|internal server error|service (?:temporarily )?unavailable|something went wrong|this (?:site|page) (?:is )?(?:missing|unavailable))\b/iu;
+  return !!text.trim() && !challenge.test(text) && !error.test(text);
+}
+
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
@@ -230,7 +268,14 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     let response:Response;
     try {
       response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
-      await response.body?.cancel();
+      if(response.status===200) {
+        if(!await readableCountyPortal(response)) {
+          // A soft error is not a 404. Keep an exact refusal of the named
+          // county page without renewing a two-status receipt.
+          readers.unavailable?.("county-portal");
+          return denied?"COUNTY_PAGE_DENIED":"COUNTY_PORTAL_UNAVAILABLE";
+        }
+      } else await response.body?.cancel();
     } catch {
       readers.unavailable?.("county-portal");
       return "COUNTY_PORTAL_UNAVAILABLE";

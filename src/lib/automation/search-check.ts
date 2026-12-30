@@ -6,6 +6,7 @@ import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
 import { isOutdoorVerification } from "./outdoor-verification-owner";
 import { confirmsReopenedCalendar } from "./outdoor-tenfore-proof";
+import { confirmsCpsRead } from "./outdoor-cps-proof";
 import { hasVerifiedPublicAccess } from "@/lib/course-discovery/public-access";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
@@ -2228,6 +2229,7 @@ async function checkSearch(
           ReturnType<typeof reportCourseSupportIssue>
         > | null = null;
         let resumePreviouslyAcceptedLocalReaderSource = false;
+        let independentReadPending = false;
         if (unsafeBookingUrlCount > 0) {
           providerObservationHeartbeat?.assertOwned();
           const unsafeBookingMessage =
@@ -2264,6 +2266,8 @@ async function checkSearch(
           providerSourceAccepted = true;
         } else {
           providerObservationHeartbeat?.assertOwned();
+          const verifyingCps = localReaderOnly && !!course.detectedBookingUrl &&
+            getLocalReaderCourseKey(course.detectedBookingUrl)?.startsWith("cps:");
           const monitoringSuccess = localReaderResumeOnly
             ? { sourceEvidenceAccepted: false as const }
             : await recordCourseMonitoringSuccess({
@@ -2271,10 +2275,10 @@ async function checkSearch(
                 ...(search.alertGroupId ? { alertDate: searchWindow.date } : {}),
                 outcome,
                 ...(localReaderSuccessSource && isOutdoorVerification(search) && localReaderOnly &&
-                    course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
-                    course.detectedBookingUrl?.startsWith("https://fox.tenfore.golf/") ?
+                    (verifyingCps || (course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
+                    course.detectedBookingUrl?.startsWith("https://fox.tenfore.golf/"))) ?
                   {confirmIndependentRead:(tx:Prisma.TransactionClient,last:Date|null)=>
-                    confirmsReopenedCalendar(tx,last,{courseId:course.id,searchId:search.id,
+                    (verifyingCps ? confirmsCpsRead : confirmsReopenedCalendar)(tx,last,{courseId:course.id,name:course.name,searchId:search.id,
                       createdAt:search.createdAt,run:automationRunId,sha:runtimeVersion,
                       url:course.detectedBookingUrl!,day:searchWindow.date,jobId:localReaderSuccessSource.jobId,
                       at:providerExecutionObservedAt!,outcome})}:{}),
@@ -2290,6 +2294,8 @@ async function checkSearch(
                 onBeforeSourceWrite:
                   assertProviderObservationOwnedInTransaction,
               });
+          independentReadPending = !!verifyingCps && isOutdoorVerification(search) &&
+            (!monitoringSuccess?.sourceEvidenceAccepted || monitoringSuccess.state !== "HEALTHY");
           resumePreviouslyAcceptedLocalReaderSource = Boolean(
             localReaderSuccessSource &&
             !monitoringSuccess?.sourceEvidenceAccepted,
@@ -2497,7 +2503,7 @@ async function checkSearch(
             ...(unsafeBookingUrlCount > 0 ? { unsafeBookingUrlCount } : {}),
           },
         });
-        if (unsafeBookingUrlCount === 0) {
+        if (unsafeBookingUrlCount === 0 && !independentReadPending) {
           await recordSearchPlaybookSuccess(
             playbookRuntime,
             activePlaybookStage,

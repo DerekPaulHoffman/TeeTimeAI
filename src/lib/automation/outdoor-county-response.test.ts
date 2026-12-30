@@ -54,3 +54,49 @@ it("keeps page failures and portal timeouts separate without recording an access
   expect(unavailable).toHaveBeenCalledExactlyOnceWith("county-portal");
   expect(observe).not.toHaveBeenCalled();
 });
+
+const named = '<h1>Liberty Lake Golf Course</h1><a href="' + portal + '">Book Tee Times</a>';
+
+it.each([
+  ["header challenge", "<h1>Spokane County Golf</h1>", { "cf-mitigated": "challenge" }],
+  ["security check", "<title>Just a moment...</title><p>Checking your browser</p>", {}],
+  ["verification", "<h1>Verify that you are human</h1>", {}],
+  ["soft 404", "<title>Spokane County Golf</title><h1>404 - Page not found</h1>", {}],
+  ["access notice", "<p>Access denied</p>", {}],
+  ["service error", "<h1>Service temporarily unavailable</h1>", {}],
+  ["empty page", "", {}],
+  ["unsupported type", '{"error":"failed"}', { "content-type": "application/json" }],
+] as const)("never treats a 200 %s as a reopened portal or a fresh 404", async (_, body, headers) => {
+  for (const denied of [true, false]) {
+    request.mockResolvedValueOnce(denied ? new Response(null, { status: 403 }) : new Response(named))
+      .mockResolvedValueOnce(new Response(body, { headers }));
+    expect(await check()).toBe(denied ? "COUNTY_PAGE_DENIED" : "COUNTY_PORTAL_UNAVAILABLE");
+  }
+  expect(request.mock.calls.map(([url]) => url)).toEqual([page, portal, page, portal]);
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it("skips marked challenges and oversized responses without consuming their bodies", async () => {
+  const rejected: HeadersInit[] = [{ "cf-mitigated": "challenge" }, { "content-length": "1500001" }];
+  for (const headers of rejected) {
+    const reply = new Response("Spokane County Golf", { headers });
+    const read = vi.spyOn(reply.body!, "getReader");
+    const cancel = vi.spyOn(reply.body!, "cancel");
+    request.mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValueOnce(reply);
+    expect(await check()).toBe("COUNTY_PAGE_DENIED");
+    expect(read).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  }
+  expect(observe).not.toHaveBeenCalled();
+});
+
+it("keeps a genuine portal response actionable without granting either course a calendar", async () => {
+  request.mockResolvedValueOnce(new Response(named)).mockResolvedValueOnce(new Response(
+    "<title>Spokane County Golf</title><h1>Book a tee time</h1><p>No tee times available today.</p>",
+  ));
+  expect(await check()).toBe("VERIFY_REOPENED_COUNTY_PORTAL");
+  expect(observe).toHaveBeenCalledExactlyOnceWith({
+    kind: "reachablePortal", reason: "VERIFY_REOPENED_COUNTY_PORTAL", url: portal, httpStatus: 200,
+  });
+  expect(request.mock.calls.map(([url]) => url)).toEqual([page, portal]);
+});
