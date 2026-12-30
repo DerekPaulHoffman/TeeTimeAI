@@ -2,24 +2,58 @@ import { parseEzLinksSource } from "@/lib/course-discovery/ezlinks-source";
 import { teeItUpFacilityUrl } from "./outdoor-calendar-verification";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { outdoorSourceFacts, outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
+import { createAddressPinnedPublicFetch } from "./search-monitoring-discovery";
 
 const button=/^(?:book now|(?:for public\s*[-–—]\s*)?book (?:a )?tee times?)$/iu;
 const member=/\bmembers?\b/iu;
 const booking=/\b(?:book now|tee times?|golf reservations?|check openings)\b/iu;
+const instructionPath=/^\/book-(?:now|tee-times)\/?$/iu;
+
+type LandingCourse={name:string;website:string;detectedBookingUrl:string|null;failure:string};
+
+export function bookingInstructions(link:{url:string;label:string}) {
+  if(!URL.canParse(link.url))return false;
+  const url=new URL(link.url);
+  return button.test(link.label.trim()) && instructionPath.test(url.pathname) &&
+    !url.search && !url.hash && !url.username && !url.password;
+}
+
+// For a known challenged tenant the course website is the evidence. A
+// provider shell (even a 200) would otherwise replace the last course page.
+// Check every hop, including redirects, before the pinned transport runs.
+export function bookingSiteFetch(course:LandingCourse):typeof fetch|undefined {
+  if(course.failure!=="CHALLENGE" || !course.detectedBookingUrl ||
+      !parseEzLinksSource(course.detectedBookingUrl) || !URL.canParse(course.website))return;
+  const home=new URL(course.website);
+  const domain=home.hostname.replace(/^www\./,"");
+  if(home.pathname!=="/" || /(^|\.)ezlinksgolf\.com$/u.test(domain))return;
+  const pinned=createAddressPinnedPublicFetch();
+  return async (input,init)=>{
+    const url=new URL(input instanceof Request?input.url:input);
+    if(url.protocol!=="https:" || url.hostname.replace(/^www\./,"")!==domain ||
+        url.username || url.password || url.port || init?.redirect!=="manual")
+      throw Error("Booking discovery left the official course website");
+    return pinned(input,init);
+  };
+}
 
 // The collector combines homepage links with the final course instructions.
 // The self link is navigation. A known tenant behind a public button is still
 // the same challenged calendar, even if the button uses its search fragment.
 // Do not visit it, change the saved URL or create a fresh review for it.
-export function publicBookingLanding(course:{name:string;website:string;detectedBookingUrl:string|null;failure:string},
-    page:SourceEvidence) {
+export function publicBookingLanding(course:LandingCourse,page:SourceEvidence) {
   if(course.failure!=="CHALLENGE" || !course.detectedBookingUrl || !page.finalUrl ||
       !URL.canParse(course.website) || !URL.canParse(page.finalUrl))return null;
   const saved=parseEzLinksSource(course.detectedBookingUrl);
   if(!saved)return null;
   const home=new URL(course.website),final=new URL(page.finalUrl);
-  if(!/^\/book-(?:now|tee-times)\/?$/iu.test(final.pathname))return null;
   const unknown={reason:"NEEDS_RENDERED_REVIEW",urls:[] as string[]};
+  // When a redirect or failed read leaves just the homepage, its navigation
+  // button is not a calendar. Do not retry the link through generic discovery.
+  if(!instructionPath.test(final.pathname)) {
+    return home.pathname==="/" && page.linkCandidates?.some(link=>bookingInstructions(link) &&
+      new URL(link.url).hostname.replace(/^www\./,"")===home.hostname.replace(/^www\./,"")) ? unknown : null;
+  }
   const facts=outdoorSourceFacts(page,course.name);
   // The collector upgrades saved HTTP homepages before reading. The observed
   // instructions must still be HTTPS on the same site, including a www redirect.

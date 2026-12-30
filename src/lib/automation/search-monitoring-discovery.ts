@@ -2444,8 +2444,8 @@ export async function collectOfficialSiteEvidence(
   pageFetches = new Map<string, Promise<Awaited<ReturnType<typeof fetchPublicHtml>>>>(),
   wordpressContentFetches = new Map<string, Promise<string | null>>(),
   expectedOfficialWebsite: string | null | undefined = null,
-  verifiedLayoutHoleCounts: readonly (9 | 18
-)[] = []
+  verifiedLayoutHoleCounts: readonly (9 | 18)[] = [],
+  preferredInstructions?: (link: { url: string; label: string }) => boolean
 ): Promise<CollectedPageEvidence> {
   const publicFetch = fetchImpl ?? addressPinnedPublicFetch;
   let providerHandoffScopeUrl: string | null = null;
@@ -2573,7 +2573,8 @@ export async function collectOfficialSiteEvidence(
   const failedFollowupObservedUrls: string[] = [];
   let wordpressContentAttempted = false;
 
-  for (let followup = 0; followup < MAX_BOOKING_LINK_FOLLOWUPS; followup += 1) {
+  let followupLimit = MAX_BOOKING_LINK_FOLLOWUPS;
+  for (let followup = 0; followup < followupLimit; followup += 1) {
     const observedLinkCandidates = pages.flatMap((page) => page.evidence.linkCandidates);
     const linkCandidates = uniqueLinkCandidates<CollectedLinkCandidate>([
       ...(sourcePageSupportsBookingRouteInference
@@ -2589,6 +2590,15 @@ export async function collectOfficialSiteEvidence(
         !visited.has(normalizeSourceKey(candidate.url)) &&
         isInspectablePublicHtmlLink(candidate.url)
     );
+    // A scheduled course-only review can stop on an explicit first-party
+    // booking page. Never promote guessed routes or external links here.
+    const instructions = followup === 0 && preferredInstructions
+      ? unvisitedCandidates.find(candidate =>
+          !candidate.inferredCourseBookingRoute &&
+          new URL(candidate.url).origin === new URL(firstPage.finalUrl).origin &&
+          preferredInstructions(candidate))
+      : undefined;
+    if (instructions) followupLimit = 1;
     const inferredBookingRoute = unvisitedCandidates.find(
       (candidate) => candidate.inferredCourseBookingRoute
     )?.url;
@@ -2598,6 +2608,7 @@ export async function collectOfficialSiteEvidence(
       )
     )?.url;
     const followupCandidate =
+      instructions?.url ??
       pickExactCourseBookingCandidate(unvisitedCandidates, courseName) ??
       inferredBookingRoute ??
       targetScopedProviderFollowup ??

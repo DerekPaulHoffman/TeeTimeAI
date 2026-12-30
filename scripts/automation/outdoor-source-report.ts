@@ -12,7 +12,7 @@ import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public
 import { calendarKey, outdoorEvidenceKey, outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
 import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget, publicPlayGuide, readPublicPlayStart } from "@/lib/automation/outdoor-followup";
 import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
-import { publicBookingLanding } from "@/lib/automation/outdoor-public-landing";
+import { bookingInstructions, bookingSiteFetch, publicBookingLanding } from "@/lib/automation/outdoor-public-landing";
 import { recentlyRestoredWebsite } from "@/lib/automation/outdoor-source-repair";
 import { driverSignIn, inspectSignInPage, teeTimeDestinations } from "@/lib/automation/outdoor-calendar-verification";
 
@@ -265,8 +265,12 @@ export async function runOutdoorSourceReport() {
               } else hints=await followOutdoorSourceHints(official,course.name,evidence,readOfficialOutdoorPage,observe);
             }
           } else {
-            const evidence = await collectOfficialSiteEvidence(official,undefined,course.name,pages,wp,official);
-            const landing=publicBookingLanding({name:course.name,website:official,detectedBookingUrl,failure:course.failure},evidence);
+            const target={name:course.name,website:official,detectedBookingUrl,failure:course.failure};
+            const scoped=bookingSiteFetch(target);
+            // Never reuse a provider response (or cache a rejected hop) across read scopes.
+            const evidence = await collectOfficialSiteEvidence(official,scoped,course.name,
+              scoped?undefined:pages,scoped?undefined:wp,official,[],scoped?bookingInstructions:undefined);
+            const landing=publicBookingLanding(target,evidence);
             if(landing) {
               observe(evidence);
               hints=landing;

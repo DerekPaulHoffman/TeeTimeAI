@@ -4,12 +4,12 @@ import { outdoorSourceFacts } from "./outdoor-source-report";
 import { outdoorReviewLeads } from "./outdoor-review-leads";
 import { isUnprocessedOutdoorReviewSignal } from "./outdoor-responder-maintenance";
 
-const mocks=vi.hoisted(()=>({read:vi.fn(),write:vi.fn(),rename:vi.fn(),query:vi.fn(),collect:vi.fn(),official:vi.fn()}));
+const mocks=vi.hoisted(()=>({read:vi.fn(),write:vi.fn(),rename:vi.fn(),query:vi.fn(),collect:vi.fn(),official:vi.fn(),pinned:vi.fn()}));
 vi.mock("node:fs",()=>({readFileSync:mocks.read,writeFileSync:mocks.write,renameSync:mocks.rename}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:mocks.query}}));
 vi.mock("@/lib/automation/search-monitoring-discovery",async importOriginal=>({
   ...await importOriginal<typeof import("./search-monitoring-discovery")>(),collectOfficialSiteEvidence:mocks.collect,
-  readOfficialOutdoorPage:mocks.official}));
+  readOfficialOutdoorPage:mocks.official,createAddressPinnedPublicFetch:()=>mocks.pinned}));
 
 const now=new Date("2026-12-24T15:00:00Z");
 const checkedBeforeExpiry=(minutes:number)=>new Date(+now-86400000+minutes*60000).toISOString();
@@ -64,6 +64,39 @@ it.each(["confirmed","unrelated","lookup failure","paused"])("requires exact sit
 
 const pierce={...row(1),name:"Pierce Park Greens",state:"ID",timeZone:"America/Boise",failure:"MISSING_SOURCE",
   address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",website:"https://www.pierceparkgreens.com/"};
+
+it.each(["ordinary","redirect","replacement","faq"])("stops at challenged course instructions with the real collector (%s)",async mode=>{
+  const {collectOfficialSiteEvidence}=await vi.importActual<typeof import("./search-monitoring-discovery")>("./search-monitoring-discovery");
+  const base="https://town.ezlinksgolf.com/index.html";
+  const course={...row(1),name:"Southington Country Club",failure:"CHALLENGE",detectedBookingUrl:base,
+    website:"http://www.course1.example/"};
+  const home=row(1).website,detail=home+(mode==="faq"?"book-now/":"book-tee-times/");
+  const url=mode==="replacement"?"https://town.cps.golf/":base+"#/search";
+  const html=(body:string)=>new Response("<html><body><h1>"+course.name+"</h1>"+body+"</body></html>",
+    {headers:{"Content-Type":"text/html"}});
+  const reads:string[]=[];
+  mocks.pinned.mockImplementation(async (input:string,init:RequestInit)=>{
+    reads.push(String(input));
+    if(init.redirect!=="manual")throw Error("Unexpected redirect policy");
+    if(String(input)==="https://www.course1.example/")return Response.redirect(home,301);
+    if(String(input)===home)return html(mode==="faq"?
+      '<a href="/faq/">FAQ</a><a href="'+detail+'">Book Now</a>':'<a href="'+detail+'">Book Tee Times</a>');
+    if(String(input)===home+"faq/")return html('<a href="/faq/submission">Booking instructions</a>');
+    if(String(input)===detail)return mode==="redirect"?Response.redirect(base,302):
+      html('<a href="'+url+'">For Public – Book Tee Times</a>'+
+        '<a href="https://townfull.ezlinksgolf.com/index.html#/search">For Full Members – Book Tee Times</a>');
+    return html("Calendar application");
+  });
+  mocks.collect.mockImplementation((site,fetcher,...rest)=>collectOfficialSiteEvidence(site,fetcher??mocks.pinned,...rest));
+  setup([1],[course]);
+  await runOutdoorSourceReport();
+  expect(reads).toEqual(["https://www.course1.example/",home,detail]);
+  if(mode==="redirect") {
+    expect(output()[0]).toMatchObject({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+    expect(outdoorReviewLeads(output(),+now)).toEqual([]);
+  } else expect(output()[0]).toMatchObject({reason:mode==="replacement"?"CHECK_COURSE_IDENTITY":"KNOWN_CALENDAR_LINK",urls:[url]});
+  expect(mocks.official).not.toHaveBeenCalled();
+});
 
 it.each([["public","https"],["book now","https"],["public","http"],["book now","http"]])(
   "recognizes the same challenged calendar behind a %s button on a saved %s home",async(mode,scheme)=>{
