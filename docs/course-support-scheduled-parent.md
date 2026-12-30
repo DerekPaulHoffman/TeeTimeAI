@@ -61,6 +61,15 @@ An unavailable evidence store cannot publish an empty schedule. The previous
 schedule still ages out after 16 minutes. None of these checks earns
 monitoring credit.
 
+After the original reports, remaining reads on each page go to due
+Connecticut sites first. A phone button can coexist with a public calendar.
+Check the named course and any explicitly linked public membership or rates
+page before renewing a phone-only finding. A second online destination still
+requires review. For a challenged EZLinks calendar, an official booking page
+that points back to the same tenant records only the known link. A genuinely
+new public provider can enter ordinary review. Neither the old link nor a
+replacement clears the access challenge or proves monitoring.
+
 When a new schedule is late, the observer waits up to six seconds before
 sampling. It checks all timestamps again at the new cutoff. A long test
 can occupy the next Windows start. The running task can then take one

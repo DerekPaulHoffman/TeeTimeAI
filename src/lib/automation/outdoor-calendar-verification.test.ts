@@ -10,6 +10,49 @@ vi.mock("./search-monitoring-discovery", async importOriginal => ({
   createAddressPinnedPublicFetch: () => { throw Error("Unexpected public navigation"); },
 }));
 
+describe("public calendars beside a telephone button",()=>{
+  const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
+  const heading="<h1>Town Golf Course</h1>",phone='<a href="tel:+15555551212">Book Tee Times</a>';
+  const button='<a href="'+url+'">Book a Tee Time</a>';
+  it("rediscovers a unique public tenant on the initial read and checks it again before dispatch",async()=>{
+    const read=vi.fn(async()=>{throw Error("Unexpected navigation");});
+    const html=heading+phone+button;
+    expect(await findNamedReader(html,site,name,read)).toEqual({family:"CPS",url});
+    expect(namedPublicCalendar(html,site,name,url)).toBe(true);
+    for(const bad of [heading+phone,phone+button,heading+phone+"<div hidden>"+button+"</div>",
+      html+'<a href="https://other.cps.golf/">Reserve Tee Times</a>',
+      html+'<div hidden><a href="/other">Tee Times</a></div>',html+" Members only"]) {
+      expect(await findNamedReader(bad,site,name,read),bad).toBeNull();
+      expect(namedPublicCalendar(bad,site,name,url),bad).toBe(false);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+  it.each(["tee-times/","membership/"])("rechecks the single official %s route without calling a number",async path=>{
+    const label=path==="membership/"?"Membership":"Tee Times";
+    const html=heading+phone+'<a href="/'+path+'">'+label+'</a>';
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:heading+" Public play "+phone+button}));
+    expect(await findNamedReader(html,site,name,read)).toEqual({family:"CPS",url});
+    expect(await findNamedReader(html+'<a href="https://other.example/">Tee Times</a>',site,name,read)).toBeNull();
+    expect(read.mock.calls.map(([target])=>target)).toEqual([site+path]);
+  });
+  it("does not detour through a restricted path or past a hidden competing calendar",async()=>{
+    const read=vi.fn(async()=>{throw Error("Unexpected navigation");});
+    for(const links of ['<a href="/sign-in/tee-times/">Tee Times</a>', '<a href="/members/tee-times/">Tee Times</a>',
+      '<a href="/membership">Membership</a><div hidden>'+button+'</div>',
+      '<a href="/tee-times/">Tee Times</a><a href="/other">Reserve a Tee Time</a>'])
+      expect(await findNamedReader(heading+phone+links,site,name,read)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("keeps a named TenFore tenant distinct from a phone contact",async()=>{
+    const tenant="https://fox.tenfore.golf/town";
+    const html="<title>"+name+"</title>"+phone.replace("Book Tee Times","Tee Times")+
+      '<a href="'+tenant+'">Tee Times</a>';
+    expect(await findNamedReader(html,site,name,read)).toEqual({url:tenant,family:"TENFORE"});
+    expect(namedPublicCalendar(html,site,name,tenant)).toBe(true);
+    expect(namedPublicCalendar(html+'<a href="/other">Book Tee Times</a>',site,name,tenant)).toBe(false);
+  });
+});
+
 it("rediscovers an explicitly public, named calendar on the exact membership overview",async()=>{
   const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
   const home='<h1>Town Golf Course</h1><a href="/membership">Membership</a>';

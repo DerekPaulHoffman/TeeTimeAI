@@ -333,6 +333,29 @@ it("rejects conflicting initial calendars and never reads unsafe or unknown embe
   }
   expect(publicFetch).not.toHaveBeenCalled();
 });
+it("checks one public membership route before renewing a phone-only finding",async()=>{
+  const c={name:"Town Golf Course",address:null,website:"https://town.example/"};
+  const heading="<h1>Town Golf Course</h1>",phone='<a href="tel:5555551212">Tee Times</a>';
+  const home=heading+" Call for tee times. "+phone+'<a href="/membership/">Membership</a>';
+  const calendar='<a href="https://town.cps.golf/">Book a Tee Time</a>';
+  const publicPage=heading+" Public play "+phone;
+  async function check(html:string,reason:string,menu=home,paths=["membership/"]) {
+    const observe=vi.fn();
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?menu:
+      finalUrl===c.website+"membership/"?html:publicPage+calendar}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe}),html).toBe(reason);
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,...paths.map(path=>c.website+path)]);
+    if(reason==="PHONE")expect(observe).toHaveBeenCalledExactlyOnceWith({kind:"official",reason,url:c.website});
+    else expect(observe).not.toHaveBeenCalled();
+  }
+  await check(publicPage+calendar,"CHECK_NEW_BOOKING_LINK");
+  await check(publicPage+'<a href="/tee-times/">Tee Times</a>',"CHECK_NEW_BOOKING_LINK",home,["membership/","tee-times/"]);
+  await check(publicPage+calendar+'<a href="https://other.cps.golf/">Book Tee Times</a>',"NEEDS_RENDERED_REVIEW");
+  for(const html of [publicPage,heading+" Members only "+calendar,publicPage+"<div hidden>"+calendar+"</div>",
+    publicPage+'<a href="/login">Tee Times</a>'])await check(html,"PHONE");
+  for(const href of ["/member-login","/membership/?join=1","https://elsewhere.example/membership/"])
+    await check(publicPage+calendar,"PHONE",home.replace("/membership/",href),[]);
+});
 it("keeps phone-only unless the current official page supplies a safe recognized calendar",async()=>{
   const c={name:"Town Golf Course",address:null,website:"https://town.example/"};
   for(const frame of ["","https://assets.example/tee-times/","https://town.cps.golf/"]) {

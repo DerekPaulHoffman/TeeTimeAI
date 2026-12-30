@@ -77,16 +77,25 @@ export function advertisesPublicPlay(text:string) {
 // The discovery report is a lead only. Re-read the public path on this
 // verification attempt and require the named course on each page.
 export async function readMembershipCalendar(root:URL, facts:ReturnType<typeof inspectPage>,name:string,
-  read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>) {
-  if(root.pathname!=="/" || root.hash || root.search || !facts.headings.length ||
-      teeTimeDestinations(facts.links).length || facts.frames.length || restrictedPlay(facts.text)) return null;
+  read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>, onConflict?:()=>void) {
+  if(!facts.headings.length || facts.frames.length)return null;
+  return readPublicOverviewCalendar(root,facts,name,read,onConflict);
+}
+
+// The daily source scan has visible text and links. Confirmation separately
+// requires the actual named homepage heading and rules out competing frames.
+export async function readPublicOverviewCalendar(root:URL,facts:Pick<ReturnType<typeof inspectPage>,"links"|"text">,
+  name:string,read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>,onConflict?:()=>void) {
+  if(root.pathname!=="/" || root.hash || root.search ||
+      teeTimeDestinations(facts.links).length || restrictedPlay(facts.text)) return null;
   const overview=publicMembershipOverview(root,facts.links);
   if(!overview)return null;
   let target=overview;
   for(let depth=0;depth<2;depth++) {
     const page=await read(target,root.href);
     if(page.finalUrl!==target)return null;
-    const current=inspectPage(page.html,target,name);
+    const current=inspectTeeInstructions(page.html,target,name,"membership");
+    if(current.ambiguous){onConflict?.();return null;}
     if(!current.headings.length || !advertisesPublicPlay(current.text))return null;
     const links=teeTimeDestinations(current.links);
     if(links.length===0 && current.frames.length===1 && teeItUpFacilityUrl.test(current.frames[0]))return page;
@@ -99,14 +108,27 @@ export async function readMembershipCalendar(root:URL, facts:ReturnType<typeof i
   return null;
 }
 
+// A phone button cannot select a calendar. When it sits beside one, require
+// visible controls and retain competing destinations from the entire page.
+function namedReaderPage(html:string,page:string,name:string) {
+  const raw=inspectPage(html,page,name);
+  if(!raw.links.some(l=>l.url.startsWith("tel:") && /\btee times?\b/iu.test(l.label)))return raw;
+  const visible=inspectTeeInstructions(html,page,name,"membership");
+  const root=new URL(page);
+  if(visible.ambiguous || restrictedPlay(visible.text) || raw.frames.length ||
+      teeTimeDestinations(raw.links).length!==teeTimeDestinations(visible.links).length ||
+      publicMembershipOverview(root,raw.links)!==publicMembershipOverview(root,visible.links))return null;
+  return {...visible,links:visible.links.filter(l=>!l.url.startsWith("tel:"))};
+}
+
 // Follow one unambiguous official calendar landing page. Never guess which
 // facility a directory means or expand to arbitrary off-site links.
 export async function findNamedReader(html:string,page:string,name:string,
   read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>=readOfficialOutdoorPage) {
   const direct=discoverNamedReader(html,page,name);
   if(direct) return direct;
-  const facts=inspectPage(html,page,name);
-  if(!facts.headings.length) return null;
+  const facts=namedReaderPage(html,page,name);
+  if(!facts?.headings.length) return null;
   const links=facts.links.filter(l=>/^(?:(?:book|reserve) (?:a )?)?tee times?$|^golf reservations$/i.test(l.label));
   const targets=[...new Set(links.map(l=>l.url))];
   if(!targets.length) {
@@ -116,7 +138,8 @@ export async function findNamedReader(html:string,page:string,name:string,
   if(targets.length!==1) return null;
   const next=new URL(targets[0]);
   const safe=(u:URL)=>u.protocol==="https:" && u.origin===new URL(page).origin &&
-    !/(?:checkout|login|payment|account|cart|cancel|purchase|delete)/i.test(u.pathname) && !u.hash && !u.search && !u.username && !u.password && u.href!==page &&
+    !/(?:checkout|log[-_]?in|sign[-_]?in|members?|payment|account|cart|cancel|purchase|delete|register)/i.test(u.pathname) &&
+    !u.hash && !u.search && !u.username && !u.password && u.href!==page &&
     /^\/(?:[a-z0-9_-]+\/)*(?:tee-?times?|golf-reservations|book-tee-times?)\/?$/i.test(u.pathname);
   if(!safe(next)) return null;
   const linked=await read(next.href,page);
@@ -303,7 +326,7 @@ export function facilitySheets(provider:string, landing:URL, course:Venue, offic
 }
 
 export function discoverNamedReader(html:string,page:string,name:string) {
-  const links=inspectPage(html,page,name).links.filter(l=>/^(?:book (?:a )?)?tee times?$/i.test(l.label));
+  const links=inspectPage(html,page,name).links.filter(l=>!l.url.startsWith("tel:") && /^(?:book (?:a )?)?tee times?$/i.test(l.label));
   const urls=[...new Set(links.map(l=>l.url))];
   if(urls.length!==1 || !namedPublicCalendar(html,page,name,urls[0])) return null;
   const url=urls[0];
@@ -313,14 +336,17 @@ export function discoverNamedReader(html:string,page:string,name:string) {
 export function namedPublicCalendar(html:string,page:string,name:string,url:string) {
   if (/^https:\/\/fox\.tenfore\.golf\/[a-z0-9-]+$/.test(url)) {
     const title=html.match(/<title>([^<>]+)<\/title>/i)?.[1].trim();
-    const links=inspectPage(html,page,name).links.filter(l=>/^tee times$/i.test(l.label));
+    const facts=namedReaderPage(html,page,name);
+    if(!facts)return false;
+    const links=facts.links.filter(l=>/^tee times$/i.test(l.label));
     return title===name && links.length>0 && links.every(l=>l.url===url);
   }
   const course = name.replace(/ golf (course|club)$/i,"");
   if (!course || !/^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(url)) return false;
-  const facts=inspectPage(html,page,name.replace(/ golf course$/i," Golf Club"));
+  const facts=namedReaderPage(html,page,name.replace(/ golf course$/i," Golf Club"));
+  if(!facts)return false;
   const links=facts.links.filter(l=>/^book (?:a )?tee times?$/i.test(l.label));
-  return (facts.headings.length>0 || inspectPage(html,page,name).headings.length>0) &&
+  return (facts.headings.length>0 || !!namedReaderPage(html,page,name)?.headings.length) &&
     links.length>0 && links.every(l=>l.url===url);
 }
 

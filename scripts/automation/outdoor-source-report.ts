@@ -12,6 +12,7 @@ import { readForeupStandardPublicSchedule } from "@/lib/automation/foreup-public
 import { calendarKey, outdoorEvidenceKey, outdoorEvidenceObservation } from "@/lib/automation/outdoor-review-leads";
 import { balloonFiestaReview, balloonFiestaSource, outdoorReadTarget, publicPlayGuide, readPublicPlayStart } from "@/lib/automation/outdoor-followup";
 import { signInSourceReport } from "@/lib/automation/outdoor-login-calendar";
+import { publicBookingLanding } from "@/lib/automation/outdoor-public-landing";
 import { recentlyRestoredWebsite } from "@/lib/automation/outdoor-source-repair";
 import { driverSignIn, inspectSignInPage, teeTimeDestinations } from "@/lib/automation/outdoor-calendar-verification";
 
@@ -194,8 +195,9 @@ export async function runOutdoorSourceReport() {
     const deadline = due || !cached ? 0 : Date.parse(cached.checked) + 86400000;
     if (!due && (initial || !original || restricted || !cached ||
         deadline > refreshTick + refreshLeadMs || !canRefreshEarly(course, cached))) return [];
-    // Retain query order for due work, tied deadlines and the detached cursor.
-    return [{ course, priority: original ? (course.state === "CT" ? 0 : 1) : 2, deadline }];
+    // Protect imminent roster deadlines. Give Connecticut the first spare
+    // reads on this page, keeping cursor order within each group.
+    return [{ course, priority: (original ? 0 : 2) + (course.state === "CT" ? 0 : 1), deadline }];
   }).sort((a, b) => a.priority - b.priority || a.deadline - b.deadline)
     .slice(0, initial ? 100 : 5).map(item => item.course);
   const pages = new Map(),
@@ -264,7 +266,11 @@ export async function runOutdoorSourceReport() {
             }
           } else {
             const evidence = await collectOfficialSiteEvidence(official,undefined,course.name,pages,wp,official);
-            hints = await followOutdoorSourceHints(official,course.name,evidence,undefined,observe);
+            const landing=publicBookingLanding({name:course.name,website:official,detectedBookingUrl,failure:course.failure},evidence);
+            if(landing) {
+              observe(evidence);
+              hints=landing;
+            } else hints = await followOutdoorSourceHints(official,course.name,evidence,undefined,observe);
           }
         } catch (e) {
           const msg = e instanceof Error ? e.message : "";

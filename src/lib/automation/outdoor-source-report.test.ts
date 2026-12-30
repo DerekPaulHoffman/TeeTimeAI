@@ -60,6 +60,40 @@ describe("bounded official booking navigation", () => {
   const initial = (urls = [home + "tee-times/"]) => ({ finalUrl: home, observedUrls: [],
     linkCandidates: urls.map(url => ({ url, label: "Book Tee Times" })) });
 
+  it.each(["direct","rates"])("discovers a new public calendar while a call button remains (%s)",async mode=>{
+    const landing=initial(["tel:5555551212"]);
+    landing.linkCandidates.push({url:home+"membership/",label:"Membership"});
+    const reads:string[]=[];
+    const result=await followOutdoorSourceHints(home,"Town Golf Course",
+      {...landing,visibleText:"Town Golf Course. Call for tee times."},async url=>{
+        reads.push(url);
+        const destination=mode==="rates" && url===home+"membership/" ? "/tee-times/" : calendar;
+        return {finalUrl:url,html:'<h1>Town Golf Course</h1>Public play. Call for tee times.'+
+          '<a href="tel:5555551212">Tee Times</a><a href="'+destination+'">Book Tee Times</a>'};
+      });
+    expect(reads).toEqual([home+"membership/",...(mode==="rates"?[home+"tee-times/"]:[])]);
+    expect(result).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+  });
+
+  it("keeps the phone finding when a public overview cannot establish a unique named link",async()=>{
+    const start={...initial([]),visibleText:"Town Golf Course. Call for tee times.",
+      linkCandidates:[{url:home+"membership/",label:"Membership"}]};
+    for(const markup of ["",'<h1>Other Course</h1>Public play','<h1>Town Golf Course</h1>Members only',
+      '<h1>Town Golf Course</h1>Public play. Online reservations temporarily suspended.',
+      '<h1>Town Golf Course</h1>Public play<a href="https://other.cps.golf/">Tee Times</a>',
+      '<h1>Town Golf Course</h1>Public play<a href="/login">Tee Times</a>']){
+      const result=await followOutdoorSourceHints(home,"Town Golf Course",start,async url=>({
+        finalUrl:url,html:markup+'<a href="'+calendar+'">Book Tee Times</a>'}));
+      expect(result).toEqual({reason:"CHECK_PHONE",urls:[]});
+    }
+    for(const text of ["Other Course","Town Golf Course. Private Golf Club","Town Golf Course. Members only"]){
+      let count=0;
+      await followOutdoorSourceHints(home,"Town Golf Course",{...start,visibleText:text+". Call for tee times."},
+        async()=>{count++;throw Error("should not navigate");});
+      expect(count).toBe(0);
+    }
+  });
+
   it.each(["direct","frame","intermediate"])("hands off one new public calendar from a membership overview (%s)",async mode=>{
     const name="Town Golf Course",checked="2030-01-01T12:00:00.000Z";
     const reads:string[]=[];

@@ -2,7 +2,7 @@ import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPage, inspectTeeInstructions, publicMembershipOverview, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPage, inspectTeeInstructions, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -268,6 +268,25 @@ export async function followOutdoorSourceHints(
       !/\.(?:pdf|json|xml|js|css|png|jpe?g|svg)$/i.test(u.pathname);
   };
   const visited = new Set([root.href]);
+  // The contact number can outlast a change to online reservations. Use the
+  // same two-page public path as confirmation, without following the provider.
+  if(first.reason==="CHECK_PHONE" && root.hostname===home.hostname && root.pathname==="/") {
+    const facts=outdoorSourceFacts(initial,courseName);
+    if(facts.namedCourse && !facts.privateMention && !facts.signInLink && !facts.paused) {
+      const child=await readPublicOverviewCalendar(root,{text:initial.visibleText??"",links:initial.linkCandidates??[]},
+        courseName,read).catch(()=>null);
+      if(child) {
+        const page=inspectTeeInstructions(child.html,child.finalUrl,courseName,"membership");
+        const evidence={linkCandidates:page.links,observedUrls:page.frames,visibleText:page.text,finalUrl:child.finalUrl};
+        const candidate=outdoorSourceHints(evidence);
+        if(candidate.reason==="CHECK_COURSE_IDENTITY" && candidate.urls.length===1 &&
+            candidate.urls[0].startsWith("https://") && new URL(candidate.urls[0]).origin!==root.origin) {
+          observe?.(evidence);
+          return candidate;
+        }
+      }
+    }
+  }
   const retainLead=(hints:ReturnType<typeof outdoorSourceHints>, text:string|undefined)=>{
     const phone=outdoorSourceHints({observedUrls:[],visibleText:text});
     if(phone.reason==="CHECK_PHONE" && hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 &&

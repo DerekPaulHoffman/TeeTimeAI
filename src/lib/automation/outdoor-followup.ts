@@ -1,5 +1,5 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
@@ -382,11 +382,35 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))
     return alternateSource(url.href,c.name,page.finalUrl,facts,read);
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
-  if(targets.length && targets.every(l=>l.url.startsWith("tel:"))) return official("PHONE");
-  if(sameSite && targets.length===1 && new URL(targets[0].url).origin===landing.origin &&
-      teeTimeInstructions(new URL(targets[0].url))) {
-    const detail=await read(targets[0].url,page.finalUrl);
-    if(detail.finalUrl!==targets[0].url)return "SOURCE_UNAVAILABLE";
+  const online=targets.filter(l=>!l.url.startsWith("tel:"));
+  if(targets.length && !online.length) {
+    // The phone number can remain on the homepage when public times move
+    // to the official membership overview. Never navigate to a provider.
+    const overview=sameSite && landing.pathname==="/" && !facts.frames.length &&
+      publicMembershipOverview(landing,facts.links);
+    if(overview && !outdoorBookingPaused(facts.text)) {
+      const visible=inspectTeeInstructions(page.html,page.finalUrl,c.name,"membership");
+      if(visible.ambiguous || teeTimeDestinations(facts.links).length)return "NEEDS_RENDERED_REVIEW";
+      if(publicMembershipOverview(landing,visible.links)===overview) {
+        let conflict=false;
+        const child=await readMembershipCalendar(landing,visible,c.name,read,()=>{conflict=true;}).catch(()=>null);
+        if(conflict)return "NEEDS_RENDERED_REVIEW";
+        if(child) {
+          const info=inspectTeeInstructions(child.html,child.finalUrl,c.name,"membership");
+          const hints=outdoorSourceHints({linkCandidates:info.links,visibleText:info.text,observedUrls:info.frames});
+          if(hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 &&
+              hints.urls[0].startsWith("https://") && new URL(hints.urls[0]).origin!==landing.origin)
+            return "CHECK_NEW_BOOKING_LINK";
+          return "NEEDS_RENDERED_REVIEW";
+        }
+      }
+    }
+    return official("PHONE");
+  }
+  if(sameSite && online.length===1 && new URL(online[0].url).origin===landing.origin &&
+      teeTimeInstructions(new URL(online[0].url))) {
+    const detail=await read(online[0].url,page.finalUrl);
+    if(detail.finalUrl!==online[0].url)return "SOURCE_UNAVAILABLE";
     const info=inspectTeeInstructions(detail.html,detail.finalUrl,c.name);
     if(!facts.headings.length || !info.headings.length)return "NO_CORROBORATED_VENUE";
     if(info.ambiguous)return "NEEDS_RENDERED_REVIEW";

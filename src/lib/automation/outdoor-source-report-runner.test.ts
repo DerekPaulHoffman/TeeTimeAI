@@ -64,6 +64,55 @@ it.each(["confirmed","unrelated","lookup failure","paused"])("requires exact sit
 
 const pierce={...row(1),name:"Pierce Park Greens",state:"ID",timeZone:"America/Boise",failure:"MISSING_SOURCE",
   address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",website:"https://www.pierceparkgreens.com/"};
+
+it.each(["public","book now"])("identifies the existing challenged calendar behind a %s button without reopening it",async mode=>{
+  const base="https://town.ezlinksgolf.com/";
+  const course={...row(1),failure:"CHALLENGE",detectedBookingUrl:base+"index.html",website:"https://www.course1.example/"};
+  const finalUrl=row(1).website+(mode==="public"?"book-tee-times/":"book-now/");
+  const links=mode==="public"?[
+    {label:"For Public – Book Tee Times",url:base+"index.html#/search"},
+    {label:"For Full Members – Book Tee Times",url:"https://townfull.ezlinksgolf.com/index.html#/search"},
+    {label:"For Men’s Club Members – Book Tee Times",url:"https://townmc.ezlinksgolf.com/index.html#/search"},
+  ]:[{label:"BOOK NOW",url:base}];
+  const page={finalUrl,observedUrls:links.map(l=>l.url),visibleText:course.name+" | Golf",
+    linkCandidates:[{label:mode==="public"?"Book Tee Times":"Book Now",url:finalUrl},...links]};
+  setup([1],[course]);
+  mocks.collect.mockResolvedValue(page);
+  await runOutdoorSourceReport();
+  expect(output()[0]).toMatchObject({reason:"KNOWN_CALENDAR_LINK",urls:[links[0].url]});
+  expect(outdoorReviewLeads(output(),+now)).toEqual([]);
+  expect(mocks.official).not.toHaveBeenCalled();
+  // Only the official public button changed, not the membership links.
+  const priorReport=output(),newLink="https://town.cps.golf/";
+  vi.setSystemTime(+now+86400001);
+  setup([1],[course],priorReport);
+  links[0].url=newLink;
+  mocks.collect.mockResolvedValue({...page,visibleText:course.name+" | Public tee times",
+    observedUrls:links.map(l=>l.url)});
+  await runOutdoorSourceReport();
+  const leads=outdoorReviewLeads(output(),Date.now());
+  expect(leads).toHaveLength(1);
+  expect(leads[0]).toMatchObject({url:newLink,sourceWebsite:course.website,changedAt:new Date().toISOString()});
+  expect(mocks.official).not.toHaveBeenCalled();
+});
+
+it.each(["competing","member","login","different name","challenge","secret","paused","different tenant","unlabeled"])(
+  "keeps %s booking-page evidence out of the review queue",async mode=>{
+    const course={...row(1),failure:"CHALLENGE",detectedBookingUrl:"https://town.ezlinksgolf.com/index.html"};
+    const finalUrl=course.website+"book-now/";
+    const url=mode==="secret"?"https://town.cps.golf/?token=123":mode==="login"?"https://town.cps.golf/login":
+      mode==="different tenant"?"https://othertown.ezlinksgolf.com/":"https://town.cps.golf/";
+    const label=mode==="member"?"For Members – Book Tee Times":mode==="unlabeled"?"More info":"Book Now";
+    const links=[{url:finalUrl,label:"Book Now"},{url,label}];
+    if(mode==="competing")links.push({label:"Book Tee Times",url:"https://other.example/tee-times/"});
+    const notice=mode==="challenge"?"Verify you are human":mode==="paused"?"Online booking is paused":"";
+    setup([1],[course]);
+    mocks.collect.mockResolvedValue({finalUrl,observedUrls:[url],linkCandidates:links,
+      visibleText:(mode==="different name"?"Other Golf Course":course.name)+" | Public tee times. "+notice});
+    await runOutdoorSourceReport();
+    expect(outdoorReviewLeads(output(),+now)).toEqual([]);
+    expect(mocks.official).not.toHaveBeenCalled();
+  });
 const guide=pierce.website+"play-a-round";
 const sheet="https://pierce-park-greens.book.teeitup.com/?course=41";
 const button='<a href="'+sheet+'">Book Tee Times</a>';
@@ -163,6 +212,19 @@ it("keeps all five scheduled original reads ahead of extras",async()=>{
   await runOutdoorSourceReport();
   expect(mocks.collect).toHaveBeenCalledTimes(5);
   expect(mocks.collect.mock.calls.map(call=>call[0])).toEqual([1,2,3,4,5].map(n=>row(n).website));
+});
+
+it("uses spare capacity for due Connecticut sites before other states, then continues the rotation",async()=>{
+  const courses=[row(1),...[2,3,4,5,6].map(n=>({...row(n),state:"WA"})),row(7),row(8)];
+  setup([1],courses);
+  await runOutdoorSourceReport();
+  expect(mocks.collect.mock.calls.map(c=>c[0])).toEqual([1,7,8,2,3].map(n=>row(n).website));
+  const cache=output();
+  mocks.collect.mockClear();
+  vi.setSystemTime(+now+600000);
+  setup([1],courses,cache);
+  await runOutdoorSourceReport();
+  expect(mocks.collect.mock.calls.map(c=>c[0])).toEqual([4,5,6].map(n=>row(n).website));
 });
 
 it("renews all 27 synchronized reports before expiry despite three missed ten-minute ticks",async()=>{
