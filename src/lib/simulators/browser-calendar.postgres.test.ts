@@ -251,7 +251,8 @@ it.skipIf(!url)(
         audit:{path:["offeringId"],equals:id}}});
       expect(updates).toHaveLength(1);
       expect(updates[0]).toMatchObject({runtimeVersion:runtime,outcome:"calendar_reader_changed",
-        audit:{previousVersion:report.version,readerVersion:updatedReader,observedAt:+updates[0].startedAt}});
+        audit:{previousVersion:report.version,readerVersion:updatedReader,observedAt:+updates[0].startedAt,
+          lastFailure:+restored.lastFailureAt!}});
       expect(await restorations()).toHaveLength(1);
       expect(await prisma.simulatorSupportIncident.count({where:{offeringId:id}})).toBe(0);
       expect(await prisma.automationRun.count({where:{promptVersion:calendarRecoveryVersion,

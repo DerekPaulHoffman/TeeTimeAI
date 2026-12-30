@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { realpathSync } from "node:fs";
 import { win32 } from "node:path";
 
@@ -21,20 +22,51 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -cnotmatch '^CN="
 $file
 `;
 
-export function resolveAstraClient({ execute = execFileSync, canonical = realpathSync, timeoutMs = 10_000,
+function clientChecks({ canonical = realpathSync, timeoutMs = 10_000,
   systemRoot = process.env.SystemRoot, programFiles = process.env.ProgramFiles } = {}) {
-  try {
-    const shell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const deadline = Date.now() + Math.min(10_000, timeoutMs);
-    const run = (path, args) => execute(path, args, { encoding: "utf8", windowsHide: true,
-      timeout: Math.max(1, deadline - Date.now()), maxBuffer: 16_384 }).trim();
-    const path = canonical(run(shell, ["-NoProfile", "-NonInteractive", "-Command", locate]));
+  const shell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const args = ["-NoProfile", "-NonInteractive", "-Command", locate];
+  const deadline = Date.now() + Math.min(10_000, timeoutMs);
+  const options = () => {
+    const timeout = Math.floor(deadline - Date.now());
+    if (!Number.isFinite(timeout) || timeout < 1) throw new Error();
+    return { encoding: "utf8", windowsHide: true, timeout, maxBuffer: 16_384 };
+  };
+  const installedPath = output => {
+    const path = canonical(output.trim());
     const relative = win32.relative(win32.join(programFiles, "WindowsApps"), path);
     if (!/^OpenAI\.Codex_\d+\.\d+\.\d+\.\d+_(?:x64|arm64)__2p2nqsd0c76g0\\app\\resources\\codex\.exe$/iu.test(relative)) throw new Error();
-    const version = run(path, ["--version"]);
+    return path;
+  };
+  const verified = (path, output) => {
+    const version = output.trim();
     if (!/^codex-cli 0\.(?:18\d|19\d|[2-9]\d\d)\.\d+(?:-alpha\.\d+(?:\.\d+)?)?$/u.test(version)) throw new Error();
     return { path, version };
+  };
+  return { shell, args, options, installedPath, verified };
+}
+
+const clientRequired = () => Object.assign(new Error("ASTRA_DESKTOP_CLIENT_REQUIRED"), { code: "ASTRA_DESKTOP_CLIENT_REQUIRED" });
+export function resolveAstraClient({ execute = execFileSync, ...settings } = {}) {
+  try {
+    const check = clientChecks(settings);
+    const path = check.installedPath(execute(check.shell, check.args, check.options()));
+    return check.verified(path, execute(path, ["--version"], check.options()));
   } catch {
-    throw Object.assign(new Error("ASTRA_DESKTOP_CLIENT_REQUIRED"), { code: "ASTRA_DESKTOP_CLIENT_REQUIRED" });
+    throw clientRequired();
+  }
+}
+
+// The supervisor also drives live calendars. Waiting synchronously here
+// can prevent their browser and lease callbacks from running for ten seconds.
+const run = promisify(execFile);
+const stdout = async (file, args, options) => (await run(file, args, options)).stdout;
+export async function resolveAstraClientAsync({ execute = stdout, ...settings } = {}) {
+  try {
+    const check = clientChecks(settings);
+    const path = check.installedPath(await execute(check.shell, check.args, check.options()));
+    return check.verified(path, await execute(path, ["--version"], check.options()));
+  } catch {
+    throw clientRequired();
   }
 }

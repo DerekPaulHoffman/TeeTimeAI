@@ -295,6 +295,34 @@ describe("rolling calendar coverage", () => {
     }
   });
 
+  it("counts only the new reader's pair when the calendar recovers and upgrades between reports", async () => {
+    const lastFailure = checked - 8 * minute, before = "b".repeat(40);
+    const row = { ...live.row, lastFailureAt: new Date(lastFailure) };
+    const returned = calendar(checked - 6 * minute).read;
+    const original = { promptVersion: "simulator-calendar-first-return-v1", outcome: "calendar_first_return",
+      status: "COMPLETED", auditSchemaVersion: 1, runtimeVersion: runtime, startedAt: new Date(returned.observedAt),
+      completedAt: new Date(returned.observedAt + 5000), audit: { ...returned, readerVersion: before, lastFailure } };
+    const first = calendar(checked - 4 * minute);
+    const change = calendarReaderTransition({ ...first.read, previousVersion: before, lastFailure },
+      new Date(first.read.observedAt + 5000), runtime)!;
+    const expected = { first: first.row.publicCalendar.observedAt, last: live.row.publicCalendar.observedAt };
+    const outage = { ...prior, audit: { ...pending(berlin).audit, checked: prior.audit.checked } };
+    for (const reports of [[prior], [latest, outage], [latest]]) {
+      seed(reports, [row], [change, original]);
+      expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    }
+    seed([prior], [{ ...first.row, lastFailureAt: row.lastFailureAt }], [change, original]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    for (const entries of [[change, change], [{ ...change, status: "FAILED" }],
+      [{ ...change, completedAt: expected.last }],
+      ...[{ lastFailure: undefined }, { lastFailure: lastFailure - 1 }, { revision: 1 }, { source: hash },
+        { readerVersion: before }, { dates: ["2026-12-23"] }].map(diff =>
+        [{ ...change, audit: { ...change.audit, ...diff } }])]) {
+      seed([prior], [row], [...entries, original]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+  });
+
   it("confirms the next read after a reader update before a second ten-minute report", async () => {
     const before = "b".repeat(40);
     const old = report([berlin], [{...earlier.read,readerVersion:before}], checked - 10 * minute);

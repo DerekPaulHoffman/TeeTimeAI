@@ -249,12 +249,18 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           data:{ status:"AUTO_INVESTIGATING", reason:"PUBLIC_CALENDAR_FAILED", firstSeenAt:now, resolvedAt:null, retryAt:now },
         });
       }
-      if (days && alreadyVerified && !state.failure && state.readerVersion !== version &&
-          state.observedAt && +row.monitoringVerifiedAt! === +state.observedAt && state.observedAt < observedAt) {
+      // A reader may update after the first return but before confirmation.
+      // Retain its first new read without pairing it with the older build.
+      const confirming = row.monitoringState === "VERIFYING" && row.lastFailureAt && row.monitoringVerifiedAt &&
+        row.monitoringVerifiedAt < row.lastFailureAt && state.observedAt && row.lastFailureAt < state.observedAt &&
+        state.sourceFingerprint === state.leaseSource;
+      if (days && !state.failure && state.readerVersion !== version && state.observedAt && state.observedAt < observedAt &&
+          (confirming || (alreadyVerified && +row.monitoringVerifiedAt! === +state.observedAt))) {
         const change = calendarReaderTransition({
           offeringId: row.id, source: state.leaseSource, revision: row.monitoringRevision,
           observedAt: +observedAt, dates: days.map(day => day.date),
           previousVersion: state.readerVersion, readerVersion: version,
+          ...(row.lastFailureAt && { lastFailure: +row.lastFailureAt }),
         }, acceptedAt, getAutomationRuntimeVersion());
         if (change) await tx.automationRun.create({ data: change });
       }

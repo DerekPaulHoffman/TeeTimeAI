@@ -52,7 +52,7 @@ export async function prepareSourceDiscovery({ cwd = process.cwd(), loadRuntime 
   await loadRuntime();
   const helpers = loadHelpers ? await loadHelpers() : await import(pathToFileURL(join(resolve(cwd),'scripts/automation/course-discovery-worker.mjs')).href);
   helpers.prepareDiscoveryModelCatalog({ model: 'gpt-6.3-astra' });
-  helpers.resolveDiscoveryCli(resolve(cwd));
+  await helpers.resolveDiscoveryCli(resolve(cwd), { nonBlocking: true });
   const auth = JSON.parse(read(join(process.env.CODEX_HOME || join(homedir(),'.codex'),'auth.json'),'utf8'));
   if (auth.auth_mode !== 'chatgpt' || typeof auth.tokens?.access_token !== 'string' || !auth.tokens.access_token) throw fail('LOCAL_MODEL_EXISTING_CHATGPT_LOGIN_REQUIRED');
   return { ready: true, generatedClientReady: true, model: 'gpt-6.3-astra', reasoningEffort: 'medium', framework: { name:'Stagehand',version:'4.3.0' }, chatgptSignInFileAvailable: true, readinessAccountRpcPerformed:false, accountTypeCheckedByClientBeforeModelCall:true };

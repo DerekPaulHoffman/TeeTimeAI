@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { discoveryError } from "./course-discovery-client.mjs";
-import { resolveAstraClient } from "./course-model-client.mjs";
+import { resolveAstraClient, resolveAstraClientAsync } from "./course-model-client.mjs";
 import { safeBrowserActionIssues, safeDiscoveryTurnFailure, safePublicUrlRejectionDiagnostic } from "./course-discovery-diagnostics.mjs";
 import { createDiscoveryPublicAssetInventory } from "./course-discovery-public-assets.mjs";
 import { discoveryPromptInstructions, previewDiscoverySnapshot, selectDiscoveryRecipeSchema } from "./course-discovery-prompt-schema.mjs";
@@ -1457,7 +1457,9 @@ export function discoveryProcessEnvironment(environment = process.env) {
   return result;
 }
 
-export function resolveDiscoveryCli(cwd, { platform = process.platform, arch = process.arch, execute = execFileSync, timeoutMs = 10_000 } = {}) {
+export function resolveDiscoveryCli(cwd, { platform = process.platform, arch = process.arch, execute = execFileSync,
+  timeoutMs = 10_000, nonBlocking = false } = {}) {
+  if (platform === "win32" && nonBlocking) return resolveAstraClientAsync({ timeoutMs }).then(client => client.path);
   if (platform === "win32") return resolveAstraClient({ execute, timeoutMs }).path;
   const targets = {
     "linux-x64": "x86_64-unknown-linux-musl", "linux-arm64": "aarch64-unknown-linux-musl",

@@ -489,6 +489,22 @@ function generatedClientWorkspace(generated=false){
  return root;
 }
 const readinessMocks=()=>({loadRuntime:async()=>{},loadHelpers:async()=>({prepareDiscoveryModelCatalog:()=>{},resolveDiscoveryCli:()=>'/trusted/codex'}),read:()=>JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'PRIVATE_AUTH'}})});
+test('cold readiness lets active calendars run but waits for signed client verification',async()=>{
+ let finish,started=false,read=false;
+ const validation=new Promise(resolve=>{finish=resolve;});
+ const pending=prepareSourceDiscovery({loadRuntime:async()=>{},loadGeneratedClient:generatedClientExports,
+  loadHelpers:async()=>({prepareDiscoveryModelCatalog:()=>{},resolveDiscoveryCli:(_cwd,options)=>{
+   started=options?.nonBlocking===true;
+   return validation;
+  }}),
+  read:()=>{read=true;return JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'fixture'}});}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(started,true);
+ assert.equal(read,false);
+ finish('/trusted/codex');
+ assert.equal((await pending).ready,true);
+ assert.equal(read,true);
+});
 test('prepare is read-only readiness with no account RPC/model/browser or credential output',async()=>{
  const r=await prepareSourceDiscovery({cwd:process.cwd(),...readinessMocks(),loadGeneratedClient:generatedClientExports});
  assert.equal(r.ready,true);assert.equal(r.generatedClientReady,true);assert.equal(r.readinessAccountRpcPerformed,false);assert.equal(JSON.stringify(r).includes('PRIVATE'),false);

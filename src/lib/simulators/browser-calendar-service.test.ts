@@ -162,6 +162,26 @@ it("retains the first signed read after an outage without granting a recovery",a
     await settle({...offering,...change});
   expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
 });
+it("binds a reader update during confirmation to the same outage without crediting the old build",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+  const offering=row(65000);
+  offering.monitoringState="VERIFYING";
+  offering.monitoringVerifiedAt=new Date(+now-400000);
+  offering.lastFailureAt=new Date(+now-300000);
+  offering.publicCalendar.readerVersion="c".repeat(40);
+  await settle(offering);
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:expect.objectContaining({
+    promptVersion:transitionVersion,outcome:"calendar_reader_changed",
+    audit:expect.objectContaining({previousVersion:"c".repeat(40),readerVersion:version,
+      lastFailure:+offering.lastFailureAt,observedAt:+offering.publicCalendar.leaseStartedAt!}),
+  })});
+  expect(tx.courseOffering.update).toHaveBeenCalledWith(expect.objectContaining({data:{monitoringState:"VERIFYING"}}));
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
+  for(const change of [{lastFailureAt:null},{monitoringVerifiedAt:null},{lastFailureAt:now},
+    {monitoringVerifiedAt:now},{publicCalendar:{...offering.publicCalendar,sourceFingerprint:"d".repeat(64)}}])
+    await settle({...offering,...change});
+  expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
+});
 it("keeps only the first new reader observation and gives no restoration credit",async()=>{
   vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
   const offering=row();
@@ -262,12 +282,20 @@ it("cannot infer a calendar restoration from a missing, stale, different or supe
   await settle(offering);
   expect(tx.automationRun.create).not.toHaveBeenCalled();
 });
-it("excludes enrollment, one good read, an intervening failure and unrelated builds",async()=>{
+it("excludes enrollment, one good read and an intervening failure from restoration history",async()=>{
   const {offering}=restoring();
   for(const change of [{monitoringVerifiedAt:null},{lastFailureAt:null},{lastFailureAt:offering.publicCalendar.observedAt},
-    {publicCalendar:{...offering.publicCalendar,failure:"PAGE",days:null}},
-    {publicCalendar:{...offering.publicCalendar,readerVersion:"c".repeat(40)}}])
+    {publicCalendar:{...offering.publicCalendar,failure:"PAGE",days:null}}])
     await settle({...offering,...change});
   expect(tx.automationRun.findFirst).not.toHaveBeenCalled();
   expect(tx.automationRun.create).not.toHaveBeenCalled();
+});
+it("records only a reader change when two reads straddle an update",async()=>{
+  const {offering}=restoring();
+  await settle({...offering,publicCalendar:{...offering.publicCalendar,readerVersion:"c".repeat(40)}});
+  expect(tx.automationRun.findFirst).not.toHaveBeenCalled();
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:expect.objectContaining({
+    promptVersion:transitionVersion,outcome:"calendar_reader_changed",
+  })});
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
 });
