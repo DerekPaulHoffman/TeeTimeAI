@@ -10,6 +10,9 @@
     /just a moment|checking your browser|security verification|access denied|verify you are human|captcha|turnstile|waiting room/i;
   const TOWN_DENIED = "Reader error: The public town search returned HTTP 403.";
   const TOWN_CHALLENGE = "Reader error: The public town search displayed an access challenge.";
+  const COURSE_DENIED = "Reader error: The public course search returned HTTP 403.";
+  const COURSE_CHALLENGE = "Reader error: The public course search displayed an access challenge.";
+  const EMPTY_SEARCH = "Your search did not return any matching results.";
   const EMPTY_NON_MEMBER_SEARCH =
     "Your search did not return any matching results. Please try changing some of your filter settings and search again.";
   const CHALLENGE_TEXT =
@@ -204,11 +207,27 @@
     return normalizeText(element?.innerText ?? element?.textContent);
   }
 
+  function completedEmptySearch(doc) {
+    const notices = doc.querySelectorAll('[id="grwebsearch_nextgenfilterresultsgroup"]');
+    if (notices.length !== 1 || !visible(notices[0]) ||
+        notices[0].querySelector('[aria-busy="true"]') || doc.querySelector("table td")) return false;
+    const paragraphs = notices[0].querySelectorAll("p");
+    const message = visibleText(notices[0]).replace(/^Filter Your Search\s*/, "").replace(/\s*Search Now$/, "");
+    if (paragraphs.length && (paragraphs.length !== 1 || !visible(paragraphs[0]) ||
+        visibleText(paragraphs[0]) !== message)) return false;
+    return (message === EMPTY_SEARCH || message === EMPTY_NON_MEMBER_SEARCH) &&
+      visibleText(doc.body).includes(EMPTY_SEARCH);
+  }
+
   function hasAppliedSearchDate(documentRoot, job) {
-    // Other WebTrac pages can have collapsed controls. Only the public
-    // non-member view requires the date button to be visible throughout.
-    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return undefined;
     const dates = documentRoot.querySelectorAll('button[id^="begindate_vm_"][id$="_button"]');
+    // Public course searches collapse applied criteria even on a finished
+    // empty result. Only enter the empty-state wait with an exact day and
+    // visible result. readSnapshot rechecks the full selection at the end.
+    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) {
+      return dates.length === 1 && normalizeText(dates[0].textContent) === expectedDateLabel(job.targetDate) &&
+        completedEmptySearch(documentRoot);
+    }
     return dates.length === 1 && visible(dates[0]) && visibleText(dates[0]) === expectedDateLabel(job.targetDate);
   }
 
@@ -221,28 +240,32 @@
   // Only the current, direct top-level navigation can corroborate a 403.
   // A missing timing entry says nothing about access. Never report the
   // rendered denial title, request identifiers or any navigation metadata.
-  function townAccessNotice(doc, job, pageUrl) {
-    if (!isAllowedPageUrl(job, pageUrl) ||
-        !new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return null;
+  function accessNotice(doc, job, pageUrl) {
+    if (!isAllowedPageUrl(job, pageUrl)) return null;
+    const scope = new URL(job.bookingUrl).searchParams;
+    const town = scope.has("interfaceparameter");
+    if (!town && !scope.has("secondarycode")) return null;
     if (pageUrl === job.bookingUrl) {
       try {
         const view = doc?.defaultView;
         const entries = view && view === view.top ? view.performance?.getEntriesByType?.("navigation") : null;
         const entry = entries?.length === 1 ? entries[0] : null;
         if (entry?.entryType === "navigation" && entry.name === job.bookingUrl &&
-            entry.redirectCount === 0 && entry.responseStatus === 403) return TOWN_DENIED;
+            entry.redirectCount === 0 && entry.responseStatus === 403) return town ? TOWN_DENIED : COURSE_DENIED;
       } catch { /* Some browsers do not expose navigation timing. */ }
     }
     return TOWN_ACCESS_NOTICE.test(normalizeText(doc?.title)) || TOWN_ACCESS_NOTICE.test(visibleText(doc?.body))
-      ? TOWN_CHALLENGE : null;
+      ? (town ? TOWN_CHALLENGE : COURSE_CHALLENGE) : null;
   }
 
   function failureSnapshot(job, pageUrl, status, doc) {
-    if (status !== "ACCESS_CHALLENGE" || !isAllowedPageUrl(job, pageUrl) ||
-        !new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return null;
+    if (status !== "ACCESS_CHALLENGE" || !isAllowedPageUrl(job, pageUrl)) return null;
+    const scope = new URL(job.bookingUrl).searchParams;
+    const town = scope.has("interfaceparameter");
+    if (!town && !scope.has("secondarycode")) return null;
     return {
       courseKey: job.courseKey, status, observedAt: new Date().toISOString(),
-      pageUrl: job.bookingUrl, pageTitle: townAccessNotice(doc, job, pageUrl) || TOWN_CHALLENGE,
+      pageUrl: job.bookingUrl, pageTitle: accessNotice(doc, job, pageUrl) || (town ? TOWN_CHALLENGE : COURSE_CHALLENGE),
       slots: [], readerVersion: READER_VERSION
     };
   }
@@ -252,7 +275,7 @@
   function revealAppliedCriteria(doc, pageUrl, job) {
     if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter") ||
         !isAllowedPageUrl(job, pageUrl) || !townMatches(job, normalizeText(doc.title)) ||
-        doc.querySelector("dialog[open]") || townAccessNotice(doc, job, pageUrl)) return false;
+        doc.querySelector("dialog[open]") || accessNotice(doc, job, pageUrl)) return false;
     const single = selector => {
       const nodes = doc.querySelectorAll(selector);
       return nodes.length === 1 ? nodes[0] : null;
@@ -273,7 +296,13 @@
   }
 
   function describeUnsettledSearch(doc, job, opened) {
-    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return;
+    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) {
+      const dates = doc.querySelectorAll('button[id^="begindate_vm_"][id$="_button"]');
+      if (dates.length !== 1) return "The public course search did not show a unique day.";
+      if (normalizeText(dates[0].textContent) !== expectedDateLabel(job.targetDate))
+        return "The public course search did not confirm the requested day.";
+      return "The public course search did not finish loading its results.";
+    }
     if (!townMatches(job, normalizeText(doc.title))) return "The public town search page did not appear.";
     if (!doc.querySelector("#grwebsearch_nextgenheader")) return "The town calendar heading did not appear.";
     if (opened) return "The town search criteria did not settle after opening the panel.";
@@ -364,9 +393,9 @@
     if (!scope || !isAllowedPageUrl(job, pageUrl)) {
       return result("PAGE_MISMATCH", []);
     }
+    const notice = accessNotice(documentRoot, job, pageUrl);
+    if (notice) return { ...result("ACCESS_CHALLENGE", []), pageTitle: notice };
     if (town) {
-      const notice = townAccessNotice(documentRoot, job, pageUrl);
-      if (notice) return { ...result("ACCESS_CHALLENGE", []), pageTitle: notice };
       return readNonMemberSearch(documentRoot, job, result, pageTitle);
     }
     const bodyText = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
@@ -385,6 +414,8 @@
       const selected = single('select[name="secondarycode"]');
       const name = courseLabel(job.courseName, job);
       const holes = scope.get("numberofholes");
+      if (!rows.length && !selected && completedEmptySearch(documentRoot))
+        return { ...result("PAGE_MISMATCH", []), pageTitle: "Reader error: The empty result did not confirm the course." };
       if (!name || filter("begindate") !== expectedDateLabel(job.targetDate) ||
           filter("numberofplayers") !== String(job.players) ||
           filter("numberofholes") !== holes + " Holes" ||
@@ -397,9 +428,7 @@
             cellText(row, "Date") && cellText(row, "Date") !== expectedDateLabel(job.targetDate))) {
         return result("PAGE_MISMATCH", []);
       }
-      if (!rows.length && (documentRoot.querySelector("table td") ||
-          !documentRoot.getElementById("grwebsearch_nextgenfilterresultsgroup")?.textContent
-            .includes("Your search did not return any matching results."))) return result("PAGE_MISMATCH", []);
+      if (!rows.length && !completedEmptySearch(documentRoot)) return result("PAGE_MISMATCH", []);
       if (rows.some(row => !parseRow(row, job) ||
           !/^(Add To Cart|Unavailable)$/i.test(actionText(row, job)))) return result("READER_ERROR", []);
     }
@@ -419,9 +448,8 @@
     }
     // WebTrac can collapse the applied filters into a dialog. The URL alone
     // doesn't prove which search finished, and the date may be in the dialog.
-    const empty = "Your search did not return any matching results.";
     const filterResults = documentRoot.getElementById("grwebsearch_nextgenfilterresultsgroup");
-    if (filterResults || bodyText.includes(empty)) {
+    if (filterResults || bodyText.includes(EMPTY_SEARCH)) {
       const single = selector => {
         const fields = documentRoot.querySelectorAll(selector);
         return fields.length === 1 ? fields[0] : null;
@@ -429,8 +457,7 @@
       const date = single('button[id^="begindate_vm_"][id$="_button"]');
       const players = single('button[id^="numberofplayers_vm_"][id$="_button"]');
       const time = single('input[id^="begintime_vm_"][id$="_input"]');
-      const confirmed = bodyText.includes(empty) &&
-        normalizeText(filterResults?.textContent).includes(empty) &&
+      const confirmed = completedEmptySearch(documentRoot) &&
         normalizeText(date?.textContent) === expectedDateLabel(job.targetDate) &&
         normalizeText(players?.textContent) === String(job.players) &&
         normalizeText(time?.value).toLowerCase() === "12:00 am" &&
@@ -445,7 +472,7 @@
     SKIP_DATE_SELECTION: true,
     SKIP_PLAYER_SELECTION: true,
     countRenderedSlots,
-    isAccessChallenge: (doc, job, pageUrl) => !!townAccessNotice(doc, job, pageUrl),
+    isAccessChallenge: (doc, job, pageUrl) => !!accessNotice(doc, job, pageUrl),
     failureSnapshot,
     revealAppliedCriteria,
     describeUnsettledSearch,
