@@ -1,16 +1,20 @@
 import {expect,it,vi} from "vitest";
-import {observeParkedSource,parkedCalendarLink,parkedProviderSignal} from "./outdoor-parked-source";
+import {checkParkedSources,dueParkedSources,observeParkedSource,parkedCalendarLink,parkedProviderSignal,
+  reserveParkedSourceSlot} from "./outdoor-parked-source";
+
+vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:vi.fn(async()=>({acquired:false}))}));
 
 const course={website:"https://toddybrookgolf.com/",name:"Toddy Brook Golf Course",booking:"https://foreupsoftware.com/index.php/booking/21389/7505#/teetimes"};
 const next="https://www.chronogolf.com/club/toddy-brook-golf-course-maine";
 const home='<h1>'+course.name+'</h1><a href="'+next+'">Book a Tee Time</a>';
+const publicPage={status:200,accessBarrier:undefined};
 const club={name:course.name,website:course.website,slug:"toddy-brook-golf-course-maine",features:{onlineBookingEnabled:false}};
 function page(value:unknown) {
   return '<script id="__NEXT_DATA__" type="application/json">'+JSON.stringify({props:{pageProps:{club:value}}})+
     '</script><p>Contact the course directly</p>';
 }
 it("discovers a changed provider on the named official website and distinguishes paused from reopened",async()=>{
-  const read=vi.fn(async(url:string)=>({html:url===course.website?home:page(club),finalUrl:url}));
+  const read=vi.fn(async(url:string)=>({...publicPage,html:url===course.website?home:page(club),finalUrl:url}));
   expect(await observeParkedSource(course,read)).toEqual({url:next,signal:"PROVIDER_BOOKING_PAUSED"});
   expect(read.mock.calls.map(c=>c[0])).toEqual([course.website,next]);
   expect(parkedProviderSignal(course,next,page({...club,features:{onlineBookingEnabled:true}}))).toBe("PUBLIC_CALENDAR_FOR_REVIEW");
@@ -26,7 +30,7 @@ it("won't pursue a competing, redirected or unauthenticated identity",async()=>{
   for(const bad of [next+"?sid=x",next+"/login",next.replace("www.","login@"),next.replace("https","http"),"https://127.0.0.1/"])
     expect(parkedCalendarLink(course,home.replace(next,bad),course.website)).toBeNull();
   expect(await observeParkedSource(course,async()=>{throw Error("timeout")})).toEqual({signal:"UNCONFIRMED",url:null});
-  expect((await observeParkedSource(course,async(url)=>({html:url===course.website?home:page(club),
+  expect((await observeParkedSource(course,async(url)=>({...publicPage,html:url===course.website?home:page(club),
     finalUrl:url===course.website?url:next+"/redirect"}))).signal).toBe("UNCONFIRMED");
 });
 it("retains the exact facility pause without inferring a shared schedule",()=>{
@@ -53,7 +57,7 @@ it("recognizes both tee time tabs for the same numbered sheet without combining 
     "COURSE = "+JSON.stringify({...disabled,...patch})+";","DEFAULT_FILTER = false;",
     "SCHEDULES = "+JSON.stringify(schedules)+";",
   ].join("\n");
-  const load=vi.fn(async(url:string)=>({finalUrl:url,html:url===course.website?page(course.booking):document()}));
+  const load=vi.fn(async(url:string)=>({...publicPage,finalUrl:url,html:url===course.website?page(course.booking):document()}));
   expect(await observeParkedSource(course,load)).toEqual({url:course.booking,signal:"PROVIDER_BOOKING_PAUSED"});
   expect(load.mock.calls.map(([url])=>url)).toEqual([course.website,course.booking]);
   for(const invalid of [document({online_booking_protected:"1"}),document({name:"Another Course"}),
@@ -64,4 +68,64 @@ it("recognizes both tee time tabs for the same numbered sheet without combining 
   const enabled=document({online_booking:"1"},"21389",[sheet]);
   expect(parkedProviderSignal(course,course.booking,enabled)).toBe("PUBLIC_CALENDAR_FOR_REVIEW");
   expect(parkedProviderSignal(course,course.booking.replace("7505","7506"),enabled)).toBe("UNCONFIRMED");
+});
+
+const runtime="a".repeat(40);
+const parked={...course,id:"parked",incident:"incident",cycle:3,revision:7,event:"event",updated:new Date("2026-12-02T17:00:00Z")};
+function mockStore() {
+  const query=vi.fn(async(_sql:TemplateStringsArray,...bindings:unknown[])=>{
+    const excluded=bindings.find(Array.isArray)??[];
+    return [parked,{...parked,id:"other",event:"event2"}].filter(row=>!excluded.includes(row.id));
+  });
+  const createMany=vi.fn();
+  const db={$queryRaw:query,automationRun:{createMany}} as unknown as Parameters<typeof dueParkedSources>[0];
+  return {db,query,createMany};
+}
+
+it("shares a full research pass only with a distinct due course and checks eligibility again after the pass",async()=>{
+  const {db,query,createMany}=mockStore();
+  const selected=["one","two","three","four","five"].map(id=>({id,ct:false,lateRead:false,incidentStatus:"NEEDS_HUMAN"}));
+  for(const guarded of [{ct:true},{lateRead:true},{incidentStatus:"AUTO_INVESTIGATING"}]) {
+    expect(await reserveParkedSourceSlot(db,selected,[{...selected[4],...guarded}])).toBe(false);
+  }
+  for(const group of [selected.slice(0,4),[...selected,...selected.slice(0,3)]])
+    expect(await reserveParkedSourceSlot(db,group,selected)).toBe(false);
+  expect(await reserveParkedSourceSlot(db,selected,[])).toBe(false);
+  expect(query).not.toHaveBeenCalled();
+  const overlap=[parked,{id:"other"},...selected.slice(2)];
+  expect(await reserveParkedSourceSlot(db,overlap,selected)).toBe(false);
+  expect(await reserveParkedSourceSlot(db,selected,selected)).toBe(true);
+  query.mockResolvedValueOnce([]); // New demand or an assignment took the slot.
+  await checkParkedSources(db,runtime,()=>true,selected.map(c=>c.id));
+  expect(createMany).not.toHaveBeenCalled();
+});
+
+it("uses one remaining slot on a busy pass, two when idle and none when disabled",async()=>{
+  const {db,query,createMany}=mockStore();
+  await checkParkedSources(db,runtime,()=>false);
+  expect(query).not.toHaveBeenCalled();
+  await checkParkedSources(db,runtime,()=>true,["parked"]);
+  expect(createMany).toHaveBeenCalledTimes(1);
+  expect(createMany.mock.calls[0][0].data[0]).toMatchObject({outcome:"UNCONFIRMED",audit:{courseId:"other"}});
+  await checkParkedSources(db,runtime,()=>true);
+  expect(createMany).toHaveBeenCalledTimes(3);
+});
+
+it("deduplicates a tick only for the same stopped event, incident revision and course update",async()=>{
+  const {db,query,createMany}=mockStore();
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-03T17:00:00Z"));
+    for(const row of [parked,parked,{...parked,revision:8},{...parked,updated:new Date(+parked.updated+1)}]) {
+      query.mockResolvedValueOnce([row]);
+      await checkParkedSources(db,runtime,()=>true);
+    }
+    const keys=createMany.mock.calls.map(([write])=>write.data[0].id);
+    expect(keys[0]).toBe(keys[1]);
+    expect(new Set(keys).size).toBe(3);
+    const sql=query.mock.calls[0][0].join("?");
+    expect(sql).toContain("a.audit->>'revision'=i.revision::text");
+    expect(sql).toContain(`a.audit->>'updated'=to_char(c."updatedAt"`);
+    expect(sql).toContain(`a."startedAt">=greatest(e."occurredAt",c."updatedAt")`);
+  } finally {vi.useRealTimers();}
 });

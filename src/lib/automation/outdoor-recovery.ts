@@ -1,4 +1,4 @@
-import {getLocalReaderCourseKey,isPublicSheet,publicSheets} from "../local-reader/course-key";
+import {getLocalReaderCourseKey,getLocalReaderJobUrl,isPublicSheet,nonMemberTitleMatches,nonMemberWebTrac,publicSheets} from "../local-reader/course-key";
 import {identityMessages, sourceWatchPlan} from "./outdoor-watch";
 import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
@@ -87,6 +87,8 @@ type Course = { family:string; detectedBookingUrl:string|null; name:string };
 
 export function readerCandidate(c:Course) {
   const link = c.detectedBookingUrl ?? "";
+  if (c.family==="WEBTRAC") return !!getLocalReaderCourseKey(link) &&
+    nonMemberWebTrac(new URL(link)) && new URL(link).searchParams.size===3;
   if(c.family==="CHRONOGOLF") return link==="https://www.chronogolf.com/club/"+c.name.toLowerCase().replaceAll(" ","-") &&
     !!getLocalReaderCourseKey(link)?.startsWith("chronogolf:");
   if (c.family==="PUBLIC_SHEET") return Object.values(publicSheets).some(s=>s.url===link && s.name===c.name);
@@ -101,6 +103,15 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   const result = value as Record<string,unknown>|null;
   if (!readerCandidate(c) || !result || !Array.isArray(result.slots)) return false;
   const openings=result.status==="AVAILABLE" && result.slots.length>0;
+  if (c.family==="WEBTRAC") {
+    const key=getLocalReaderCourseKey(c.detectedBookingUrl);
+    if (!key || !c.detectedBookingUrl || !URL.canParse(url)) return false;
+    const date=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(new URL(url).searchParams.get("begindate")??"");
+    return !!date && getLocalReaderJobUrl(key,date[3]+"-"+date[1]+"-"+date[2],2,c.detectedBookingUrl)===url &&
+      result.readerVersion==="webtrac-rendered-v2" && result.pageUrl===url &&
+      nonMemberTitleMatches(new URL(url),result.pageTitle) &&
+      (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
+  }
   if(c.family==="CHRONOGOLF") return openings && result.readerVersion==="chronogolf-rendered-v1" &&
     result.pageTitle==="Book "+c.name+" Tee Times in Nashville, Tennessee" &&
     url.split("?")[0]===c.detectedBookingUrl && /\?date=\d{4}-\d{2}-\d{2}&step=teetimes$/.test(url) &&

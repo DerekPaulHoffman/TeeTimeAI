@@ -44,6 +44,10 @@ const displayedOutcome = Prisma.sql`CASE WHEN p.outcome='NO_MATCH' AND (
   (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
   THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END`;
 
+function restricted(row: Evidence) {
+  return row.access === "NOT_PUBLIC" || row.access === "MEMBERS_ONLY";
+}
+
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
   const [dispatch, rows, speed, history, queue, simulatorPairs] = await Promise.all([
@@ -65,7 +69,10 @@ export async function loadCoverage(now: Date) {
         WHERE o.active AND o.kind='SIMULATOR'
         UNION ALL
         SELECT c.id,c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state,'OUTDOOR',c."providerFamilyKey",
-          coalesce(o."publicAccessStatus"::text,'LEGACY'), i.status::text,i."nextAttemptAt",
+          -- An exact identity correction can supersede the stored outdoor
+          -- offering. Keep its history and demand, independently of rentals.
+          CASE WHEN m.state='FINAL_IDENTITY' THEN 'NOT_PUBLIC'
+               ELSE coalesce(o."publicAccessStatus"::text,'LEGACY') END, i.status::text,i."nextAttemptAt",
           CASE WHEN i.status='RESOLVED' AND i.resolution='MONITORING_RESTORED' THEN 'Restored'
                WHEN i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') THEN
                  CASE WHEN b."verificationRuntimeHold" IS NOT NULL THEN 'On hold'
@@ -134,12 +141,17 @@ export async function loadCoverage(now: Date) {
     loadScheduledSimulatorPairs(now).catch(() => new Map<string, MonitoringPair>()),
   ]);
   const confirmed = new Map<string,MonitoringPair>();
-  const pending = await currentReaderRechecks(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
+  const outdoor = rows.filter(row => row.mode === "OUTDOOR" && !restricted(row));
+  const pending = await currentReaderRechecks(prisma, outdoor.filter(row =>
     row.repair === "Restored" && row.repairedAt && row.repairedAt <= now &&
     (row.provider === "PUBLIC_SHEET" || +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart))).map(row => row.id),
-    rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed);
+    outdoor.filter(row => row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed);
   for (const row of rows) {
     applySourceSchedule(row, queue.dispositions.get(row.id), now);
+    if (row.mode === "OUTDOOR" && restricted(row)) {
+      if (row.repair === "Restored") row.repair = null;
+      continue;
+    }
     if (pending.has(row.id) && row.mode === "OUTDOOR") {
       row.readerReconfirmationPending = true;
       row.repair = "Awaiting reconfirmation";
@@ -189,7 +201,7 @@ export function applySimulatorConfirmation(row: Evidence, pair: MonitoringPair |
 // Detached verification jobs are independent signed checks with no customer
 // search. Attribute them explicitly and never overwrite a newer observation.
 export function applySignedConfirmation(row: Evidence, reader: MonitoringPair | undefined, now: Date) {
-  if (!reader || row.mode !== "OUTDOOR" || row.readerReconfirmationPending || !currentPair(reader, now) ||
+  if (!reader || row.mode !== "OUTDOOR" || restricted(row) || row.readerReconfirmationPending || !currentPair(reader, now) ||
       !row.incidentStart || reader.first <= row.incidentStart || (row.last && reader.first <= row.last) ||
       (row.failedAt && reader.first <= row.failedAt)) return;
   row.monitoringPair = reader;
@@ -200,7 +212,7 @@ export function applySignedConfirmation(row: Evidence, reader: MonitoringPair | 
 }
 
 export function verdict(r: Evidence, now: Date, days = 30) {
-  if (r.access === "NOT_PUBLIC" || r.access === "MEMBERS_ONLY") return "Restricted";
+  if (restricted(r)) return "Restricted";
   if (r.readerReconfirmationPending) return "Awaiting reconfirmation";
   if (!r.last) return "Untested";
   if (r.last.getTime() < now.getTime() - days * 86400000) return "Stale";

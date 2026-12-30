@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
-import { checkParkedSources } from "@/lib/automation/outdoor-parked-source";
+import { checkParkedSources, reserveParkedSourceSlot } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
+import { municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { tenForeReopening } from "@/lib/automation/outdoor-tenfore-reopening";
 import { scheduledTenForeNotices } from "@/lib/automation/outdoor-tenfore-notice";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -83,7 +84,8 @@ async function main() {
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1",true)}
-    WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL)
+    WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL OR
+      ${municipalCalendarReview(process.env.SCHEDULED_VERIFICATION==="1")})
     AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
     AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()
@@ -120,12 +122,13 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
+      c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v1" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
@@ -189,9 +192,15 @@ async function main() {
     ? await dueReaderRefreshes(prisma,watches,courses,review?.attempts??prior,+plannedAt)
       .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
   const confirming=arrived.size>0 || (!group.length && !refreshes.length && confirmations.length>0);
-  const picks=arrived.size ? confirmations.filter(c=>arrived.has(c.id)) :
+  const selected=arrived.size ? confirmations.filter(c=>arrived.has(c.id)) :
     confirming ? sourceConfirmationGroup(confirmations,courses)
     : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
+  const scheduled=apply && process.env.SCHEDULED_VERIFICATION==="1" && !arrived.size && enabled();
+  // Only an ordinary nationwide research item may yield the fifth slot.
+  // Repairs, reader replies, renewals and grouped confirmations stay intact.
+  const reserve=scheduled && !confirming && !refreshes.length && !repairs.length &&
+    await reserveParkedSourceSlot(prisma,selected,work).catch(()=>false);
+  const picks=reserve ? selected.slice(0,-1) : selected;
   console.log({apply,eligible:work.length+follow.length+confirmations.length+refreshes.length,confirming,selected:picks.map(c=>c.name)});
   if(!apply||!enabled()) return;
   if(process.env.SCHEDULED_VERIFICATION==="1") {
@@ -201,10 +210,14 @@ async function main() {
     if(snapshot)await prisma.automationRun.createMany({skipDuplicates:true,data:[snapshot]})
       .catch(()=>console.warn("Source check schedule unavailable. Continuing verification."));
   }
+  const checkParked=async()=>{
+    if(scheduled && picks.length<5)
+      await checkParkedSources(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),
+        selected.map(c=>c.id)).catch(()=>console.warn("Parked course source check deferred."));
+  };
   if(!picks.length) {
     if(process.env.SCHEDULED_VERIFICATION==="1") {
-      await checkParkedSources(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
-        .catch(()=>console.warn("Parked course source check deferred."));
+      await checkParked();
       await checkOutdoorSeasons(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
         .catch(()=>console.warn("Course season review deferred."));
     }
@@ -438,6 +451,9 @@ async function main() {
   writeFileSync(join(dir,file+".tmp"),JSON.stringify(prior,null,2));
   renameSync(join(dir,file+".tmp"),join(dir,file));
   if(failed) process.exitCode=1;
+  // Save the primary pass first. Recheck eligibility instead of using any
+  // earlier candidate after a long browser run or a change of ownership.
+  await checkParked();
 }
 main().catch(e=>{console.error(e instanceof Error?e.message.split("\n")[0]:"Outdoor verification unavailable");process.exitCode=1})
   .finally(()=>prisma.$disconnect());

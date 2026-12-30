@@ -456,7 +456,8 @@
       const targetDateVisible =
         typeof reader?.isTargetDateVisible === "function"
           ? reader.isTargetDateVisible(document, location.href, targetDate, job)
-          : cpsGrid ? emptyCpsDay : body.includes(expectedLabel) || getDisplayedDate() === targetDate;
+          : cpsGrid ? emptyCpsDay : reader?.hasAppliedSearchDate?.(document, job) ??
+            (body.includes(expectedLabel) || getDisplayedDate() === targetDate);
       const currentSlotCount =
         typeof reader?.countRenderedSlots === "function"
           ? reader.countRenderedSlots(document, targetDate, job)

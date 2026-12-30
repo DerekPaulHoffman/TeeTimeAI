@@ -11,7 +11,7 @@ const READER_CAPABILITIES = Object.freeze([
   ["CHRONOGOLF_RENDERED", 1],
   ["TENFORE_RENDERED", 2],
   ["EZLINKS_RENDERED", 1],
-  ["WEBTRAC_RENDERED", 1],
+  ["WEBTRAC_RENDERED", 2],
   ["MEMBERSPORTS_RENDERED", 1],
   ["TEEITUP_RENDERED", 2],
   ["NOTEEFY_RENDERED", 1],
@@ -19,7 +19,7 @@ const READER_CAPABILITIES = Object.freeze([
   ["PROPHET_FREAR_RENDERED", 4]
 ]);
 // Use the same packaged validators before opening a tab and when reading it.
-importScripts("prophet-reader.js", "membersports-reader.js");
+importScripts("prophet-reader.js", "membersports-reader.js", "webtrac-reader.js");
 let pollInProgress = false;
 let reloading = false;
 let refillRequested = false;
@@ -176,65 +176,12 @@ function isAllowlistedEzLinksJob(job) {
 
 function isAllowlistedWebTracJob(job) {
   try {
-    if (
-      !/^webtrac:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myvscloud\.com$/u.test(
-        job?.courseKey || ""
-      ) ||
-      typeof job.courseName !== "string" ||
-      job.courseName.trim().length === 0 ||
-      job.courseName.length > 160 ||
-      !Array.isArray(job.cardTextIncludes) ||
-      job.cardTextIncludes.length !== 0 ||
-      !/^\d{4}-\d{2}-\d{2}$/u.test(job.targetDate || "") ||
-      !Number.isInteger(job.players) ||
-      job.players < 1 ||
-      job.players > 4
-    ) {
-      return false;
-    }
-    const hostname = job.courseKey.slice("webtrac:".length);
+    if (!job?.courseKey?.startsWith("webtrac:") ||
+        typeof job.courseName !== "string" || !job.courseName.trim() || job.courseName.length > 160) return false;
     const url = new URL(job.bookingUrl);
-    const allowedKeys = new Set([
-      "Action",
-      "begindate",
-      "begintime",
-      "display",
-      "grwebsearch_buttonsearch",
-      "module",
-      "numberofplayers",
-      "page",
-      "search"
-    ]);
-    if (url.port) return false;
-    if (url.searchParams.has("secondarycode")) {
-      if (!/^[1-9]\d{0,8}$/.test(url.searchParams.get("secondarycode")) ||
-          !/^(9|18)$/.test(url.searchParams.get("numberofholes"))) return false;
-      allowedKeys.add("secondarycode");
-      allowedKeys.add("numberofholes");
-    }
-    const [year, month, day] = job.targetDate.split("-");
-    return (
-      url.protocol === "https:" &&
-      url.hostname === hostname &&
-      url.pathname === "/webtrac/web/search.html" &&
-      url.searchParams.size === allowedKeys.size &&
-      Array.from(allowedKeys).every((key) => url.searchParams.has(key)) &&
-      Array.from(url.searchParams.keys()).every((key) =>
-        allowedKeys.has(key)
-      ) &&
-      url.searchParams.get("Action") === "Start" &&
-      url.searchParams.get("begindate") === `${month}/${day}/${year}` &&
-      url.searchParams.get("begintime") === "12:00 am" &&
-      url.searchParams.get("display") === "Detail" &&
-      url.searchParams.get("grwebsearch_buttonsearch") === "yes" &&
-      url.searchParams.get("module") === "GR" &&
-      url.searchParams.get("numberofplayers") === String(job.players) &&
-      url.searchParams.get("page") === "1" &&
-      url.searchParams.get("search") === "yes" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.hash === ""
-    );
+    return url.pathname === "/webtrac/web/search.html" &&
+      (!url.searchParams.has("interfaceparameter") || job.requiredCapability?.parserVersion === 2) &&
+      globalThis.TeeTimeSpotWebTracReader.isAllowedPageUrl(job, job.bookingUrl);
   } catch {
     return false;
   }
@@ -358,7 +305,7 @@ function isAllowlistedJob(job) {
       // Parser v2 can safely finish v1 jobs during an extension-first rollout.
       [isAllowlistedTenForeJob, "TENFORE_RENDERED", 1, 2],
       [isAllowlistedEzLinksJob, "EZLINKS_RENDERED", 1],
-      [isAllowlistedWebTracJob, "WEBTRAC_RENDERED", 1],
+      [isAllowlistedWebTracJob, "WEBTRAC_RENDERED", 1, 2],
       [isAllowlistedMemberSportsJob, "MEMBERSPORTS_RENDERED", 1],
       [isAllowlistedTeeItUpJob, "TEEITUP_RENDERED", 2],
       [isAllowlistedNoteefyJob, "NOTEEFY_RENDERED", 1],

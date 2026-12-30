@@ -211,6 +211,10 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       status:"COMPLETED",completedAt:new Date(+parkedAt+elapsed),outcome:signal,audit:{...record,signal}}});
     await observe("PROVIDER_BOOKING_PAUSED");
     expect(await dueParkedSources(client)).toEqual([]);
+    await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{revision:{increment:1}}});
+    expect(await dueParkedSources(client)).toMatchObject([{id:parked.id}]);
+    expect(await dueParkedSources(client,[parked.id])).toEqual([]);
+    await client.courseSupportIncident.update({where:{id:parkedIncident.id},data:{revision:record.revision}});
     expect(await parkedSourceLeads(client)).toEqual([]);
     await observe("PUBLIC_CALENDAR_FOR_REVIEW");
     const leads=await parkedSourceLeads(client);
@@ -409,5 +413,43 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await eligible()).toBe(false);
     await client.course.update({where:{id:row.id},data:{providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:sheetUrl,updatedAt:row.updatedAt}});
     expect(await eligible()).toBe(false);
+    const { municipalCalendarReview }=await import("./outdoor-municipal-calendar");
+    const booking="https://ctgreenwichweb.myvscloud.com/webtrac/web/search.html?module=GR&interfaceparameter=WebTrac_2&webscreendesign=webtrac%20golf%20design%202&";
+    const town=await client.course.create({data:{
+      googlePlaceId:randomUUID(),name:"Municipal Golf Course",latitude:41,longitude:-73,website:"https://example.org/",
+      address:"1 Main St, Greenwich, CT 06831, USA",detectedBookingUrl:booking,providerFamilyKey:"WEBTRAC",
+      automationEligibility:"NEEDS_REVIEW",automationReason:"OTHER",
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:"Municipal Golf Course",
+        engineeringOnly:true,providerFamilyKey:"WEBTRAC",bookingUrlSnapshot:booking,failureClass:"MISSING_SOURCE",
+        platformSnapshot:"UNKNOWN",status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED"}},
+      offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC",providerFamilyKey:"SOURCE_MISSING"}},
+    }});
+    const due=(scheduled=true)=>client.$queryRaw`SELECT c.id FROM "Course" c
+      JOIN "CourseSupportIncident" i ON i."courseId"=c.id WHERE ${municipalCalendarReview(scheduled)}`;
+    expect(await due(false)).toEqual([]);
+    expect(await due()).toEqual([{id:town.id}]);
+    const ticket={courseId:town.id};
+    for(const changed of [{activeRealSearchCount:1},{bookingUrlSnapshot:booking+"extra=1"},{engineeringOnly:false},
+      {decisionAt:new Date()},{nextAttemptAt:new Date(Date.now()+3600000)}]){
+      await client.courseSupportIncident.update({where:ticket,data:changed});
+      expect(await due()).toEqual([]);
+      await client.courseSupportIncident.update({where:ticket,data:{activeRealSearchCount:0,
+        bookingUrlSnapshot:booking,engineeringOnly:true,decisionAt:null,nextAttemptAt:null}});
+    }
+    expect(await due()).toEqual([{id:town.id}]);
+    await client.courseMonitoringStatus.update({where:ticket,data:{revalidationRequestedAt:new Date()}});
+    expect(await due()).toEqual([]);
+    await client.courseMonitoringStatus.update({where:ticket,data:{revalidationRequestedAt:null}});
+    const member=await client.courseSupportIncident.findUniqueOrThrow({where:ticket});
+    const expiredOwner=await client.courseSupportBatch.create({data:{
+      ownerThreadId:randomUUID(),reference:randomUUID(),providerFamilyKey:"WEBTRAC",failureFingerprint:"municipal",
+      status:"IMPLEMENTING",leaseToken:randomUUID(),leaseExpiresAt:started,heartbeatAt:started,baseSha:"a".repeat(40),
+      incidents:{create:{...ticket,incidentId:member.id,cycle:member.cycle}},
+    }});
+    expect(await due()).toEqual([]);
+    await client.courseSupportBatch.update({where:{id:expiredOwner.id},data:{
+      status:"RETRYABLE_FAILED",completedAt:new Date(),verificationRuntimeHold:{held:true}}});
+    expect(await due()).toEqual([]);
   } finally {await client.$disconnect();}
 },30000);

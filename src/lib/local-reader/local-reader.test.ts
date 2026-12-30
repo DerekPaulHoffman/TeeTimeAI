@@ -289,6 +289,7 @@ import {
 } from "./course-key";
 
 type Reader = {
+  isAllowedPageUrl: (job: LocalReaderJob, pageUrl: string) => boolean;
   SKIP_DATE_SELECTION?: boolean;
   SKIP_PLAYER_SELECTION?: boolean;
   isExpectedChallengePage?: (job: LocalReaderJob, pageUrl: string) => boolean;
@@ -340,7 +341,7 @@ function dynamicChronogolfJob(
   };
 }
 
-function dynamicCpsJob(hostname = "future-public.cps.golf"): LocalReaderJob {
+function dynamicCpsJob(hostname: `${string}.cps.golf` = "future-public.cps.golf"): LocalReaderJob {
   return {
     id: "job-future",
     courseKey: `cps:${hostname}`,
@@ -368,7 +369,7 @@ function dynamicTenForeJob(tenant = "gainfieldfarms"): LocalReaderJob {
   };
 }
 
-function dynamicEzLinksJob(hostname = "ballysapi.ezlinksgolf.com"): LocalReaderJob {
+function dynamicEzLinksJob(hostname: `${string}.ezlinksgolf.com` = "ballysapi.ezlinksgolf.com"): LocalReaderJob {
   return {
     id: "job-ezlinks",
     courseKey: `ezlinks:${hostname}`,
@@ -382,7 +383,7 @@ function dynamicEzLinksJob(hostname = "ballysapi.ezlinksgolf.com"): LocalReaderJ
   };
 }
 
-function dynamicWebTracJob(hostname = "ctguilfordweb.myvscloud.com"): LocalReaderJob {
+function dynamicWebTracJob(hostname: `${string}.myvscloud.com` = "ctguilfordweb.myvscloud.com"): LocalReaderJob {
   return {
     id: "job-webtrac",
     courseKey: `webtrac:${hostname}`,
@@ -548,9 +549,7 @@ function loadTeeItUpReader() {
   const context: Record<string, unknown> = { URL };
   context.globalThis = context;
   runInNewContext(source, context);
-  return context.TeeTimeSpotTeeItUpReader as Reader & {
-    isAllowedPageUrl: (job: LocalReaderJob, pageUrl: string) => boolean;
-  };
+  return context.TeeTimeSpotTeeItUpReader as Reader;
 }
 
 function loadProphetReader() {
@@ -875,7 +874,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.59");
+    expect(manifest.version).toBe("1.13.60");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
@@ -906,7 +905,7 @@ describe("local Chrome reader contract", () => {
     expect(backgroundSource).toContain("function isAllowlistedMemberSportsJob(job)");
     expect(backgroundSource).toContain("function isAllowlistedTeeItUpJob(job)");
     expect(backgroundSource).toContain('["EZLINKS_RENDERED", 1]');
-    expect(backgroundSource).toContain('["WEBTRAC_RENDERED", 1]');
+    expect(backgroundSource).toContain('["WEBTRAC_RENDERED", 2]');
     expect(backgroundSource).toContain('["MEMBERSPORTS_RENDERED", 1]');
     expect(backgroundSource).toContain('["TEEITUP_RENDERED", 2]');
     expect(backgroundSource).toContain("async function submitPendingResult(tabId, pending)");
@@ -1205,7 +1204,7 @@ describe("local Chrome reader contract", () => {
     ["3713:4781", "Harvard Gulch Golf Course", "Harvard Gulch Par 3"],
     ["3755:4827", "Overland Golf Course", "Overland Park"],
     ["3833:4932", "Willis Case Golf Course", "Willis Case"]
-  ])("reads only the named course on a dated shared calendar %s", (ids, name, label) => {
+  ] as const)("reads only the named course on a dated shared calendar %s", (ids, name, label) => {
     const courseKey = `membersports:${ids}` as const;
     const base = "https://app.membersports.com/tee-times/" + ids.replace(":", "/") +
       (ids === "7128:8903" ? "/0/8/0" : "/0/1/0");

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { getLocalReaderCourse, getLocalReaderCourseKey, type LocalReaderCourseKey } from "./course-key";
+import { getLocalReaderCourse, getLocalReaderCourseKey, nonMemberWebTrac, type LocalReaderCourseKey } from "./course-key";
 
 export const localReaderCapabilitySchema = z
   .object({
@@ -58,7 +58,8 @@ export function getRequiredLocalReaderCapability(
     case "EZLINKS":
       return { key: "EZLINKS_RENDERED", parserVersion: 1 };
     case "WEBTRAC":
-      return { key: "WEBTRAC_RENDERED", parserVersion: 1 };
+      return { key: "WEBTRAC_RENDERED", parserVersion:
+        bookingUrl && getLocalReaderCourseKey(bookingUrl) === courseKey && nonMemberWebTrac(new URL(bookingUrl)) ? 2 : 1 };
     case "MEMBERSPORTS":
       return { key: "MEMBERSPORTS_RENDERED", parserVersion: 1 };
     case "NOTEEFY": return {key:"NOTEEFY_RENDERED",parserVersion:1};

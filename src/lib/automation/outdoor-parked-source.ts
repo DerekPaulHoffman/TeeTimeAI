@@ -1,4 +1,4 @@
-import type {Prisma} from "@prisma/client";
+import {Prisma} from "@prisma/client";
 import {z} from "zod";
 import {inspectPage} from "./outdoor-calendar-verification";
 import {hasDisabledPublicCalendar,parseForeupPublicConfiguration} from "./foreup-public-configuration";
@@ -11,6 +11,12 @@ import {calendarKey,numberedTabPattern} from "./outdoor-review-leads";
 // official site independently. A change can authorize research, never a new
 // binding, a terminal decision, a customer search or an availability claim.
 export const parkedSourceVersion="outdoor-stopped-source-v1";
+// A missing incident pointer doesn't release a worker's batch or a held
+// runtime. Expiry alone is never permission for an independent handoff.
+export const noOutdoorBatch = Prisma.sql`NOT EXISTS (
+  SELECT FROM "CourseSupportBatchIncident" bi JOIN "CourseSupportBatch" b ON b.id=bi."batchId"
+  WHERE bi."courseId"=c.id AND (b.status IN ('CLAIMED','IMPLEMENTING','VERIFYING')
+    OR b."verificationRuntimeHold" IS NOT NULL))`;
 const foreup=/^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d{0,8})(?:\/([1-9]\d{0,8}))?\/?(?:#\/?teetimes)?$/;
 const chrono=/^https:\/\/www\.chronogolf\.com\/club\/([a-z0-9-]{2,110})$/;
 const site=(s:string)=>{
@@ -85,7 +91,7 @@ export async function observeParkedSource(source:Source,load=read) {
 // Review only currently parked, detached outdoor targets. Do not reopen a
 // historical test search. New demand and existing owners always take priority.
 type Store=Pick<Prisma.TransactionClient,"$queryRaw"|"automationRun">;
-export async function dueParkedSources(db:Store) {
+export async function dueParkedSources(db:Store,excluded:readonly string[]=[]) {
   return db.$queryRaw<Row[]>`
     select c.id,c.name,c.website,c."detectedBookingUrl" booking,i.id incident,i.cycle,i.revision,e.id event,
       c."updatedAt" as updated
@@ -100,6 +106,8 @@ export async function dueParkedSources(db:Store) {
       and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
       and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
       and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
+      and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
+      and not (c.id=any(${[...excluded]}::text[]))
       and c.website like 'https://%' and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF')
       and c."detectedBookingUrl" is not null and c."activeAccessRecipeId" is null
       and exists(select from "CourseOffering" o where o."courseId"=c.id and o.kind='OUTDOOR' and o.active and o."publicAccessStatus"='PUBLIC')
@@ -109,16 +117,33 @@ export async function dueParkedSources(db:Store) {
           (t.status='PAUSED' and t."trafficClass"='TEST' and t.date < (now() at time zone 'utc')-interval '2 days'))
       and not exists(select from "AutomationRun" a where a.status='RUNNING'
         and a."promptVersion"='course-support-course-dispatch-v1' and a.audit->'target'->>'courseId'=c.id)
-      and not exists(select from "AutomationRun" a where a."promptVersion"=${parkedSourceVersion}
-        and a.status='COMPLETED' and a.audit->>'event'=e.id and a."completedAt">=c."updatedAt"
+      -- Only the latest observation can supply a lead. A late reply for an
+      -- obsolete revision cannot start a new cooldown on the current one.
+      and not exists(select from (
+        select r.audit,r.outcome,r."startedAt",r."completedAt" from "AutomationRun" r
+        where r."promptVersion"=${parkedSourceVersion} and r.status='COMPLETED' and r.audit->>'event'=e.id
+        order by r."completedAt" desc nulls last,r.id desc limit 1
+      ) a where a.audit->>'courseId'=c.id and a.audit->>'incidentId'=i.id
+        and a.audit->>'cycle'=i.cycle::text and a.audit->>'revision'=i.revision::text
+        and a.audit->>'updated'=to_char(c."updatedAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        and a."startedAt">=greatest(e."occurredAt",c."updatedAt")
+        and a."completedAt" between a."startedAt" and (now() at time zone 'utc')
         and a."completedAt" > (now() at time zone 'utc')-case when a.outcome='UNCONFIRMED'
           then interval '2 hours' else interval '24 hours' end)
     order by (c."stateCode"='CT') desc nulls last,e."occurredAt",c.id limit 2`;
 }
 
-export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boolean) {
-  if (!/^[a-f0-9]{40}$/.test(runtime)) return;
-  for(const row of await dueParkedSources(db)) {
+export async function reserveParkedSourceSlot(db:Store,selected:readonly {id:string}[],
+  research:readonly {id:string;ct:boolean;lateRead:boolean;incidentStatus:string}[]) {
+  if(selected.length!==5 || !research.some(c=>c.id===selected[4].id && c.ct===false &&
+      !c.lateRead && c.incidentStatus==="NEEDS_HUMAN"))return false;
+  return (await dueParkedSources(db,selected.map(c=>c.id))).length>0;
+}
+
+export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boolean,excluded:readonly string[]=[]) {
+  if (!/^[a-f0-9]{40}$/.test(runtime) || !enabled()) return;
+  const due=await dueParkedSources(db,excluded);
+  for(const row of due.slice(0,excluded.length ? 1 : 2)) {
     if (!enabled()) return;
     const startedAt=new Date();
     const {url,signal}=await observeParkedSource(row);
@@ -126,7 +151,7 @@ export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boo
     const completedAt=new Date();
     const audit={courseId:row.id,cycle:row.cycle,incidentId:row.incident,event:row.event,revision:row.revision,
       updated:row.updated.toISOString(),url,signal,changedLink:!!url && calendarKey(row.booking)!==calendarKey(url)};
-    await db.automationRun.createMany({skipDuplicates:true,data:[{id:parkedSourceVersion+"-"+row.event+"-"+Math.floor(+startedAt/600000),
+    await db.automationRun.createMany({skipDuplicates:true,data:[{id:[parkedSourceVersion,row.event,row.revision,+row.updated,Math.floor(+startedAt/600000)].join("-"),
       startedAt,completedAt,promptVersion:parkedSourceVersion,runtimeVersion:runtime,status:"COMPLETED",outcome:signal,audit}]});
   }
 }
@@ -160,6 +185,7 @@ export async function parkedSourceLeads(db:Store) {
       and a."startedAt" between greatest(e."occurredAt",c."updatedAt") and a."completedAt"
       and c.website is not null and c."detectedBookingUrl" is not null and c."activeAccessRecipeId" is null
       and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF') and m.state='ENGINEERING_VERIFICATION_NEEDED'
+      and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
       and i.status='NEEDS_HUMAN' and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
       and i."humanReviewReason"='AUTOMATION_STALLED' and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
       and i.revision::text=a.audit->>'revision' and i.cycle::text=a.audit->>'cycle'

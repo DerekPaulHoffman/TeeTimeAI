@@ -5,6 +5,9 @@
   const TENANT_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myvscloud\.com$/;
   const SEARCH_PATH = /^\/webtrac\/web\/search\.html\/?$/;
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+  const NON_MEMBER_HEADING = "Non-Member Tee Time Search";
+  const EMPTY_NON_MEMBER_SEARCH =
+    "Your search did not return any matching results. Please try changing some of your filter settings and search again.";
   const CHALLENGE_TEXT =
     /\b(?:just a moment|verify you are human|checking your browser|captcha|turnstile|waiting room)\b/i;
 
@@ -33,7 +36,18 @@
     ]);
     const expected = new URL(job.bookingUrl);
     if (url.port) return false;
-    if (expected.searchParams.has("secondarycode")) {
+    if (expected.searchParams.has("interfaceparameter")) {
+      // Never let a date-specific public search fall back to the member
+      // interface or become a different course/round selection on redirect.
+      if (url.pathname !== "/webtrac/web/search.html" ||
+          url.searchParams.get("interfaceparameter") !== "WebTrac_2" ||
+          url.searchParams.get("webscreendesign") !== "webtrac golf design 2" ||
+          !/^[a-z]{3,}web\.myvscloud\.com$/.test(url.hostname) ||
+          typeof job.courseName !== "string" || !job.courseName.trim() || job.courseName.length > 160 ||
+          new Date(job.targetDate).toISOString().slice(0, 10) !== job.targetDate) return false;
+      allowedKeys.add("interfaceparameter");
+      allowedKeys.add("webscreendesign");
+    } else if (expected.searchParams.has("secondarycode")) {
       const code = expected.searchParams.get("secondarycode");
       const holes = expected.searchParams.get("numberofholes");
       if (!/^[1-9]\d{0,8}$/.test(code) || !/^(9|18)$/.test(holes) ||
@@ -172,6 +186,96 @@
     return rowsForTargetDate(documentRoot, targetDate).length;
   }
 
+  function visible(element) {
+    if (!element || element.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]')) return false;
+    if (element.checkVisibility) return element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    for (let node = element; node; node = node.parentElement) {
+      const style = node.ownerDocument.defaultView.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+
+  function visibleText(element) {
+    return normalizeText(element?.innerText ?? element?.textContent);
+  }
+
+  function hasAppliedSearchDate(documentRoot, job) {
+    // Other WebTrac pages can have collapsed controls. Only the public
+    // non-member view requires the date button to be visible throughout.
+    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return undefined;
+    const dates = documentRoot.querySelectorAll('button[id^="begindate_vm_"][id$="_button"]');
+    return dates.length === 1 && visible(dates[0]) && visibleText(dates[0]) === expectedDateLabel(job.targetDate);
+  }
+
+  function nonMemberRow(row, job) {
+    const columns = ["Course", "Date", "Time", "Holes", "Open Slots", "Item Action"];
+    const headers = row.closest("table")?.rows[0]?.cells;
+    const values = new Map();
+    for (const cell of row.cells) {
+      const title = normalizeText(cell.getAttribute("data-title"));
+      const header = headers?.length === row.cells.length && headers[cell.cellIndex].tagName === "TH"
+        ? visibleText(headers[cell.cellIndex]) : "";
+      if (header && title && title !== header) return null;
+      const column = title || header;
+      if (!columns.includes(column)) continue;
+      if (values.has(column) || !visible(cell)) return null;
+      values.set(column, visibleText(cell));
+    }
+    const action = values.get("Item Action");
+    if (values.size !== columns.length ||
+        values.get("Course") !== normalizeText(job.courseName) ||
+        values.get("Date") !== expectedDateLabel(job.targetDate) ||
+        !/^(?:0?[1-9]|1[0-2]):[0-5]\d\s*(?:am|pm)$/i.test(values.get("Time")) ||
+        !/^(?:9|18)(?: \((?:Front|Back)\))?$/.test(values.get("Holes")) ||
+        !/^[1-4]$/.test(values.get("Open Slots")) ||
+        !/^(?:Add To Cart|Unavailable)$/i.test(action) ||
+        (/^Add To Cart$/i.test(action) && row.querySelector('[disabled],[aria-disabled="true"]'))) return null;
+    const slot = parseRow(row, job);
+    return slot && { slot, available: /^Add To Cart$/i.test(action) };
+  }
+
+  function readNonMemberSearch(documentRoot, job, result, pageTitle) {
+    const location = /^Non-Member Tee Time Search - ([A-Za-z]+(?: [A-Za-z]+)*), ([A-Z]{2})$/.exec(pageTitle);
+    const headings = Array.from(documentRoot.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"))
+      .filter(node => visible(node) && /tee time search/i.test(visibleText(node)));
+    const single = selector => {
+      const fields = documentRoot.querySelectorAll(selector);
+      return fields.length === 1 && visible(fields[0]) ? fields[0] : null;
+    };
+    const heading = single('#grwebsearch_nextgenheader');
+    const players = single('button[id^="numberofplayers_vm_"][id$="_button"]');
+    const time = single('input[id^="begintime_vm_"][id$="_input"]');
+    const results = single("#grwebsearch_nextgenfilterresultsgroup");
+    if (!location || job.courseKey !== "webtrac:" + (location[2] + location[1].replaceAll(" ", "")).toLowerCase() +
+        "web.myvscloud.com" ||
+        headings.length !== 1 || headings[0] !== heading || !heading.matches('h1,[role=heading][aria-level="1"]') ||
+        visibleText(heading) !== NON_MEMBER_HEADING ||
+        !hasAppliedSearchDate(documentRoot, job) || visibleText(players) !== String(job.players) ||
+        normalizeText(time?.value).toLowerCase() !== "12:00 am" || !results ||
+        documentRoot.querySelector('select[name="secondarycode"],button[id^="secondarycode_vm_"],button[id^="numberofholes_vm_"]')) {
+      return result("PAGE_MISMATCH", []);
+    }
+    // Validate every data row. Filtering to the requested day first could
+    // discard an unexpected second course, a stale date, or a loading row.
+    const rows = Array.from(documentRoot.querySelectorAll("table tr")).filter(row => row.querySelector("td"));
+    if (!rows.length) {
+      const notices = Array.from(results.querySelectorAll("p")).filter(visible);
+      const message = visibleText(results).replace(/^Filter Your Search\s*/, "").replace(/\s*Search Now$/, "");
+      const confirmed = notices.length === 1 && visibleText(notices[0]) === EMPTY_NON_MEMBER_SEARCH &&
+        message === EMPTY_NON_MEMBER_SEARCH;
+      return result(confirmed ? "NO_AVAILABILITY" : "PAGE_MISMATCH", []);
+    }
+    if (visibleText(results).includes("Your search did not return any matching results.") ||
+        rows.some(row => !results.contains(row) || !visible(row))) return result("PAGE_MISMATCH", []);
+    const parsed = rows.map(row => nonMemberRow(row, job));
+    if (parsed.some(entry => !entry)) return result("READER_ERROR", []);
+    const slots = parsed.filter(({ available, slot }) => available &&
+      slot.minimumPlayers <= job.players && job.players <= slot.availableSpots).map(entry => entry.slot)
+      .sort((left, right) => left.startsAtLocal.localeCompare(right.startsAtLocal));
+    return result(slots.length ? "AVAILABLE" : "NO_AVAILABILITY", slots);
+  }
+
   function readSnapshot(documentRoot, pageUrl, job) {
     const pageTitle = normalizeText(documentRoot.title);
     const result = (status, slots) => ({
@@ -191,8 +295,13 @@
       return result("ACCESS_CHALLENGE", []);
     }
 
-    const rows = rowsForTargetDate(documentRoot, job.targetDate);
     const scope = new URL(job.bookingUrl).searchParams;
+    if (scope.has("interfaceparameter")) {
+      if (/security verification|access denied|verify you are human|captcha|turnstile|waiting room/i.test(bodyText) ||
+          CHALLENGE_TEXT.test(pageTitle)) return result("ACCESS_CHALLENGE", []);
+      return readNonMemberSearch(documentRoot, job, result, pageTitle);
+    }
+    const rows = rowsForTargetDate(documentRoot, job.targetDate);
     if (scope.has("secondarycode")) {
       if (job.courseKey === "webtrac:idboiseweb.myvscloud.com" && job.players < 2)
         return result("PAGE_MISMATCH", []);
@@ -264,6 +373,7 @@
     SKIP_DATE_SELECTION: true,
     SKIP_PLAYER_SELECTION: true,
     countRenderedSlots,
+    hasAppliedSearchDate,
     isAllowedPageUrl,
     readSnapshot
   };

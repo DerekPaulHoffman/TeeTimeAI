@@ -1,16 +1,20 @@
 import { Prisma } from "@prisma/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as pairs from "@/lib/automation/monitoring-pairs";
+import * as rechecks from "./outdoor-sheet-recheck";
 import { applySignedConfirmation, applySimulatorConfirmation, applySourceSchedule, loadCoverage, lookupFields, verdict, type Evidence } from "./coverage";
 
 const queries = vi.hoisted(() => [] as string[]);
+const venueRows = vi.hoisted(() => vi.fn().mockReturnValue([]));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     courseOffering: {findMany: async()=>[]},
     courseSupportIncident: {findMany: async()=>[]},
     automationRun: {findMany: async()=>[], findFirst: async()=>null},
     $queryRaw: async (strings: TemplateStringsArray, ...values: Prisma.Sql[]) => {
-      queries.push(Prisma.sql(strings, ...values).sql.replace(/\s+/gu, " "));
-      return [];
+      const sql = Prisma.sql(strings, ...values).sql.replace(/\s+/gu, " ");
+      queries.push(sql);
+      return sql.includes("WITH venues") ? venueRows() : [];
     },
   },
 }));
@@ -18,6 +22,39 @@ vi.mock("@/lib/prisma", () => ({
 const now = new Date("2026-12-16T15:00Z");
 const row = { last: now, access: "PUBLIC", outcome: "NO_MATCH", monitoringPair: {first:new Date(+now-60000),last:now} } as Evidence;
 describe("operator verification", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("excludes an identity final from outdoor monitoring and repair credit while preserving demand, history and simulator coverage", async () => {
+    queries.length = 0;
+    const pair = { first: new Date(+now - 60000), last: now };
+    const trend = [{ week: new Date(+now - 86400000), checked: 1, passed: 1 }];
+    vi.spyOn(pairs, "monitoringHistory").mockResolvedValueOnce({
+      outdoor: new Map([["venue", pair], ["control", pair]]), indoor: new Map([["venue", pair]]), trend,
+    });
+    const reader = vi.spyOn(rechecks, "currentReaderRechecks").mockResolvedValueOnce(new Set());
+    const current = { id: "venue", mode: "OUTDOOR", access: "PUBLIC", provider: "PUBLIC_SHEET", support: "RESOLVED",
+      repair: "Restored", incidentStart: new Date(+now - 300000), repairedAt: now, last: now, success: now,
+      customer: now, testing: pair.first, outcome: "MATCH_FOUND", active: 1, demand: 3 };
+    venueRows.mockReturnValueOnce([
+      { ...current, access: "NOT_PUBLIC" },
+      { ...current, mode: "SIMULATOR", repair: null, active: 0, demand: 0 },
+      { ...current, id: "control" },
+    ]);
+    const result = await loadCoverage(now);
+    const [indoorSql, outdoorSql] = queries.find(sql => sql.includes("WITH venues"))!.split("UNION ALL");
+    expect(indoorSql).not.toContain("FINAL_IDENTITY");
+    expect(outdoorSql).toContain(`CASE WHEN m.state='FINAL_IDENTITY' THEN 'NOT_PUBLIC' ELSE coalesce(o."publicAccessStatus"::text,'LEGACY') END`);
+    expect(reader.mock.calls[0].slice(1, 3)).toEqual([["control"], ["control"]]);
+    const [excluded, rental, control] = result.rows;
+    expect(excluded).toMatchObject({ ...current, access: "NOT_PUBLIC", repair: null });
+    expect(excluded.monitoringPair).toBeUndefined();
+    expect(verdict(excluded, now)).toBe("Restricted");
+    expect(result.trend).toEqual(trend);
+    expect(verdict(rental, now)).toBe("Verified");
+    expect(verdict(control, now)).toBe("Verified");
+    expect(control.repair).toBe("Restored");
+  });
+
   it("keeps the latest pause in the gaps even if a prior calendar was readable", () => {
     const paused = { ...row, mode: "OUTDOOR" as const, reservationsPaused: true, success: new Date(+now - 60000) };
     for (const days of [7, 30, 90]) {
@@ -117,7 +154,7 @@ describe("operator verification", () => {
     expect(verdict(recovered, now)).toBe("Verified");
     expect(recovered).toMatchObject({ source: "Reader", outcome: "CALENDAR_VERIFIED", customer: null, last: now });
     for (const overrides of [{last: now}, {failedAt: now}, {incidentStart: now}, {readerReconfirmationPending: true},
-      {mode: "SIMULATOR" as const}]) {
+      {mode: "SIMULATOR" as const}, {access:"NOT_PUBLIC"}, {access:"MEMBERS_ONLY"}]) {
       const current = { ...failed, ...overrides };
       applySignedConfirmation(current, row.monitoringPair, now);
       expect(current.outcome).toBe("FETCH_FAILED");

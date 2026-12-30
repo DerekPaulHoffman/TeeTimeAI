@@ -8,6 +8,7 @@ import {
   getLocalReaderCourse,
   getLocalReaderCourseRules,
   getLocalReaderJobUrl,
+  nonMemberTitleMatches,
   isAllowedLocalReaderUrl,
   type DynamicCpsCourseKey,
   type DynamicChronogolfCourseKey,
@@ -297,6 +298,14 @@ export function validateLocalReaderResultForJob(
   }
   if (job.courseKey.startsWith("webtrac:")) {
     const scope = new URL(job.bookingUrl).searchParams;
+    if (scope.has("interfaceparameter") &&
+        (job.requiredCapability?.key !== "WEBTRAC_RENDERED" || job.requiredCapability.parserVersion !== 2 ||
+         job.bookingUrl !== getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players, job.bookingUrl) ||
+         (["AVAILABLE","NO_AVAILABILITY"].includes(result.status) &&
+           (result.readerVersion !== "webtrac-rendered-v2" ||
+            !nonMemberTitleMatches(new URL(job.bookingUrl), result.pageTitle))))) {
+      throw new Error("Wrong public WebTrac search");
+    }
     if (result.pageUrl !== job.bookingUrl ||
         (scope.has("secondarycode") && (job.bookingUrl !==
           getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players, job.bookingUrl) ||

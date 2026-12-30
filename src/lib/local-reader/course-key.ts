@@ -372,7 +372,12 @@ export function getLocalReaderJobUrl(
     url.searchParams.set("search", "yes");
     if (sourceBookingUrl) {
       const source = new URL(sourceBookingUrl);
-      if (source.searchParams.has("secondarycode")) {
+      if ([...source.searchParams.keys()].some(k => /^(interfaceparameter|webscreendesign)$/i.test(k))) {
+        if (!isAllowedLocalReaderUrl(courseKey, sourceBookingUrl) || !nonMemberWebTrac(source))
+          throw new Error("Invalid WebTrac non-member source");
+        url.searchParams.set("interfaceparameter", "WebTrac_2");
+        url.searchParams.set("webscreendesign", "webtrac golf design 2");
+      } else if (source.searchParams.has("secondarycode")) {
         if (!isAllowedLocalReaderUrl(courseKey, sourceBookingUrl))
           throw new Error("Invalid scoped WebTrac source");
         url.searchParams.set("secondarycode", source.searchParams.get("secondarycode")!);
@@ -637,6 +642,23 @@ function isEzLinksSearchLanding(url: URL) {
   );
 }
 
+// A town may publish separate member and non-member interfaces at the
+// same path. Keep the two public selectors together on every dated read.
+export function nonMemberWebTrac(url: URL) {
+  return url.protocol === "https:" && !url.username && !url.password && !url.port && !url.hash &&
+    /^[a-z]{3,60}web\.myvscloud\.com$/.test(url.hostname) &&
+    url.pathname === "/webtrac/web/search.html" && url.searchParams.get("module") === "GR" &&
+    url.searchParams.get("interfaceparameter") === "WebTrac_2" &&
+    url.searchParams.get("webscreendesign") === "webtrac golf design 2" &&
+    !url.searchParams.has("secondarycode") && !url.searchParams.has("numberofholes");
+}
+
+export function nonMemberTitleMatches(url: URL, title: unknown) {
+  if (typeof title !== "string" || !nonMemberWebTrac(url)) return false;
+  const match = /^Non-Member Tee Time Search - ([A-Za-z]+(?: [A-Za-z]+)*), ([A-Z]{2})$/.exec(title);
+  return !!match && url.hostname === (match[2]+match[1].replaceAll(" ","")).toLowerCase()+ "web.myvscloud.com";
+}
+
 function isWebTracSearchLanding(url: URL) {
   if (!WEBTRAC_SEARCH_PATH.test(url.pathname) || url.hash !== "" || url.port) return false;
   if (url.searchParams.size === 0) return true;
@@ -646,7 +668,11 @@ function isWebTracSearchLanding(url: URL) {
   );
   const keys = new Set(normalizedEntries.map(([key]) => key));
   if (keys.size !== normalizedEntries.length) return false;
-  if (keys.has("secondarycode") || keys.has("numberofholes")) {
+  if (keys.has("webscreendesign") || keys.has("interfaceparameter")) {
+    if (!nonMemberWebTrac(url) || keys.has("secondarycode") || keys.has("numberofholes")) return false;
+    keys.delete("interfaceparameter");
+    keys.delete("webscreendesign");
+  } else if (keys.has("secondarycode") || keys.has("numberofholes")) {
     if (!/^[1-9]\d{0,8}$/u.test(url.searchParams.get("secondarycode") ?? "") ||
         !/^(9|18)$/u.test(url.searchParams.get("numberofholes") ?? "") ||
         url.searchParams.get("module") !== "GR") return false;
