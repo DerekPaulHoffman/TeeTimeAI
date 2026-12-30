@@ -4,6 +4,7 @@ import { zonedDateTimeToDate } from "@/lib/timezones";
 export const venueClock = "America/New_York";
 export const browserFamily = "PUBLIC_BROWSER_SIMULATOR";
 export const calendarMaxAge = 5 * 60_000;
+export const calendarLeaseMs = 80_000;
 export const calendarKey = z.enum(["shattuck", "anthony", "mullys", "concord", "berlin"]);
 export type CalendarKey = z.infer<typeof calendarKey>;
 // Fixed, operator-reviewed rental targets. Neither the visitor nor the signed

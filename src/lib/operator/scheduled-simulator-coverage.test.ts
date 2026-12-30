@@ -10,6 +10,7 @@ import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
 import { calendarReaderTransition } from "@/lib/simulators/calendar-reader-transition";
 
 const db = vi.hoisted(() => ({
+  $transaction: vi.fn(),
   automationRun: { findMany: vi.fn() }, courseOffering: { findMany: vi.fn() },
   courseAccessRecipe: { findMany: vi.fn() },
 }));
@@ -77,7 +78,10 @@ function seed(reports: unknown[], rows: unknown[] = [], history: unknown[] = [],
   db.courseOffering.findMany.mockResolvedValue(rows);
   db.courseAccessRecipe.findMany.mockResolvedValue(recipes);
 }
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  db.$transaction.mockImplementation(async(callback)=>callback(db));
+});
 
 it("shows a new rental pair between reports without reusing pre-report proof or stale nominations",async()=>{
   const nomination=pending(local),row=offering(local),pair=run(local,+now-5000);
@@ -188,6 +192,29 @@ function calendar(observedAt: number) {
 describe("rolling calendar coverage", () => {
   const live = calendar(checked - minute), earlier = calendar(checked - 11 * minute);
   const latest = report([berlin], [live.read]), prior = report([berlin], [earlier.read], checked - 10 * minute);
+
+  it("recognizes a second completed lease that was in flight when the report retained its first observation",async()=>{
+    const first=calendar(checked-184000),second=calendar(checked-4000);
+    const waiting=pending(berlin);
+    waiting.audit.venueCoverage.calendarReads.push(first.read);
+    seed([waiting],[second.row]);
+    expect((await loadScheduledSimulatorPairs(now)).get(second.row.courseId)).toEqual({
+      first:first.row.publicCalendar.observedAt,last:second.row.publicCalendar.observedAt,
+    });
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function),expect.objectContaining({isolationLevel:"RepeatableRead"}));
+    for(const other of [first.row,calendar(checked-80001).row,
+      {...second.row,monitoringRevision:5},
+      {...second.row,publicCalendar:{...second.row.publicCalendar,readerVersion:"b".repeat(40)}},
+      {...second.row,publicCalendar:{...second.row.publicCalendar,failure:"READ_FAILED"}},
+      {...second.row,lastFailureAt:new Date(checked-60000)}]){
+      seed([waiting],[other]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+    for(const calendarReads of [[],[first.read,first.read],[{...first.read,dates:["2026-12-25"]}]]){
+      seed([{...waiting,audit:{...waiting.audit,venueCoverage:{...waiting.audit.venueCoverage,calendarReads}}}],[second.row]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+  });
 
   it("requires two post-failure reads from one reader even while the server version is ahead",async()=>{
     const lastFailure=checked-6*minute;

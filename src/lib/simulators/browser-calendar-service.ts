@@ -10,6 +10,7 @@ import { isSimulatorModeEnabled } from "./config";
 import {
   addDays,
   browserFamily,
+  calendarLeaseMs,
   calendars,
   calendarReport,
   localIsoDay,
@@ -78,7 +79,7 @@ export async function nextPublicCalendar(): Promise<{ job: CalendarJob | null; r
         // Read the same rolling week for every venue without inspecting customer requests.
         const dates = Array.from({ length: 7 }, (_, day) => addDays(today, day));
         const token = randomUUID(),
-          expires = new Date(+now + 80000);
+          expires = new Date(+now + calendarLeaseMs);
         const slot = await claimProviderSlot(tx, new URL(calendars[key].root).hostname, true, token, now, expires, "calendar");
         if (!slot) return {retryCalendar:true as const};
         const claim = {

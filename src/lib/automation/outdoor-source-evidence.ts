@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import {countySites} from "./outdoor-county-sites";
+import { inOverrunWindow } from "./responder-progress";
 import { sourceReviewDue, watchDuringSourceRefresh, type Attempt, type Review } from "./outdoor-recovery";
 import { z } from "zod";
 import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
@@ -194,7 +195,7 @@ type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;prefer
 function latestSchedule(db:Store,now:Date) {
   return db.automationRun.findFirst({where:{promptVersion:outdoorWatchVersion,
     status:"COMPLETED",outcome:"source_watch_planned",startedAt:{lte:now}},
-    orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true,completedAt:true,audit:true}});
+    orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
 }
 
 // The planner and observer start together. After an interruption the new plan
@@ -230,9 +231,17 @@ function currentPlans(plan:ReadonlyMap<string,WatchPlan>,courses:Current[]) {
 // only while both the previous schedule and individual receipts are current.
 // Never roll a deferral into another deferral or renew an original deadline.
 export async function deferredSourceSchedule(db:Store & Pick<Prisma.TransactionClient,"course">,
-    now:Date,runtime:string) {
+    now:Date,runtime:string,overrun?:{start:number;first:number}) {
   const last=await latestSchedule(db,now);
   if(!last || last.id.endsWith("-deferred") || !release.test(runtime))return null;
+  if(overrun) {
+    // The observer already verified this task's first report and cohort.
+    // Only its original schedule can bridge the skipped Windows launch.
+    const {start,first}=overrun, planned=+last.startedAt;
+    if(last.runtimeVersion!==runtime || !inOverrunWindow(start,+now,first) || !inOverrunWindow(start,+now,planned) ||
+      !last.completedAt || +last.completedAt!==planned ||
+      ![sourceWatchRunId(planned,true),sourceWatchRunId(planned,false)].includes(last.id))return null;
+  }
   const plan=checkedSourceWatches(last,now);
   if(!plan?.size)return null;
   const courses=await db.course.findMany({where:{id:{in:[...plan.keys()]},

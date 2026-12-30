@@ -25,10 +25,12 @@ export const sampleWindow = (time:number) => Math.round(time/600000);
 // Require this task's first durable sample on the same release and cohort.
 export function overrunObservationAllowed(start:number,now:number,sha:string,
     last:{startedAt:Date;runtimeVersion:string|null}|null,previous:{checked:number}|null) {
+  return /^[a-f0-9]{40}$/.test(sha) && last?.runtimeVersion===sha && !!previous &&
+    +last.startedAt===previous.checked && inOverrunWindow(start,now,previous.checked);
+}
+export function inOverrunWindow(start:number,now:number,first:number) {
   return Number.isSafeInteger(start) && start>0 && now-start>=600_000 && now-start<660_000 &&
-    /^[a-f0-9]{40}$/.test(sha) && last?.runtimeVersion===sha && !!previous &&
-    +last.startedAt===previous.checked && previous.checked>=start && previous.checked<start+360_000 &&
-    sampleWindow(previous.checked)+1===sampleWindow(now);
+    first>=start && first<start+360_000 && sampleWindow(first)+1===sampleWindow(now);
 }
 const minute = 60_000;
 // Allow CI, an idle drain, startup, and the next scheduled observation.

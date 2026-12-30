@@ -14,10 +14,11 @@ import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} from "@/lib/automation/responder-progress-recurring";
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
-import { observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
+import { deferredSourceSchedule, observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { loadResponderSimulatorSnapshot } from "@/lib/automation/responder-simulator-snapshot";
 import { previousCalendarReads } from "@/lib/simulators/calendar-reader-transition";
 import { readCalendarInterruptions } from "@/lib/simulators/calendar-coverage-gap";
 import { readReaderProgress, liveReaderBuildId } from "@/lib/local-reader/heartbeat-gap";
@@ -54,22 +55,22 @@ async function main(){
   const runtimeVersion=apply ? await checkRelease() : "preview";
   const roster=rosterSchema.parse(JSON.parse(read("responder-cohort.json")));
   const start=new Date(roster.since);
-  if(apply && !overrun)await waitForOutdoorSchedule(prisma).catch(()=>undefined);
+  // Share one settling window across both scheduled checks. Time spent on
+  // simulator publication must not age a current outdoor plan out of view.
+  const [{calendars,rentals}]=await Promise.all([
+    loadResponderSimulatorSnapshot(prisma,roster.simulators,apply && !overrun),
+    apply && !overrun ? waitForOutdoorSchedule(prisma).catch(()=>undefined) : undefined,
+  ]);
   const proofUntil=new Date();
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
-  const [worker,calendars,outdoor,rentals,last,proofs,restoration]=await Promise.all([
+  const [worker,outdoor,last,proofs,restoration]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
-    prisma.courseOffering.findMany({where:{active:true,kind:"SIMULATOR",monitoringMode:"AUTOMATIC",
-      OR:[{providerFamilyKey:browserFamily},{publicCalendar:{isNot:null}}]},
-      include:{publicCalendar:true,course:{select:{timeZone:true}}}}),
     prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
       automationEligibility:true,monitoringMode:true,bookingAccessMode:true,intelligenceVerifiedAt:true,
       preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
       monitoringStatus:{select:{state:true,lastFailureAt:true}},
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
         failureClass:true,humanReviewReason:true,nextAttemptAt:true,activeBatchId:true,resolvedAt:true,activeRealSearchCount:true}}}}),
-    prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
-      course:{select:{timeZone:true,updatedAt:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion,status:"COMPLETED",completedAt:{lte:proofUntil}},
       orderBy:{startedAt:"desc"},select:{audit:true,startedAt:true,runtimeVersion:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
@@ -205,12 +206,19 @@ async function main(){
   console.log(JSON.stringify(sample));
   if(!apply || !enabled() || runtimeVersion!==git("rev-parse","HEAD")) return;
   const id="responder-progress-"+cohort.slice(0,12)+"-"+sampleWindow(checked);
+  // Save a single forward-looking deferral with the overrun sample. It
+  // cannot change this report or turn a source review into proof of play.
+  const deferred=overrun && previous && watchedLimits
+    ? await deferredSourceSchedule(prisma,new Date(checked),runtimeVersion,
+        {start:Number(process.env.OUTDOOR_TICK_START),first:previous.checked}).catch(()=>null)
+    : null;
   if(overrun && (!overrunObservationAllowed(Number(process.env.OUTDOOR_TICK_START),checked,runtimeVersion,last,previous) ||
-    await checkRelease()!==runtimeVersion))return;
+    await checkRelease()!==runtimeVersion ||
+    !overrunObservationAllowed(Number(process.env.OUTDOOR_TICK_START),Date.now(),runtimeVersion,last,previous)))return;
   await prisma.automationRun.createMany({skipDuplicates:true,data:[{id,promptVersion:progressVersion,runtimeVersion,
     ...(overrun?{notes:"Scheduled observation during a long verification."}:{}),
     startedAt:new Date(checked),completedAt:new Date(),status:"COMPLETED",audit:sample,
-    outcome:sample.since?"observed":"interrupted"}]});
+    outcome:sample.since?"observed":"interrupted"},...(deferred?[deferred]:[])]});
   if(!overrun && canEnrollReviewedCalendars(sample,workers))
     await enrollReviewedCalendars(prisma,roster.simulators,runtimeVersion,enabled);
 }

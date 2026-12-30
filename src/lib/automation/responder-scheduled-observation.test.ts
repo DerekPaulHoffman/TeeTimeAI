@@ -77,6 +77,31 @@ it("revalidates unaffected venues once at ten minutes and retains the original e
   expect(await deferredSourceSchedule(db,new Date(clock()),sha)).toBeNull();
   expect(await observedSourceLimits(db,[course],new Date(start+26*minute))).toBeNull();
 });
+it("bridges a skipped start once using only this long verification's original schedule",async()=>{
+  const {db,plans,clock}=setup();
+  const first=start+4*minute, now=new Date(start+10*minute+2000);
+  const tick={start,first};
+  const run=()=>deferredSourceSchedule(db,now,sha,tick);
+  const original=plans[0];
+  for(const other of [schedule(start-1),schedule(start+7*minute),
+    {...original,id:"unrelated"},{...original,runtimeVersion:"8".repeat(40)},
+    {...original,completedAt:new Date(start+1200)}]) {
+    plans[0]=other;
+    expect(await run()).toBeNull();
+  }
+  plans[0]=original;
+  for(const at of [start+599999,start+660000])
+    expect(await deferredSourceSchedule(db,new Date(at),sha,tick)).toBeNull();
+  expect(await deferredSourceSchedule(db,now,sha,{start,first:start-1})).toBeNull();
+  expect(await observedSourceLimits(db,[course],new Date(clock()))).toBeNull();
+  const plan=await run();
+  expect(plan?.audit.rows).toEqual([watch]);
+  expect((await run())?.id).toBe(plan!.id);
+  plans.unshift(plan!);
+  expect(await run()).toBeNull();
+  expect(await observedSourceLimits(db,[course],new Date(clock()))).toEqual([proof.id]);
+  expect(await observedSourceLimits(db,[course],new Date(+now+16*minute))).toBeNull();
+});
 it("never extends expired, missing, mismatched, active or owned work",async()=>{
   const {db,plans,courses,findMany}=setup();
   const time=new Date(start+10*minute);

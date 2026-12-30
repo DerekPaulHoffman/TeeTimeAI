@@ -83,7 +83,10 @@ If another test is active or Chrome is updating, the scheduler can carry
 forward one review of unaffected outdoor sources. It checks each original
 observation against the current course, version, incident, ownership and
 demand. It preserves the original deadlines. A deferred review cannot be
-carried forward a second time.
+carried forward a second time. When Windows skips a start during a long
+test, the extra sample may carry forward that test's own schedule once.
+The observer verifies the first report, release and timing again before
+saving both records together. This never changes an earlier result.
 
 Scheduled simulator checks can run alongside repairs for different venues.
 One loop can start at most two pairs in the first 45 seconds. Venues in a
@@ -93,6 +96,15 @@ For Mindbody, only a verified first read can lend up to 40 unused seconds
 to an independent second read of the same date, venue and method. Both
 must finish within the original four minutes and the worker's time limit.
 An incomplete or late grid earns no monitoring credit.
+
+The scheduled report reads the original venues and the full browser calendar
+list in a single database snapshot. If a refresh for an original venue is
+underway, the report can wait up to six seconds outside the transaction and
+read both lists again. The operator page never waits for a refresh. A second
+read that began just before the report can count after it finishes if the
+report retained the first read, both reads match the same source, reader,
+revision and date, and the second began within one lease of the report.
+An active lease by itself never counts as a completed read.
 
 Spokane County lists three public courses on one booking service. The
 responder checks each named course independently, including MeadowWood

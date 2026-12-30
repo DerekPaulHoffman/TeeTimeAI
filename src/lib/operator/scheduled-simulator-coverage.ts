@@ -5,12 +5,13 @@ import {
   sampleSchema, type Progress,
 } from "@/lib/automation/responder-progress";
 import { recurringHistoryLimit } from "@/lib/automation/responder-progress-recurring";
+import { readSimulatorSnapshot } from "@/lib/automation/responder-simulator-snapshot";
 import {
   recentSimulatorChecks, revalidationLeaseMs, revalidationMaxAgeMs,
   revalidationReceiptSchema, revalidationVersion, type RevalidationCurrentOffering,
 } from "@/lib/automation/simulator-revalidation-observation";
 import { prisma } from "@/lib/prisma";
-import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { browserFamily, calendarLeaseMs } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { previousCalendarReads, type TransitionCandidate } from "@/lib/simulators/calendar-reader-transition";
 
@@ -132,16 +133,10 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
     }
   }
   if (!ids.length || ids.length > 8) return pairs;
-  const offerings = await prisma.courseOffering.findMany({
-    where: {
-      id: { in: ids }, active: true, kind: "SIMULATOR", monitoringState: "HEALTHY",
-      publicAccessStatus: "PUBLIC", automationEligibility: "ALLOWED", monitoringMode: "AUTOMATIC",
-      simulatorSupportIncident: { status: "RESOLVED", resolvedAt: { lte: now } },
-    },
-    include: {
-      course: { select: { timeZone: true, updatedAt: true } },
-      simulatorSupportIncident: { select: { status: true } }, publicCalendar: true,
-    },
+  const offerings = await readSimulatorSnapshot(prisma, {
+    id: { in: ids }, active: true, kind: "SIMULATOR", monitoringState: "HEALTHY",
+    publicAccessStatus: "PUBLIC", automationEligibility: "ALLOWED", monitoringMode: "AUTOMATIC",
+    simulatorSupportIncident: { status: "RESOLVED", resolvedAt: { lte: now } },
   });
   const rentals: Offering[] = [];
   const updates: TransitionCandidate[] = [];
@@ -168,7 +163,14 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
     const first = firstReads.get(row.id), last = row.publicCalendar?.observedAt;
     if (first && last) pairs.set(row.courseId, { first, last });
     const waiting = pending.get(row.id), pair = pairs.get(row.courseId);
-    if (waiting && pair && +(waiting.calendar ? pair.last : pair.first) <= latest.checked) pairs.delete(row.courseId);
+    if (waiting && pair && +(waiting.calendar ? pair.last : pair.first) <= latest.checked) {
+      // observedAt is the lease start. A second result can commit just after
+      // the report retained its first read. Only accept that exact pair.
+      const retained = latest.venueCoverage.calendarReads.filter(read => read.offeringId === row.id);
+      if (!waiting.calendar || retained.length !== 1 || retained[0].observedAt !== +pair.first ||
+          retained[0].readerVersion !== row.publicCalendar?.readerVersion ||
+          latest.checked - +pair.last >= calendarLeaseMs) pairs.delete(row.courseId);
+    }
   }
   return pairs;
 }
