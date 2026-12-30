@@ -128,7 +128,13 @@
             try {u=new URL(a.href);} catch {continue;}
             if(u.protocol!=="https:" || u.username || u.password || u.port ||
                 (u.hash && u.hash!=="#teetimes") || (u.search && !/^\?course=[1-9]\d{0,8}$/.test(u.search))) continue;
-            if(!/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(u.href)) continue;
+            if(u.hostname==="www.chronogolf.com") {
+              // Keep only the public profile as printed by the city. Do not
+              // forward filters, redirects or a normalized, different path.
+              const raw=a.getAttribute?.("href")??a.href;
+              const slug=/^https:\/\/www\.chronogolf\.com\/club\/([a-z0-9]+(?:-[a-z0-9]+)*-golf-(?:course|club))(?:-nebraska)?$/.exec(raw)?.[1];
+              if(!slug || raw!==u.href || raw.length>160 || /(?:^|-)(?:log-?in|sign-?in|account|token|session|checkout|private|members?|admin|password|cancel|register|payment|reservations?)(?:-|$)/.test(slug))continue;
+            } else if(!/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(u.href)) continue;
             bookingLinks.push({name,url:u.href});
             if(bookingLinks.length>40) return;
           }

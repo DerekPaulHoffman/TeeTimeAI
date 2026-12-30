@@ -1,10 +1,13 @@
 import {expect,it,vi} from "vitest";
-import {cityPublicCalendar,currentCityEntry,findPublicCalendar,matchesScheduledCalendar,readCandidateCalendar,reviewedPublicCalendar} from "./outdoor-public-calendar";
-import {inspectDirectories} from "./outdoor-directory-recovery";
+import {cityPublicCalendar,currentCityEntry,datedCalendarConfirmed,findPublicCalendar,matchesScheduledCalendar,readCandidateCalendar,reviewedPublicCalendar} from "./outdoor-public-calendar";
+import {cityReviewLeads,inspectDirectories} from "./outdoor-directory-recovery";
 import {assertDirectory} from "../local-reader/outdoor-directory";
 import {checkOutdoorSource,outdoorReadTarget} from "./outdoor-followup";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import {outdoorEvidenceKey,outdoorReviewLeads} from "./outdoor-review-leads";
+
+const inspectClub=vi.hoisted(()=>vi.fn());
+vi.mock("../course-discovery/chronogolf-executor",()=>({inspectChronogolf:inspectClub}));
 
 const venue={family:"SOURCE_MISSING",address:null,website:"https://example.org/",name:"Green Valley Golf Club",detectedBookingUrl:null};
 const pierce={...venue,name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
@@ -167,6 +170,62 @@ function scheduledReview(course:typeof scheduled,url:string,at=now) {
   const store={course:{findFirst:find},automationRun:{findFirst:reserved},courseMonitoringEvent:{findUnique:async()=>event}};
   return {store,event,find,reserved};
 }
+
+it("hands a signed Omaha profile to only its own scheduled review and rechecks the public club",async()=>{
+  const course={...scheduled,id:"c"+"a".repeat(24),name:"Elmwood 18 Hole Golf Course",
+    address:"6232 Pacific St, Omaha, NE 68106, USA"};
+  const url="https://www.chronogolf.com/club/elmwood-park-golf-course";
+  const name="Elmwood Park Golf Course";
+  const record={...job,result:{...source,bookingLinks:[{name,url}]}};
+  const {store,event,reserved}=scheduledReview(course,url,new Date(+now+2000));
+  const readAt=new Date(+now+5000);
+  const roster=[{...course,sourceWebsite:course.website}];
+  const venue={...course,supportIncident:{cycle:course.cycle}};
+  expect(await cityReviewLeads({...db(record),course:{findMany:async()=>[venue]}} as unknown as Store,roster,readAt))
+    .toMatchObject([{id:course.id,cycle:3,url}]);
+  const layout={name,layoutHoles:18,uuid:"7657db51-4e0c-4bc7-8e98-bd0a705370af"};
+  const profile={profileUrl:url,timeZone:course.timeZone,clubId:51,courses:[layout]};
+  const exclusive=vi.fn();
+  const check=(saved:unknown=record,at=readAt)=>readCandidateCalendar(
+    {...store,...db(saved)} as unknown as Store,course,at,undefined,undefined,exclusive);
+  inspectClub.mockResolvedValue(profile);
+  expect(await check()).toMatchObject({city:{url,jobId:job.id},sheet:{family:"CHRONOGOLF",
+    metadata:{clubId:51,courseIds:[layout.uuid],requireCourseIdentity:true,bookingBaseUrl:url}}});
+  expect(inspectClub).toHaveBeenCalledWith({officialUrl:job.bookingUrl,bookingUrl:url,
+    venueAddress:course.address,venueName:name.toLowerCase(),timeZone:course.timeZone},{deadlineAt:expect.any(Date)});
+  expect(await matchesScheduledCalendar(store as unknown as Store,course,url,event.occurredAt)).toBe(true);
+  for(const patch of [{profileUrl:url+"-nebraska"},{timeZone:"America/Denver"},{courses:[]},
+    {courses:[layout,layout]},{courses:[{...layout,layoutHoles:9}]},{courses:[{...layout,name:"Practice course"}]}]) {
+    inspectClub.mockResolvedValueOnce({...profile,...patch});
+    expect(await check()).toBeNull();
+  }
+  for(const reason of ["ADAPTER_IDENTITY_MISMATCH","ACCESS_REQUIRED","ADAPTER_PROFILE_SCHEMA_CHANGED"]) {
+    inspectClub.mockRejectedValueOnce(Error(reason));
+    expect(await check()).toBeNull();
+  }
+  expect(exclusive).toHaveBeenCalledTimes(10);
+  inspectClub.mockClear();
+  expect(await check({...record,result:{...record.result,paused:true}})).toBeNull();
+  expect(await check(record,new Date(+now+3600000))).toBeNull();
+  reserved.mockResolvedValueOnce({id:"owned"});
+  expect(await check()).toBeNull();
+  event.evidenceUrl=calendar;
+  expect(await check()).toBeNull();
+  expect(await matchesScheduledCalendar(store as unknown as Store,course,url,event.occurredAt)).toBe(false);
+  expect(inspectClub).not.toHaveBeenCalled();
+});
+
+it("requires an actual dated opening to admit a city club, independently from subsequent monitoring proof",()=>{
+  const slot={courseId:"elmwood",startsAt:"2026-12-24T14:00:00",availableSpots:2};
+  const accepts=(slots:typeof slot[],targetDateStatus="OPEN")=>
+    datedCalendarConfirmed("CHRONOGOLF",slot.courseId,now,{slots,targetDateStatus});
+  expect(accepts([slot])).toBe(true);
+  expect(accepts([])).toBe(false);
+  expect(accepts([slot],"CLOSED")).toBe(false);
+  for(const change of [{availableSpots:1},{courseId:"benson"},{startsAt:"2026-12-25T14:00:00"}])
+    expect(accepts([{...slot,...change}])).toBe(false);
+  expect(datedCalendarConfirmed("TEEITUP",slot.courseId,now,{slots:[],targetDateStatus:"OPEN"})).toBe(true);
+});
 
 const sharedTarget="https://county-network.book.teeitup.com/?course=41";
 it("binds a new public CPS calendar only within its exact active scheduled review",async()=>{

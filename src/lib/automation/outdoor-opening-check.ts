@@ -1,5 +1,6 @@
 import type {Prisma} from "@prisma/client";
 import {publicSheets} from "../local-reader/course-key";
+import {cityClubName} from "../local-reader/omaha-profile";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
 
 // These sites first showed only empty calendars. Keep verifying the
@@ -12,7 +13,9 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
     WHERE c.id=ANY(${ids}::text[]) AND c."isPublic" AND ((c."monitoringMode"='AUTOMATIC'
-      AND c."providerFamilyKey" IN ('QUICK18','TEEITUP') AND i.status='RESOLVED'
+      AND (c."providerFamilyKey" IN ('QUICK18','TEEITUP') OR
+        (c."providerFamilyKey"='CHRONOGOLF' AND c."bookingMetadata"->'requireCourseIdentity'='true'::jsonb))
+      AND i.status='RESOLVED'
       AND c."bookingMetadata"->>'bookingBaseUrl'=c."detectedBookingUrl"
       AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
       AND EXISTS(SELECT FROM "CourseMonitoringEvent" e WHERE e."courseId"=c.id AND e."incidentId"=i.id
@@ -70,6 +73,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
         GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2))
     ORDER BY c.id`;
   const allowed=rows.filter(c=>["TENFORE","QUICK18","TEEITUP"].includes(c.family) ||
+    (c.family==="CHRONOGOLF" && !!cityClubName(c.url)) ||
     (c.family==="GOLFNOW" ? c.name===publicSheets.lakeside.name && c.url===publicSheets.lakeside.url :
       c.family==="PUBLIC_SHEET" && [publicSheets.meadows,publicSheets.trailhead,publicSheets.papillion]
         .some(s=>s.name===c.name && s.url===c.url)));

@@ -45,6 +45,24 @@ async function read(notice:string,links:typeof link[]=[],{
   } finally { vi.useRealTimers(); }
 }
 
+it("hands a visible named Chronogolf profile to review without sending filters or accepting a pause",async()=>{
+  const href="https://www.chronogolf.com/club/elmwood-park-golf-course";
+  const anchor={innerText:"Book Tee Times at Elmwood Park Golf Course",href};
+  const course={name:"Elmwood 18 Hole Golf Course",address:"6232 Pacific St, Omaha, NE 68106, USA",website:directories.omaha};
+  const result=await read("",[anchor,...[href+"?date=2026-12-30",href+"#teetimes",href+"/checkout",
+    href.replace("www.","guest@www."),href.replace("www.","fake."),href.replace("/club/","/club/other/../"),
+    href.replace("elmwood-park","sign-in")].map(href=>({...anchor,href}))]);
+  expect(result?.bookingLinks).toEqual([{name:"Elmwood Park Golf Course",url:href}]);
+  expect(omahaDirectoryHint(course,result!)).toBe(href);
+  expect(omahaDirectoryHint(course,{...result!,paused:true})).toBeNull();
+  expect(omahaDirectoryHint(course,{...result!,bookingLinks:[{name:"Elmwood Park Golf Course",
+    url:href.replace("elmwood-park","benson-park")}]})).toBeNull();
+  expect(omahaDirectoryHint(course,{...result!,bookingLinks:[...result!.bookingLinks!,
+    {name:"Elmwood",url:"https://old.book.teeitup.com/?course=42"}]})).toBeNull();
+  expect(omahaDirectoryHint(course,{...result!,bookingLinks:[...result!.bookingLinks!,
+    {name:"Knolls",url:href}]})).toBeNull();
+  expect((await read("Verify you are human",[anchor]))?.readDiagnostic).toBe("ACCESS_NOTICE");
+});
 it.each([
   "Tee times may be booked online. During development, online reservations will be\ntemporarily\u00a0unavailable for several months.",
   "Online    reservations are temporarily suspended.",

@@ -18,6 +18,19 @@ const input = {
 };
 
 describe("Chronogolf adapter", () => {
+  it("retains one explicit unfrozen course identity for a newly linked city calendar",async()=>{
+    const metadata={...input.metadata,requireCourseIdentity:true as const};
+    expect(isChronogolfMetadata(metadata)).toBe(true);
+    expect(isChronogolfMetadata({...metadata,courseIds:[...metadata.courseIds,"second"]})).toBe(false);
+    const read=(course:unknown,frozen:unknown)=>fetchChronogolfSlots({...input,metadata},
+      async()=>({total:1,perPage:1,payload:{teetimes:[{uuid:"opening",date:"2026-07-14",
+        start_time:"08:00",max_player_size:2,course,frozen}]}}));
+    const exact={uuid:metadata.courseIds[0]};
+    expect(await read(exact,false)).toMatchObject([{courseId:input.courseId,availableSpots:2}]);
+    expect(await read(exact,true)).toEqual([]);
+    for(const course of [undefined,{}, {uuid:"different"}])await expect(read(course,false)).rejects.toThrow();
+    await expect(read(exact,undefined)).rejects.toThrow();
+  });
   it("validates reusable public marketplace metadata", () => {
     expect(
       isChronogolfMetadata({

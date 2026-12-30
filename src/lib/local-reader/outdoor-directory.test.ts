@@ -97,6 +97,29 @@ it("keeps a GC abbreviation scoped to one unpaused, unambiguous Omaha facility l
   expect(hint([link,{name:"Another GC",url}])).toBeNull();
   expect(hint([{name:"Spring Lake 18 Hole GC",url}])).toBeNull();
 });
+it("only proposes a Chronogolf profile from the latest current signed unpaused city directory",async()=>{
+  const url="https://www.chronogolf.com/club/warren-swigart-golf-course";
+  const now=new Date(),expiry=new Date(+now+120000);
+  const course={id:"c"+"k".repeat(24),name:"Warren Swigart Golf Course",address:"3865 Parkview Dr, Omaha, NE 68134, USA",
+    website:"https://parks.cityofomaha.org/warren-swigart-golf-course/",updatedAt:new Date(+now-1000),supportIncident:{cycle:4}};
+  const reading={...result,directory:"omaha",entries:[],observedAt:now.toISOString(),bookingLinks:[{name:course.name,url}]};
+  const job={id:reading.jobId,claimedAt:now,result:reading,createdAt:now,completedAt:now,jobExpiresAt:expiry,
+    resultExpiresAt:expiry,teeSearchId:null,bookingUrl:directories.omaha,courseKey:"directory:omaha",
+    requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",purpose:"OFFICIAL_SOURCE_DISCOVERY",
+    verificationKey:"directory:omaha:v2:"+Math.floor(+now/3600000),status:"COMPLETED",readerVersion:"directory-v1",
+    requiredParserVersion:3,players:1,deviceId:"device"};
+  const latest=vi.fn().mockResolvedValue(job);
+  const db={localReaderJob:{findFirst:latest},course:{findMany:async()=>[course]}} as unknown as Parameters<typeof cityReviewLeads>[0];
+  const row={id:course.id,name:course.name,sourceWebsite:course.website,cycle:4};
+  const check=()=>cityReviewLeads(db,[row],now);
+  expect(await check()).toMatchObject([{id:course.id,url,cycle:4,changedAt:now.toISOString()}]);
+  for(const change of [{deviceId:null},{status:"PENDING"},{result:{...reading,paused:true}},
+    {result:{...reading,bookingLinks:[{name:course.name,url:url+"?step=teetimes"}]}}]){
+    latest.mockResolvedValueOnce({...job,...change});
+    expect(await check()).toEqual([]);
+  }
+  expect(await cityReviewLeads(db,[{...row,cycle:3}],now)).toEqual([]);
+});
 it("extracts only public codes from a signed directory task and discards URL state",async()=>{
   const bookingUrl=directories.albuquerque;
   const job={id:"test",purpose:"OUTDOOR_DIRECTORY",directory:"albuquerque",bookingUrl,expiresAt:new Date(Date.now()+50000).toISOString()};

@@ -1,6 +1,7 @@
 import {z} from "zod";
 import type {LocalReaderJob,Prisma} from "@prisma/client";
 import {activeScheduledCalendar} from "../automation/outdoor-directory-authority";
+import {cityClubName,omahaDirectorySite} from "./omaha-profile";
 
 export const directories={
   albuquerque:"https://nmalbuquerqueweb.myvscloud.com/webtrac/web/splash.html?ccode=PRDgolf",
@@ -10,7 +11,7 @@ export type Directory=keyof typeof directories;
 export function directoryFor(c:{website:string|null;address:string|null}) {
   if(!c.address || !c.website || !URL.canParse(c.website)) return null;
   if(/, Albuquerque, NM 87\d{3}, USA$/.test(c.address)) return "albuquerque" as const;
-  if(/, Omaha, NE 68\d{3}, USA$/.test(c.address) && ["parks.cityofomaha.org","parks.omaha.gov"].includes(new URL(c.website).hostname)) return "omaha" as const;
+  if(omahaDirectorySite(c)) return "omaha" as const;
   return null;
 }
 
@@ -25,7 +26,7 @@ export const directoryResult=z.object({
   readDiagnostic:diagnostic.optional(),
   bookingLinks:z.array(z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{4,100}$/),
-    url:z.string().max(250).regex(/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/),
+    url:z.string().max(250).refine(url=>!!cityClubName(url) || /^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(url)),
   }).strict()).max(40).optional(),
   entries:z.array(z.object({
     name:z.string().regex(/^[a-zA-Z0-9 .&'/-]{2,100}$/),
@@ -139,12 +140,19 @@ export function omahaDirectoryHint(c:{name:string;address:string|null;website:st
   // Keep its original label for the URL and conflicting-name checks below.
   const hits=r.bookingLinks.filter(link=>{
     const label=link.name.trim().toLowerCase();
+    if(cityClubName(link.url) && !r.paused && ((short && normalize(label)===short[1]+" park") ||
+      normalize(label)==="the "+name))return true;
     return labels.has(normalize(label)) || (!r.paused && label.endsWith(" gc") && labels.has(label.slice(0,-3)));
   });
   const first=hits[0];
   if(!first || hits.some(link=>link.url!==first.url))return null;
   const label=normalize(first.name);
-  if(label!==name && !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(first.url))return null;
+  const club=cityClubName(first.url);
+  if(club) {
+    // A public directory label and the observed profile must name the
+    // same course. A pause cannot authorize a provider transition.
+    if(r.paused || normalize(club)!==label)return null;
+  } else if(label!==name && !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(first.url))return null;
   return r.bookingLinks.some(link=>link.url===first.url && normalize(link.name)!==label)?null:first.url;
 }
 

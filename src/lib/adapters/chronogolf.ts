@@ -15,6 +15,7 @@ export type ChronogolfMetadata = {
   clubId: number;
   courseIds: string[];
   bookingBaseUrl: string;
+  requireCourseIdentity?: true;
 };
 
 type ChronogolfPage = {
@@ -53,6 +54,8 @@ export function isChronogolfMetadata(value: unknown): value is ChronogolfMetadat
     typeof metadata.clubId === "number" &&
     Number.isInteger(metadata.clubId) &&
     metadata.clubId > 0 &&
+    (metadata.requireCourseIdentity === undefined ||
+      (metadata.requireCourseIdentity === true && metadata.courseIds?.length === 1)) &&
     Array.isArray(metadata.courseIds) &&
     metadata.courseIds.length > 0 &&
     metadata.courseIds.every(
@@ -121,6 +124,7 @@ function normalizeSlot(
     typeof spots !== "number" || !Number.isSafeInteger(spots) || spots < 0 ||
     (frozen !== undefined && typeof frozen !== "boolean") ||
     (row.course != null && !course) ||
+    (input.metadata.requireCourseIdentity && (!course?.uuid || frozen === undefined)) ||
     (course?.uuid !== undefined && (typeof course.uuid !== "string" || !input.metadata.courseIds.includes(course.uuid)))
   ) throw chronogolfSchemaError("Chronogolf tee time row could not be verified for the requested course and date");
   seen.add(uuid);
