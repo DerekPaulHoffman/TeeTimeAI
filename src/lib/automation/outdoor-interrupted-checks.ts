@@ -3,10 +3,11 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reade
 import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, readerSupportsCapability } from "@/lib/local-reader/capabilities";
 import { liveReaderBuildId, liveReaderVersion } from "@/lib/local-reader/heartbeat-gap";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
+import { assessAutomationPlaybook } from "./course-monitoring-playbook";
 import { confirmedOutdoorReadTime, outdoorProofFields, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 import { noOutdoorBatch } from "./outdoor-parked-source";
 import { verifiedSheetIdentity } from "./outdoor-recovery";
-import { outdoorVerificationEmail, outdoorVerificationOwner } from "./outdoor-verification-owner";
+import { outdoorVerificationEmail, outdoorVerificationOwner, outdoorVerificationWhere } from "./outdoor-verification-owner";
 
 type Source = {
   id:string; name:string; family:string; url:string; updated:Date; incident:string; revision:number;
@@ -47,6 +48,61 @@ export function interruptedCheckHandedOff(
     after=+p.observedAt;
   }
   return true;
+}
+
+// With two signed challenges the workflow can already have reopened the
+// incident. Its next five-minute wake only records the wait for confirmation.
+// End the diagnostic early only when the durable handoff exists.
+// This neither closes the incident nor establishes a technical disposition.
+export async function challengeHandedOff(db:Prisma.TransactionClient,
+  source:Pick<Source,"id"|"offering"|"incident"|"cycle"|"url">,
+  search:{id:string;createdAt:Date},probes:OutdoorProofProbe[],runtime:string) {
+  const pair=probes.filter(p=>p.courseId===source.id);
+  if(pair.length!==2 || pair[0].automationRunId===pair[1].automationRunId || !/^[a-f0-9]{40}$/.test(runtime))return false;
+  const times:Date[]=[];
+  let after=search.createdAt;
+  for(const p of pair) {
+    const r=p.rawSummary as {providerExecution?:unknown;readerStatus?:unknown;providerObservedAt?:unknown}|null;
+    if(p.teeSearchId!==search.id || p.outcome!=="FETCH_FAILED" || !p.automationRunId ||
+       p.automationRun?.status!=="COMPLETED" || p.automationRun.runtimeVersion!==runtime ||
+       r?.providerExecution!=="LOCAL_BROWSER_READER" || r.readerStatus!=="ACCESS_CHALLENGE" ||
+       typeof r.providerObservedAt!=="string")return false;
+    const at=new Date(r.providerObservedAt);
+    if(!(at>after && at<=p.observedAt))return false;
+    times.push(at);
+    after=p.observedAt;
+  }
+  const key=getLocalReaderCourseKey(source.url);
+  if(!key)return false;
+  const row=await db.teeSearch.findFirst({
+    where:{...outdoorVerificationWhere,id:search.id,createdAt:search.createdAt,players:2,
+      status:"ACTIVE",checkStatus:"WAITING",checkLeaseToken:null,checkLeaseExpiresAt:null,recheckRequestedAt:null,
+      emailDeliveries:{none:{}},localReaderJobs:{none:{status:{in:["PENDING","LEASED"]}}},
+      preferences:{some:{courseId:source.id,offeringId:source.offering}}},
+    select:{date:true,localReaderJobs:{where:{courseId:source.id},select:jobs,orderBy:{claimedAt:"asc"},take:3}},
+  });
+  if(!row || row.localReaderJobs.length!==2)return false;
+  const date=row.date.toISOString().slice(0,10);
+  for(const [n,j] of row.localReaderJobs.entries()) {
+    const r=localReaderResultSchema.safeParse(j.result).data;
+    if(j.status!=="COMPLETED" || j.purpose!=="ALERT_CHECK" || !j.deviceId || j.courseKey!==key ||
+       j.bookingUrl!==getLocalReaderJobUrl(key,date,2,source.url) || j.targetDate!==date || j.players!==2 ||
+       !j.claimedAt || !j.completedAt || +j.claimedAt!==+times[n] || j.createdAt<search.createdAt || j.createdAt>j.claimedAt ||
+       j.completedAt<j.claimedAt || j.completedAt>=j.jobExpiresAt || j.completedAt>pair[n].observedAt ||
+       r?.status!=="ACCESS_CHALLENGE" || r.jobId!==j.id || r.courseKey!==key || r.readerVersion!==j.readerVersion ||
+       r.evidenceAnchor!=="SERVER_CLAIM" || Date.parse(r.observedAt)!==+times[n])return false;
+  }
+  const cycle=source.cycle+1;
+  const incident=await db.courseSupportIncident.findFirst({
+    where:{id:source.incident,courseId:source.id,cycle,firstAffectedSearchId:search.id,
+      engineeringOnly:true,activeRealSearchCount:0,status:"AUTO_INVESTIGATING",kind:"READER_CANDIDATE",
+      failureClass:"CHALLENGE",bookingUrlSnapshot:source.url,firstSeenAt:times[0],lastSeenAt:times[1],confirmedAt:times[1],
+      decisionActorId:null,decisionAt:null,resolvedAt:null,resolution:null,
+      course:{detectedBookingUrl:source.url,monitoringStatus:{state:"AUTO_INVESTIGATING",lastFailureAt:times[1]}}},
+    select:{attemptLedger:true},
+  });
+  const assessment=incident && assessAutomationPlaybook(incident.attemptLedger,cycle);
+  return !!assessment?.valid && assessment.nextStage==="INDEPENDENT_CONFIRMATION";
 }
 
 // A pair interrupted by a release is a reason to start over, never proof.

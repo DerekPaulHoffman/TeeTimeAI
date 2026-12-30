@@ -5,8 +5,28 @@ import {PrismaClient} from "@prisma/client";
 import {expect,it} from "vitest";
 import {getLocalReaderCourseKey,getLocalReaderJobUrl} from "@/lib/local-reader/course-key";
 import {liveReaderBuildId,liveReaderVersion} from "@/lib/local-reader/heartbeat-gap";
-import {interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "./outdoor-interrupted-checks";
+import {challengeHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "./outdoor-interrupted-checks";
 import {outdoorVerificationOwner,outdoorVerificationEmail} from "./outdoor-verification-owner";
+import {appendAutomationPlaybookEvent,type AutomationPlaybookEventInput,type AutomationPlaybookLedger} from "./course-monitoring-playbook";
+import {outdoorProofFields} from "./outdoor-monitoring-proof";
+
+function waitingLedger(cycle:number,runtimeVersion:string,observedAt:Date) {
+  let ledger:AutomationPlaybookLedger|null=null;
+  const add=(input:Omit<AutomationPlaybookEventInput,"cycle"|"observedAt"|"failureFingerprint"|"runtimeVersion">)=>{
+    ledger=appendAutomationPlaybookEvent(ledger,{...input,cycle,runtimeVersion,observedAt,failureFingerprint:"READER:CHALLENGE"});
+  };
+  const challenge={transition:"FAILED_TERMINAL",readPath:"TYPED_PROVIDER_ADAPTER",
+    evidenceKind:"PROVIDER_RESPONSE",failureClass:"CHALLENGE"} as const;
+  add({stage:"OFFICIAL_IDENTITY",transition:"COMPLETED",readPath:"OFFICIAL_IDENTITY",evidenceKind:"OFFICIAL_SOURCE"});
+  add({...challenge,stage:"TYPED_ADAPTER"});
+  add({stage:"OFFICIAL_HTTP_DISCOVERY",transition:"COMPLETED",readPath:"OFFICIAL_HTTP",evidenceKind:"OFFICIAL_SOURCE"});
+  add({...challenge,stage:"HTTP_ADAPTER_RETRY"});
+  add({stage:"RENDERED_BROWSER_DISCOVERY",transition:"COMPLETED",readPath:"RENDERED_BROWSER",evidenceKind:"RENDERED_PAGE"});
+  add({...challenge,stage:"BROWSER_ADAPTER_RETRY"});
+  add({stage:"LOCAL_READER",transition:"TECHNICAL_LIMITATION",readPath:"LOCAL_READER",evidenceKind:"LOCAL_READER_RESULT",
+    technicalReason:"CAPTCHA_OR_QUEUE"});
+  return JSON.parse(JSON.stringify(ledger));
+}
 
 const database=process.env.OUTDOOR_TEST_DATABASE_URL;
 it.skipIf(!database)("restarts only interrupted signed reader pairs with no intervening demand or new evidence",async()=>{
@@ -158,6 +178,49 @@ it.skipIf(!database)("restarts only interrupted signed reader pairs with no inte
       await db.courseProbe.create({data:{courseId:south.courseId,teeSearchId:south.search.id,
         observedAt:at(42),outcome:"NO_MATCH"}});
       expect(await interruptedOutdoorChecks(db)).toEqual([]);
+
+      // The next wake would only say that confirmation is pending. Accept
+      // the handoff now, but never interrupt a running check or touch demand.
+      const live=await db.teeSearch.create({data:{userId:user.id,trafficClass:"TEST",syntheticMultiCycle:true,
+        createdAt:at(50),status:"ACTIVE",checkStatus:"WAITING",mode:"OUTDOOR",date:new Date(targetDate),
+        startTime:"06:00",endTime:"17:00",players:2,alertEmail:outdoorVerificationEmail,additionalEmails:[],
+        preferences:{create:{courseId,offeringId,rank:1}}}});
+      const runtime="d".repeat(40);
+      for(const minute of [51,54]) {
+        const jobId=randomUUID(),stamp=at(minute).toISOString();
+        const run=await db.automationRun.create({data:{promptVersion:"fixture",status:"COMPLETED",runtimeVersion:runtime}});
+        await db.localReaderJob.create({data:{id:jobId,teeSearchId:live.id,courseId,courseKey,bookingUrl,
+          purpose:"ALERT_CHECK",scheduleVersion:minute,targetDate,players:2,requiredCapabilityKey:"WEBTRAC_RENDERED",
+          requiredParserVersion:1,deviceId,claimedAt:at(minute),createdAt:at(minute-.1),jobExpiresAt:at(minute+2),
+          completedAt:at(minute+.2),status:"COMPLETED",readerVersion:"webtrac-rendered-v2",
+          result:{jobId,courseKey,observedAt:stamp,status:"ACCESS_CHALLENGE",pageTitle:"WebTrac",
+            readerVersion:"webtrac-rendered-v2",pageUrl:bookingUrl,slots:[],evidenceAnchor:"SERVER_CLAIM"}}});
+        await db.courseProbe.create({data:{courseId,teeSearchId:live.id,automationRunId:run.id,outcome:"FETCH_FAILED",
+          observedAt:at(minute+.3),runtimeVersion:"webtrac-rendered-v2",rawSummary:{providerObservedAt:stamp,
+            providerExecution:"LOCAL_BROWSER_READER",readerStatus:"ACCESS_CHALLENGE"}}});
+      }
+      const probes=await db.courseProbe.findMany({where:{teeSearchId:live.id},orderBy:{observedAt:"asc"},
+        select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}});
+      const handedOff=(pair=probes,sha=runtime)=>challengeHandedOff(db,c,live,pair,sha);
+      expect(await handedOff()).toBe(false);
+      await db.courseMonitoringStatus.update({where:{courseId},data:{state:"AUTO_INVESTIGATING",lastFailureAt:at(54)}});
+      await db.courseSupportIncident.update({where:{courseId},data:{cycle:c.cycle+1,firstAffectedSearchId:live.id,
+        bookingUrlSnapshot:c.url,engineeringOnly:true,status:"AUTO_INVESTIGATING",resolution:null,resolvedAt:null,
+        failureClass:"CHALLENGE",kind:"READER_CANDIDATE",firstSeenAt:at(51),lastSeenAt:at(54),confirmedAt:at(54)}});
+      expect(await handedOff()).toBe(false);
+      await db.courseSupportIncident.update({where:{courseId},data:{attemptLedger:waitingLedger(c.cycle+1,runtime,at(54))}});
+      expect(await handedOff()).toBe(true);
+      expect(await handedOff(probes.slice(1))).toBe(false);
+      expect(await handedOff([probes[0],probes[0]])).toBe(false);
+      expect(await handedOff(probes,"e".repeat(40))).toBe(false);
+      for(const data of [{checkStatus:"CHECKING" as const},{trafficClass:"PUBLIC" as const},{checkLeaseToken:"busy"}]) {
+        await db.teeSearch.update({where:{id:live.id},data});
+        expect(await handedOff()).toBe(false);
+        await db.teeSearch.update({where:{id:live.id},data:{checkStatus:"WAITING",trafficClass:"TEST",checkLeaseToken:null}});
+      }
+      expect(await handedOff()).toBe(true);
+      await db.localReaderJob.updateMany({where:{teeSearchId:live.id,scheduleVersion:54},data:{status:"LEASED"}});
+      expect(await handedOff()).toBe(false);
       throw rollback;
     },{timeout:20000});
     throw Error("Expected rollback");

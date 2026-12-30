@@ -31,7 +31,7 @@ import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarg
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
-import {interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
+import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
@@ -1213,13 +1213,16 @@ export async function verifyOutdoor() {
         );
         previous = probes.length;
       }
-      if (
-        courses.every(
-          (o) => repeatOutdoorProof(probes,o.courseId) ||
-            (interruptedRelease && interruptedCheckHandedOff(probes,o.courseId,run,interruptedRelease)),
-        )
-      )
+      let finished=true;
+      for(const {courseId} of courses) {
+        if(repeatOutdoorProof(probes,courseId))continue;
+        const source=interrupted.find(c=>c.id===courseId);
+        if(interruptedRelease && source && (interruptedCheckHandedOff(probes,courseId,run,interruptedRelease) ||
+          await challengeHandedOff(prisma,source,run,probes,interruptedRelease).catch(()=>false)))continue;
+        finished=false;
         break;
+      }
+      if(finished)break;
     }
   } finally {
     // The last course may have written a probe while a sibling is still
