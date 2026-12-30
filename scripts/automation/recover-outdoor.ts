@@ -23,6 +23,9 @@ import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
+import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
+import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
@@ -223,25 +226,18 @@ async function main() {
       await checkParkedSources(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),
         selected.map(c=>c.id)).catch(()=>console.warn("Parked course source check deferred."));
   };
-  if(!picks.length) {
-    if(process.env.SCHEDULED_VERIFICATION==="1") {
-      await checkParked();
-      await checkOutdoorSeasons(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
-        .catch(()=>console.warn("Course season review deferred."));
-    }
-    return;
-  }
   const before=new Date();
   const accessChecks=new Map<string,CpsCheck|CpsTimeout|MunicipalCheck|null>();
   const blockedSheets=new Set<string>();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
-  const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
+  const run = (batch:{id:string;name:string}[],reconfirm=false) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
     const verificationEnv={...process.env};
     delete verificationEnv.GOOGLE_PLACES_API_KEY;
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
-      env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
+      env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
+        OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
     child.on("message",message=>{
       if(message && typeof message==="object" && "type" in message && message.type==="municipal-calendar-deferred") {
@@ -268,6 +264,32 @@ async function main() {
       code===0?resolve(scheduledOutdoorSearch(receipts,code)):reject(Error("Verification did not complete")));
   });
   // A shared calendar or a non-golf listing cannot prove course identity.
+  if(!picks.length) {
+    if(process.env.SCHEDULED_VERIFICATION==="1") {
+      await checkParked();
+      await checkOutdoorSeasons(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+        .catch(()=>console.warn("Course season review deferred."));
+    }
+    // No writes to the recovery ledger or credit for a new repair. This
+    // separate pass replaces interrupted evidence for already closed cases.
+    if(!scheduled || !enabled()) return;
+    const batch=await interruptedOutdoorChecks(prisma);
+    if(!batch.length || !enabled() || git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
+    console.log({recheckingAfterRelease:batch.map(c=>c.name)});
+    const id=await run(batch,true);
+    if(!id)return;
+    const result=await prisma.teeSearch.findFirstOrThrow({where:{...outdoorVerificationWhere,id,createdAt:{gte:before},
+      status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,emailDeliveries:{none:{}}},
+      select:{createdAt:true,probes:{select:{...outdoorProofFields,courseId:true,offeringId:true,observedAt:true,
+        message:true,outcome:true,runtimeVersion:true},orderBy:[{observedAt:"desc"},{id:"desc"}]}}});
+    const now=new Date();
+    for(const c of batch) {
+      const [b,a]=result.probes.filter(p=>p.courseId===c.id).map(p=>({...p,mode:"OUTDOOR" as const,week:null}));
+      const pair=a && b && b.runtimeVersion===runtime && monitoringPair(a,b,now);
+      console.log({course:c.name,confirmedAfterRelease:!!pair && pair.first>result.createdAt});
+    }
+    return;
+  }
   const actionable=picks.filter(c=>!(/\bFootGolf\b/i.test(c.name)));
   const evidence=new Map<string,SourceEvidence>();
   // Reconcile late signed findings during idle sweeps only. This path must

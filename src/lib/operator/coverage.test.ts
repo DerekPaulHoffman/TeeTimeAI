@@ -6,6 +6,7 @@ import { applySignedConfirmation, applySimulatorConfirmation, applySourceSchedul
 
 const queries = vi.hoisted(() => [] as string[]);
 const venueRows = vi.hoisted(() => vi.fn().mockReturnValue([]));
+const claims = vi.hoisted(() => vi.fn().mockReturnValue([]));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     courseOffering: {findMany: async()=>[]},
@@ -14,6 +15,7 @@ vi.mock("@/lib/prisma", () => ({
     $queryRaw: async (strings: TemplateStringsArray, ...values: Prisma.Sql[]) => {
       const sql = Prisma.sql(strings, ...values).sql.replace(/\s+/gu, " ");
       queries.push(sql);
+      if (sql.includes("course-support-course-dispatch-v1")) return claims();
       return sql.includes("WITH venues") ? venueRows() : [];
     },
   },
@@ -23,6 +25,38 @@ const now = new Date("2026-12-16T15:00Z");
 const row = { last: now, access: "PUBLIC", outcome: "NO_MATCH", monitoringPair: {first:new Date(+now-60000),last:now} } as Evidence;
 describe("operator verification", () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it("dates outdoor activity by a completed claim, excluding reservations and simulator dispatch",async()=>{
+    queries.length=0;
+    const done=new Date(+now-10000);
+    claims.mockReturnValueOnce([{startedAt:new Date(+now-3600000),completedAt:done}]);
+    expect((await loadCoverage(now)).lastOutdoorAssignment).toEqual(done);
+    expect((await loadCoverage(now)).lastOutdoorAssignment).toBeNull();
+    const sql=queries.find(q=>q.includes("course-support-course-dispatch-v1"));
+    expect(sql).toContain("status='COMPLETED' AND outcome='claimed' AND audit->>'state'='CONSUMED'");
+    expect(sql).toContain("audit->'target'->>'mode' IS DISTINCT FROM 'SIMULATOR'");
+    expect(sql).toContain('"completedAt" BETWEEN "startedAt" AND');
+    expect(sql).toContain('ORDER BY "completedAt" DESC LIMIT 1');
+  });
+
+  it("never borrows the first read from a previous incident, even with a longer lookback",async()=>{
+    const pair={first:new Date(+now-60000),last:now};
+    const cases=[null,new Date(+now-30000),pair.first,new Date(+pair.first-1)];
+    vi.spyOn(pairs,"monitoringHistory").mockResolvedValueOnce({
+      outdoor:new Map(cases.map((_,i)=>[String(i),pair])),indoor:new Map(),trend:[],
+    });
+    vi.spyOn(rechecks,"currentReaderRechecks").mockResolvedValueOnce(new Set());
+    venueRows.mockReturnValueOnce(cases.map((incidentStart,i)=>({id:String(i),mode:"OUTDOOR",access:"PUBLIC",
+      support:"RESOLVED",repair:"Restored",repairedAt:now,incidentStart,last:now,outcome:"NO_MATCH"})));
+    const {rows}=await loadCoverage(now);
+    for(const r of rows.slice(0,3)) {
+      expect(r.monitoringPair).toBeUndefined();
+      expect(r.repair).toBe("Awaiting confirmation");
+      for (const days of [7,30,90]) expect(verdict(r,now,days)).toBe("Awaiting confirmation");
+    }
+    expect(verdict(rows[3],now)).toBe("Verified");
+    expect(rows[3].repair).toBe("Restored");
+  });
 
   it("excludes an identity final from outdoor monitoring and repair credit while preserving demand, history and simulator coverage", async () => {
     queries.length = 0;

@@ -31,6 +31,7 @@ import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarg
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
@@ -356,7 +357,15 @@ export async function verifyOutdoor() {
     city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
-  const openingChecks=await dueOpeningChecks(prisma,selected);
+  const interruptedRelease=process.env.OUTDOOR_INTERRUPTED_RELEASE;
+  if(interruptedRelease && (!rotation || !apply || !process.send || process.env.SCHEDULED_VERIFICATION!=="1" ||
+      !/^[a-f0-9]{40}$/.test(interruptedRelease) || selected.length>3))throw Error("Scheduled recheck required");
+  const interrupted=interruptedRelease?await interruptedOutdoorChecks(prisma,selected):[];
+  if(interruptedRelease) {
+    for(const c of interrupted)if(names.includes(c.name))approved.add(c.id);
+    if(!approved.size)return;
+  }
+  const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected);
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
   const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string; cpsReview?:boolean }>();
   const since = new Date(+now - 7 * 86400000);
@@ -370,7 +379,7 @@ export async function verifyOutdoor() {
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
   const updates = new Map<string, () => Promise<unknown>>();
   const verifiedReaders = new Map<string, { url: string; jobId: string; incidentId: string; cycle: number }>();
-  if (responder) {
+  if (responder && !interruptedRelease) {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
     for(const c of openingChecks) {
@@ -902,12 +911,24 @@ export async function verifyOutdoor() {
   } else for (const offering of offerings) await verifyOffering(offering);
   if (!courses.length && rotation) return;
   if (!courses.length) throw Error("No confirmed courses remain");
+  if(interruptedRelease) {
+    const release=await fetch("https://teetimespot.com/api/local-reader/release",
+      {redirect:"error",signal:AbortSignal.timeout(12000)});
+    if(!release.ok || (await release.json()).commit!==interruptedRelease)throw Error("Release moved before recheck");
+  }
   const run = await prisma.$transaction(
     async (tx) => {
       const [{ createdAt }] = await tx.$queryRaw<Array<{createdAt:Date}>>`SELECT clock_timestamp() AS "createdAt"`;
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
-      if (responder) {
+      if(interruptedRelease) {
+        const fresh=await interruptedOutdoorChecks(tx,selected);
+        for(let i=courses.length-1;i>=0;i--) {
+          const c=interrupted.find(r=>r.id===courses[i].courseId && r.offering===courses[i].id);
+          if(!c || !fresh.some(r=>sameInterruptedSource(c,r)))courses.splice(i,1);
+        }
+        if(!courses.length)throw Error("Interrupted verification was superseded");
+      } else if (responder) {
         const ready = new Map((await reviewCandidates(tx,[...calendars.keys()])).map((c) => [c.id, c]));
         const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id));
         for (let i = courses.length - 1; i >= 0; i--) {
@@ -1088,7 +1109,7 @@ export async function verifyOutdoor() {
         }))
       )
         throw Error("Test owner unavailable");
-      return tx.teeSearch.create({
+      const created=await tx.teeSearch.create({
         data: {
           createdAt,
           userId: user.id,
@@ -1117,6 +1138,11 @@ export async function verifyOutdoor() {
         },
         select: { id: true, createdAt: true },
       });
+      if(interruptedRelease) {
+        for(const c of interrupted)if(courses.some(o=>o.courseId===c.id))
+          await recordInterruptedCheck(tx,c,created,interruptedRelease);
+      }
+      return created;
     },
     { isolationLevel: "Serializable", timeout: 20000 },
   );

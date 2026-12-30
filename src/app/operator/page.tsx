@@ -141,7 +141,7 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader at last report</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":
       sample.today+" today · "+sample.week+" in 7 days"}</strong>
-      <span>Responder repairs working at last report</span>
+      <span>First repairs still working among the original 35 venues</span>
       {restored && <span>{restored.name} calendar recovered automatically · Two checks confirmed {formatDateTime(new Date(restored.at))}</span>}
       {activity && <span>{activity.recent ? "Recent calendar reader activity" : "Calendar reader activity at last report"}
         {activity.failed.length>0 && <> · Failed checks at {activity.failed.join(", ")}</>}

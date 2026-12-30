@@ -51,12 +51,14 @@ function restricted(row: Evidence) {
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
   const [dispatch, rows, speed, history, queue, simulatorPairs] = await Promise.all([
-    prisma.$queryRaw<{ startedAt: Date }[]>`
-      SELECT "startedAt" FROM "AutomationRun"
+    prisma.$queryRaw<{ completedAt: Date }[]>`
+      SELECT "completedAt" FROM "AutomationRun"
       WHERE "promptVersion" = 'course-support-course-dispatch-v1'
-        AND audit->'target'->>'courseId' IS NOT NULL
+        AND status='COMPLETED' AND outcome='claimed' AND audit->>'state'='CONSUMED'
+        AND "completedAt" BETWEEN "startedAt" AND ${now}
+        AND nullif(audit->'target'->>'courseId','') IS NOT NULL
         AND audit->'target'->>'mode' IS DISTINCT FROM 'SIMULATOR'
-      ORDER BY "startedAt" DESC LIMIT 1`,
+      ORDER BY "completedAt" DESC LIMIT 1`,
     prisma.$queryRaw<Evidence[]>`
       WITH venues AS (
         SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
@@ -158,7 +160,8 @@ export async function loadCoverage(now: Date) {
       continue;
     }
     const pair = (row.mode==="OUTDOOR" ? history.outdoor : history.indoor).get(row.id);
-    if (pair && row.last && +pair.last===+row.last && (!row.failedAt || pair.first>row.failedAt))
+    if (pair && row.last && +pair.last===+row.last && (!row.failedAt || pair.first>row.failedAt) &&
+        (row.mode!=="OUTDOOR" || (!row.incidentStart ? row.repair!=="Restored" : pair.first>row.incidentStart)))
       row.monitoringPair=pair;
     applySimulatorConfirmation(row, simulatorPairs.get(row.id), now);
     if (row.repair === "Restored") {
@@ -169,7 +172,7 @@ export async function loadCoverage(now: Date) {
           row.failedAt && evidence.first<=row.failedAt) row.repair="Awaiting confirmation";
     }
   }
-  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch.length ? dispatch[0].startedAt : null };
+  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch.at(0)?.completedAt ?? null };
 }
 
 export function applySourceSchedule(row: Evidence, state: QueueDisposition | undefined, now: Date) {

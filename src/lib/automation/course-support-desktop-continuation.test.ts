@@ -275,6 +275,22 @@ describe("original Desktop full-repair continuation", () => {
         expect(existsSync(f.marker)).toBe(false);
       });
 
+    it.each(["busy","queued","new turn","new completion"])("preserves the gate if the owner changes during qualification (%s)",async reason=>{
+      const f=writers(), request=f.first.client.request.getMockImplementation()!;
+      f.first.client.request.mockImplementation(async method=>{
+        if(f.first.deps.readProductionProof.mock.calls.length===2) {
+          if(method==="thread/read" && (reason==="busy" || reason==="queued"))
+            return {thread:{id:CHILD,cwd:f.first.worker,status:{type:reason==="busy"?"active":"idle"},queuedMessages:["pending"]}};
+          if(method==="thread/turns/list")return {data:[{id:reason==="new turn"?PARENT:TURN,status:"completed",
+            error:null,itemsView:"notLoaded",items:[],completedAt:reason==="new completion"?1700000001:1700000000}]};
+        }
+        return request(method);
+      });
+      expect(await f.first.run({sharedWriterTick:tick})).toMatchObject({messageRequired:false,outcome:"contract_evidence_changed"});
+      expect(existsSync(f.first.marker)).toBe(false);
+      expect(existsSync(f.gate)).toBe(false);
+      expect(await f.runSecond()).toMatchObject({messageRequired:true});
+    });
     it.each(["different deployment", "changed alias", "no proof"])("preserves the single wake on %s after native observation", async reason => {
       const f = contract(), proof = f.deps.readProductionProof.getMockImplementation()!();
       f.deps.readProductionProof.mockReturnValueOnce(proof);

@@ -27,7 +27,7 @@ export type OutdoorProofProbe = {
 
 // Probe rows can be written long after Chrome claimed a job. A later insert
 // timestamp alone cannot establish a second, independent availability read.
-function confirmedTime(p: OutdoorProofProbe) {
+export function confirmedOutdoorReadTime(p: OutdoorProofProbe) {
   if (!p.automationRunId || p.automationRun?.status !== "COMPLETED" ||
       p.automationRun.runtimeVersion !== p.runtimeVersion ||
       !["NO_MATCH", "MATCH_FOUND"].includes(p.outcome) ||
@@ -45,7 +45,7 @@ export function independentOutdoorChecks(first: OutdoorProofProbe, second: Outdo
   if (!first.runtimeVersion || first.runtimeVersion !== second.runtimeVersion ||
       first.teeSearchId !== second.teeSearchId || first.courseId !== second.courseId ||
       first.automationRunId === second.automationRunId || +first.observedAt >= +second.observedAt) return false;
-  const a = confirmedTime(first), b = confirmedTime(second);
+  const a = confirmedOutdoorReadTime(first), b = confirmedOutdoorReadTime(second);
   return a !== null && b !== null && a < b;
 }
 

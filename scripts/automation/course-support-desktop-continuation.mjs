@@ -417,13 +417,18 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
     client.notify("initialized", {});
     const account = await client.request("account/read", { refreshToken: false });
     if (account?.account?.type !== "chatgpt") fail("EXISTING_CHATGPT_SIGN_IN_REQUIRED");
-    const read = await client.request("thread/read", { threadId: item.threadId, includeTurns: false });
-    if (read.thread?.id !== item.threadId || !same(read.thread.cwd, worker)) fail("ORIGINAL_NATIVE_IDENTITY_CHANGED");
-    if (!inactive(read.thread)) return { outcome: "original_worker_active", messageRequired: false };
-    const turns = await client.request("thread/turns/list", { threadId: item.threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" });
-    const turn = turns.data?.[0];
-    if (!Array.isArray(turns.data) || turns.data.length !== 1 || !UUID.test(turn?.id ?? "") || turn.status !== "completed" || turn.error !== null ||
-        turn.itemsView !== "notLoaded" || !Array.isArray(turn.items) || turn.items.length !== 0 || !Number.isSafeInteger(turn.completedAt) || turn.completedAt <= 0) fail("ORIGINAL_TERMINAL_TURN_REQUIRED");
+    async function idleTurn() {
+      const read = await client.request("thread/read", { threadId: item.threadId, includeTurns: false });
+      if (read.thread?.id !== item.threadId || !same(read.thread.cwd, worker)) fail("ORIGINAL_NATIVE_IDENTITY_CHANGED");
+      if (!inactive(read.thread)) return null;
+      const turns = await client.request("thread/turns/list", { threadId: item.threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" });
+      const turn = turns.data?.[0];
+      if (!Array.isArray(turns.data) || turns.data.length !== 1 || !UUID.test(turn?.id ?? "") || turn.status !== "completed" || turn.error !== null ||
+          turn.itemsView !== "notLoaded" || !Array.isArray(turn.items) || turn.items.length !== 0 || !Number.isSafeInteger(turn.completedAt) || turn.completedAt <= 0) fail("ORIGINAL_TERMINAL_TURN_REQUIRED");
+      return turn;
+    }
+    const turn = await idleTurn();
+    if (!turn) return { outcome: "original_worker_active", messageRequired: false };
     if (prior && turn.id === prior.priorTurnId) return { outcome: "prior_continuation_not_observed", messageRequired: false };
     if (registeredRuntimeChanged && turn.completedAt * 1000 + 999 < Date.parse(prior.preparedAt)) {
       return { outcome: "prior_continuation_not_observed", messageRequired: false };
@@ -448,6 +453,11 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       } catch {
         return { outcome: "production_qualification_unavailable", messageRequired: false, monitoringVerified: false };
       }
+      // An owner can resume, or finish a different turn, while release
+      // checks are in flight without ever changing its checkout.
+      const latest = await idleTurn();
+      if (!latest || latest.id !== turn.id || latest.completedAt !== turn.completedAt)
+        return { outcome: "contract_evidence_changed", messageRequired: false, monitoringVerified: false };
     }
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
     if (contractImplementation && (turn.completedAt * 1000 > now || execute(worker, ["branch", "--show-current"]) !== launcher.branch ||

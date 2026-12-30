@@ -106,6 +106,8 @@ export function Verification({
     r.repairedAt.getTime() >= now.getTime() - 7 * 86400000);
   const waiting = repairs.filter(r => r.repair === "Scheduled" || r.repair === "Queued");
   const watched = repairs.filter(r => r.repair === "Watching source").length;
+  const unconfirmed = repairs.filter(r => r.repair === "Awaiting confirmation").length;
+  const parked = repairs.filter(r => r.repair === "Waiting for change").length;
   const affectedSimulators = rows.filter(r => r.mode === "SIMULATOR" && r.active > 0 &&
     (r.support === "NEEDS_HUMAN" || r.support === "AUTO_INVESTIGATING")).length;
   const reconfirming = repairs.filter(r => r.readerReconfirmationPending).length;
@@ -179,6 +181,7 @@ export function Verification({
       (!params.mode || params.mode === r.mode) &&
       (!params.region || params.region === r.state) &&
       (!params.provider || params.provider === r.provider) &&
+      (!params.repair || params.repair === r.repair) &&
       (!params.result ||
         (params.result === "Not verified"
           ? verdict(r, now) !== "Verified"
@@ -220,6 +223,14 @@ export function Verification({
       <div className="ops-line">
         <strong>Outdoor repairs</strong>
         <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting{watched > 0 && ` · ${watched} sources watched`} · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
+        {unconfirmed > 0 && <Link prefetch={false}
+          href={pageLink({tab:"coverage"}, {mode:"OUTDOOR", repair:"Awaiting confirmation"})}>
+          {unconfirmed} without current proof
+        </Link>}
+        {parked > 0 && <Link prefetch={false}
+          href={pageLink({tab:"coverage"}, {mode:"OUTDOOR", repair:"Waiting for change"})}>
+          {parked} waiting for change
+        </Link>}
         {reconfirming > 0 && <Link prefetch={false}
           href={pageLink({tab:"coverage"}, {mode:"OUTDOOR", result:"Awaiting reconfirmation"})}>
           {reconfirming} awaiting reconfirmation
@@ -229,7 +240,7 @@ export function Verification({
         <div className="ops-status has-problems" role="alert">
           <div>
             <strong>Check the outdoor responder</strong>
-            <p>{queued} queued · No new assignments in 45 minutes. Check the schedule, storage and worker capacity.</p>
+            <p>{queued} queued · No outdoor worker has claimed a course in 45 minutes. Check the schedule, storage and worker capacity.</p>
           </div>
         </div>
       )}
@@ -503,6 +514,7 @@ export function Verification({
                   Array.from(new Set(rows.map((r) => r.provider))).sort(),
                 ],
                 ["demand", "Demand", ["active", "60 days"]],
+                ["repair", "Outdoor repair", Array.from(new Set(repairs.flatMap(r => r.repair ? [r.repair] : []))).sort()],
                 [
                   "result",
                   "Latest result",

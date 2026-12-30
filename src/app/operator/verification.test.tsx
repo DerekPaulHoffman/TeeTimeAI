@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { OperatorOverview } from "@/lib/operator/overview";
 import type { Evidence } from "@/lib/operator/coverage";
 import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
 function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false, paired = true,
-  options:{affected?:number;simulator?:boolean;watched?:boolean}={}) {
+  options:{affected?:number;simulator?:boolean;watched?:boolean;repair?:string}={}) {
   const monitoringPair = paired ? { first: new Date(+now - 60_000), last: now } : undefined;
   const common = {
     mode: "OUTDOOR",
@@ -35,6 +35,10 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       monitoringPair,
     },
   ] as Evidence[];
+  if(options.repair) {
+    rows[1].repair="Awaiting confirmation";
+    rows[2].repair="Waiting for change";
+  }
   const overview = {
     generatedAt: now,
     courseFleet: { courses: [] },
@@ -65,7 +69,7 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       compact={compact}
       data={{ rows, speed: [], trend: [], lastOutdoorAssignment }}
       overview={overview}
-      params={compact ? {} : reconfirming ? {mode: "OUTDOOR", result: "Awaiting reconfirmation"} :
+      params={compact ? {} : options.repair ? {mode:"OUTDOOR",repair:options.repair} : reconfirming ? {mode: "OUTDOOR", result: "Awaiting reconfirmation"} :
         { group: "requested", result: "Not verified" }}
     />,
   );
@@ -90,16 +94,32 @@ describe("operator summary", () => {
     report(false, 0, now, true);
     expect(screen.getByRole("link",{name:"1 awaiting reconfirmation"}).getAttribute("href"))
       .toBe("/operator?tab=coverage&mode=OUTDOOR&result=Awaiting+reconfirmation");
-    expect(screen.getByRole("option",{name:"Awaiting reconfirmation"})).toBeTruthy();
+    const results=screen.getByRole("combobox",{name:/Latest result/});
+    expect(within(results).getByRole("option",{name:"Awaiting reconfirmation"})).toBeTruthy();
     expect(screen.getByText("Empty course")).toBeTruthy();
     expect(screen.queryByText("Failed course")).toBeNull();
   });
   it("flags idle outdoor dispatch with queued repairs", () => {
     report(true, 0, new Date(+now - 45 * 60_000));
     expect(screen.getByText("Check the outdoor responder")).toBeTruthy();
+    expect(screen.getByText(/No outdoor worker has claimed a course/)).toBeTruthy();
     cleanup();
     report(true);
     expect(screen.queryByText("Check the outdoor responder")).toBeNull();
+  });
+  it("links to missing proof and parked repairs independently of the last check result",()=>{
+    report(false,0,null,false,true,{repair:"Awaiting confirmation"});
+    expect(screen.getByRole("link",{name:"1 without current proof"}).getAttribute("href"))
+      .toBe("/operator?tab=coverage&mode=OUTDOOR&repair=Awaiting+confirmation");
+    expect(screen.getByRole("link",{name:"1 waiting for change"}).getAttribute("href"))
+      .toBe("/operator?tab=coverage&mode=OUTDOOR&repair=Waiting+for+change");
+    expect(screen.getByText("Waiting course")).toBeTruthy();
+    expect(screen.queryByText("Failed course")).toBeNull();
+    expect(screen.queryByText("Check the outdoor responder")).toBeNull();
+    cleanup();
+    report(false,0,null,false,true,{repair:"Waiting for change"});
+    expect(screen.getByText("Failed course")).toBeTruthy();
+    expect(screen.queryByText("Waiting course")).toBeNull();
   });
   it("keeps maintenance separate from golfer issues and links to the exact coverage gaps", () => {
     report(true);
