@@ -15,7 +15,7 @@ import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch"
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
-import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
+import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {deferredSourceSchedule,dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {dueCityLayoutReview,inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
@@ -30,6 +30,7 @@ import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
 import {clubReview,clubDeferralReason} from "@/lib/automation/outdoor-club-admission";
+import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
@@ -48,7 +49,7 @@ async function main() {
   const roster:string[] = JSON.parse(read("outdoor-ids.json"));
   if (!Array.isArray(ids) || ids.length>100 || ids.some(id=>!/^c[a-z0-9]{20,32}$/.test(id)||!roster.includes(id))) throw Error("Invalid outdoor list");
   const report:Review[]=JSON.parse(read("outdoor-sources.json"));
-  const leads=report.filter(r=>ids.includes(r.id) && calendarLead(r)).map(r=>r.id+":"+r.cycle);
+  const leads=[...currentOutdoorReviews(report.filter(r=>ids.includes(r.id))).leads.keys()];
   const prior:Record<string,Attempt>=existsSync(join(dir,file))?JSON.parse(read(file)):{};
   const git=(...args:string[])=>execFileSync("git",args,{encoding:"utf8",windowsHide:true,timeout:10000}).trim();
   const runtime=apply ? git("rev-parse","HEAD") : "";
@@ -114,7 +115,7 @@ async function main() {
     AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
     AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
     AND ((i.status='NEEDS_HUMAN' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now()
-      OR ((c.id||':'||i.cycle::text)=ANY(${leads}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING'
+      OR (${currentSourceKey}=ANY(${leads}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING'
         AND c."detectedBookingUrl" IS NULL AND i."humanReviewReason"='AUTOMATION_STALLED'
         AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA'))))
       OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
@@ -130,8 +131,8 @@ async function main() {
   const plannedAt = new Date();
   // Missing/stale discovery cannot supply a link. Still run independent
   // discovery against the current course, without reusing the expired URLs.
-  const research=courses.map(c=>report.find(r=>r.id===c.id && r.version===4 && r.cycle===c.cycle &&
-    Date.parse(r.checked)<=+plannedAt && Date.parse(r.checked)>+plannedAt-86400000) ??
+  const currentReports=currentOutdoorReviews(report,+plannedAt).reviews;
+  const research=courses.map(c=>currentReports.get(sourceReviewKey(c)) ??
     {id:c.id,version:4,cycle:c.cycle,reason:"RESEARCH_REQUIRED",urls:[],checked:plannedAt.toISOString()});
   const late=await lateDirectoryNotices(prisma,courses,prior,plannedAt,
     apply && process.env.SCHEDULED_VERIFICATION==="1" ? createAddressPinnedPublicFetch() : undefined)

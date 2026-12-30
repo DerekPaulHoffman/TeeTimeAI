@@ -1,22 +1,18 @@
-import {Prisma} from "@prisma/client";
+import type {Prisma} from "@prisma/client";
 import {z} from "zod";
-import {inspectPage} from "./outdoor-calendar-verification";
+import {inspectPage,retainedBookingControls,teeTimeDestinations} from "./outdoor-calendar-verification";
 import {hasDisabledPublicCalendar,parseForeupPublicConfiguration} from "./foreup-public-configuration";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
-import {tryBackgroundProviderRead} from "./provider-request-lease";
+import {tryScheduledRevalidationRead} from "./provider-request-lease";
+import {getKnownProviderFamilyForHostname} from "./provider-capabilities";
 import {outdoorSourceHints} from "./outdoor-source-report";
 import {calendarKey,numberedTabPattern} from "./outdoor-review-leads";
+import {parkedScope,parkedSourceVersion,noOutdoorBatch} from "./outdoor-parked-watch";
+export {parkedSourceVersion,noOutdoorBatch};
 
 // Stopped implementation assignments have no monitoring evidence. Revisit the
 // official site independently. A change can authorize research, never a new
 // binding, a terminal decision, a customer search or an availability claim.
-export const parkedSourceVersion="outdoor-stopped-source-v1";
-// A missing incident pointer doesn't release a worker's batch or a held
-// runtime. Expiry alone is never permission for an independent handoff.
-export const noOutdoorBatch = Prisma.sql`NOT EXISTS (
-  SELECT FROM "CourseSupportBatchIncident" bi JOIN "CourseSupportBatch" b ON b.id=bi."batchId"
-  WHERE bi."courseId"=c.id AND (b.status IN ('CLAIMED','IMPLEMENTING','VERIFYING')
-    OR b."verificationRuntimeHold" IS NOT NULL))`;
 const foreup=/^https:\/\/foreupsoftware\.com\/index\.php\/booking\/([1-9]\d{0,8})(?:\/([1-9]\d{0,8}))?\/?(?:#\/?teetimes)?$/;
 const chrono=/^https:\/\/www\.chronogolf\.com\/club\/([a-z0-9-]{2,110})$/;
 const site=(s:string)=>{
@@ -29,6 +25,14 @@ type Row=Source & {id:string;incident:string;cycle:number;revision:number;event:
 const changed="PUBLIC_CALENDAR_FOR_REVIEW";
 const paused="PROVIDER_BOOKING_PAUSED";
 const unknown="UNCONFIRMED";
+const busy="CAPACITY_BUSY";
+class ParkedCapacityBusy extends Error {}
+// The legacy website remains part of the database binding. Only upgrade a
+// plain root link to an HTTPS read of the identical host. Never request HTTP.
+function secureSource(source:Source) {
+  if(!/^http:\/\/[a-z0-9.-]+\/$/.test(source.website))return source;
+  return {...source,website:source.website.replace(/^http:/,"https:")};
+}
 export function parkedCalendarLink(source:Source,html:string,landing:string) {
   if (site(source.website)!==site(landing)) return null;
   const page=inspectPage(html,landing,source.name);
@@ -71,20 +75,52 @@ export function parkedProviderSignal(source:Source,url:string,html:string) {
 }
 
 async function read(url:string) {
-  const result=await tryBackgroundProviderRead(site(url),()=>readOfficialOutdoorPage(url,url));
-  if (!result.acquired) throw Error("Busy");
+  const host=site(url);
+  const result=await tryScheduledRevalidationRead(getKnownProviderFamilyForHostname(host)??host,()=>readOfficialOutdoorPage(url,url));
+  if (!result.acquired) throw new ParkedCapacityBusy();
   return result.value;
 }
-export async function observeParkedSource(source:Source,load=read) {
+type Load=(url:string)=>Promise<{html:string;finalUrl:string}>;
+
+// Never infer a replacement from generic text. These two layouts can
+// only reconfirm an already known, numbered course schedule.
+async function retainedSheet(source:Source,home:Awaited<ReturnType<Load>>,load:Load) {
+  if(!new RegExp(numberedTabPattern).test(source.booking) || home.finalUrl!==source.website)return null;
+  const facts=retainedBookingControls(home.html,home.finalUrl,source.name);
+  if(facts.ambiguous || !facts.text.toLowerCase().includes(source.name.toLowerCase()))return null;
+  const same=(url:string)=>calendarKey(url)===calendarKey(source.booking);
+  const all=teeTimeDestinations(inspectPage(home.html,home.finalUrl,source.name).links);
+  if(facts.buttons.length)
+    return facts.buttons.length===1 && !all.length && same(facts.buttons[0]) ? facts.buttons[0] : null;
+  const links=teeTimeDestinations(facts.links);
+  const direct=links.find(same);
+  const guide=links.find(url=>!same(url));
+  if(!direct || !guide || all.length!==2 || links.length!==2 || !all.includes(direct) || !all.includes(guide) ||
+      !/^\/tee-?times?\/?$/.test(new URL(guide).pathname) ||
+      guide!==new URL(home.finalUrl).origin+new URL(guide).pathname || guide===home.finalUrl)return null;
+  const detail=await load(guide);
+  if(detail.finalUrl!==guide)return null;
+  const shown=retainedBookingControls(detail.html,guide,source.name);
+  const targets=teeTimeDestinations(inspectPage(detail.html,guide,source.name).links);
+  return !shown.ambiguous && targets.every(url=>url===guide || same(url)) &&
+    shown.links.some(l=>/^book (?:a )?tee times?$/i.test(l.label) && same(l.url)) ? direct : null;
+}
+
+export async function observeParkedSource(stored:Source,load:Load=read) {
   let url:string|null=null;
   try {
+    const source=secureSource(stored);
+    site(source.website);
     const home=await load(source.website);
-    url=parkedCalendarLink(source,home.html,home.finalUrl);
+    url=parkedCalendarLink(source,home.html,home.finalUrl) ?? await retainedSheet(source,home,load);
     if(url){
       const provider=await load(url);
       if(provider.finalUrl===url) return {url,signal:parkedProviderSignal(source,url,provider.html)};
     }
-  }catch{/* A failed read never qualifies as a change. */}
+  }catch(error){
+    if(error instanceof ParkedCapacityBusy)return {url,signal:busy};
+    // A failed read never qualifies as a change.
+  }
   return {url,signal:unknown};
 }
 
@@ -99,24 +135,7 @@ export async function dueParkedSources(db:Store,excluded:readonly string[]=[]) {
       join "CourseSupportIncident" i on i.id=e."incidentId" and i."courseId"=e."courseId"
       join "CourseMonitoringStatus" m on m."courseId"=i."courseId" and m."stateChangedAt"=e."occurredAt"
       join "Course" c on c.id=i."courseId"
-    where e."eventType"='HUMAN_REVIEW_REQUESTED' and e.source='COURSE_SUPPORT_RESPONDER'
-      and e.audit->>'reason'='ORCHESTRATION_RETRY_BUDGET_EXHAUSTED'
-      and e.audit->'stoppedBackgroundImplementation'='true'::jsonb and e.audit->>'cycle'=i.cycle::text
-      and i.status='NEEDS_HUMAN' and i."humanReviewReason"='AUTOMATION_STALLED'
-      and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
-      and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
-      and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
-      and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
-      and not (c.id=any(${[...excluded]}::text[]))
-      and c.website like 'https://%' and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF')
-      and c."detectedBookingUrl" is not null and c."activeAccessRecipeId" is null
-      and exists(select from "CourseOffering" o where o."courseId"=c.id and o.kind='OUTDOOR' and o.active and o."publicAccessStatus"='PUBLIC')
-      and not exists(select from "CourseOffering" o where o."courseId"=c.id and o.kind!='OUTDOOR' and o.active)
-      and not exists(select from "CoursePreference" p join "TeeSearch" t on t.id=p."teeSearchId"
-        where p."courseId"=c.id and t.status in ('ACTIVE','PAUSED') and not
-          (t.status='PAUSED' and t."trafficClass"='TEST' and t.date < (now() at time zone 'utc')-interval '2 days'))
-      and not exists(select from "AutomationRun" a where a.status='RUNNING'
-        and a."promptVersion"='course-support-course-dispatch-v1' and a.audit->'target'->>'courseId'=c.id)
+    where ${parkedScope} and not (c.id=any(${[...excluded]}::text[]))
       -- Only the latest observation can supply a lead. A late reply for an
       -- obsolete revision cannot start a new cooldown on the current one.
       and not exists(select from (
@@ -128,8 +147,8 @@ export async function dueParkedSources(db:Store,excluded:readonly string[]=[]) {
         and a.audit->>'updated'=to_char(c."updatedAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         and a."startedAt">=greatest(e."occurredAt",c."updatedAt")
         and a."completedAt" between a."startedAt" and (now() at time zone 'utc')
-        and a."completedAt" > (now() at time zone 'utc')-case when a.outcome='UNCONFIRMED'
-          then interval '2 hours' else interval '24 hours' end)
+        and a."completedAt" > (now() at time zone 'utc')-case when a.outcome='CAPACITY_BUSY' then interval '20 minutes'
+          when a.outcome='UNCONFIRMED' then interval '2 hours' else interval '24 hours' end)
     order by (c."stateCode"='CT') desc nulls last,e."occurredAt",c.id limit 2`;
 }
 

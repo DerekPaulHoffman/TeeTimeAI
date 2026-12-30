@@ -201,6 +201,20 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       fromState:"AUTO_INVESTIGATING",toState:"ENGINEERING_VERIFICATION_NEEDED",message:"No provider work",
       audit:{stoppedBackgroundImplementation:true,reason:"ORCHESTRATION_RETRY_BUDGET_EXHAUSTED",cycle:parkedIncident.cycle}}});
     expect(await dueParkedSources(client)).toMatchObject([{id:parked.id}]);
+    const {sourceReviewKey,currentSourceKey}=await import("./outdoor-current-reviews");
+    const savedKey=sourceReviewKey({id:parked.id,cycle:parkedIncident.cycle,website:parked.website});
+    const matchesSource=()=>client.$queryRaw<{id:string}[]>`
+      SELECT c.id FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
+      WHERE ${currentSourceKey}=ANY(${[savedKey]}::text[])`;
+    expect(await matchesSource()).toEqual([{id:parked.id}]);
+    // Same incident and same schedule, different official website. The old
+    // hint cannot advance the deadline. A fresh HTTPS check is still due.
+    await client.course.update({where:{id:parked.id},data:{website:"http://new.example.org/",updatedAt:parked.updatedAt}});
+    expect(await matchesSource()).toEqual([]);
+    expect(await dueParkedSources(client)).toMatchObject([{id:parked.id,website:"http://new.example.org/"}]);
+    await client.course.update({where:{id:parked.id},data:{website:"http://new.example.org/sign-in",updatedAt:parked.updatedAt}});
+    expect(await dueParkedSources(client)).toEqual([]);
+    await client.course.update({where:{id:parked.id},data:{website:parked.website,updatedAt:parked.updatedAt}});
     expect((await scheduleOutdoorReviews()).some(r=>r.courseId===parked.id)).toBe(false);
     const record={courseId:parked.id,incidentId:parkedIncident.id,event:marker.id,revision:parkedIncident.revision,
       cycle:parkedIncident.cycle,updated:parked.updatedAt.toISOString(),changedLink:true,url:"https://www.chronogolf.com/club/test-course"};
@@ -242,18 +256,27 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       (await scheduleOutdoorReviews(false,extra,true)).some(r=>r.courseId===parked.id);
     expect(await ready()).toBe(false);
     const otherTab=previousUrl.replace("#teetimes","#/teetimes");
+    const {parkedBookingPauses}=await import("./outdoor-parked-watch");
+    const pauses=()=>parkedBookingPauses(client,[parked],new Date());
     // Neither another sheet nor the same sheet number at a different facility counts.
     record.url=otherTab.replace("/789#","/790#");
     await observe("PROVIDER_BOOKING_PAUSED",28100);
+    expect((await pauses()).size).toBe(0);
     record.url=otherTab.replace("/12345/","/12346/");
     await observe("PROVIDER_BOOKING_PAUSED",28200);
+    expect((await pauses()).size).toBe(0);
     record.url=previousUrl;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",29500);
     expect(await parkedSourceLeads(client)).toEqual([]);
     record.url=otherTab;
     await observe("PROVIDER_BOOKING_PAUSED",30000);
+    expect((await pauses()).get(parked.id)).toMatchObject({
+      providerPause:true,reason:"RESERVATIONS_PAUSED",next:+parkedAt+30000+86400000,
+    });
+    expect((await parkedBookingPauses(client,[{id:parked.id,updatedAt:new Date()}],new Date())).size).toBe(0);
     record.url=previousUrl;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",35000);
+    expect((await pauses()).size).toBe(0);
     expect(await parkedSourceLeads(client)).toMatchObject([{url:previousUrl,pauseAt:new Date(+parkedAt+30000).toISOString()}]);
     expect(await ready()).toBe(true);
     const alias={...report,url:otherTab,evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[otherTab]])};
@@ -452,4 +475,32 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       status:"RETRYABLE_FAILED",completedAt:new Date(),verificationRuntimeHold:{held:true}}});
     expect(await due()).toEqual([]);
   } finally {await client.$disconnect();}
+},30000);
+
+it.skipIf(!url)("stops only the original synthetic outdoor test without a stop-link event or delivery",async()=>{
+  const parsed=new URL(url!);
+  if(parsed.hostname!=="127.0.0.1" || parsed.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
+  client??=new PrismaClient({adapter:new PrismaPg({connectionString:url!})});
+  try {
+    const {outdoorVerificationOwner, outdoorVerificationEmail}=await import("./outdoor-verification-owner");
+    const {stopOutdoorVerification}=await import("../searches/email-actions");
+    const owner=await client.user.create({data:{clerkUserId:outdoorVerificationOwner,email:outdoorVerificationEmail}});
+    const values={userId:owner.id,status:"ACTIVE",checkStatus:"WAITING",date:new Date(),startTime:"08:00",endTime:"18:00",
+      players:2,trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,alertEmail:outdoorVerificationEmail,
+      nextCheckAt:new Date(Date.now()+180000)} as const;
+    const test=await client.teeSearch.create({data:{...values,additionalEmails:[]}});
+    const other=await client.teeSearch.create({data:{...values,additionalEmails:["fixture@example.org"]}});
+    const before=await client.websiteEvent.count();
+    expect(await stopOutdoorVerification(other)).toBeNull();
+    expect(await stopOutdoorVerification({...test,createdAt:new Date(+test.createdAt-1)})).toBeNull();
+    expect(await stopOutdoorVerification(test)).toMatchObject({id:test.id,status:"CANCELLED",changed:true});
+    expect(await stopOutdoorVerification(test)).toMatchObject({changed:false});
+    expect(await client.teeSearch.findUnique({where:{id:test.id}})).toMatchObject({status:"CANCELLED",checkStatus:"STOPPED",
+      nextCheckAt:null,lastCheckOutcome:"Outdoor verification stopped."});
+    expect(await client.teeSearch.findUnique({where:{id:other.id}})).toMatchObject({status:"ACTIVE"});
+    expect(await client.searchEmailDelivery.count({where:{teeSearchId:{in:[test.id,other.id]}}})).toBe(0);
+    expect(await client.websiteEvent.count()).toBe(before);
+  } finally {
+    await client.$disconnect();
+  }
 },30000);

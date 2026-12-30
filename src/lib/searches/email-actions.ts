@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 
+import { outdoorVerificationWhere } from "@/lib/automation/outdoor-verification-owner";
 import type { EmailStopReason } from "@/lib/email/search-actions";
 import { lockSearchForAlertMutation } from "@/lib/email/search-delivery-outbox";
 import { prisma } from "@/lib/prisma";
@@ -73,7 +74,7 @@ export async function stopTeeSearchFromEmail(
   searchId: string,
   reason: EmailStopReason
 ) {
-  return stopTeeSearch(searchId, reason);
+  return stopTeeSearch(searchId, { source: "email", reason });
 }
 
 export async function stopOwnedTeeSearchFromEmail(
@@ -81,20 +82,28 @@ export async function stopOwnedTeeSearchFromEmail(
   reason: EmailStopReason,
   clerkUserId: string
 ) {
-  return stopTeeSearch(searchId, reason, clerkUserId);
+  return stopTeeSearch(searchId, { source: "email", reason, clerkUserId });
+}
+
+export async function stopOutdoorVerification(run: { id: string; createdAt: Date }) {
+  return stopTeeSearch(run.id, { source: "verification", createdAt: run.createdAt });
 }
 
 async function stopTeeSearch(
   searchId: string,
-  reason: EmailStopReason,
-  clerkUserId?: string
+  action: { source: "email"; reason: EmailStopReason; clerkUserId?: string } |
+    { source: "verification"; createdAt: Date }
 ) {
+  // Bind cleanup to the exact ungrouped, no-delivery run. A synthetic test
+  // must never follow an alert group or record a golfer's stop-link visit.
+  const verification = action.source === "verification";
+  const scope: Prisma.TeeSearchWhereInput = verification
+    ? { ...outdoorVerificationWhere, createdAt: action.createdAt, alertGroupId: null, emailDeliveries: { none: {} } }
+    : action.clerkUserId ? { user: { clerkUserId: action.clerkUserId } } : {};
+  const reason = verification ? "cancelled" : action.reason;
   return prisma.$transaction(async (transaction) => {
     const search = await transaction.teeSearch.findFirst({
-      where: {
-        id: searchId,
-        ...(clerkUserId ? { user: { clerkUserId } } : {})
-      },
+      where: { id: searchId, ...scope },
       select: { id: true, status: true, userId: true }
     });
 
@@ -104,7 +113,7 @@ async function stopTeeSearch(
 
     await lockAlertOwner(transaction, search.userId);
     const current = await transaction.teeSearch.findFirst({
-      where: { id: searchId, userId: search.userId, ...(clerkUserId ? { user: { clerkUserId } } : {}) },
+      where: { id: searchId, userId: search.userId, ...scope },
       select: { alertGroupId: true, status: true },
     });
     if (!current) return null;
@@ -119,8 +128,8 @@ async function stopTeeSearch(
       if (locked.status === "ACTIVE" || locked.status === "PAUSED") ids.push(locked.id);
     }
     if (!ids.length) return { id: searchId, status: current.status, changed: false };
-    await transaction.teeSearch.updateMany({
-      where: { id: { in: ids }, userId: search.userId },
+    const stopped = await transaction.teeSearch.updateMany({
+      where: { id: { in: ids }, userId: search.userId, ...(verification ? scope : {}) },
       data: {
         status,
         scheduleVersion: { increment: 1 },
@@ -131,12 +140,15 @@ async function stopTeeSearch(
         checkLeaseToken: null,
         checkLeaseExpiresAt: null,
         recheckRequestedAt: null,
-        lastCheckOutcome:
-          reason === "booked"
+        lastCheckOutcome: verification
+          ? "Outdoor verification stopped."
+          : reason === "booked"
             ? "Stopped from email after the golfer booked."
             : "Cancelled from an email alert."
       }
     });
+
+    if (verification && stopped.count !== 1) throw new Error("Outdoor verification changed during cleanup");
 
     await transaction.teeTimeMatch.updateMany({
       where: {
@@ -149,7 +161,7 @@ async function stopTeeSearch(
       }
     });
 
-    await transaction.websiteEvent.create({
+    if (!verification) await transaction.websiteEvent.create({
       data: {
         name: reason === "booked" ? "search_stopped_booked" : "search_stopped_cancelled",
         page: "/alerts/stop",

@@ -35,7 +35,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
   return reason === "DIRECTORY_ACCESS_NOTICE" || reason === "DIRECTORY_READ_DENIED" || reason === "DIRECTORY_SERVER_DENIED";
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
-  seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE" };
+  seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
   ACCESS_NOTICE: "The browser encountered a verification prompt.",
   STILL_LOADING: "The city page was still loading at the reader deadline.",
@@ -135,7 +135,9 @@ export function currentSourceWatch(
       i.revision !== row.revision || i.activeRealSearchCount !== 0 || i.decisionAt !== null ||
       i.resolution !== null || i.resolvedAt !== null || i.activeBatchId !== null ||
       (i.nextAttemptAt && +i.nextAttemptAt > row.next) ||
-      (row.reason==="NOTEEFY_ACCESS_NOTICE"
+      (row.providerPause
+        ? row.reason!=="RESERVATIONS_PAUSED" || i.humanReviewReason!=="AUTOMATION_STALLED"
+        : row.reason==="NOTEEFY_ACCESS_NOTICE"
         ? i.failureClass!=="CHALLENGE" || i.humanReviewReason!=="AUTOMATION_STALLED"
         : !["MISSING_SOURCE","MISSING_METADATA"].includes(i.failureClass ?? "")) ||
       !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "") &&

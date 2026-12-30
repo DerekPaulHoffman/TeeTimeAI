@@ -11,6 +11,19 @@ const course = { id: "course", isPublic: true, supportIncident: incident,
   monitoringStatus: { state: "ENGINEERING_VERIFICATION_NEEDED" } };
 
 describe("scheduled source rechecks", () => {
+  it("shows current provider pauses for detached reviews only and never converts a generic failure into a pause",()=>{
+    const held={...incident,humanReviewReason:"AUTOMATION_STALLED",failureClass:"UNKNOWN"};
+    const source={...course,supportIncident:held};
+    const pause={...watch,reason:"RESERVATIONS_PAUSED" as const,providerPause:true as const};
+    expect(currentSourceWatch(pause,source,0)).toEqual({message:"Online reservations are paused.",
+      checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
+    expect(currentSourceWatch({...pause,providerPause:undefined},source,0)).toBeUndefined();
+    expect(currentSourceWatch({...pause,reason:"PHONE"},source,0)).toBeUndefined();
+    expect(currentSourceWatch(pause,source,1)).toBeUndefined();
+    for(const change of [{activeBatchId:"new"},{humanReviewReason:"SOURCE_UNVERIFIED"},{revision:10},{cycle:3},
+      {activeRealSearchCount:1},{status:"RESOLVED"}])
+      expect(currentSourceWatch(pause,{...source,supportIncident:{...held,...change}},0)).toBeUndefined();
+  });
   it("publishes the final batch and leaves the next tick available after a clock boundary", () => {
     const running = sourceWatchRunId(Date.parse("2026-12-24T06:09:38Z"), true);
     const settling = Date.parse("2026-12-24T06:10:30Z");

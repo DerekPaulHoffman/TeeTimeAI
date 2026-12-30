@@ -3,6 +3,7 @@ import { observedWatchPlans, type SourceEvidence } from "@/lib/automation/outdoo
 import { isDirectoryBarrier, outdoorWatchVersion, readSourceWatches, type DisplayWatch } from "@/lib/automation/outdoor-watch";
 import { omahaReaderHistory } from "@/lib/local-reader/outdoor-directory";
 import { currentOutdoorSeasonReviews } from "@/lib/automation/outdoor-season-review";
+import { parkedBookingPauses } from "@/lib/automation/outdoor-parked-watch";
 
 // Use the same scheduler evidence in the inventory, aggregate reports and detail.
 // A caller using a snapshot must supply that snapshot's client.
@@ -57,9 +58,10 @@ export async function loadLiveOperatorSourceWatches(
   now: Date,
   courses: readonly { id: string; updatedAt: Date }[],
 ) {
-  const [display, seasons] = await Promise.all([
+  const [display, seasons, pauses] = await Promise.all([
     loadOperatorSourceWatches(database, now, courses),
     currentOutdoorSeasonReviews(database, courses.map(c=>c.id), now).catch(()=>undefined),
+    parkedBookingPauses(database,courses,now).catch(()=>undefined),
   ]);
   for (const [id,row] of seasons ?? []) {
     if (display.has(id) || !courses.some(c => c.id === id && c.updatedAt.toISOString() === row.updated) ||
@@ -67,5 +69,6 @@ export async function loadLiveOperatorSourceWatches(
     display.set(id, { courseId:id, incidentId:row.incident, revision:row.revision, cycle:row.cycle,
       reason:"RECHECK_REOPENING", seasonal:row.signal, checked:row.checked, next:row.next });
   }
+  for(const [id,row] of pauses??[])if(!display.has(id))display.set(id,row);
   return display;
 }

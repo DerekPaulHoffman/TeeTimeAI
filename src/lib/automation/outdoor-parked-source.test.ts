@@ -2,7 +2,7 @@ import {expect,it,vi} from "vitest";
 import {checkParkedSources,dueParkedSources,observeParkedSource,parkedCalendarLink,parkedProviderSignal,
   reserveParkedSourceSlot} from "./outdoor-parked-source";
 
-vi.mock("./provider-request-lease",()=>({tryBackgroundProviderRead:vi.fn(async()=>({acquired:false}))}));
+vi.mock("./provider-request-lease",()=>({tryScheduledRevalidationRead:vi.fn(async()=>({acquired:false}))}));
 
 const course={website:"https://toddybrookgolf.com/",name:"Toddy Brook Golf Course",booking:"https://foreupsoftware.com/index.php/booking/21389/7505#/teetimes"};
 const next="https://www.chronogolf.com/club/toddy-brook-golf-course-maine";
@@ -106,7 +106,7 @@ it("uses one remaining slot on a busy pass, two when idle and none when disabled
   expect(query).not.toHaveBeenCalled();
   await checkParkedSources(db,runtime,()=>true,["parked"]);
   expect(createMany).toHaveBeenCalledTimes(1);
-  expect(createMany.mock.calls[0][0].data[0]).toMatchObject({outcome:"UNCONFIRMED",audit:{courseId:"other"}});
+  expect(createMany.mock.calls[0][0].data[0]).toMatchObject({outcome:"CAPACITY_BUSY",audit:{courseId:"other"}});
   await checkParkedSources(db,runtime,()=>true);
   expect(createMany).toHaveBeenCalledTimes(3);
 });
@@ -125,6 +125,7 @@ it("deduplicates a tick only for the same stopped event, incident revision and c
     expect(new Set(keys).size).toBe(3);
     const sql=query.mock.calls[0][0].join("?");
     expect(sql).toContain("a.audit->>'revision'=i.revision::text");
+    expect(sql).toContain("when a.outcome='CAPACITY_BUSY' then interval '20 minutes'");
     expect(sql).toContain(`a.audit->>'updated'=to_char(c."updatedAt"`);
     expect(sql).toContain(`a."startedAt">=greatest(e."occurredAt",c."updatedAt")`);
   } finally {vi.useRealTimers();}

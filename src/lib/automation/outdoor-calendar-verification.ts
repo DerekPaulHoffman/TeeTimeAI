@@ -165,8 +165,8 @@ export function inspectSignInPage(html:string,base:string,name:string) {
 
 // A hidden old calendar cannot grant a new lead. Keep competing destinations
 // from the complete markup as vetoes even when only one button is visible.
-export function inspectTeeInstructions(html:string,base:string,name:string) {
-  const state={ambiguous:false,instructions:true};
+export function inspectTeeInstructions(html:string,base:string,name:string,guide=false) {
+  const state={ambiguous:false,instructions:true,guide};
   const visible=inspectMarkup(html,base,name,state);
   const raw=inspectPage(html,base,name);
   const links=withoutInstructionTab(visible.links,base);
@@ -177,8 +177,18 @@ export function inspectTeeInstructions(html:string,base:string,name:string) {
   return {...visible,links,ambiguous};
 }
 
+// On a shared municipal page, a generic Book Now button belongs to the
+// course only when it shares a section with that course's tee-time heading.
+export function retainedBookingControls(html:string,base:string,name:string) {
+  const controls={ambiguous:false,instructions:true,guide:true,
+    card:{heading:normalize(name)+" tee times",buttons:[] as string[]}};
+  const facts=inspectMarkup(html,base,name,controls);
+  return {...facts,ambiguous:controls.ambiguous,buttons:controls.card.buttons};
+}
+
 function inspectMarkup(html: string, base: string, name: string,
-    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean}) {
+    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean;
+      card?:{heading:string;buttons:string[]}}) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -207,12 +217,24 @@ function inspectMarkup(html: string, base: string, name: string,
           /(?:^|;)\s*visibility\s*:\s*collapse/iu.test(attr("style")??""))return "";
       if(node.tagName==="iframe" && /captcha|challenge/iu.test(attr("src")??""))controls.ambiguous=true;
     }
-    const text = node.childNodes
-      .map(visit)
+    const parts = node.childNodes.map(visit);
+    const text = parts
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
     if ("tagName" in node) {
+      if(controls?.card && /^(div|section|article)$/.test(node.tagName)) {
+        const visible=node.childNodes.filter((_,i)=>parts[i].trim());
+        const [heading,button]=visible;
+        if(visible.length===2 && "tagName" in heading && /^h[1-4]$/.test(heading.tagName) &&
+            "tagName" in button && button.tagName==="a" && text.toLowerCase()===controls.card.heading+" book now") {
+          const href=button.attrs.find(a=>a.name==="href")?.value;
+          if(href && !button.attrs.some(a=>["onclick","download"].includes(a.name) ||
+              (["aria-label","title"].includes(a.name) && !/^book now$/i.test(a.value.trim()))))
+            controls.card.buttons.push(href);
+          else controls.ambiguous=true;
+        }
+      }
       if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
       if (node.tagName === "iframe") {
         const src = node.attrs.find(a => a.name === "src")?.value;
@@ -225,6 +247,12 @@ function inspectMarkup(html: string, base: string, name: string,
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
+        if(controls?.guide && /\btee[- ]?times?\b|^book online here$/iu.test(text) &&
+            ((href!==url && new URL(base).origin+href!==url) ||
+              node.attrs.some(a=>a.name==="download" || a.name.startsWith("on") ||
+                (["aria-label","title"].includes(a.name) &&
+                  /\b(?:members?|private|residents?|login|sign[- ]?in|account|indoor|waitlist|lessons?)\b/iu.test(a.value)))))
+          controls.ambiguous=true;
         if(controls?.instructions && teeItUpFacilityUrl.test(url) &&
             node.attrs.some(a=>a.name==="onclick" || a.name==="download"))controls.ambiguous=true;
         if(controls?.county && (teeQuestCalendar.test(url) || countyBookingButton.test(text)) &&
@@ -389,7 +417,11 @@ export async function officialNoteefyCalendar(website:string,name:string,read=re
   if (urls.length>1) return null;
   const target=urls.length ? await read(urls[0],website) : page;
   if (new URL(target.finalUrl).origin!==origin) return null;
-  const matches=inspectPage(target.html,target.finalUrl,name).links.filter(l=>
+  return noteefyCalendarLink(inspectPage(target.html,target.finalUrl,name).links);
+}
+
+export function noteefyCalendarLink(links:{label:string;url:string}[]) {
+  const matches=links.filter(l=>
     /^book (?:a tee time|tee times?|online here)$/i.test(l.label) &&
     /^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(l.url));
   const calendars=[...new Set(matches.map(l=>l.url.split("?")[0]))];

@@ -98,7 +98,7 @@ export function outdoorReadTarget<T extends Venue>(course:T) {
 
 export const publicPlayGuideStrategy="public-play-home-v3";
 
-function namedPublicPlayPage(c:Venue,page:{html:string;finalUrl:string},facts=inspectPage(page.html,page.finalUrl,c.name)) {
+export function namedPublicPlayPage(c:Venue,page:{html:string;finalUrl:string},facts=inspectPage(page.html,page.finalUrl,c.name)) {
   if(facts.headings.length)return true;
   if(!publicPlayGuide(c))return false;
   // The reviewed site's visible headings include punctuation or a play-guide

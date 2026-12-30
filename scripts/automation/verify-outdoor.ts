@@ -4,7 +4,7 @@ import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/ou
 import { detachedCpsReview, missingCpsReview } from "@/lib/automation/outdoor-cps-calendar";
 import { signedCpsCalendar } from "@/lib/automation/outdoor-cps-proof";
 import { confirmedCpsLink, cpsSearchRoot, discoveredCpsCalendar } from "@/lib/automation/outdoor-cps-link";
-import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
+import { stopOutdoorVerification } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
@@ -24,10 +24,12 @@ import { getLocalReaderCourseVerification, queueLocalReaderCourseVerification } 
 import { recordAndApplyBrowserDiscoveryToCourse } from "@/lib/automation/db-service";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
-import { calendarLead, outdoorTestStarted, outdoorVerificationGroups, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
+import { outdoorTestStarted, outdoorVerificationGroups, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
-import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget,publicPlayGuide} from "@/lib/automation/outdoor-followup";
+import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
+import {readPlayGuideReader} from "@/lib/automation/outdoor-play-guide-reader";
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
@@ -52,27 +54,9 @@ const apply = args.includes("--apply");
 const responder = args.includes("--responder");
 const rotation = responder && args.includes("--rotation");
 const selected = rotation ? (process.env.OUTDOOR_RECOVERY_IDS ?? "").split(",") : [];
-const leads=new Map<string,string>();
-const sheetReports=new Map<string,string[]>();
-if (rotation) {
-  const reports:Review[]=JSON.parse(readFileSync(join(process.env.USERPROFILE!,
-    ".codex","automations","tee-time-spot-course-support-responder","outdoor-sources.json"),"utf8"));
-  for (const r of reports) {
-    if (r.version===4 && r.reason==="CHECK_COURSE_IDENTITY" && Array.isArray(r.urls) &&
-        Date.parse(r.checked)<=Date.now() && Date.parse(r.checked)>Date.now()-86400000)
-      sheetReports.set(r.id+":"+r.cycle,r.urls);
-    const url=calendarLead(r);
-    if (url && selected.includes(r.id)) leads.set(r.id+":"+r.cycle,url);
-  }
-}
-function linkedCandidates(clubs = false): string[] {
+function readReports():Review[] {
   try {
-    const rows: {
-      id: string;
-      reason: string;
-      urls: string[];
-      checked: string;
-    }[] = JSON.parse(
+    const rows:Review[] = JSON.parse(
       readFileSync(
         join(
           process.env.USERPROFILE!,
@@ -84,12 +68,16 @@ function linkedCandidates(clubs = false): string[] {
         "utf8",
       ),
     );
-    return rows
-      .filter(
-        (r) =>
-          r.reason === "CHECK_COURSE_IDENTITY" &&
-          Date.parse(r.checked) > Date.now() - 86400000 &&
-          r.urls.some(
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+const reports=responder?readReports():[];
+const {leads,sheets:sheetReports}=currentOutdoorReviews(rotation ? reports.filter(r=>selected.includes(r?.id)) : []);
+function linkedCandidates(clubs = false): string[] {
+  return [...currentOutdoorReviews(reports).sheets]
+      .filter(([,urls]) => urls.some(
             (u) => clubs ? /^https?:\/\/app\.membersports\.com\/book-linked-clubs-tee-time\//.test(u) :
               /^https:\/\/(?:golfwithaccess\.com|bookateetime\.teequest\.com)\/course\//.test(
                 u,
@@ -99,12 +87,9 @@ function linkedCandidates(clubs = false): string[] {
           ),
       )
       .slice(0, 10)
-      .map((r) => r.id);
-  } catch {
-    return [];
-  }
+      .map(([key]) => key);
 }
-const linked = rotation ? selected : responder ? linkedCandidates() : [];
+const linked = rotation ? [] : linkedCandidates();
 const clubs = responder ? linkedCandidates(true) : [];
 const names = args.filter((a) => !a.startsWith("--"));
 const test = {
@@ -214,12 +199,12 @@ export async function reviewCandidates(
         OR ((i."engineeringOnly" OR c.id=ANY(${selected}::text[])) AND c."automationEligibility"='ALLOWED' AND c."bookingMethod"='PUBLIC_ONLINE'
         AND c."providerFamilyKey"='FOREUP' AND c."detectedPlatform"='FOREUP'
         AND c."bookingMetadata"->>'scheduleId' IS NOT NULL)
-        OR (c.id=ANY(${clubs}::text[]) AND c.website IS NOT NULL AND c.address IS NOT NULL
+        OR (${currentSourceKey}=ANY(${clubs}::text[]) AND c.website IS NOT NULL AND c.address IS NOT NULL
           AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN'
           AND i."humanReviewReason" IS NULL AND
           ((c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL)
            OR (c."providerFamilyKey"='MEMBERSPORTS' AND c."detectedBookingUrl" IS NOT NULL)))
-        OR (c.id=ANY(${linked}::text[]) AND c.website IS NOT NULL AND
+        OR ((c.id=ANY(${selected}::text[]) OR ${currentSourceKey}=ANY(${linked}::text[])) AND c.website IS NOT NULL AND
           ((c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='UNKNOWN' AND (i."failureClass"='MISSING_SOURCE'
             OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='SOURCE_MISSING' AND i."failureClass"='MISSING_METADATA'))
             AND c."bookingMetadata" IS NULL AND c."providerFamilyKey" IN ('SOURCE_MISSING','GOLF_WITH_ACCESS'))
@@ -232,7 +217,7 @@ export async function reviewCandidates(
             OR (i."humanReviewReason"='OTHER_TECHNICAL_LIMITATION' AND c."providerFamilyKey"='CPS'
               AND i."failureClass"='MISSING_METADATA' AND c."detectedBookingUrl" IS NOT NULL AND c.website IS NOT NULL))
           AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt" <= (now() AT TIME ZONE 'UTC')
-            OR ((c.id||':'||i.cycle::text)=ANY(${[...leads.keys()]}::text[])
+            OR (${currentSourceKey}=ANY(${[...leads.keys()]}::text[])
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA')
               AND (c."providerFamilyKey"='SOURCE_MISSING' OR
                 (c."providerFamilyKey"='GOLF_WITH_ACCESS' AND c.id=ANY(${savedCalendars}::text[])))))
@@ -260,7 +245,7 @@ export async function reviewCandidates(
                  AND a.outcome='test_prepared' AND a.audit->>'courseId'=c.id AND a.audit->>'incident'=i.id
                  AND a.audit->>'search'=i."firstAffectedSearchId" AND a.audit->>'cycle'=(i.cycle-1)::text
                  AND j."courseId"=c.id AND j."teeSearchId"=t.id AND j.status='EXPIRED' AND j.result IS NULL)))
-           AND NOT (((c.id=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS')
+           AND NOT (((${currentSourceKey}=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS')
              OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='NOTEEFY'
                AND EXISTS (SELECT FROM "User" u WHERE u.id=t."userId" AND u."clerkUserId"=${owner})))
              AND t."syntheticMultiCycle" AND t.status='CANCELLED' AND t."checkStatus"='STOPPED'
@@ -517,26 +502,35 @@ export async function verifyOutdoor() {
         // A saved sign-in is never an input to the generic discovery writers.
         if(signInSite || c.family==="www.driverpos.io")continue;
       }
-      const lead=c.family==="SOURCE_MISSING" ? leads.get(c.id+":"+c.cycle) : undefined;
+      const reviewKey=sourceReviewKey(c);
+      const lead=c.family==="SOURCE_MISSING" ? leads.get(reviewKey) : undefined;
       if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
       const exact=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl?
-        reviewedSheet(c,sheetReports.get(c.id+":"+c.cycle)??[]):null;
+        reviewedSheet(c,sheetReports.get(reviewKey)??[]):null;
       const website=rotation && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !lead ? movedCityPage(c):null;
       if(website) {
         const url=await readOfficialOutdoorPage(website,website).then(page=>citySheet(c,page)).catch(()=>null);
         if(!url) continue;
         cityPages.set(c.id,{url,website});
       }
-      if(rotation && officialSite && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
+      // A report can suggest a destination, but the official guide must
+      // independently select it twice, including immediately before dispatch.
+      const guide=rotation && c.family==="SOURCE_MISSING" && publicPlayGuide(c);
+      const guideReader=guide ? await readPlayGuideReader(c,readPage).catch(()=>null) : null;
+      if(guide) {
+        if(!guideReader || exact || website || (lead && lead!==guideReader.url))continue;
+        if(guideReader.family!=="NOTEEFY")
+          namedPages.set(c.id,{family:guideReader.family,url:guideReader.url});
+      } else if(rotation && officialSite && !lead && !exact && !website && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) {
         try {
           const home=new URL(officialSite);
           home.protocol="https:";
           const page=await readPage(home.href,officialSite);
-          const named=(c.missingCps && discoveredCpsCalendar(c,page)) || await findNamedReader(page.html,page.finalUrl,c.name);
+          const named=(c.missingCps && discoveredCpsCalendar(c,page)) || await findNamedReader(page.html,page.finalUrl,c.name,readPage);
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
-      const discovered=cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && officialSite && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
+      const discovered=guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && officialSite && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
         ? await officialNoteefyCalendar(officialSite,c.name,readPage).catch(()=>null) : null);
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
@@ -563,7 +557,11 @@ export async function verifyOutdoor() {
               throw Error("Unconfirmed public calendar");
             }
           }
-          if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
+          if(guideReader) {
+            const fresh=await readPlayGuideReader(c,readOfficialOutdoorPage);
+            if(!fresh || fresh.source!==guideReader.source || fresh.family!==guideReader.family ||
+                fresh.url!==bookingUrl)throw Error("Official play guide changed");
+          } else if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
             const home=new URL(officialSite!);
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, officialSite!);
@@ -649,7 +647,7 @@ export async function verifyOutdoor() {
         approved.add(c.id);
         continue;
       }
-      if (!lead && clubs.includes(c.id) && officialSite && !m) {
+      if (!lead && clubs.includes(reviewKey) && officialSite && !m) {
         try {
           const club = await findLinkedClub({ ...c, website: officialSite });
           if (!club || (c.detectedBookingUrl && c.detectedBookingUrl !== club.bookingUrl)) continue;
@@ -757,7 +755,7 @@ export async function verifyOutdoor() {
         }
         continue;
       }
-      if (linked.includes(c.id) && officialSite && !isForeupMetadata(m)) {
+      if ((selected.includes(c.id) || linked.includes(reviewKey)) && officialSite && !isForeupMetadata(m)) {
         try {
           const proof = await proveOutdoorCalendar(
             { ...c, website: officialSite },
@@ -1079,7 +1077,7 @@ export async function verifyOutdoor() {
             const named=namedPages.get(courses[i].courseId);
             const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
               city?.url??named?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
-                reviewedSheet(candidate,sheetReports.get(candidate.id+":"+candidate.cycle)??[]):null):null;
+                reviewedSheet(candidate,sheetReports.get(sourceReviewKey(candidate))??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
                 !!candidate.cpsReview!==!!receipt.cpsReview ||
                 candidate.incidentId !== receipt.incidentId || candidate.cycle !== receipt.cycle ||
@@ -1318,11 +1316,8 @@ export async function verifyOutdoor() {
       if(!active) break;
       await wait(2000);
     }
-    const current = await prisma.teeSearch.findFirstOrThrow({
-      where: { ...test, id: run.id },
-      select: { id: true },
-    });
-    await stopOwnedTeeSearchFromEmail(current.id, "cancelled", owner);
+    const current = await stopOutdoorVerification(run);
+    if (!current) throw Error("Outdoor verification no longer matches the original test");
     const result = await prisma.teeSearch.findFirstOrThrow({
       where: { ...test, id: run.id },
       select: {
