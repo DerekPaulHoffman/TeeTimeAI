@@ -26,6 +26,7 @@ beforeEach(() => {
       if (sql.includes("SELECT now() at time zone")) return [{ now }];
       return mocks.due(sql, values);
     },
+    course: { findMany: async () => [] },
     courseMonitoringEvent: { findMany: mocks.history, create: mocks.event },
     courseSupportIncident: { update: mocks.incident }, courseMonitoringStatus: { update: mocks.monitoring },
   }));

@@ -82,6 +82,21 @@ it("admits a signed, unambiguous Omaha lead for research only and strips unrelat
   expect(await cityReviewLeads(db,[{...row,cycle:2}],now)).toEqual([]);
   expect(await cityReviewLeads(db,[row],new Date(+now+3600000))).toEqual([]);
 });
+it("keeps a GC abbreviation scoped to one unpaused, unambiguous Omaha facility link",()=>{
+  const venue={name:"Spring Lake 9 Hole Golf Course",website:directories.omaha,address:"4020 Hoctor Blvd, Omaha, NE 68107, USA"};
+  const url="https://omaha.book.teeitup.golf/?course=13484";
+  const link={name:"Spring Lake GC",url};
+  const hint=(bookingLinks:typeof link[],paused=false)=>omahaDirectoryHint(venue,directoryResult.parse({
+    ...result,directory:"omaha",entries:[],paused,bookingLinks,
+  }));
+  expect(hint([link])).toBe(url);
+  expect(hint([link],true)).toBeNull();
+  for(const other of [url.split("?")[0],"https://omaha.cps.golf/"])
+    expect(hint([{...link,url:other}])).toBeNull();
+  expect(hint([link,{name:"Spring Lake Golf Course",url:url+"1"}])).toBeNull();
+  expect(hint([link,{name:"Another GC",url}])).toBeNull();
+  expect(hint([{name:"Spring Lake 18 Hole GC",url}])).toBeNull();
+});
 it("extracts only public codes from a signed directory task and discards URL state",async()=>{
   const bookingUrl=directories.albuquerque;
   const job={id:"test",purpose:"OUTDOOR_DIRECTORY",directory:"albuquerque",bookingUrl,expiresAt:new Date(Date.now()+50000).toISOString()};

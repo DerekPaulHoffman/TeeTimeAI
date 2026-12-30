@@ -75,13 +75,32 @@ export async function latestOmahaDirectoryRead(db:Prisma.TransactionClient,now:D
   return signedOmahaDirectory(job,now);
 }
 
+function recentOmahaKeys(now:Date) {
+  const hour=Math.floor(+now/cityHour);
+  return Array.from({length:169},(_,i)=>"directory:omaha:v2:"+(hour-i));
+}
+
+// A prior pause can distinguish a reopening from another look at the same
+// URL. It is never a current notice. Only the latest unambiguous signed
+// pause in the past week, completed before the fresh read, can qualify.
+export async function priorOmahaPause(db:Prisma.TransactionClient,observed:number) {
+  const before=new Date(observed);
+  const row=await db.localReaderJob.findFirst({
+    where:{verificationKey:{in:recentOmahaKeys(before)},createdAt:{gt:new Date(observed-7*24*cityHour),lt:before},
+      result:{path:["paused"],equals:true}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],select:omahaJobFields,
+  });
+  if(!row?.completedAt || row.completedAt>=before)return;
+  const pause=signedOmahaDirectory(row,row.completedAt);
+  if(pause?.reading.paused && !pause.reading.bookingLinks?.length)return pause.proof.observed;
+}
+
 // Display history only. The unique hourly assignment keys keep this bounded
 // even on a fleet-wide page. Never give an old notice to the scheduler.
 export async function omahaReaderHistory(db:Pick<Prisma.TransactionClient,"localReaderJob">,now:Date) {
-  const hour=Math.floor(+now/cityHour);
   const cutoff=new Date(+now-7*24*cityHour);
   const rows=await db.localReaderJob.findMany({
-    where:{verificationKey:{in:Array.from({length:169},(_,i)=>"directory:omaha:v2:"+(hour-i))},
+    where:{verificationKey:{in:recentOmahaKeys(now)},
       status:"COMPLETED",createdAt:{gt:cutoff},completedAt:{lte:now}},
     orderBy:[{createdAt:"desc"},{id:"desc"}],select:omahaJobFields,
   });
@@ -116,7 +135,12 @@ export function omahaDirectoryHint(c:{name:string;address:string|null;website:st
     labels.add(short[1]);
     if(short[2]!=="championship")labels.add(short[1]+" park");
   }
-  const hits=r.bookingLinks.filter(link=>labels.has(normalize(link.name)));
+  // An abbreviated label such as "Spring Lake GC" is a facility lead.
+  // Keep its original label for the URL and conflicting-name checks below.
+  const hits=r.bookingLinks.filter(link=>{
+    const label=link.name.trim().toLowerCase();
+    return labels.has(normalize(label)) || (!r.paused && label.endsWith(" gc") && labels.has(label.slice(0,-3)));
+  });
   const first=hits[0];
   if(!first || hits.some(link=>link.url!==first.url))return null;
   const label=normalize(first.name);

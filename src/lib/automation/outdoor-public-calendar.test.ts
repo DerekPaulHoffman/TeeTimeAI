@@ -307,6 +307,30 @@ it("will not fall back to a stale Omaha hint, a paused receipt or a different ca
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("carries a signed Spring Lake GC label through scheduled review only for its unique provider identity",async()=>{
+  const course={...scheduled,name:"Spring Lake 9 Hole Golf Course",address:"4020 Hoctor Blvd, Omaha, NE 68107, USA",
+    website:job.bookingUrl};
+  const url="https://omaha.book.teeitup.com/?course=13484";
+  const facility={id:13484,name:"Spring Lake GC",address:"4020 Hoctor Blvd, Omaha, NE 68107, US",timeZone:course.timeZone};
+  const record={...job,result:{...source,bookingLinks:[{name:facility.name,url}]}};
+  const {store,event}=scheduledReview(course,url);
+  const read=vi.fn(async()=>{throw Error("Use only the signed directory");});
+  const request=vi.fn(async()=>Response.json([facility]));
+  const check=()=>readCandidateCalendar({...store,...db(record)} as unknown as Store,course,now,read,request);
+  expect(await check()).toMatchObject({sheet:{metadata:{facilityIds:[13484]}},city:{jobId:job.id,url}});
+  for(const patch of [{id:13485},{name:"Spring Lake 18 Hole GC"},{address:city.address},{timeZone:"America/Denver"}]){
+    request.mockResolvedValueOnce(Response.json([{...facility,...patch}]));
+    expect(await check()).toBeNull();
+  }
+  request.mockResolvedValueOnce(Response.json([facility,{...facility,id:13485}]));
+  expect(await check()).toBeNull();
+  request.mockClear();
+  event.evidenceUrl=url+"1";
+  expect(await check()).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
 it("rediscovers a direct calendar after promotion and checks the provider against the exact current review",async()=>{
   const direct={...scheduled,name:"Green Valley Golf Club",website:"https://green.example/",
     address:"1 Main St, Dallas, TX 75001, USA"};

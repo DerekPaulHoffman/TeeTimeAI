@@ -4,6 +4,7 @@ import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscal
 import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
 import { noOutdoorBatch, parkedSourceLeads } from "./outdoor-parked-source";
 import { alternateCalendarTab } from "./outdoor-review-leads";
+import { directoryFor, latestOmahaDirectoryRead, omahaDirectoryHint, priorOmahaPause } from "../local-reader/outdoor-directory";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
 const action = "outdoor_scheduled_review_v1";
@@ -146,6 +147,36 @@ type Review = { id: string; courseId: string; name: string; cycle: number; revis
 type OutdoorReviewLead = {id:string; name:string; cycle:number; url:string; evidenceKey?:string;
   semanticKey?:string; changedAt?:string|null; sourceWebsite?:string};
 type ReviewConsumption = {courseId:string; evidenceUrl:string|null; occurredAt:Date; audit:unknown};
+
+// A research hint can survive a pause, a failed read or a provider switch.
+// Check the current directory in the admission snapshot before consuming
+// the link. A later verifier independently repeats this check before use.
+async function currentDirectoryLeads(tx:Prisma.TransactionClient,leads:OutdoorReviewLead[],
+  confirmedPauses:Map<OutdoorReviewLead,string|undefined>) {
+  if(!leads.length)return leads;
+  const courses=await tx.course.findMany({
+    where:{id:{in:leads.map(l=>l.id)},providerFamilyKey:"SOURCE_MISSING",detectedBookingUrl:null},
+    select:{id:true,name:true,address:true,website:true,updatedAt:true},
+  });
+  const city=new Map(courses.filter(c=>directoryFor(c)==="omaha").map(c=>[c.id,c]));
+  if(!city.size)return leads;
+  const [{now}]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;
+  const read=await latestOmahaDirectoryRead(tx,now);
+  if(!read || read.reading.paused || !read.reading.bookingLinks?.length)
+    return leads.filter(l=>!city.has(l.id));
+  const pause=await priorOmahaPause(tx,read.proof.observed);
+  return leads.flatMap(lead=>{
+    const c=city.get(lead.id);
+    if(!c)return [lead];
+    if(c.name!==lead.name || c.website!==lead.sourceWebsite || !(read.proof.observed>+c.updatedAt) ||
+        omahaDirectoryHint(c,read.reading)!==lead.url)return [];
+    const current={id:lead.id,name:lead.name,cycle:lead.cycle,url:lead.url,sourceWebsite:lead.sourceWebsite,
+      evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[lead.url]]),changedAt:read.reading.observedAt};
+    if(pause!==undefined && pause>+c.updatedAt)confirmedPauses.set(current,new Date(pause).toISOString());
+    return [current];
+  });
+}
+
 const signalHistoryLimit = 1000;
 function canonicalSemanticKey(value:unknown) {
   if(!validOutdoorSemanticKey(value)) return null;
@@ -242,7 +273,7 @@ export async function scheduleOutdoorReviews(apply = false,
     // hint but cannot manufacture a pause, or hide a newer matching receipt.
     const reopened=includeParked ? await parkedSourceLeads(tx) : [];
     const confirmedPauses=new Map<OutdoorReviewLead,string|undefined>(reopened.map(row=>[row,row.pauseAt]));
-    const validated=reviewLeads(leads,reopened);
+    const validated=await currentDirectoryLeads(tx,reviewLeads(leads,reopened),confirmedPauses);
     let hints=validated.map(lead=>({...lead,unprocessed:false}));
     if(validated.some(lead=>lead.changedAt && lead.evidenceKey && lead.sourceWebsite)) {
       const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;

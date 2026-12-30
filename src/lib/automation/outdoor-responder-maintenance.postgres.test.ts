@@ -1,16 +1,87 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { type Prisma, PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { expect, it, vi } from "vitest";
 
 let client: PrismaClient;
 vi.mock("@/lib/prisma", () => ({ prisma: client }));
 const url = process.env.OUTDOOR_TEST_DATABASE_URL;
+it.skipIf(!url)("admits a signed city reopening once, even when the course reuses its previous booking link",async()=>{
+  const parsed=new URL(url!);
+  if(parsed.hostname!=="127.0.0.1" || parsed.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
+  client=new PrismaClient({adapter:new PrismaPg({connectionString:url!})});
+  try {
+    const {scheduleOutdoorReviews}=await import("./outdoor-responder-maintenance");
+    const {directories}=await import("../local-reader/outdoor-directory");
+    const name="Knolls Golf Course",website="https://parks.cityofomaha.org/golf/test";
+    const calendar="https://town.book.teeitup.com/?course=123";
+    const hour=3600000, now=Date.now(), prior=new Date(now-4*hour);
+    const venue=await client.course.create({data:{googlePlaceId:randomUUID(),name,website,
+      address:"1 Main St, Omaha, NE 68101, USA",latitude:41,longitude:-96,stateCode:"NE",timeZone:"America/Chicago",
+      isPublic:true,providerFamilyKey:"SOURCE_MISSING",updatedAt:prior,
+      offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+      monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED",stateChangedAt:prior}},
+      supportIncident:{create:{reference:randomUUID(),kind:"NEEDS_ADAPTER",courseNameSnapshot:name,platformSnapshot:"UNKNOWN",
+        status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED",nextAttemptAt:new Date(now+24*hour)}}},
+      include:{supportIncident:true}});
+    const incident=venue.supportIncident!, courseId=venue.id;
+    const evidenceKey=JSON.stringify(["CHECK_COURSE_IDENTITY",[calendar]]);
+    const hint={id:courseId,name,sourceWebsite:website,cycle:incident.cycle,url:calendar,evidenceKey,
+      changedAt:new Date(now-3000).toISOString()};
+    const selected=async()=> (await scheduleOutdoorReviews(false,[hint])).find(r=>r.courseId===courseId);
+    const observe=async(time:number,paused:boolean,links:boolean)=>{
+      const id=randomUUID(),createdAt=new Date(time-1000),expires=new Date(time+240000);
+      return client.localReaderJob.create({data:{id,courseId,createdAt,status:"COMPLETED",purpose:"OFFICIAL_SOURCE_DISCOVERY",
+        deviceId:"paired",courseKey:"directory:omaha",bookingUrl:directories.omaha,players:1,
+        verificationKey:"directory:omaha:v2:"+Math.floor(+createdAt/hour),
+        targetDate:createdAt.toISOString().slice(0,10),requiredCapabilityKey:"OFFICIAL_SOURCE_RENDERED",
+        requiredParserVersion:3,readerVersion:"directory-v1",claimedAt:new Date(time),completedAt:new Date(time+1000),
+        jobExpiresAt:expires,resultExpiresAt:expires,result:{jobId:id,directory:"omaha",purpose:"OUTDOOR_DIRECTORY",
+          observedAt:new Date(time).toISOString(),paused,entries:[],readerVersion:"directory-v1",
+          ...(links?{bookingLinks:[{name:"Knolls",url:calendar}]}:{})}}});
+    };
+    // The report alone, even with an apparent change, cannot bypass the cooldown.
+    expect(await selected()).toBeUndefined();
+    const current=await observe(now-10000,true,true);
+    expect(await selected()).toBeUndefined();
+    const result=current.result as Prisma.InputJsonObject;
+    const change=async(patch:Prisma.InputJsonObject)=>client.localReaderJob.update({where:{id:current.id},
+      data:{result:{...result,paused:false,...patch}}});
+    await change({bookingLinks:[{name:"Other course",url:calendar}]});
+    expect(await selected()).toBeUndefined();
+    await change({});
+    expect(await selected()).toMatchObject({lead:calendar,newSourceSignal:true,changedAt:current.claimedAt});
+    const consumed=(at:number)=>client.courseMonitoringEvent.create({data:{courseId,incidentId:incident.id,
+      eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",evidenceUrl:calendar,
+      occurredAt:new Date(at),message:"Prior investigation",audit:{action:"outdoor_scheduled_review_v1",
+        sourceEvidenceKey:evidenceKey,cycle:incident.cycle}}});
+    await consumed(now-3*hour);
+    expect(await selected()).toBeUndefined();
+    const pause=await observe(now-2*hour,true,false);
+    expect(await selected()).toMatchObject({lead:calendar,newSourceSignal:true,changedAt:current.claimedAt});
+    await client.localReaderJob.update({where:{id:pause.id},data:{deviceId:null}});
+    expect(await selected()).toBeUndefined();
+    await client.localReaderJob.update({where:{id:pause.id},data:{deviceId:"paired"}});
+    await client.localReaderJob.update({where:{id:current.id},data:{status:"EXPIRED"}});
+    expect(await selected()).toBeUndefined();
+    await client.localReaderJob.update({where:{id:current.id},data:{status:"COMPLETED"}});
+    const recent=await consumed(now-hour);
+    expect(await selected()).toBeUndefined();
+    await client.courseMonitoringEvent.delete({where:{id:recent.id}});
+    expect(await scheduleOutdoorReviews(true,[hint])).toMatchObject([{courseId,lead:calendar,newSourceSignal:true}]);
+    const key="outdoor-review-"+incident.id+"-"+(incident.cycle+1);
+    expect(await client.courseMonitoringEvent.findUnique({where:{idempotencyKey:key}})).toMatchObject({
+      evidenceUrl:calendar,audit:expect.objectContaining({sourceChangedAt:current.claimedAt!.toISOString()})});
+    // The next test starts with a clean global admission window.
+    await client.course.delete({where:{id:courseId}});
+  } finally {await client.$disconnect();}
+},30000);
+
 it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evidence after a new cycle", async () => {
   const parsed = new URL(url!);
   if (parsed.hostname !== "127.0.0.1" || parsed.pathname !== "/outdoor_preview") throw Error("Isolated outdoor database required");
-  client = new PrismaClient({ adapter: new PrismaPg({connectionString:url!}) });
+  client ??= new PrismaClient({ adapter: new PrismaPg({connectionString:url!}) });
   try {
     const { scheduleOutdoorReviews, findExpiredOutdoorAssignment, retireStaleOutdoorVerification } = await import("./outdoor-responder-maintenance");
     expect(await client.courseSupportIncident.count({where:{status:"NEEDS_HUMAN"}})).toBe(0);
