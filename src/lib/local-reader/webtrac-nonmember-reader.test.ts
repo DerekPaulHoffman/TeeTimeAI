@@ -18,6 +18,7 @@ const { allowed, reader } = runInNewContext(source("background.js") +
   allowed: (job: unknown) => boolean;
   reader: {
     isAllowedPageUrl: (job: unknown, url: string) => boolean;
+    revealAppliedCriteria: (doc: Document, url: string, job: unknown) => boolean;
     readSnapshot: (doc: Document, url: string, job: unknown) => Snapshot;
   };
 };
@@ -118,11 +119,37 @@ it("requires a complete, single-venue table and never actuates an action", () =>
   expect(click).not.toHaveBeenCalled();
 });
 
-it("passes a settled empty public search through the packaged reader without changing filters", async () => {
+const toggleHTML = '<button class="collapse-icon filter-button" type="button" aria-haspopup="dialog">Show Tee Time Search Criteria \n4\n applied</button>';
+const compact = '<form id="grwebsearch"><div id="grwebsearch_nextgengroup1">' + toggleHTML +
+  '<dialog class="filters-dialog" aria-label="Search Filters">' + filters.slice(filters.indexOf("<button")) +
+  '<button type="submit">Search</button></dialog></div>' + noRows.replace(filters, filters.slice(0,filters.indexOf("<button"))) + '</form>';
+
+it("will not reveal an ambiguous, disabled, transactional or wrong-town control", () => {
+  const click = vi.spyOn(HTMLElement.prototype, "click");
+  for (const bad of [
+    compact.replace('type="button"','type="submit"'),compact.replace("Show Tee Time Search Criteria","Add To Cart"),
+    compact.replace("filter-button","search-button"),compact.replace('type="button"','type="button" disabled'),
+    compact.replace('type="button"','type="button" formaction="/submit"'),compact.replace("4\n applied",""),
+    compact.replace("Non-Member","Member"),compact.replace("Search Filters","Shopping Cart"),
+    compact + toggleHTML,compact + "<p>Access denied</p>",compact + "<p>Verify you are human</p>",
+  ]) {
+    read(bad);
+    expect(reader.revealAppliedCriteria(document,job.bookingUrl,job),bad).toBe(false);
+  }
+  read(compact,"Non-Member Tee Time Search - Windsor, CT");
+  expect(reader.revealAppliedCriteria(document,job.bookingUrl,job)).toBe(false);
+  read(compact);
+  expect(reader.revealAppliedCriteria(document,base,job)).toBe(false);
+  expect(click).not.toHaveBeenCalled();
+});
+
+async function runPackaged(html: string, expand = false) {
   vi.useFakeTimers();
   const click = vi.spyOn(HTMLElement.prototype, "click");
   document.title = title;
-  document.body.innerHTML = noRows;
+  document.body.innerHTML = html;
+  const toggle = document.querySelector("button.filter-button");
+  if (expand) toggle?.addEventListener("click", () => document.querySelector("dialog")!.setAttribute("open",""));
   const results: Snapshot[] = [];
   runInNewContext(source("webtrac-reader.js") + "\n" + source("content.js"), {
     document, window, URL, Date, location: new URL(job.bookingUrl), setTimeout, clearTimeout,
@@ -133,6 +160,29 @@ it("passes a settled empty public search through the packaged reader without cha
       } } }
   });
   await vi.advanceTimersByTimeAsync(26_000);
+  return {click,toggle,results};
+}
+
+it("passes a settled empty public search through the packaged reader without changing filters", async () => {
+  const {click,results}=await runPackaged(noRows);
   expect(results, JSON.stringify(results)).toMatchObject([{ status: "NO_AVAILABILITY", pageUrl: job.bookingUrl, slots: [] }]);
   expect(click).not.toHaveBeenCalled();
+});
+
+it("reveals the compact town criteria once, then verifies the visible filters and the empty result", async () => {
+  const {click,toggle,results}=await runPackaged(compact,true);
+  expect(click.mock.contexts).toEqual([toggle]);
+  expect(results).toMatchObject([{ status:"NO_AVAILABILITY", pageUrl:job.bookingUrl, slots:[] }]);
+});
+
+it("does not repeat an ineffective toggle or accept hidden values", async () => {
+  const {click,toggle,results}=await runPackaged(compact);
+  expect(click.mock.contexts).toEqual([toggle]);
+  expect(results).toMatchObject([{status:"READER_ERROR",slots:[],pageTitle:expect.stringContaining("after opening")}]);
+});
+
+it("does not accept a different party in a realigned dialog", async () => {
+  const {click,toggle,results}=await runPackaged(compact.replace(">2<",">4<"),true);
+  expect(click.mock.contexts).toEqual([toggle]);
+  expect(results).toMatchObject([{status:"PAGE_MISMATCH",slots:[]}]);
 });

@@ -433,6 +433,7 @@
     let slotsStableSince = null;
     let emptyStableSince = null;
     let windowNotice = null;
+    let criteriaOpened = false;
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
@@ -448,6 +449,11 @@
           }
           if (now - windowNotice.since >= 2_000) return notice;
         }
+      }
+      if (!criteriaOpened && reader?.revealAppliedCriteria?.(document, location.href, job)) {
+        criteriaOpened = true;
+        await delay(250);
+        continue;
       }
       // On a split calendar an unrelated date in the page text cannot
       // replace a missing or stale selection. Dated slots still prove themselves.
@@ -501,7 +507,8 @@
       }
       await delay(250);
     }
-    throw new Error(`The public page did not render ${targetDate} in time.`);
+    throw new Error(reader?.describeUnsettledSearch?.(document, job, criteriaOpened) ??
+      `The public page did not render ${targetDate} in time.`);
   }
 
   async function readSettledSnapshot(reader, job, deadline) {

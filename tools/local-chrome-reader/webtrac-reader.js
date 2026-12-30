@@ -6,6 +6,8 @@
   const SEARCH_PATH = /^\/webtrac\/web\/search\.html\/?$/;
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
   const NON_MEMBER_HEADING = "Non-Member Tee Time Search";
+  const TOWN_ACCESS_NOTICE =
+    /just a moment|checking your browser|security verification|access denied|verify you are human|captcha|turnstile|waiting room/i;
   const EMPTY_NON_MEMBER_SEARCH =
     "Your search did not return any matching results. Please try changing some of your filter settings and search again.";
   const CHALLENGE_TEXT =
@@ -208,6 +210,46 @@
     return dates.length === 1 && visible(dates[0]) && visibleText(dates[0]) === expectedDateLabel(job.targetDate);
   }
 
+  function townMatches(job, pageTitle) {
+    const location = /^Non-Member Tee Time Search - ([A-Za-z]+(?: [A-Za-z]+)*), ([A-Z]{2})$/.exec(pageTitle);
+    return !!location && job.courseKey === "webtrac:" + (location[2] + location[1].replaceAll(" ", "")).toLowerCase() +
+      "web.myvscloud.com";
+  }
+
+  // Compact WebTrac layouts move the applied filters into a closed dialog.
+  // Only reveal it. Never adjust a filter, submit the form or use a result action.
+  function revealAppliedCriteria(doc, pageUrl, job) {
+    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter") ||
+        !isAllowedPageUrl(job, pageUrl) || !townMatches(job, normalizeText(doc.title)) ||
+        doc.querySelector("dialog[open]") || TOWN_ACCESS_NOTICE.test(visibleText(doc.body))) return false;
+    const single = selector => {
+      const nodes = doc.querySelectorAll(selector);
+      return nodes.length === 1 ? nodes[0] : null;
+    };
+    const heading = single("form#grwebsearch h1#grwebsearch_nextgenheader");
+    const panel = single("form#grwebsearch #grwebsearch_nextgengroup1");
+    const date = single('button[id^="begindate_vm_"][id$="_button"]');
+    const toggle = single("button.filter-button");
+    const dialog = single('dialog.filters-dialog[aria-label="Search Filters"]');
+    if (!visible(heading) || visibleText(heading) !== NON_MEMBER_HEADING || !panel ||
+        !date || visible(date) || !dialog?.contains(date) || dialog.parentElement !== panel ||
+        !visible(toggle) || toggle.parentElement !== panel || toggle.disabled ||
+        !toggle.matches('button[type="button"][aria-haspopup="dialog"]') ||
+        toggle.matches('[aria-disabled="true"],[formaction],[form],[onclick]') ||
+        !/^Show Tee Time Search Criteria [1-9] applied$/.test(visibleText(toggle))) return false;
+    toggle.click();
+    return true;
+  }
+
+  function describeUnsettledSearch(doc, job, opened) {
+    if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return;
+    if (!townMatches(job, normalizeText(doc.title))) return "The public town search page did not appear.";
+    if (!doc.querySelector("#grwebsearch_nextgenheader")) return "The town calendar heading did not appear.";
+    if (opened) return "The town search criteria did not settle after opening the panel.";
+    if (doc.querySelector("dialog.filters-dialog:not([open])")) return "The town search criteria stayed collapsed.";
+    return "The town calendar did not confirm the requested day.";
+  }
+
   function nonMemberRow(row, job) {
     const columns = ["Course", "Date", "Time", "Holes", "Open Slots", "Item Action"];
     const headers = row.closest("table")?.rows[0]?.cells;
@@ -236,7 +278,6 @@
   }
 
   function readNonMemberSearch(documentRoot, job, result, pageTitle) {
-    const location = /^Non-Member Tee Time Search - ([A-Za-z]+(?: [A-Za-z]+)*), ([A-Z]{2})$/.exec(pageTitle);
     const headings = Array.from(documentRoot.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"))
       .filter(node => visible(node) && /tee time search/i.test(visibleText(node)));
     const single = selector => {
@@ -247,8 +288,7 @@
     const players = single('button[id^="numberofplayers_vm_"][id$="_button"]');
     const time = single('input[id^="begintime_vm_"][id$="_input"]');
     const results = single("#grwebsearch_nextgenfilterresultsgroup");
-    if (!location || job.courseKey !== "webtrac:" + (location[2] + location[1].replaceAll(" ", "")).toLowerCase() +
-        "web.myvscloud.com" ||
+    if (!townMatches(job, pageTitle) ||
         headings.length !== 1 || headings[0] !== heading || !heading.matches('h1,[role=heading][aria-level="1"]') ||
         visibleText(heading) !== NON_MEMBER_HEADING ||
         !hasAppliedSearchDate(documentRoot, job) || visibleText(players) !== String(job.players) ||
@@ -297,8 +337,7 @@
 
     const scope = new URL(job.bookingUrl).searchParams;
     if (scope.has("interfaceparameter")) {
-      if (/security verification|access denied|verify you are human|captcha|turnstile|waiting room/i.test(bodyText) ||
-          CHALLENGE_TEXT.test(pageTitle)) return result("ACCESS_CHALLENGE", []);
+      if (TOWN_ACCESS_NOTICE.test(bodyText) || TOWN_ACCESS_NOTICE.test(pageTitle)) return result("ACCESS_CHALLENGE", []);
       return readNonMemberSearch(documentRoot, job, result, pageTitle);
     }
     const rows = rowsForTargetDate(documentRoot, job.targetDate);
@@ -373,6 +412,8 @@
     SKIP_DATE_SELECTION: true,
     SKIP_PLAYER_SELECTION: true,
     countRenderedSlots,
+    revealAppliedCriteria,
+    describeUnsettledSearch,
     hasAppliedSearchDate,
     isAllowedPageUrl,
     readSnapshot
