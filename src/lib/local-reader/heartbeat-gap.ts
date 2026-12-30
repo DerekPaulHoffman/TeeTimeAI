@@ -27,6 +27,25 @@ function forwardUpgrade(from:string) {
   return !!version && version.localeCompare(liveReaderVersion,"en",{numeric:true})<0;
 }
 type PreviousReader={readerVersion:string;buildId:string;lastSeenAt?:Date};
+
+// Look up an idle update that arrived while an investigation still held its
+// course. A recent heartbeat alone cannot prove a change of reader.
+export async function signedUpdateAfter(tx:Prisma.TransactionClient,deviceId:string,completed:Date,
+  before:Date,now:Date) {
+  const device=deviceDigest(deviceId);
+  const row=await tx.automationRun.findFirst({where:{promptVersion:transitionVersion,
+    audit:{path:["device"],equals:device},startedAt:{gte:completed}},orderBy:[{startedAt:"desc"},{id:"desc"}]});
+  const event=transitionSchema.safeParse(row?.audit).data;
+  if(!row || !event?.eligible || row.status!=="COMPLETED" || row.outcome!==transitionOutcome ||
+     !row.runtimeVersion || !runtimeSha.test(row.runtimeVersion) || row.auditSchemaVersion!==1 ||
+     row.id!==transitionId(row.runtimeVersion,event) || +row.startedAt!==event.accepted ||
+     !row.completedAt || +row.completedAt!==event.accepted || event.device!==device ||
+     !forwardUpgrade(event.from) || event.to!==liveReaderBuildId || event.before<+completed ||
+     event.before>=event.after || event.after>event.accepted+5000 || event.accepted<=event.before ||
+     event.accepted>+before || event.accepted>+now || event.after-event.before>readerHeartbeatMaxAge ||
+     event.accepted-event.before>readerHeartbeatMaxAge)return null;
+  return {id:row.id,from:event.from,to:event.to,at:row.completedAt};
+}
 type ActivityWriter=Pick<Prisma.TransactionClient,"localReaderAgent">;
 type GapDatabase=Pick<typeof prisma,"localReaderAgent"|"$transaction">;
 async function databaseClock(tx:Pick<Prisma.TransactionClient,"$queryRaw">) {

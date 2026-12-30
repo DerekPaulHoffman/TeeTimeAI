@@ -9834,6 +9834,8 @@ export function inferHumanReviewReason(input: {
   if (input.kind === "BLOCKED_TOOLING") {
     return "AUTOMATION_STALLED";
   }
+  // A signed access denial takes precedence over the generic reader route.
+  if (input.failureClass === "CHALLENGE") return "CAPTCHA_OR_QUEUE";
   if (
     input.kind === "READER_CANDIDATE" ||
     input.failureClass === "READER_PARSER_MISSING"
@@ -9841,7 +9843,6 @@ export function inferHumanReviewReason(input: {
     return "READER_RELOAD_REQUIRED";
   }
   if (
-    input.failureClass === "CHALLENGE" ||
     input.bookingAccessMode === "CAPTCHA_OR_QUEUE" ||
     input.automationReason === "CAPTCHA_OR_QUEUE"
   ) {

@@ -24,6 +24,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
+import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
 import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
@@ -274,7 +275,11 @@ async function main() {
     // separate pass replaces interrupted evidence for already closed cases.
     if(!scheduled || !enabled()) return;
     const batch=await interruptedOutdoorChecks(prisma);
-    if(!batch.length || !enabled() || git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
+    if(!batch.length) {
+      await reviewLateReaderUpdate(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"));
+      return;
+    }
+    if(!enabled() || git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
     console.log({recheckingAfterRelease:batch.map(c=>c.name)});
     const id=await run(batch,true);
     if(!id)return;

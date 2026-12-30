@@ -345,6 +345,9 @@ describe("course monitoring lifecycle", () => {
       })
     ).toBe("READER_RELOAD_REQUIRED");
     expect(
+      inferHumanReviewReason({ kind: "READER_CANDIDATE", failureClass: "CHALLENGE" }),
+    ).toBe("CAPTCHA_OR_QUEUE");
+    expect(
       inferHumanReviewReason({
         kind: "FETCH_FAILED",
         failureClass: "CHALLENGE"
