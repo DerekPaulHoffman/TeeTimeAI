@@ -21,7 +21,10 @@ export function publicBookingLanding(course:{name:string;website:string;detected
   if(!/^\/book-(?:now|tee-times)\/?$/iu.test(final.pathname))return null;
   const unknown={reason:"NEEDS_RENDERED_REVIEW",urls:[] as string[]};
   const facts=outdoorSourceFacts(page,course.name);
-  if(home.pathname!=="/" || [home,final].some(u=>u.protocol!=="https:" || u.port || u.username ||
+  // The collector upgrades saved HTTP homepages before reading. The observed
+  // instructions must still be HTTPS on the same site, including a www redirect.
+  if(home.pathname!=="/" || !["http:","https:"].includes(home.protocol) || final.protocol!=="https:" ||
+      [home,final].some(u=>u.port || u.username ||
       u.password || u.hash || u.search) || home.hostname.replace(/^www\./,"")!==final.hostname.replace(/^www\./,"") ||
       !facts.namedCourse || facts.signInLink || /\b(?:captcha|verify you are human|security verification|waiting room)\b/iu.test(page.visibleText??""))
     return unknown;

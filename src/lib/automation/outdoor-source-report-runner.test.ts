@@ -65,10 +65,11 @@ it.each(["confirmed","unrelated","lookup failure","paused"])("requires exact sit
 const pierce={...row(1),name:"Pierce Park Greens",state:"ID",timeZone:"America/Boise",failure:"MISSING_SOURCE",
   address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",website:"https://www.pierceparkgreens.com/"};
 
-it.each(["public","book now"])("identifies the existing challenged calendar behind a %s button without reopening it",async mode=>{
+it.each([["public","https"],["book now","https"],["public","http"],["book now","http"]])(
+  "recognizes the same challenged calendar behind a %s button on a saved %s home",async(mode,scheme)=>{
   const base="https://town.ezlinksgolf.com/";
-  const course={...row(1),failure:"CHALLENGE",detectedBookingUrl:base+"index.html",website:"https://www.course1.example/"};
-  const finalUrl=row(1).website+(mode==="public"?"book-tee-times/":"book-now/");
+  const course={...row(1),failure:"CHALLENGE",detectedBookingUrl:base+"index.html",website:scheme+"://www.course1.example/"};
+  const finalUrl=mode==="public"?row(1).website+"book-tee-times/":"https://www.course1.example/book-now/";
   const links=mode==="public"?[
     {label:"For Public – Book Tee Times",url:base+"index.html#/search"},
     {label:"For Full Members – Book Tee Times",url:"https://townfull.ezlinksgolf.com/index.html#/search"},
@@ -112,6 +113,21 @@ it.each(["competing","member","login","different name","challenge","secret","pau
     await runOutdoorSourceReport();
     expect(outdoorReviewLeads(output(),+now)).toEqual([]);
     expect(mocks.official).not.toHaveBeenCalled();
+  });
+
+it.each(["http://www.course1.example/book-now/","https://other.example/book-now/",
+  "https://www.course1.example:8443/book-now/","https://secure@www.course1.example/book-now/",
+  "https://www.course1.example/book-now/?ref=private","https://www.course1.example/book-now/#private"])(
+  "rejects a downgrade or a change of site or scope to %s",async finalUrl=>{
+    const course={...row(1),failure:"CHALLENGE",detectedBookingUrl:"https://town.ezlinksgolf.com/index.html",
+      website:"http://www.course1.example/"};
+    const url="https://town.cps.golf/";
+    setup([1],[course]);
+    mocks.collect.mockResolvedValue({finalUrl,observedUrls:[url],visibleText:course.name+" | Public tee times",
+      linkCandidates:[{url:finalUrl,label:"Book Now"},{url,label:"Book Now"}]});
+    await runOutdoorSourceReport();
+    expect(output()[0]).toMatchObject({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+    expect(outdoorReviewLeads(output(),+now)).toEqual([]);
   });
 const guide=pierce.website+"play-a-round";
 const sheet="https://pierce-park-greens.book.teeitup.com/?course=41";
