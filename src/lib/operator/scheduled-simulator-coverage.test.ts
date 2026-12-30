@@ -66,12 +66,40 @@ function run(id: string, at = +now - 30 * minute) {
     completedAt: new Date(at), outcome: revalidationOutcomes.VERIFIED, audit };
 }
 const recipe = { id: "recipe", hash, courseId: offering(local).courseId, offeringId: local };
+function pending(id:string) {
+  const entry=offering(id),latest=report([]);
+  return {...latest,audit:{...latest.audit,pendingSimulatorChecks:[{
+    offeringId:id,source:fingerprint(entry),revision:entry.monitoringRevision,calendar:id===berlin,
+  }]}};
+}
 function seed(reports: unknown[], rows: unknown[] = [], history: unknown[] = [], recipes: unknown[] = []) {
   db.automationRun.findMany.mockImplementation(async ({ where }) => where.promptVersion === progressVersion ? reports : history);
   db.courseOffering.findMany.mockResolvedValue(rows);
   db.courseAccessRecipe.findMany.mockResolvedValue(recipes);
 }
 beforeEach(() => { vi.clearAllMocks(); });
+
+it("shows a new rental pair between reports without reusing pre-report proof or stale nominations",async()=>{
+  const nomination=pending(local),row=offering(local),pair=run(local,+now-5000);
+  const [item]=nomination.audit.pendingSimulatorChecks;
+  seed([nomination],[row],[pair],[recipe]);
+  expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual({
+    first:new Date(+now-7000),last:new Date(+now-6000),
+  });
+  for(const history of [[],[run(local)],[run(local,checked+2000)],[{...pair,status:"FAILED"}]]) {
+    seed([nomination],[row],history,[recipe]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+  }
+  for(const changes of [[item,item],[{...item,revision:5}],[{...item,source:hash}],[{...item,calendar:true}]]) {
+    seed([{...nomination,audit:{...nomination.audit,pendingSimulatorChecks:changes}}],[row],[pair],[recipe]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+  }
+  const other=run(direct),confirmed=report([direct]);
+  for(const bad of [[item,item],[{...item,source:"invalid"}],[{...item,offeringId:direct}]]) {
+    seed([{...confirmed,audit:{...confirmed.audit,pendingSimulatorChecks:bad}}],[offering(direct)],[other]);
+    expect((await loadScheduledSimulatorPairs(now)).has(offering(direct).courseId)).toBe(true);
+  }
+});
 
 describe("scheduled simulator coverage", () => {
   it("batches only nominated offerings and reports provider observations rather than completion or report times", async () => {
@@ -160,6 +188,40 @@ function calendar(observedAt: number) {
 describe("rolling calendar coverage", () => {
   const live = calendar(checked - minute), earlier = calendar(checked - 11 * minute);
   const latest = report([berlin], [live.read]), prior = report([berlin], [earlier.read], checked - 10 * minute);
+
+  it("requires two post-failure reads from one reader even while the server version is ahead",async()=>{
+    const lastFailure=checked-6*minute;
+    const returned=calendar(checked-3*minute);
+    const receipt={promptVersion:"simulator-calendar-first-return-v1",outcome:"calendar_first_return",status:"COMPLETED",
+      auditSchemaVersion:1,runtimeVersion:"b".repeat(40),startedAt:new Date(returned.read.observedAt),
+      completedAt:new Date(returned.read.observedAt+5000),audit:{...returned.read,lastFailure}};
+    const row={...live.row,lastFailureAt:new Date(lastFailure)};
+    const expected={first:receipt.startedAt,last:live.row.publicCalendar.observedAt};
+    seed([prior],[row],[receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    seed([latest,prior],[row],[receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    const outage={...prior,audit:{...pending(berlin).audit,checked:prior.audit.checked}};
+    seed([latest,outage],[row],[receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    seed([latest],[row],[receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    const old={...receipt,startedAt:new Date(lastFailure-20000),completedAt:new Date(lastFailure-15000),
+      audit:{...receipt.audit,lastFailure:lastFailure-60000,observedAt:lastFailure-20000}};
+    seed([prior],[row],[old,receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)).toEqual(expected);
+    seed([pending(berlin)],[{...calendar(+now-1000).row,lastFailureAt:row.lastFailureAt}],[receipt]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)?.first).toEqual(receipt.startedAt);
+    seed([prior],[{...returned.row,lastFailureAt:row.lastFailureAt}],[receipt]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    for(const history of [[],[receipt,receipt],[{...receipt,status:"FAILED"}],[{...receipt,completedAt:expected.last}],
+      [{...receipt,promptVersion:"simulator-calendar-recovery-v1"}],
+      ...[{lastFailure:lastFailure-1},{offeringId:direct},{readerVersion:"b".repeat(40)},{source:hash},
+        {revision:1},{observedAt:live.read.observedAt},{dates:["2026-12-23"]}].map(diff=>[{...receipt,audit:{...receipt.audit,...diff}}])]) {
+      seed([prior],[row],history);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+  });
 
   it("keeps both kinds of paired evidence when the report finishes during the operator read", async () => {
     const overlap = { ...report([berlin, direct], [live.read]), completedAt: new Date(+now + 108) };

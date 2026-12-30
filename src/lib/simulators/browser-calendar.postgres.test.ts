@@ -12,7 +12,7 @@ import { readBrowserCalendar } from "./browser-calendar-availability";
 import { calendarFailureVersion } from "./browser-calendar-service";
 import { calendarRestorationOutcome, calendarRestorationSchema, calendarRestorationVersion } from "./calendar-restoration";
 import { calendarRecoveryVersion } from "./calendar-recovery";
-import { transitionVersion } from "./calendar-reader-transition";
+import { firstReturnVersion, transitionVersion } from "./calendar-reader-transition";
 import { calendarCoverageGapSchema, calendarCoverageGapVersion, hasCalendarCoverageGapSince } from "./calendar-coverage-gap";
 
 const url = process.env.SIMULATOR_TEST_DATABASE_URL;
@@ -215,6 +215,10 @@ it.skipIf(!url)(
       const before = Date.now();
       expect((await post({ ...report, job: await recheck() })).status).toBe(200);
       const verifying = await prisma.simulatorCalendar.findUniqueOrThrow({ where: { offeringId: id } });
+      const returned=await prisma.automationRun.findMany({where:{promptVersion:firstReturnVersion,
+        audit:{path:["offeringId"],equals:id}}});
+      expect(returned).toMatchObject([{status:"COMPLETED",outcome:"calendar_first_return",
+        startedAt:verifying.observedAt,audit:{readerVersion:verifying.readerVersion,offeringId:id}}]);
       expect(+verifying.nextCheckAt).toBeGreaterThanOrEqual(before + 60_000);
       expect(+verifying.nextCheckAt).toBeLessThanOrEqual(Date.now() + 60_000);
       expect((await sessions()).status).toBe("UNAVAILABLE");
@@ -253,7 +257,7 @@ it.skipIf(!url)(
       expect(await prisma.automationRun.count({where:{promptVersion:calendarRecoveryVersion,
         audit:{path:["offeringId"],equals:id}}})).toBe(0);
     } finally {
-      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:{in:[calendarCoverageGapVersion,calendarFailureVersion,calendarRestorationVersion,transitionVersion]},
+      if (offeringId) await prisma.automationRun.deleteMany({where:{promptVersion:{in:[calendarCoverageGapVersion,calendarFailureVersion,calendarRestorationVersion,transitionVersion,firstReturnVersion]},
         audit:{path:["offeringId"],equals:offeringId}}});
       await prisma.course.delete({ where: { id: course.id } });
       vi.unstubAllEnvs();

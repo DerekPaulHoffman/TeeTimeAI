@@ -88,12 +88,16 @@ const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering
   o.offering.course.updatedAt.toISOString()===r.courseUpdatedAt && (o.active?.record.id??null)===r.recipeId &&
   (o.active?.record.hash??null)===r.recipeHash;
 
-// A missed slot leaves the offering's updatedAt untouched. Ordering only by
-// that field can give both checks to the same two venues indefinitely.
+// The retry for an incomplete read may be due before an older hourly check.
+// These are ordering hints only. Recheck the latest receipt under the lock.
 export function orderSimulatorRevalidations<T extends {id:string;course:{stateCode:string|null}}>(
-  candidates:readonly T[],recent:readonly {id:string;attempted:Date}[]) {
-  const last=new Map(recent.map(r=>[r.id,+r.attempted]));
-  return [...candidates].sort((a,b)=>(last.get(a.id)??0)-(last.get(b.id)??0) ||
+  candidates:readonly T[],recent:readonly {id:string;attempted:Date;due?:string|null}[]) {
+  const last=new Map(recent.map(r=>{
+    const due=z.iso.datetime().safeParse(r.due);
+    return [r.id,{attempted:+r.attempted,due:due.success?Math.max(+r.attempted,Date.parse(due.data)):+r.attempted}];
+  }));
+  return [...candidates].sort((a,b)=>(last.get(a.id)?.due??0)-(last.get(b.id)?.due??0) ||
+    (last.get(a.id)?.attempted??0)-(last.get(b.id)?.attempted??0) ||
     Number(b.course.stateCode==="CT")-Number(a.course.stateCode==="CT"));
 }
 // Detached health checks have no customer date. A holiday can publish no
@@ -134,11 +138,12 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
     select:{id:true,course:{select:{stateCode:true}}},take:8});
   if(!mayStart()) return null;
-  const recent=candidates.length<2?[]:await prisma.$queryRaw<{id:string;attempted:Date}[]>`
-    SELECT audit->>'offeringId' AS id, MAX("startedAt") AS attempted FROM "AutomationRun"
+  const recent=candidates.length<2?[]:await prisma.$queryRaw<{id:string;attempted:Date;due:string|null}[]>`
+    SELECT DISTINCT ON (audit->>'offeringId') audit->>'offeringId' AS id, "startedAt" AS attempted,
+      CASE WHEN status='COMPLETED' THEN audit->>'nextCheckAt' END AS due FROM "AutomationRun"
     WHERE "promptVersion"=${revalidationVersion} AND "startedAt" >= (now() at time zone 'utc')-interval '1 day'
       AND audit->>'offeringId'=ANY(${candidates.map(c=>c.id)}::text[])
-    GROUP BY audit->>'offeringId'`;
+    ORDER BY audit->>'offeringId', "startedAt" DESC, "AutomationRun".id DESC`;
   for(const candidate of orderSimulatorRevalidations(candidates,recent)) {
     if (!mayStart()) return null;
     const claimed=await prisma.$transaction(async tx=>{
@@ -340,9 +345,11 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
   return unconfirmedRevalidation(r,r.date,"CAPACITY_BUSY",now());
 }
 
+type GridIssue={category:"DEADLINE"|"INCOMPLETE"|"INVALID_RESULT"|"EXCEPTION";totalMs:number;budgetMs:number;
+  stage?:string;pendingReads?:number;elapsedMs?:number};
 export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
   deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date;firstRead?:RevalidationObservation;
-    onIncompleteGrid?:(detail:{stage:string;pendingReads?:number;elapsedMs?:number})=>void}={}) {
+    onIncompleteGrid?:(detail:GridIssue)=>void}={}) {
   const r=current.reservation,o=current.offering,now=deps.now??(()=>new Date());
   const date=second && r.adjacentDays?addIsoDateDays(r.date,1):r.date;
   if (!same(current,r) || !current.active || r.transport!=="LOCAL_RECIPE") return unconfirmedRevalidation(r,date,"UNSUPPORTED_SOURCE",now());
@@ -366,6 +373,16 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     ? Math.max(normalEnd,Math.min(normalEnd+20_000,reservedAt+2*window.budget))
     : normalEnd);
   if(!Number.isFinite(deadline) || deadline<=+started) return unconfirmedRevalidation(r,date,"RESERVATION_EXPIRED",started);
+  const unconfirmed=(category:GridIssue["category"],grid?:Pick<GridIssue,"stage"|"pendingReads"|"elapsedMs">)=>{
+    const at=now();
+    if(adapter?.family==="MINDBODY" && deps.onIncompleteGrid) {
+      try {
+        deps.onIncompleteGrid({category:+at>=deadline?"DEADLINE":category,totalMs:Math.max(0,+at-+started),
+          budgetMs:deadline-+started,...(grid?{stage:grid.stage,pendingReads:grid.pendingReads,elapsedMs:grid.elapsedMs}:{})});
+      } catch { /* Local diagnostics must not change the verification result. */ }
+    }
+    return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",at);
+  };
   try {
     const result=accessExecutionResultSchema.parse(await (deps.execute??executeAccessRecipe)(current.active.recipe,{
       date,timeZone:o.course.timeZone,players:1,durationMinutes:60,
@@ -386,19 +403,18 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     // Keep this diagnostic local. Never put URLs or raw errors in scheduled
     // output or change the proof or retry decision based on pending assets.
     const grid=result.evidence.diagnostic?.mindbodyReplay;
-    if(!result.complete && adapter?.family==="MINDBODY" && grid)
-      deps.onIncompleteGrid?.({stage:grid.stage,pendingReads:grid.pendingReads,elapsedMs:grid.elapsedMs});
-    if (!result.complete || !["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
+    if(!result.complete)return unconfirmed("INCOMPLETE",grid);
+    if (!["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
         result.slots.some(s=>!s.endsAt || !s.resourceId || s.bookingUrl!==o.bookingUrl ||
           (adapter?.family==="PLAYBYPOINT" ?
             !r.adjacentDays || !adapter.resources.some(resource=>resource.id===s.resourceId) ||
             s.sourceId!==["playbypoint",adapter.facilityId,s.resourceId,s.startsAt].join("-") :
             !s.productId) ||
           Date.parse(s.endsAt)-Date.parse(s.startsAt)!==3600000 || Date.parse(s.startsAt)<=+now() ||
-          getCourseLocalDate(new Date(s.startsAt),o.course.timeZone)!==date)) return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",now());
+          getCourseLocalDate(new Date(s.startsAt),o.course.timeZone)!==date)) return unconfirmed("INVALID_RESULT");
     const proof=unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",new Date(result.observedAt));
     return revalidationObservationSchema.parse({...proof,status:"VERIFIED",starts:result.slots.length,reason:undefined});
-  } catch {return unconfirmedRevalidation(r,date,"PROVIDER_UNCONFIRMED",now());}
+  } catch {return unconfirmed("EXCEPTION");}
 }
 
 export async function settleSimulatorRevalidation(reservation:RevalidationReservation,observations:unknown) {

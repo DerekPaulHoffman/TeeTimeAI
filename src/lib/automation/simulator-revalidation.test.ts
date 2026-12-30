@@ -83,6 +83,18 @@ it("rotates past a busy pair and prioritizes Connecticut within the untried grou
   const recent=[{id:"busy1",attempted:now},{id:"busy2",attempted:now},{id:"earlier",attempted:new Date(+now-600000)}];
   expect(orderSimulatorRevalidations(rows,recent).map(c=>c.id)).toEqual(["ct","new","earlier","busy1","busy2"]);
 });
+it("orders the next eligible checks by deadline without letting a repeat failure jump older deadlines",()=>{
+  const rows=["hourly","retry","overdue","untried"].map(id=>({id,course:{stateCode:"MA"}}));
+  const times=(id:string,attempted:string,due:string|null)=>({id,attempted:new Date("2026-12-30T"+attempted+":00Z"),
+    due:due && "2026-12-30T"+due+":00Z"});
+  const recent=[times("hourly","16:39","17:39"),times("retry","17:19","17:38"),times("overdue","16:55","17:30")];
+  const order=()=>orderSimulatorRevalidations(rows,recent).map(row=>row.id);
+  expect(order()).toEqual(["untried","overdue","retry","hourly"]);
+  recent[1]=times("retry","17:40","18:10");
+  expect(order()).toEqual(["untried","overdue","hourly","retry"]);
+  recent[1].due="invalid";
+  expect(order()).toEqual(["untried","overdue","hourly","retry"]);
+});
 it("limits detached eligibility and claims one exact current venue reservation",async()=>{
   expect(simulatorRevalidationScope([id],now)).toMatchObject({monitoringState:"HEALTHY",publicCalendar:null,
     simulatorSupportIncident:{status:"RESOLVED"},preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},observationToken:null});
@@ -384,9 +396,24 @@ it("revalidates the saved MINDBODY appointment grid on one date and its establis
         rawBytes:1234,rawHtmlClosed:true}}}});
   const failed=await observeSimulatorRevalidationRecipe(current as unknown as Parameters<typeof observeSimulatorRevalidationRecipe>[0],
     false,{execute,now:()=>now,onIncompleteGrid});
-  expect(onIncompleteGrid).toHaveBeenCalledWith({stage:"WAIT_GRID",pendingReads:67,elapsedMs:12000});
+  expect(onIncompleteGrid).toHaveBeenCalledWith({stage:"WAIT_GRID",pendingReads:67,elapsedMs:12000,
+    category:"INCOMPLETE",totalMs:0,budgetMs:120000});
   expect(failed).toMatchObject({status:"UNCONFIRMED",starts:0,reason:"PROVIDER_UNCONFIRMED",date:r.date});
   expect(failed).not.toHaveProperty("stage");
+  const target=current as unknown as Parameters<typeof observeSimulatorRevalidationRecipe>[0];
+  const failure=async(ms:number)=>{
+    const end=new Date(+now+ms);
+    const clock=vi.fn().mockReturnValueOnce(now).mockReturnValue(end);
+    execute.mockRejectedValueOnce(Error("secret-raw-message"));
+    const outcome=await observeSimulatorRevalidationRecipe(target,false,{execute,now:clock,onIncompleteGrid});
+    expect(outcome).toMatchObject({status:"UNCONFIRMED",reason:"PROVIDER_UNCONFIRMED",starts:0});
+    return onIncompleteGrid.mock.calls.at(-1)![0];
+  };
+  expect(await failure(31000)).toEqual({category:"EXCEPTION",totalMs:31000,budgetMs:120000});
+  expect(await failure(120003)).toEqual({category:"DEADLINE",totalMs:120003,budgetMs:120000});
+  expect(JSON.stringify(onIncompleteGrid.mock.calls)).not.toContain("secret");
+  onIncompleteGrid.mockImplementation(()=>{throw Error("logging unavailable");});
+  await failure(1000);
 });
 it("lets a slow second Mindbody grid finish using only the same verified pair's spare time",async()=>{
   const f=fixture(),hash="b".repeat(64),booking="https://clients.mindbodyonline.com/classic/ws?studioid=12345&stype=-9";

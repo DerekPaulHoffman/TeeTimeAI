@@ -217,6 +217,17 @@ it("requires exact roster membership and accepts each watched limit once without
   ];
   const watchedLimits=roster.outdoor.map(id=>watch(id));
   const input={...tick(),...countRecoveries(entries,t),watchedLimits,...accountForVenues(roster,entries,[],t,watchedLimits)};
+  const venue={id:roster.simulators[0],kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
+    publicCalendar:null,supportedDurationsMinutes:[60],monitoringRevision:5} as unknown as CourseOffering & {publicCalendar:null};
+  const rechecking=entries.map(e=>e.id===venue.id?{...e,pendingValidation:true}:e);
+  const nomination=accountForVenues(roster,rechecking,[],t,watchedLimits,[venue]);
+  const waiting=sampleSchema.parse(measure({...input,...nomination,...countRecoveries(rechecking,t)},null));
+  expect(waiting.pendingSimulatorChecks).toEqual([{offeringId:venue.id,revision:5,calendar:false,
+    source:getSimulatorOfferingSourceFingerprint(venue)}]);
+  expect(waiting).toMatchObject({since:null,simulators:7,today:7,week:7});
+  expect(waiting.venueCoverage?.simulators).not.toContain(venue.id);
+  const neverVerified=rechecking.map(e=>e.id===venue.id?{...e,proof:null}:e);
+  expect(accountForVenues(roster,neverVerified,[],t,watchedLimits,[venue]).pendingSimulatorChecks).toBeUndefined();
   const prior=sampleSchema.parse(measure(input,null));
   expect(prior).toMatchObject({since:t,outdoor:0,simulators:8,today:8,week:8,interruptions:[]});
   expect(measure({...input,checked:t+600000,dispatch:t+590000,chrome:t+590000,calendars:t+590000},prior))

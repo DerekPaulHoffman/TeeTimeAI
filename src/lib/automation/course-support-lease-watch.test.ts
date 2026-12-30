@@ -1,6 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { runCourseSupportLeaseWatch } from "@/lib/automation/course-support-lease-watch";
+import { contractRenewalTiming, runCourseSupportLeaseWatch } from "@/lib/automation/course-support-lease-watch";
+import { sanitizeResponderValue } from "./course-support-responder-policy";
+
+describe("active implementation renewal timing",()=>{
+  const at=Date.parse("2026-12-30T12:00:00.000Z");
+  const expiry="2026-12-30T12:15:00.000Z";
+  it("subtracts time already spent recovering and bounds waits on the existing test handle",()=>{
+    const expected={action:"CHECK_BEFORE_WAIT",checkAt:"2026-12-30T12:03:00.000Z",
+      renewByAt:"2026-12-30T12:04:00.000Z",nextPollMs:60000};
+    expect(contractRenewalTiming(expiry,at)).toEqual(expected);
+    expect(sanitizeResponderValue({renewal:contractRenewalTiming(expiry,at+170000)}))
+      .toEqual({renewal:{...expected,nextPollMs:10000}});
+    expect(contractRenewalTiming(expiry,at+180000)).toEqual({...expected,action:"RENEW_IF_ACTIVE",nextPollMs:0});
+    expect(contractRenewalTiming(expiry,at+899999)).toEqual({...expected,action:"RENEW_IF_ACTIVE",nextPollMs:0});
+    expect(contractRenewalTiming("2026-12-30T12:18:00.000Z",at+180000))
+      .toMatchObject({checkAt:"2026-12-30T12:06:00.000Z",nextPollMs:60000});
+  });
+  it("gives no more time on sleep through expiry, clock rollback or invalid proof",()=>{
+    for(const time of [at-1,at+900000,at+3600000,NaN]){
+      expect(contractRenewalTiming(expiry,time)).toEqual({action:"STOP",nextPollMs:0});
+    }
+    for(const value of ["",null,"invalid","2026-12-30T12:15:00"]){
+      expect(contractRenewalTiming(value,at)).toEqual({action:"STOP",nextPollMs:0});
+    }
+  });
+});
 
 describe("runCourseSupportLeaseWatch", () => {
   it("returns the exact initial no-write path precondition instead of claiming ownership loss or retrying it", async () => {

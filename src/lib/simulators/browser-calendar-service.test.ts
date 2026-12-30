@@ -140,6 +140,28 @@ it("refreshes healthy successes after 180 seconds and leaves failure/initial ver
 });
 
 const runtime="b".repeat(40);
+it("retains the first signed read after an outage without granting a recovery",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+  const offering=row(400000);
+  offering.monitoringState="DEGRADED_RETRYING";
+  offering.lastFailureAt=new Date(+now-215000);
+  const state=offering.publicCalendar;
+  state.failure="PAGE";
+  state.days=null;
+  state.observedAt=new Date(+now-220000);
+  await settle(offering);
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:{
+    promptVersion:"simulator-calendar-first-return-v1",runtimeVersion:runtime,auditSchemaVersion:1,
+    status:"COMPLETED",outcome:"calendar_first_return",startedAt:state.leaseStartedAt,completedAt:now,
+    audit:{offeringId:offering.id,revision:3,source:state.sourceFingerprint,readerVersion:version,
+      observedAt:+state.leaseStartedAt!,lastFailure:+offering.lastFailureAt,dates:[date]},
+  }});
+  expect(tx.courseOffering.update).toHaveBeenCalledWith(expect.objectContaining({data:{monitoringState:"VERIFYING"}}));
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
+  for(const change of [{lastFailureAt:null},{monitoringVerifiedAt:null},{lastFailureAt:now}])
+    await settle({...offering,...change});
+  expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
+});
 it("keeps only the first new reader observation and gives no restoration credit",async()=>{
   vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
   const offering=row();

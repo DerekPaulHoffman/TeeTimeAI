@@ -324,6 +324,8 @@ describe("original Desktop full-repair continuation", () => {
           previous = offset;
         }
         expect(text).toContain("send or queue email");
+        for(const hint of ["renewal.checkAt","renewal.nextPollMs","same test handle","matching expiry"])
+          expect(text).toContain(hint);
         expect(text).toContain("failed protected");
         expect(text).not.toMatch(/--current-runtime|--watch|git push|--force|verify-release/);
       }

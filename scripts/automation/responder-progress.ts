@@ -173,7 +173,7 @@ async function main(){
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,
-    ...accountForVenues(roster,entries,[...calendarEvidence.values()].map(e=>e.read),checked,watchedLimits),
+    ...accountForVenues(roster,entries,[...calendarEvidence.values()].map(e=>e.read),checked,watchedLimits,rentals),
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerTransitionUnverified:readerGaps.unverifiedTransition,
     readerGapCheckedAt:readerGaps.checkedAt,readerObservedAt:readerGaps.observedAt,

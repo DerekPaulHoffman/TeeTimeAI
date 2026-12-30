@@ -1,5 +1,20 @@
+import { COURSE_SUPPORT_BATCH_LEASE_MS } from "./course-support-responder-policy";
+
 export const DEFAULT_COURSE_SUPPORT_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1_000;
 export const DEFAULT_COURSE_SUPPORT_LEASE_WATCH_MINUTES = 45;
+
+// The packet is read-only. Re-reading one cannot extend the owner's time.
+// Leave one minute for the next one-shot heartbeat and packet check.
+export function contractRenewalTiming(leaseExpiresAt: string | null, now: number) {
+  const expiry=leaseExpiresAt ? Date.parse(leaseExpiresAt) : NaN;
+  if (!Number.isSafeInteger(now) || now<=0 || !Number.isFinite(expiry) ||
+      new Date(expiry).toISOString()!==leaseExpiresAt || expiry<=now || expiry-now>COURSE_SUPPORT_BATCH_LEASE_MS)
+    return {action:"STOP",nextPollMs:0};
+  const renewBy=expiry-COURSE_SUPPORT_BATCH_LEASE_MS+DEFAULT_COURSE_SUPPORT_HEARTBEAT_INTERVAL_MS;
+  const checkAt=renewBy-60_000;
+  return {action:now>=checkAt?"RENEW_IF_ACTIVE":"CHECK_BEFORE_WAIT",checkAt:new Date(checkAt).toISOString(),
+    renewByAt:new Date(renewBy).toISOString(),nextPollMs:Math.max(0,Math.min(60_000,checkAt-now))};
+}
 
 export async function runCourseSupportLeaseWatch(input: {
   maxMinutes?: number;

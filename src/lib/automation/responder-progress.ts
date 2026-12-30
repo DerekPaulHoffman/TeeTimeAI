@@ -95,6 +95,10 @@ export const sampleSchema = z.object({
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
   venueCoverage:venueCoverage.optional(),
+  // Prior repairs waiting on fresh proof. These are never part of the
+  // verified count or the unattended interval until the next sample.
+  pendingSimulatorChecks:z.array(z.object({offeringId:id,source:z.string().regex(/^[a-f0-9]{64}$/),
+    revision:count,calendar:z.boolean()}).strict()).max(8).catch([]).optional(),
   priorObservation:z.object({since:z.number().nullable(),checked:z.number(),samples:z.number().int(),
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
@@ -284,14 +288,25 @@ function confirmedRecovery(e:Entry,checked:number) {
 }
 
 export function accountForVenues(roster:{outdoor:string[];simulators:string[]},entries:(Entry & {id:string})[],
-    calendarReads:CalendarRead[],checked:number,watchedLimits:readonly string[]|null) {
+    calendarReads:CalendarRead[],checked:number,watchedLimits:readonly string[]|null,
+    rentals:readonly (CourseOffering & {publicCalendar:SimulatorCalendar|null})[] = []) {
   const ids=(kind:Entry["kind"])=>entries.filter(e=>e.kind===kind);
   const sameIds=(expected:string[],rows:{id:string}[])=>expected.length===rows.length &&
     new Set(rows.map(row=>row.id)).size===expected.length && rows.every(row=>expected.includes(row.id));
   const complete=sameIds(roster.outdoor,ids("outdoor")) && sameIds(roster.simulators,ids("simulator")) &&
     (!watchedLimits || watchedLimits.every(key=>roster.outdoor.includes(watchedCourse(key,checked)??"")));
   const confirmed=(kind:Entry["kind"])=>ids(kind).filter(e=>confirmedRecovery(e,checked)).map(e=>e.id);
-  return {complete,venueCoverage:{outdoor:confirmed("outdoor"),simulators:confirmed("simulator"),calendarReads}};
+  const pendingSimulatorChecks=complete ? ids("simulator").flatMap(e=>{
+    if(!e.pendingValidation || !e.proof || e.proof<=0 || e.proof>checked)return [];
+    const o=rentals.find(o=>o.id===e.id);
+    if(!o || !o.active || o.kind!=="SIMULATOR" || o.monitoringMode!=="AUTOMATIC" || o.publicAccessStatus!=="PUBLIC")return [];
+    const calendar=!!o.publicCalendar;
+    if(!e.healthy && !(calendar && o.lastFailureAt && +o.lastFailureAt<=checked &&
+        (o.monitoringState==="DEGRADED_RETRYING" || o.monitoringState==="VERIFYING")))return [];
+    return [{offeringId:o.id,source:getSimulatorOfferingSourceFingerprint(o),revision:o.monitoringRevision,calendar}];
+  }) : [];
+  return {complete,venueCoverage:{outdoor:confirmed("outdoor"),simulators:confirmed("simulator"),calendarReads},
+    ...(pendingSimulatorChecks.length?{pendingSimulatorChecks}:{})};
 }
 
 export function countRecoveries(entries: Entry[], checked:number) {
@@ -354,8 +369,12 @@ export function originalCalendarEvidence(row:CourseOffering,state:SimulatorCalen
     first.source===read.source && first.revision===read.revision && first.dates.some(d=>read.dates.includes(d));
   // A healthy first refresh on a new reader is activity. A second read on
   // that release is required before coverage can be credited.
+  // After a failure the preceding sample can predate the outage, or be
+  // missing altogether. Look up the first independently accepted return
+  // only when neither ordinary proof path supplies a pair.
   const transition=fromHistory && first.readerVersion!==read.readerVersion
-    ? {previous:first,live:read,lastFailure:after} : undefined;
+    ? {previous:first,live:read,lastFailure:after}
+    : !fromHistory && !fromReceipt && after>0 ? {previous:null,live:read,lastFailure:after} : undefined;
   return {read,paired:fromReceipt || (fromHistory && !transition),transition};
 }
 

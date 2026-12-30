@@ -17,7 +17,7 @@ import {
   type CalendarJob,
 } from "./browser-calendar";
 import { calendarRecoveryVersion, confirmCalendarPair } from "./calendar-recovery";
-import { calendarReaderTransition } from "./calendar-reader-transition";
+import { calendarFirstReturn, calendarReaderTransition } from "./calendar-reader-transition";
 import { getAutomationRuntimeVersion } from "@/lib/automation/runtime-version";
 import { eligibleCalendar } from "./browser-calendar-availability";
 import { calendarCoverageGap, calendarCoverageGapOutcome, calendarCoverageGapVersion } from "./calendar-coverage-gap";
@@ -176,6 +176,14 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
       // failure backoff and normal polling. Each read acquires its own slot.
       const recovering = days && state.failure && row.monitoringState === "DEGRADED_RETRYING" &&
         row.monitoringVerifiedAt && state.sourceFingerprint === state.leaseSource;
+      if (recovering && days && row.lastFailureAt && row.monitoringVerifiedAt && row.monitoringVerifiedAt < row.lastFailureAt) {
+        const first = calendarFirstReturn({
+          offeringId: row.id, source: state.leaseSource, revision: row.monitoringRevision,
+          observedAt: +observedAt, dates: days.map(day => day.date),
+          lastFailure: +row.lastFailureAt, readerVersion: version,
+        }, acceptedAt, getAutomationRuntimeVersion());
+        if (first) await tx.automationRun.create({ data: first });
+      }
       const nextCheckAt = recovering ? new Date(+acceptedAt + 60_000)
         : new Date(+observedAt + (days && (alreadyVerified || pair) ? 180_000 : 210_000));
       await tx.simulatorCalendar.update({

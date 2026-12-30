@@ -58,7 +58,7 @@ import {
   shouldRecordAutomationWorkerCycle,
   startAutomationWorker
 } from "@/lib/automation/worker-state";
-import { runCourseSupportLeaseWatch } from "@/lib/automation/course-support-lease-watch";
+import { contractRenewalTiming, runCourseSupportLeaseWatch } from "@/lib/automation/course-support-lease-watch";
 import type { CourseSupportEvidenceRefreshReason } from "@/lib/automation/course-support-closeout-errors";
 import {
   assertCourseSupportVerificationWatchFlags,
@@ -823,11 +823,14 @@ export async function runCourseSupportClaimWithImmediateReplan<T, U>(
 async function packet(args: string[]) {
   const ownerThreadId = requireOwnerThread(args);
   const batchId = await resolveBatchId(args);
-  return getCourseSupportBatchPacket({
+  const result = await getCourseSupportBatchPacket({
     batchId,
     leaseToken: await getOwnedCourseSupportLeaseToken({ batchId, ownerThreadId }),
     ownerThreadId
   });
+  return result.outcome === "ready" && result.retainedContractPaths?.length
+    ? { ...result, renewal: contractRenewalTiming(result.ownedLeaseSnapshotAt, Date.now()) }
+    : result;
 }
 
 async function inspectProviderContract(args: string[]) {

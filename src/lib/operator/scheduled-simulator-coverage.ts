@@ -11,6 +11,7 @@ import {
 } from "@/lib/automation/simulator-revalidation-observation";
 import { prisma } from "@/lib/prisma";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
+import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { previousCalendarReads, type TransitionCandidate } from "@/lib/simulators/calendar-reader-transition";
 
 type Offering = RevalidationCurrentOffering & { publicCalendar: SimulatorCalendar | null };
@@ -45,15 +46,15 @@ function calendarPair(row: Offering, latest: Progress, previous: Progress | null
   // the first read. Never let a second report turn one read into a pair.
   const same = retained[0].observedAt === +state.observedAt;
   const prior = same ? previous : latest;
-  if (!prior || prior.cohort !== latest.cohort) return;
+  if (prior && prior.cohort !== latest.cohort) return;
   const proof = originalCalendarEvidence(row, state, zone, same ? latest.checked : +now, prior, []);
-  const first = prior.venueCoverage?.calendarReads.find(r => r.offeringId === row.id);
-  if (!proof || !first) return;
+  const first = prior?.venueCoverage?.calendarReads.find(r => r.offeringId === row.id);
+  if (!proof) return;
   if (same && (retained[0].source !== proof.read.source || retained[0].revision !== proof.read.revision ||
       retained[0].readerVersion !== proof.read.readerVersion ||
       retained[0].dates.join() !== proof.read.dates.join())) return;
   if (proof.transition) updates.push(proof.transition);
-  if (!proof.paired || first.readerVersion !== proof.read.readerVersion) return;
+  if (!proof.paired || !first || first.readerVersion !== proof.read.readerVersion) return;
   return { first: new Date(first.observedAt), last: state.observedAt };
 }
 
@@ -112,7 +113,15 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
   // If the first new observation was sampled before its confirmation, the
   // latest report still nominates the rolling calendar, but no longer lists
   // it as verified. Retain the prior membership only across that transition.
-  const ids = [...latest.venueCoverage.simulators];
+  // A report can capture the cooldown before the very next pair succeeds.
+  // Restrict lookups to previously repaired offerings with a matching live
+  // binding. A nomination never counts as an observation on its own.
+  const pending = new Map((latest.pendingSimulatorChecks ?? []).map(p => [p.offeringId, p]));
+  if (pending.size !== (latest.pendingSimulatorChecks?.length ?? 0) ||
+      pending.size + latest.venueCoverage.simulators.length > 8 ||
+      [...pending.keys()].some(id => latest.venueCoverage!.simulators.includes(id) ||
+        latest.venueCoverage!.outdoor.includes(id))) pending.clear();
+  const ids = [...latest.venueCoverage.simulators, ...pending.keys()];
   if (previous?.cohort === latest.cohort) {
     for (const read of latest.venueCoverage.calendarReads) {
       const before = previous.venueCoverage?.calendarReads.filter(r => r.offeringId === read.offeringId);
@@ -139,7 +148,15 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
   for (const row of offerings) {
     if (!ids.includes(row.id) || row.simulatorSupportIncident?.status !== "RESOLVED" ||
         offerings.some(other => other !== row && other.courseId === row.courseId)) continue;
+    const waiting = pending.get(row.id);
+    if (waiting && (waiting.source !== getSimulatorOfferingSourceFingerprint(row) ||
+        waiting.revision !== row.monitoringRevision || waiting.calendar !== !!row.publicCalendar)) continue;
     if (row.providerFamilyKey === browserFamily) {
+      if (waiting && !latest.venueCoverage.calendarReads.some(read => read.offeringId === row.id)) {
+        const proof = originalCalendarEvidence(row, row.publicCalendar, row.course.timeZone, +now, null, []);
+        if (proof?.transition && proof.read.observedAt > latest.checked) updates.push(proof.transition);
+        continue;
+      }
       const pair = calendarPair(row, latest, previous, now, updates);
       if (pair) pairs.set(row.courseId, pair);
     } else if (!row.publicCalendar && !latest.venueCoverage?.calendarReads.some(r => r.offeringId === row.id)) {
@@ -150,6 +167,8 @@ export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string
   for (const row of offerings) {
     const first = firstReads.get(row.id), last = row.publicCalendar?.observedAt;
     if (first && last) pairs.set(row.courseId, { first, last });
+    const waiting = pending.get(row.id), pair = pairs.get(row.courseId);
+    if (waiting && pair && +(waiting.calendar ? pair.last : pair.first) <= latest.checked) pairs.delete(row.courseId);
   }
   return pairs;
 }
