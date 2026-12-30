@@ -66,6 +66,8 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   let pollTimer;
   let executionTimer;
   let calendarTimer;
+  let drainTimer;
+  let lastDrainNonce;
   let pollPromise;
   let pollController;
   let workerPrepared = false;
@@ -83,6 +85,24 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
   };
   const emit = (event, detail = {}) => onEvent({ event, active: active.size, ...detail });
   const drainRequest = () => { try { return readDrain(); } catch { return null; } };
+  function cancelDrainPoll() {
+    if (drainTimer !== undefined) timers.clearTimeout(drainTimer);
+    drainTimer = undefined;
+  }
+  // Two normal 15s polls can miss the maintenance window. After the first
+  // idle poll, run one more local check for that same request. Never move
+  // the normal interval or admit work from this timer, even if drain ends.
+  function scheduleDrainPoll(nonce) {
+    if (stopped || pollTimer === undefined || active.size || lastDrainNonce === nonce ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(nonce)) return;
+    lastDrainNonce = nonce;
+    const timer = timers.setTimeout(() => {
+      if (drainTimer !== timer) return;
+      drainTimer = undefined;
+      if (!stopped && !polling && !active.size) pollPromise = tick(false, false, nonce);
+    }, 5_000);
+    drainTimer = timer;
+  }
 
   // A transport or browser may ignore cancellation. Never free its slot and
   // admit overlapping work: stop this process and let its existing owner retry.
@@ -90,6 +110,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     if (stopped) return;
     stopped = true;
     timers.clearInterval(pollTimer);
+    cancelDrainPoll();
     if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
     if (calendarTimer !== undefined) timers.clearTimeout(calendarTimer);
     const error = discoveryError(code);
@@ -392,13 +413,19 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
     active.set(key, { controller, promise });
   }
 
-  async function tick(executionsOnly = false, calendarsOnly = false) {
+  async function tick(executionsOnly = false, calendarsOnly = false, drainOnlyNonce) {
     if (stopped || polling) return;
+    cancelDrainPoll();
     polling = true;
+    let confirmedDrain = false;
     const controller = new AbortController();
     pollController = controller;
     try {
       await watched(async signal => {
+        if (drainOnlyNonce) {
+          confirmedDrain = !active.size && drainRequest()?.nonce === drainOnlyNonce;
+          return;
+        }
         while (!stopped && active.size < DISCOVERY_CONCURRENCY) {
           if (drainRequest()) break;
           if (client.nextExecution && executeRecipe) {
@@ -445,11 +472,14 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       polling = false;
       if (pollController === controller) pollController = undefined;
       const drain = drainRequest();
-      emit("poll_completed", { observedAt: new Date(now()).toISOString(),
-        ...(mode ? { workerMode: mode } : {}),
-        ...(mode === "STAGEHAND_SOL" || mode === "NATIVE_SOL" ? { model: DISCOVERY_MODEL } : {}),
-        ...(runtimeVersion ? { runtimeVersion } : {}),
-        ...(drain ? { drainNonce: drain.nonce, drained: active.size === 0 } : {}) });
+      if (!drainOnlyNonce || (confirmedDrain && !stopped && !active.size && drain?.nonce === drainOnlyNonce)) {
+        emit("poll_completed", { observedAt: new Date(now()).toISOString(),
+          ...(mode ? { workerMode: mode } : {}),
+          ...(mode === "STAGEHAND_SOL" || mode === "NATIVE_SOL" ? { model: DISCOVERY_MODEL } : {}),
+          ...(runtimeVersion ? { runtimeVersion } : {}),
+          ...(drain ? { drainNonce: drain.nonce, drained: active.size === 0 } : {}) });
+        if (drain && !drainOnlyNonce) scheduleDrainPoll(drain.nonce);
+      }
     }
   }
   return {
@@ -466,6 +496,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       stopped = true;
       pollController?.abort(discoveryError("DISCOVERY_CANCELLED"));
       timers.clearInterval(pollTimer);
+      cancelDrainPoll();
       if (executionTimer !== undefined) timers.clearTimeout(executionTimer);
       if (calendarTimer !== undefined) timers.clearTimeout(calendarTimer);
       for (const entry of active.values()) entry.controller.abort(discoveryError("DISCOVERY_CANCELLED"));

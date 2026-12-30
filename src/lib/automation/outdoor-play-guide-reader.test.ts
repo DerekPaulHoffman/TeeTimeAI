@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { readPlayGuideReader } from "./outdoor-play-guide-reader";
+import { readMembershipNoteefy, readPlayGuideReader } from "./outdoor-play-guide-reader";
 import { checkOutdoorSource } from "./outdoor-followup";
 import { findPublicCalendar } from "./outdoor-public-calendar";
+import { verifiedSheetIdentity } from "./outdoor-recovery";
 
 const course={name:"Pierce Park Greens",website:"https://www.pierceparkgreens.com/",
   address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",detectedBookingUrl:null,family:"SOURCE_MISSING"};
@@ -17,6 +18,79 @@ const cps="https://pierce-park-greens.cps.golf/";
 const ten="https://fox.tenfore.golf/pierce-park-greens";
 const button=(url:string,label="Book Tee Times")=>'<a href="'+url+'">'+label+'</a>';
 const reader=(main:string,detail:string)=>vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===home?main:detail}));
+
+const memberCourse={...course,name:"Town Golf Course",website:"https://town.example/",address:null};
+const root=memberCourse.website,overview=root+"membership",rates=root+"tee-times/";
+const name="<h1>Town Golf Course</h1>",entry=name+button("/membership","Membership");
+const publicPlay=name+" Public play ";
+const booking=publicPlay+button(note+"?date=2023-01-04");
+const membershipSite=(main=entry,detail=booking,last=booking)=>vi.fn(async(finalUrl:string)=>{
+  const html=new Map([[root,main],[overview,detail],[rates,last]]).get(finalUrl);
+  if(!html)throw Error("Unexpected navigation");
+  return {finalUrl,html};
+});
+
+it.each([false,true])("rechecks a public Noteefy membership link before a dated reader check (intermediate %s)",async via=>{
+  const site=()=>membershipSite(entry,via?publicPlay+button("/tee-times/"):booking);
+  expect(await checkOutdoorSource(memberCourse,async()=>false,{read:site()})).toBe("CHECK_NEW_BOOKING_LINK");
+  const first=site(),fresh=site(),expected={url:note,overview,source:via?rates:overview};
+  expect(await readMembershipNoteefy(memberCourse,first)).toEqual(expected);
+  expect(await readMembershipNoteefy(memberCourse,fresh,expected)).toEqual(expected);
+  for(const read of [first,fresh])
+    expect(read.mock.calls.map(([url])=>url)).toEqual(via?[root,overview,rates]:[root,overview]);
+  const bound={...memberCourse,family:"NOTEEFY",detectedBookingUrl:note};
+  expect(await readMembershipNoteefy(bound,site())).toEqual(expected);
+  const job=note+"?date=2027-04-10";
+  const result={readerVersion:"noteefy-rendered-v1",status:"NO_AVAILABILITY",slots:[],pageUrl:job,pageTitle:bound.name};
+  expect(verifiedSheetIdentity(bound,job,expected)).toBe(false);
+  expect(verifiedSheetIdentity(bound,job,result)).toBe(true);
+  expect(verifiedSheetIdentity(bound,job,{...result,pageTitle:"Other Course"})).toBe(false);
+  expect(verifiedSheetIdentity(bound,job,{...result,pageUrl:note+"?date=2027-04-09"})).toBe(false);
+});
+
+it.each([
+  ["private","Members only"],["hidden public notice","<span hidden>Public play</span>"],
+  ["paused","Public play. Online reservations are paused."],["challenge","Public play. Checking your browser."],
+  ["login","Public play"+button("/account","Sign in")],["other venue","Public play<h2>Other Golf Course</h2>"],
+  ["second portal","Public play"+button(cps)],["unknown","Public play"+button("/other","Reserve Now")],
+  ["hidden competitor","Public play<section hidden>"+button(cps)+"</section>"],
+  ["framed calendar",'Public play<iframe src="'+cps+'"></iframe>'],
+])("rejects %s on either membership page",async(_,content)=>{
+  const page=name+content;
+  expect(await readMembershipNoteefy(memberCourse,membershipSite(entry,page+button(note)))).toBeNull();
+  const read=membershipSite(entry,page+button("/tee-times/"));
+  expect(await readMembershipNoteefy(memberCourse,read)).toBeNull();
+  expect(read.mock.calls.map(([url])=>url)).toEqual([root,overview]);
+});
+
+it("requires a single active public membership path from the current named home",async()=>{
+  for(const main of [entry.replace(name,""),entry.replace("<a ","<a hidden "),entry.replace("<a ",'<a onclick="login()" '),
+    entry.replace("/membership","https://other.example/membership"),entry+button("/tee-times/"),
+    entry+button("/membership/","Membership"),entry+button("/member-login","Member login")]){
+    const read=membershipSite(main);
+    expect(await readMembershipNoteefy(memberCourse,read)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+  for(const markup of [button(note+"?date=2026-10-01&user=1"),button(note).replace("<a ","<a disabled "),
+    button(note).replace("<a ",'<a aria-label="Members only" '),button(note).replace("<a ",'<a onclick="login()" '),
+    button(note,"Waitlist"),button("/member-login/tee-times/"),button("/tee-times/?token=1")]){
+    const read=membershipSite(entry,publicPlay+markup);
+    expect(await readMembershipNoteefy(memberCourse,read)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([root,overview]);
+  }
+});
+
+it("drops a changed route, destination, denial or redirect on the independent confirmation",async()=>{
+  const confirmed={url:note,overview,source:overview};
+  const changed=note.replace("a222","b222");
+  for(const read of [membershipSite(entry,publicPlay+button(changed)),membershipSite(entry,publicPlay+button("/tee-times/")),
+    membershipSite(entry,publicPlay+button(cps)),membershipSite(entry,publicPlay+button(note)+" Members only")])
+    expect(await readMembershipNoteefy(memberCourse,read,confirmed)).toBeNull();
+  expect(await readMembershipNoteefy({...memberCourse,detectedBookingUrl:changed},membershipSite())).toBeNull();
+  expect(await readMembershipNoteefy(memberCourse,async()=>{throw Error("Denied");},confirmed)).toBeNull();
+  expect(await readMembershipNoteefy(memberCourse,async url=>url===root?{finalUrl:root,html:entry}:
+    {finalUrl:root+"other",html:booking},confirmed)).toBeNull();
+});
 
 it.each([
   ["NOTEEFY",note,branded+button(note+"?date=2023-01-04")],

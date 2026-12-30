@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
-import { calendarPreflightDelay, calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, managedCalendarLease, ownsReaderWindow, readerCalendarQueries } from "./reader-update-window";
+import { calendarPreflightDelay, calendarRetryBeyondWait, calendarWindow, freshMaintenanceHeartbeat, managedCalendarLease, ownsReaderWindow, readerCalendarQueries, readerWindowStep } from "./reader-update-window";
+import { HISTORY_LEASE_MS } from "./course-history-lease";
 import manifest from "../../../tools/local-chrome-reader/manifest.json";
 import { completedDispatch } from "./responder-dispatch-evidence";
 
@@ -11,7 +12,7 @@ it("keeps the latest matching Chrome heartbeat when the desktop clock trails pro
   const db=new Date("2026-12-28T16:06:55.968Z");
   expect(readerCalendarQueries(desktop).chrome).toEqual({
     where:{readerVersion:manifest.version,buildId:"chrome-extension-"+manifest.version},
-    orderBy:{lastSeenAt:"desc"}, select:{lastSeenAt:true},
+    orderBy:{lastSeenAt:"desc"}, select:{lastSeenAt:true,deviceId:true},
   });
   expect(freshMaintenanceHeartbeat(heartbeat,db)).toBe(true);
   expect(freshMaintenanceHeartbeat(heartbeat,desktop)).toBe(false);
@@ -126,8 +127,15 @@ it("waits on a single identified calendar without granting idle authority",()=>{
   expect(managedCalendarLease([busy,...Array(8).fill(idle)],lease,clock)).toBe(false);
 });
 
-it("budgets for all active calendars and checks again after draining",()=>{
+it("allows two slow acknowledgments and all calendar slots without relaxing the post-drain deadline",()=>{
+  const earlier=rows.map(row=>({...row,publicCalendar:{...row.publicCalendar,
+    observedAt:new Date(Math.min(now,+row.publicCalendar.observedAt+15000))}}));
+  expect(calendarWindow(earlier,old,now,false,null,true)).toBe(true);
+  expect(calendarWindow(earlier,old,now+1,false,null,true)).toBe(false);
+  expect(calendarWindow(earlier,old,now+45000,true,null)).toBe(true);
+  expect(calendarWindow(earlier,old,now+45001,true,null)).toBe(false);
   expect(calendarWindow(rows,old,now,false,null)).toBe(true);
+  expect(calendarWindow(rows,old,now,false,null,true)).toBe(false);
   expect(calendarWindow(rows,old,now+6000,false,null)).toBe(false);
   expect(calendarWindow(rows,old,now+25000,true,null)).toBe(true);
   expect(calendarWindow(rows,old,now+40000,true,null)).toBe(false);
@@ -137,5 +145,68 @@ it("budgets for all active calendars and checks again after draining",()=>{
     {observedAt:new Date(now+1000)},{failure:"timed out"}]){
     const row={...rows[0],publicCalendar:{...rows[0].publicCalendar,...patch}};
     expect(calendarWindow([...rows.slice(1),row],old,now,true,null)).toBe(false);
+    expect(calendarWindow([...earlier.slice(1),row],old,now,false,null)).toBe(false);
   }
+});
+
+const deviceId="current-browser";
+const job = {
+  id:"background",deviceId,purpose:"COURSE_HISTORY" as const,status:"LEASED" as const,
+  players:2,teeSearchId:null,scheduleVersion:null,verificationKey:null,resumeFromScheduleVersion:null,
+  resumeScheduleVersion:null,claimedAt:new Date(now-1000),leaseExpiresAt:new Date(now-1000+HISTORY_LEASE_MS),
+  jobExpiresAt:new Date(now+300000),completedAt:null,
+};
+const ready:Parameters<typeof readerWindowStep>[0]={
+  worker,receipt,owner:"parent",target,installed:old,started:now,now,databaseTime:new Date(now),
+  chrome:{deviceId,lastSeenAt:new Date(now-500)},drained:false,requireCalendar:false,workActive:false,
+  jobs:[],calendarLease:null,offerings:rows.slice(0,3).map((row,i)=>({
+    ...row,id:String(i),publicCalendar:{...row.publicCalendar,nextCheckAt:new Date(now+30000)},
+  })),
+};
+const done = { ...job,status:"COMPLETED" as const,completedAt:new Date(now+3000),leaseExpiresAt:null };
+
+it("prefers a fresh slot without permanently excluding staggered calendars",()=>{
+  const staggered={...ready,offerings:rows.map((r,i)=>({ ...r,id:String(i),
+    publicCalendar:{...r.publicCalendar,nextCheckAt:new Date(now+30000)} }))};
+  expect(readerWindowStep(staggered)).toEqual({wait:15000});
+  expect(readerWindowStep({...staggered,started:now-60000})).toBe("IDLE");
+  expect(readerWindowStep({...staggered,started:now-60000,now:now+6000})).not.toBe("IDLE");
+});
+
+it("rechecks one detached history lease and all permissions before an update",()=>{
+  expect(readerWindowStep(ready)).toBe("IDLE");
+  const waiting=readerWindowStep({...ready,jobs:[job]});
+  if(typeof waiting==="string")throw Error("Expected a bounded read-only wait");
+  expect(waiting.wait).toBe(4000);
+  expect(waiting.history?.id).toBe(job.id);
+  const after={...ready,history:waiting.history,now:now+4000,databaseTime:new Date(now+4000),jobs:[done]};
+  expect(readerWindowStep(after)).toBe("IDLE");
+  expect(readerWindowStep({...after,jobs:[job]})).toEqual(waiting);
+  expect(readerWindowStep({...after,workActive:true})).toBe("WORK_ACTIVE");
+  expect(readerWindowStep({...after,chrome:null})).toBe("CHROME_REQUIRED");
+  expect(readerWindowStep({...after,chrome:{...ready.chrome!,deviceId:"changed"}})).toBe("WORK_ACTIVE");
+  expect(readerWindowStep({...after,worker:{...worker,lastStartedAt:new Date(now)}})).toBe("DISPATCH_REQUIRED");
+  expect(readerWindowStep({...after,receipt:{...receipt,ownerThreadId:"sibling"}})).toBe("DISPATCH_REQUIRED");
+  expect(readerWindowStep({...after,started:now-225000})).toBe("WAIT_FOR_CALENDARS");
+  expect(readerWindowStep({...after,calendarLease:{offeringId:"0"}})).toEqual(waiting);
+  expect(readerWindowStep({...after,drained:true,calendarLease:{offeringId:"0"}})).toBe("WAIT_FOR_CALENDARS");
+  expect(readerWindowStep({...after,requireCalendar:true})).toBe("WORK_ACTIVE");
+  for(const jobs of [[],[done,job],[{...job,id:"next"}],[{...done,completedAt:new Date(now+5000)}],
+    [{...done,id:"replaced"}],[{...done,completedAt:new Date(now-2000)}],
+    [{...done,claimedAt:new Date(now-2000)}],[{...done,status:"EXPIRED" as const}]])
+    expect(readerWindowStep({...after,jobs})).toBe("WORK_ACTIVE");
+});
+
+it("never waits on mixed, unknown, verification, alert or post-drain work",()=>{
+  expect(readerWindowStep({...ready,drained:true,jobs:[job]})).toBe("WORK_ACTIVE");
+  expect(readerWindowStep({...ready,requireCalendar:true,jobs:[job]})).toBe("WORK_ACTIVE");
+  expect(readerWindowStep({...ready,workActive:true,jobs:[job]})).toBe("WORK_ACTIVE");
+  for(const change of [
+    {purpose:"COURSE_VERIFICATION" as const},{purpose:"ALERT_CHECK" as const},{teeSearchId:"search"},
+    {deviceId:null},{scheduleVersion:1},{verificationKey:"verify"},{players:3},{resumeScheduleVersion:1},
+    {resumeFromScheduleVersion:1},{claimedAt:new Date(now+1)},{claimedAt:null},{completedAt:new Date(now)},
+    {leaseExpiresAt:null},{leaseExpiresAt:new Date(now+999999)},{jobExpiresAt:job.leaseExpiresAt},
+    {claimedAt:new Date(now-HISTORY_LEASE_MS),leaseExpiresAt:new Date(now)},
+  ])expect(readerWindowStep({...ready,jobs:[{...job,...change}]})).toBe("WORK_ACTIVE");
+  expect(readerWindowStep({...ready,jobs:[job,{...job,id:"second"}]})).toBe("WORK_ACTIVE");
 });

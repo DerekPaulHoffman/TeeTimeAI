@@ -28,8 +28,16 @@ Chrome heartbeat, dispatch owner and enough time to refresh every calendar.
 If a single public calendar starts during release checks, the updater may
 wait inside its existing read-only window only when the database confirms
 a managed calendar lease. A newer idle poll must follow before locking.
-Other work, an unknown operation or a missed window still defers the update.
-It checks again after two idle signals before stopping the task. Defer
+During that same bounded preflight, the updater may wait for one separate
+Chrome history job with no search or verification attached. It requires the
+same signed device and exact lease through completion, then rechecks all
+work, calendar, heartbeat and ownership conditions. A missing, expired or
+replaced job, other work or a missed window still defers the update.
+For the first minute it prefers enough time for a 45-second drain and
+release check, then accepts the existing 25-second minimum.
+The supervisor checks the same drain request again after five seconds
+without requesting provider work. Once drained, any active job or unsafe
+calendar age immediately defers the update. Defer
 pending CI or a busy reader until the next scheduled tick. Never substitute
 a manual restart, change the schedule or approve dependencies in this path.
 Restart evidence alone earns no monitoring credit.

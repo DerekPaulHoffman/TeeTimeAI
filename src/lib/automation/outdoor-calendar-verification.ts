@@ -165,8 +165,8 @@ export function inspectSignInPage(html:string,base:string,name:string) {
 
 // A hidden old calendar cannot grant a new lead. Keep competing destinations
 // from the complete markup as vetoes even when only one button is visible.
-export function inspectTeeInstructions(html:string,base:string,name:string,guide=false) {
-  const state={ambiguous:false,instructions:true,guide};
+export function inspectTeeInstructions(html:string,base:string,name:string,guide:boolean|"membership"=false) {
+  const state={ambiguous:false,instructions:true,guide:!!guide,membership:guide==="membership"};
   const visible=inspectMarkup(html,base,name,state);
   const raw=inspectPage(html,base,name);
   const links=withoutInstructionTab(visible.links,base);
@@ -187,7 +187,7 @@ export function retainedBookingControls(html:string,base:string,name:string) {
 }
 
 function inspectMarkup(html: string, base: string, name: string,
-    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean;
+    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean; membership?:boolean;
       card?:{heading:string;buttons:string[]}}) {
   const headings: string[] = [],
     titles: string[] = [],
@@ -247,7 +247,8 @@ function inspectMarkup(html: string, base: string, name: string,
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
-        if(controls?.guide && /\btee[- ]?times?\b|^book online here$/iu.test(text) &&
+        if(controls?.guide && (/\btee[- ]?times?\b|^book online here$/iu.test(text) ||
+            (controls.membership && /^membership$/iu.test(text))) &&
             ((href!==url && new URL(base).origin+href!==url) ||
               node.attrs.some(a=>a.name==="download" || a.name.startsWith("on") ||
                 (["aria-label","title"].includes(a.name) &&

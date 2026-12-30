@@ -12,8 +12,8 @@ import { claimProviderSlot } from "./provider-request-lease";
 import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
 
-// Bound how long an abandoned tab can delay a live calendar refresh.
-export const HISTORY_LEASE_MS = 65_000;
+import { HISTORY_LEASE_MS } from "./course-history-lease";
+export { HISTORY_LEASE_MS };
 
 // A busy background slot can cost the reader an entire three-minute
 // calendar cycle. Allow two cycles plus the full lease and polling margin.

@@ -1,6 +1,7 @@
 import type { AutomationRun, AutomationWorkerState, SimulatorCalendar } from "@prisma/client";
 import { browserFamily, calendars } from "@/lib/simulators/browser-calendar";
 import { completedDispatch } from "./responder-dispatch-evidence";
+import { historyDecision, type HistoryClaim } from "./course-history-lease";
 import manifest from "../../../tools/local-chrome-reader/manifest.json";
 
 type Parent = Pick<AutomationWorkerState,"desiredState"|"lastOutcome"|"lastStartedAt"|"lastCompletedAt"|"runnerVersion">;
@@ -14,12 +15,15 @@ type CalendarOffering = {
 // mode. Start at the offering so a missing first read cannot look healthy.
 const candidateLimit = 8;
 const dispatchLifetime = 7 * 60_000;
+function preflightDeadline(started: number, completed: Date) {
+  return Math.min(started+225_000,+completed+dispatchLifetime-90_000);
+}
 export function readerCalendarQueries(now: Date) {
   return {
     chrome: {
       where: { readerVersion: manifest.version, buildId: "chrome-extension-"+manifest.version },
       orderBy: { lastSeenAt: "desc" },
-      select: { lastSeenAt: true },
+      select: { lastSeenAt: true, deviceId: true },
     },
     offerings: {
       where: {
@@ -90,7 +94,7 @@ export function calendarPreflightDelay(
   started:number, parentCompleted:Date|null|undefined, now:number, databaseTime:Date, leased:boolean,
 ):number {
   if (!parentCompleted || !rows.length || rows.length>candidateLimit || !Number.isFinite(+databaseTime)) return 0;
-  const end=Math.min(started+225_000,+parentCompleted+dispatchLifetime-90_000);
+  const end=preflightDeadline(started,parentCompleted);
   const remaining=end-now;
   if (!Number.isFinite(remaining) || remaining<=0 || now<started ||
       calendarRetryBeyondWait(rows,databaseTime,remaining)) return 0;
@@ -101,11 +105,12 @@ export function calendarPreflightDelay(
   return Math.min(remaining,leased || !Number.isFinite(next) ? 4_000 : Math.max(4_000,Math.min(15_000,next)));
 }
 
-// Reserve just over two minutes for drain and restart, then one slot per
-// calendar in due order. Never let a partial list, a failed read, or a lease
-// look like an idle calendar. Check again after the supervisor has drained.
-export function calendarWindow(rows: CalendarOffering[], installed: string, now: number, drained: boolean,
-  lease: Pick<SimulatorCalendar,"offeringId"> | null) {
+// The last check must leave 120s for restart plus a slot per calendar.
+// Prefer room for two 15s polls and 15s of runtime, Git and ownership checks.
+// Widely staggered calendars may never all fit the preferred window. Retain
+// the original minimum before drain and the full post-drain guard.
+export function calendarWindow(rows: readonly CalendarOffering[], installed: string, now: number, drained: boolean,
+  lease: Pick<SimulatorCalendar,"offeringId"> | null, preferEarly=false) {
   if (lease || !rows.length || rows.length>candidateLimit) return false;
   const ages:number[]=[];
   for(const {publicCalendar:r,monitoringState} of rows) {
@@ -113,6 +118,44 @@ export function calendarWindow(rows: CalendarOffering[], installed: string, now:
         r.leaseExpiresAt && +r.leaseExpiresAt>now) return false;
     ages.push(now-+r.observedAt);
   }
-  const elapsed=drained?25000:0;
-  return ages.sort((a,b)=>b-a).every((age,index)=>age>=0 && age<=155000+elapsed && age+17000*index<=174000+elapsed);
+  const drainBudget=drained?0:preferEarly?45_000:25_000;
+  return ages.sort((a,b)=>b-a).every((age,index)=>age>=0 &&
+    age+drainBudget<=180_000 && age+drainBudget+17_000*index<=199_000);
+}
+
+type ScheduledCalendar = CalendarOffering & {
+  id: string;
+  publicCalendar: (CalendarOffering["publicCalendar"] & { nextCheckAt: Date }) | null;
+};
+
+// Always evaluate a complete new snapshot. Remember just the identity of
+// one history claim, never a previous successful ownership or idle check.
+export function readerWindowStep(input: {
+  worker: Parent | null; receipt: Dispatch | null; owner: string; target: string; installed: string;
+  started: number; now: number; databaseTime: Date; drained: boolean; requireCalendar: boolean;
+  chrome: { deviceId: string; lastSeenAt: Date } | null; workActive: boolean;
+  jobs: Parameters<typeof historyDecision>[0]; history?: HistoryClaim;
+  offerings: readonly ScheduledCalendar[]; calendarLease: Pick<SimulatorCalendar,"offeringId"> | null;
+}) {
+  const { worker, receipt, owner, target, installed, now, started, databaseTime, drained,
+    chrome, offerings, calendarLease, history } = input;
+  if (!ownsReaderWindow(worker,receipt,owner,target,now)) return "DISPATCH_REQUIRED";
+  if (!freshMaintenanceHeartbeat(chrome,databaseTime)) return "CHROME_REQUIRED";
+  if (input.workActive || (input.requireCalendar && !managedCalendarLease(offerings,calendarLease,databaseTime)))
+    return "WORK_ACTIVE";
+  const background = historyDecision(input.jobs,chrome?.deviceId,databaseTime,history);
+  if (background.state === "blocked" || (drained && background.state !== "clear")) return "WORK_ACTIVE";
+
+  // A slow last database read must not consume the time needed to drain.
+  const end=worker?.lastCompletedAt ? preflightDeadline(started,worker.lastCompletedAt) : 0;
+  if (!drained && (now < started || now > end)) return "WAIT_FOR_CALENDARS";
+  // Give calendars up to one minute to find a better slot. Never spend the
+  // last minute of the available preflight merely looking for extra margin.
+  const preferEarly=now-started < 60_000 && end-now > 60_000;
+  if (background.state === "clear" && calendarWindow(offerings,installed,now,drained,calendarLease,preferEarly)) return "IDLE";
+  if (drained) return "WAIT_FOR_CALENDARS";
+  const wait = calendarPreflightDelay(offerings,started,worker?.lastCompletedAt,now,databaseTime,
+    background.state === "waiting" || !!calendarLease);
+  if (!wait) return "WAIT_FOR_CALENDARS";
+  return { wait, history: background.state === "waiting" ? background.claim : history };
 }

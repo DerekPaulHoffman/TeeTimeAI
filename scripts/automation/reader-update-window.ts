@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { calendarPreflightDelay, calendarWindow, freshMaintenanceHeartbeat, managedCalendarLease, ownsReaderWindow, readerCalendarQueries } from "@/lib/automation/reader-update-window";
+import { maintenanceJobs, type HistoryClaim } from "@/lib/automation/course-history-lease";
+import { readerCalendarQueries, readerWindowStep } from "@/lib/automation/reader-update-window";
 
 // Read-only gate for the native PowerShell updater. No provider calls, new
 // assignments, schedule writes, customer searches or delivery operations.
@@ -22,11 +23,12 @@ async function windowStatus() {
   const { prisma:p }=await import("@/lib/prisma");
   const started=Date.now();
   let requireCalendar=stage==="calendar";
+  let history:HistoryClaim|undefined;
   try {
     for(;;) {
       const now=new Date();
       const checks=readerCalendarQueries(now);
-      const [worker,receipt,chrome,repair,batch,discovery,job,offerings,calendarLease,clock]=await p.$transaction([
+      const [worker,receipt,chrome,repair,batch,discovery,jobs,offerings,calendarLease,clock]=await p.$transaction([
         p.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"},
           select:{desiredState:true,lastStartedAt:true,lastCompletedAt:true,lastOutcome:true,runnerVersion:true}}),
         p.automationRun.findFirst({where:{promptVersion:"responder-dispatch-completed-v1"},orderBy:{startedAt:"desc"},
@@ -37,25 +39,21 @@ async function windowStatus() {
           leaseExpiresAt:{gt:now}},select:{id:true}}),
         p.courseDiscoveryJob.findFirst({where:{status:"RUNNING",OR:[{deadlineAt:{gt:now}},
           {deadlineAt:null},{leaseExpiresAt:{gt:now}}]},select:{id:true}}),
-        p.localReaderJob.findFirst({where:{status:"LEASED",OR:[{jobExpiresAt:{gt:now}},{leaseExpiresAt:{gt:now}}]},select:{id:true}}),
+        p.localReaderJob.findMany(maintenanceJobs(now,history)),
         p.courseOffering.findMany(checks.offerings),
         p.simulatorCalendar.findFirst(checks.lease),
         p.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`,
       ],{isolationLevel:"RepeatableRead"});
-      if(!enabled() || !ownsReaderWindow(worker,receipt,owner,target,Date.now()))return "DISPATCH_REQUIRED";
-      if(!freshMaintenanceHeartbeat(chrome,clock[0]?.now))return "CHROME_REQUIRED";
-      if(repair || batch || discovery || job)return "WORK_ACTIVE";
-      if(requireCalendar){
-        if(!managedCalendarLease(offerings,calendarLease,clock[0].now))return "WORK_ACTIVE";
-        requireCalendar=false;
-      }
-      if(calendarWindow(offerings,installed,Date.now(),stage==="drained",calendarLease))return "IDLE";
-      // Waiting is read-only. Never wait here once the supervisor is
-      // drained, and never reuse a successful gate from a previous poll.
-      if(stage==="drained")return "WAIT_FOR_CALENDARS";
-      const wait=calendarPreflightDelay(offerings,started,worker?.lastCompletedAt,Date.now(),clock[0].now,!!calendarLease);
-      if(!wait)return "WAIT_FOR_CALENDARS";
-      await delay(wait);
+      if(!enabled())return "DISPATCH_REQUIRED";
+      const step=readerWindowStep({
+        worker,receipt,owner,target,installed,started,now:Date.now(),databaseTime:clock[0].now,
+        chrome,jobs,history,offerings,calendarLease,requireCalendar,drained:stage==="drained",
+        workActive:!!(repair || batch || discovery),
+      });
+      if(typeof step==="string")return step;
+      requireCalendar=false;
+      history=step.history;
+      await delay(step.wait);
     }
   } finally {await p.$disconnect();}
 }

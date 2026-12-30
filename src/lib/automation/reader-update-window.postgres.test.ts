@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { freshMaintenanceHeartbeat, readerCalendarQueries } from "./reader-update-window";
+import { HISTORY_LEASE_MS, historyDecision, maintenanceJobs } from "./course-history-lease";
 
 const url = process.env.SIMULATOR_TEST_DATABASE_URL;
 
@@ -31,6 +32,26 @@ it.skipIf(!url)("finds the current Chrome heartbeat even when it lands after the
     expect(latest?.lastSeenAt).toEqual(signed);
     expect(freshMaintenanceHeartbeat(latest, desktop)).toBe(false);
     expect(freshMaintenanceHeartbeat(latest, clock.now)).toBe(true);
+    // Only a detached background read can be observed during the wait. Keep
+    // the old row in scope until we see its actual terminal state.
+    const course=await tx.course.create({ data:{name:prefix,latitude:41,longitude:-72} });
+    const data={courseId:course.id,courseKey:prefix,targetDate:"2026-12-31",players:2,
+      deviceId:latest!.deviceId,bookingUrl:"https://example.invalid/",status:"LEASED" as const,
+      claimedAt:signed,leaseExpiresAt:new Date(+signed+HISTORY_LEASE_MS),jobExpiresAt:new Date(+signed+300000)};
+    const history=await tx.localReaderJob.create({data:{...data,purpose:"COURSE_HISTORY"}});
+    const active=await tx.localReaderJob.findMany(maintenanceJobs(desktop));
+    const waiting=historyDecision(active,latest!.deviceId,clock.now);
+    if(waiting.state!=="waiting")throw Error("History wait was not identified");
+    const inspect=async()=>historyDecision(await tx.localReaderJob.findMany(maintenanceJobs(desktop,waiting.claim)),
+      latest!.deviceId,clock.now,waiting.claim);
+    const other=await tx.localReaderJob.create({data:{...data,purpose:"COURSE_VERIFICATION"}});
+    expect((await inspect()).state).toBe("blocked");
+    await tx.localReaderJob.update({where:{id:history.id},data:{status:"COMPLETED",completedAt:clock.now,leaseExpiresAt:null}});
+    expect((await inspect()).state).toBe("blocked");
+    await tx.localReaderJob.update({where:{id:other.id},data:{status:"COMPLETED",completedAt:clock.now,leaseExpiresAt:null}});
+    expect((await inspect()).state).toBe("clear");
+    await tx.localReaderJob.delete({where:{id:history.id}});
+    expect((await inspect()).state).toBe("blocked");
     await tx.localReaderAgent.delete({ where: { deviceId: prefix + "-current" } });
     expect(freshMaintenanceHeartbeat(await tx.localReaderAgent.findFirst(chrome), clock.now)).toBe(false);
     throw rollback;

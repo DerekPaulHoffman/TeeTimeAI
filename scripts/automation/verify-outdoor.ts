@@ -29,7 +29,7 @@ import {isPublicSheet} from "@/lib/local-reader/course-key";
 import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
 import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
-import {readPlayGuideReader} from "@/lib/automation/outdoor-play-guide-reader";
+import {readMembershipNoteefy,readPlayGuideReader} from "@/lib/automation/outdoor-play-guide-reader";
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
@@ -530,8 +530,13 @@ export async function verifyOutdoor() {
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
-      const discovered=guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact??(rotation && officialSite && ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY")
-        ? await officialNoteefyCalendar(officialSite,c.name,readPage).catch(()=>null) : null);
+      const known=guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact;
+      const checkNoteefy=rotation && !known && officialSite &&
+        ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY");
+      const direct=checkNoteefy ? await officialNoteefyCalendar(officialSite,c.name,readPage).catch(()=>null) : null;
+      const membership=checkNoteefy && !direct && officialSite===c.website &&
+        (!lead || lead.startsWith("https://booking.noteefy.app/")) ? await readMembershipNoteefy(c,readPage) : null;
+      const discovered=known??direct??membership?.url;
       if (c.family==="NOTEEFY" && (!discovered || discovered!==c.detectedBookingUrl)) continue;
       if (lead && (discovered || lead.startsWith("https://booking.noteefy.app/")) && discovered!==lead) continue;
       if (rotation && (discovered || readerCandidate(c))) {
@@ -557,7 +562,10 @@ export async function verifyOutdoor() {
               throw Error("Unconfirmed public calendar");
             }
           }
-          if(guideReader) {
+          if(membership) {
+            if(!await readMembershipNoteefy(c,readOfficialOutdoorPage,membership))
+              throw Error("Public membership calendar changed");
+          } else if(guideReader) {
             const fresh=await readPlayGuideReader(c,readOfficialOutdoorPage);
             if(!fresh || fresh.source!==guideReader.source || fresh.family!==guideReader.family ||
                 fresh.url!==bookingUrl)throw Error("Official play guide changed");
