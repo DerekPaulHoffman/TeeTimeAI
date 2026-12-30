@@ -29,6 +29,7 @@ import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-ow
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
+import {clubReview} from "@/lib/automation/outdoor-club-admission";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
@@ -77,7 +78,7 @@ async function main() {
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
     incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;noteefyChallenge:boolean;
-    incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;notice:string|null;
+    incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;notice:string|null;club:string|null;
     googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
       (c."providerFamilyKey"='NOTEEFY' AND i."failureClass"='CHALLENGE' AND i."engineeringOnly"
@@ -86,7 +87,7 @@ async function main() {
           SELECT FROM "CourseMonitoringEvent" e WHERE e."courseId"=c.id AND e."incidentId"=i.id
             AND e.source='COURSE_SUPPORT_RESPONDER' AND e."evidenceUrl"=c."detectedBookingUrl"
             AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=(i.cycle-1)::text)) AS "noteefyChallenge",
-      c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,reopening.notice,
+      c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,reopening.notice,shared.club,
       i."updatedAt" AS "incidentUpdatedAt",
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
         AND c."activeAccessRecipeId" IS NULL AND i."decisionActorId" IS NULL AND i."resolvedAt" IS NULL
@@ -105,7 +106,8 @@ async function main() {
         AND j.result->>'status' IN ('AVAILABLE','NO_AVAILABILITY')) AS "lateRead"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1",true)}
-    WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL OR
+    CROSS JOIN LATERAL (SELECT ${clubReview(apply && process.env.SCHEDULED_VERIFICATION==="1")} AS club OFFSET 0) shared
+    WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL OR shared.club IS NOT NULL OR
       ${countyRosterReview(process.env.SCHEDULED_VERIFICATION==="1",roster)} OR
       ${detachedCpsReview(process.env.SCHEDULED_VERIFICATION==="1")} OR
       ${municipalCalendarReview(process.env.SCHEDULED_VERIFICATION==="1")})
@@ -117,7 +119,7 @@ async function main() {
         AND i."failureClass" IN ('MISSING_SOURCE','MISSING_METADATA'))))
       OR (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()))
     AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
-    AND (reopening.outdoor IS NOT NULL OR NOT EXISTS
+    AND (reopening.outdoor IS NOT NULL OR shared.club IS NOT NULL OR NOT EXISTS
       (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR'))
     AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
       WHERE p."courseId"=c.id AND t.status IN ('ACTIVE','PAUSED'))
@@ -145,7 +147,7 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
@@ -171,7 +173,8 @@ async function main() {
   }
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
     (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
-    strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
+    strategyVersion:c.club ? "public-club-calendar-v1" :
+      c.outdoor ? "tenfore-outdoor-reopening-v1" :
       noteefy.has(c.id) ? "noteefy-public-header-v2" :
       c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v3" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :

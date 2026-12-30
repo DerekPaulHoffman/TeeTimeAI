@@ -6,11 +6,19 @@
   const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
   const CHALLENGE_TEXT =
     /\b(?:just a moment|verify you are human|checking your browser|captcha|turnstile|waiting room)\b/i;
+  const COURSE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const NON_COURSE = /\b(?:indoors?|sim(?:ulator)?s?|virtual|track[ -]?man|golfzon|topgolf|bays?\s*#?\s*\d+|(?:golf|hitting|practice) bays?|driving range|practice|lessons?|academy|putting|mini(?:ature)?[ -]?golf|events?|tournaments?|leagues?|members?[- ]only|private)\b|^(?:range|bays?|bay [a-z])$/i;
 
   function normalizeText(value) {
     return String(value || "")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function outdoorName(value) {
+    if (typeof value !== "string" || value.length > 200) return false;
+    const name = normalizeText(value.replaceAll("_", " "));
+    return name.length > 0 && !NON_COURSE.test(name);
   }
 
   function isAllowedPageUrl(job, value) {
@@ -184,6 +192,73 @@
     };
   }
 
+  function visibleControl(element, documentRoot) {
+    return element.getClientRects().length > 0 && !element.matches(":disabled") &&
+      !element.closest("[hidden], [inert], [aria-hidden='true'], [aria-disabled='true'], [data-state='closed'][role='dialog']") &&
+      (!element.checkVisibility || element.checkVisibility({
+        checkOpacity: !(documentRoot.hidden && element.closest("[role='dialog'][data-state='open']")),
+        checkVisibilityCSS: true,
+      }));
+  }
+
+  // This optional receipt covers the whole club. Neither the profile order
+  // nor the card's purchasable round identifies which layout has a time.
+  function publicClub(documentRoot, pageUrl, job, cards, parsed) {
+    try {
+      if (job.historyWindowCheck || job.cardTextIncludes?.length || !isUnfilteredCalendar(job, pageUrl) ||
+          !isTargetDateVisible(documentRoot, pageUrl, job.targetDate) || documentRoot.querySelector("[aria-busy='true']")) return;
+      const slug = COURSE_KEY.exec(job.courseKey)[1];
+      const base = "https://www.chronogolf.com/club/" + slug + "?";
+      if (job.bookingUrl !== base + "date=" + job.targetDate + "&step=teetimes" ||
+          !pageUrl.startsWith(base) || pageUrl.includes("#")) return;
+      const selected = documentRoot.querySelectorAll("input[readonly], [aria-selected='true'][aria-label^='Choose ']");
+      if (!Array.from(selected).some(day => visibleControl(day, documentRoot))) return;
+      const body = normalizeText(documentRoot.body?.innerText);
+      if (/\b(?:members?[- ]only|sign[- ]?in required|log[- ]?in required|reservations available soon|new tee times coming soon)\b/i.test(body)) return;
+      if (cards.length) {
+        if (hasEmptyNotice(documentRoot, pageUrl, job) ||
+            parsed.some(slot => !slot || slot.minimumPlayers > slot.availableSpots ||
+              !/^(?:0?[1-9]|1[0-2]):[0-5]\d\s*(?:AM|PM)$/.test(slot.timeLabel)) ||
+            cards.some(card => !visibleControl(card, documentRoot) ||
+              NON_COURSE.test(normalizeText(card.innerText || card.textContent)))) return;
+      } else {
+        // A release-window placeholder is not a complete empty calendar.
+        if (documentRoot.querySelector("[data-testid='teeTimeCard']") ||
+            !Array.from(documentRoot.querySelectorAll("h3, [role='status'], p, div, span")).some(node => {
+              if (!/^(?:sold out|no tee times (?:found|available)\.?)$/i.test(normalizeText(node.textContent)) ||
+                  !visibleControl(node, documentRoot)) return false;
+              const text = normalizeText(node.innerText);
+              return /^no tee times (?:found|available)\.?$/i.test(text) ||
+                (text === "Sold out" && normalizeText(node.parentElement?.innerText) ===
+                  "Sold out Select another date to check available tee times.");
+            })) return;
+      }
+      const scripts = documentRoot.querySelectorAll('[id="__NEXT_DATA__"]');
+      if (scripts.length !== 1 || !scripts[0].matches('script[type="application/json"]:not([src])')) return;
+      const json = scripts[0].textContent;
+      if (!json || json.length > 2_000_000) return;
+      const props = JSON.parse(json)?.props?.pageProps;
+      const club = props?.club;
+      if (!club || props.currentUser || props.isAuthenticated || props.isLoggedIn ||
+          club.slug !== slug || !Number.isInteger(club.id) || club.id < 1 || club.id > 2_147_483_647 ||
+          club.active !== true || club.features?.onlineBookingEnabled !== true ||
+          (club.state !== undefined && club.state !== "published") || club.private || club.membersOnly ||
+          (club.name !== undefined && !outdoorName(club.name)) ||
+          !Array.isArray(club.courses) || club.courses.length < 2 || club.courses.length > 8) return;
+      const ids = new Set();
+      for (const course of club.courses) {
+        if (typeof course?.uuid !== "string" || !COURSE_UUID.test(course.uuid) ||
+            ![9,18].includes(course.holes) || (course.active !== undefined && course.active !== true) ||
+            !outdoorName(course.name) || course.private || course.membersOnly || course.indoor || course.isIndoor) return;
+        ids.add(course.uuid.toLowerCase());
+      }
+      if (ids.size === club.courses.length) return { clubId: club.id, courseIds: [...ids].sort() };
+    } catch {
+      // An absent or malformed public profile leaves the ordinary read intact.
+      return;
+    }
+  }
+
   function readSnapshot(documentRoot, pageUrl, job) {
     const pageTitle = normalizeText(documentRoot.title);
     const courseName = normalizeText(job?.courseName) || "Chronogolf course";
@@ -225,7 +300,13 @@
         : cards.length > 0 && parsed.every((slot) => slot === null)
           ? "READER_ERROR"
           : "NO_AVAILABILITY";
-    return result(courseKey, status, pageUrl, pageTitle || courseName, slots);
+    const snapshot = result(courseKey, status, pageUrl, pageTitle || courseName, slots);
+    const club = status !== "READER_ERROR" && publicClub(documentRoot, pageUrl, job, cards, parsed);
+    if (club) {
+      snapshot.chronogolfClub = club;
+      snapshot.slots = slots.map(slot => ({ ...slot, priceCents: null }));
+    }
+    return snapshot;
   }
 
   function result(courseKey, status, pageUrl, pageTitle, slots) {

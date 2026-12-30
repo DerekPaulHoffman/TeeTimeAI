@@ -5,6 +5,7 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl, isDynamicCpsCourseKey } 
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import { verifiedSheetIdentity } from "./outdoor-recovery";
 import { outdoorProofFields } from "./outdoor-monitoring-proof";
+import { clubReading, type ClubVenue } from "./outdoor-club-calendar";
 
 type Job=Pick<LocalReaderJob,"id"|"status"|"purpose"|"deviceId"|"teeSearchId"|"sourceContext"|"courseId"|"courseKey"|
   "scheduleVersion"|"leaseToken"|"leaseExpiresAt"|"bookingUrl"|"verificationKey"|"targetDate"|"players"|"requiredCapabilityKey"|"requiredParserVersion"|
@@ -52,10 +53,11 @@ const browserProof=z.object({
 // The first pass records an observation and leaves the investigation open.
 // A completed prior run must agree with the two distinct server-side claims.
 // Consumed jobs may already have had their result expiry set to completion.
-export async function confirmsCpsRead(
+export async function confirmsBrowserRead(
   db:Pick<Prisma.TransactionClient,"courseProbe"|"localReaderJob">,last:Date|null,
   input:{courseId:string;name:string;searchId:string;createdAt:Date;run:string;sha:string|null;
     url:string;day:string;jobId:string;at:Date;outcome:string},
+  club?:ClubVenue,
 ) {
   if(!last || last<input.createdAt || last>=input.at || !["NO_MATCH","MATCH_FOUND"].includes(input.outcome) ||
       !input.sha || !/^[a-f0-9]{40}$/u.test(input.sha))return false;
@@ -78,9 +80,14 @@ export async function confirmsCpsRead(
     orderBy:[{createdAt:"desc"},{id:"desc"}],take:2,
   });
   const course={id:input.courseId,name:input.name,detectedBookingUrl:input.url,family:"CPS"};
+  if(club && (club.id!==input.courseId || club.detectedBookingUrl!==input.url ||
+      (prior.outcome==="MATCH_FOUND" && (jobs[1]?.result as {status?:string}|null)?.status!=="AVAILABLE") ||
+      (input.outcome==="MATCH_FOUND" && (jobs[0]?.result as {status?:string}|null)?.status!=="AVAILABLE")))return false;
   return jobs.length===2 && jobs[0].id===input.jobId && jobs[1].id!==input.jobId &&
     jobs[0].claimedAt?.getTime()===+input.at && jobs[1].claimedAt?.getTime()===+last &&
     !!jobs[1].completedAt && jobs[1].completedAt<=prior.observedAt &&
     jobs.every(j=>j.purpose==="ALERT_CHECK" && j.teeSearchId===input.searchId && j.scheduleVersion!==null &&
-      j.verificationKey===null && signedReading(course,j,input.day));
+      j.verificationKey===null && (club ? clubReading(club,j,input.day,2) : signedReading(course,j,input.day)));
 }
+
+export const confirmsCpsRead=confirmsBrowserRead;

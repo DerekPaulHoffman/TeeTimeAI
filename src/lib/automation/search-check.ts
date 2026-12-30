@@ -6,7 +6,10 @@ import { isDiscoveryPilotSearch } from "@/lib/course-discovery/config";
 import { verifiedReaderRetry } from "./verified-reader-retry";
 import { isOutdoorVerification } from "./outdoor-verification-owner";
 import { confirmsReopenedCalendar } from "./outdoor-tenfore-proof";
-import { confirmsCpsRead } from "./outdoor-cps-proof";
+import { confirmsBrowserRead, confirmsCpsRead } from "./outdoor-cps-proof";
+import { multiLayoutClub } from "./outdoor-club-calendar";
+import { clubCalendarEnrolled, currentClubRead } from "./outdoor-club-retry";
+import { prisma } from "@/lib/prisma";
 import { hasVerifiedPublicAccess } from "@/lib/course-discovery/public-access";
 import { checkLearnedOutdoor, queueFailedOutdoorDiscovery, verifiedCalendarProfile } from "@/lib/course-discovery/checks";
 
@@ -803,6 +806,8 @@ async function checkSearch(
       try {
         const profile = monitoringPreparationFailed ? null : await calendarFor(search, preference);
         calendar = typeof profile === "string" ? profile : null;
+        if(multiLayoutClub(course) && !preference.course.activeAccessRecipeId && !calendar && isOutdoorVerification(search))
+          throw Error("Cannot bind the outdoor club test to its original calendar");
         if (profile && typeof profile !== "string") {
           directRecipeId = preference.course.activeAccessRecipeId ?? null;
           course = { ...course, bookingMetadata: profile };
@@ -1958,6 +1963,13 @@ async function checkSearch(
           return;
         }
         const localTeeSheet = localReaderObservation?.teeSheet ?? null;
+        const sharedClub=multiLayoutClub(course) && !preference.course.activeAccessRecipeId &&
+          (isOutdoorVerification(search) || (!!localTeeSheet &&
+            await clubCalendarEnrolled(prisma,courseId,preference.course.supportIncident)));
+        if(sharedClub && localTeeSheet && localReaderObservation &&
+            !await currentClubRead(prisma,preference.course,search,searchWindow.date,localReaderObservation.jobId,
+              localReaderObservation.observedAt))
+          throw Error("Club calendar did not match the complete outdoor course list");
         let teeSheet: CourseTeeSheetResult | null = localTeeSheet;
         let providerExecutionLabel: ProviderExecutionMarker =
           "LOCAL_BROWSER_READER";
@@ -2269,20 +2281,21 @@ async function checkSearch(
           providerObservationHeartbeat?.assertOwned();
           const verifyingCps = localReaderOnly && !!course.detectedBookingUrl &&
             getLocalReaderCourseKey(course.detectedBookingUrl)?.startsWith("cps:");
+          const verifyingClub=sharedClub && !!calendar;
           const monitoringSuccess = localReaderResumeOnly
             ? { sourceEvidenceAccepted: false as const }
             : await recordCourseMonitoringSuccess({
                 courseId: course.id,
                 ...(search.alertGroupId ? { alertDate: searchWindow.date } : {}),
                 outcome,
-                ...(localReaderSuccessSource && isOutdoorVerification(search) && localReaderOnly &&
-                    (verifyingCps || (course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
-                    course.detectedBookingUrl?.startsWith("https://fox.tenfore.golf/"))) ?
+                ...(localReaderSuccessSource && isOutdoorVerification(search) &&
+                    (verifyingClub || verifyingCps || (localReaderOnly && course.automationReason==="CAPTCHA_OR_QUEUE" &&
+                    course.bookingAccessMode==="CAPTCHA_OR_QUEUE" && course.detectedBookingUrl?.startsWith("https://fox.tenfore.golf/"))) ?
                   {confirmIndependentRead:(tx:Prisma.TransactionClient,last:Date|null)=>
-                    (verifyingCps ? confirmsCpsRead : confirmsReopenedCalendar)(tx,last,{courseId:course.id,name:course.name,searchId:search.id,
+                    (verifyingClub ? confirmsBrowserRead : verifyingCps ? confirmsCpsRead : confirmsReopenedCalendar)(tx,last,{courseId:course.id,name:course.name,searchId:search.id,
                       createdAt:search.createdAt,run:automationRunId,sha:runtimeVersion,
                       url:course.detectedBookingUrl!,day:searchWindow.date,jobId:localReaderSuccessSource.jobId,
-                      at:providerExecutionObservedAt!,outcome})}:{}),
+                      at:providerExecutionObservedAt!,outcome},verifyingClub?preference.course:undefined)}:{}),
                 message:
                   currentMatches.length > 0
                     ? "Fresh public monitoring found matching availability."
@@ -2295,7 +2308,7 @@ async function checkSearch(
                 onBeforeSourceWrite:
                   assertProviderObservationOwnedInTransaction,
               });
-          independentReadPending = !!verifyingCps && isOutdoorVerification(search) &&
+          independentReadPending = (!!verifyingCps || verifyingClub) && isOutdoorVerification(search) &&
             (!monitoringSuccess?.sourceEvidenceAccepted || monitoringSuccess.state !== "HEALTHY");
           resumePreviouslyAcceptedLocalReaderSource = Boolean(
             localReaderSuccessSource &&

@@ -101,6 +101,24 @@ page shows the next review 12 hours after the reader claimed the job.
 The scheduler verifies the latest job against the database clock and can
 recover the remaining wait on a later pass. A restart cannot extend it.
 
+For a previously working Chronogolf club with several layouts, the scheduled
+responder can match the official booking widget to the provider's club,
+address and complete outdoor course list. A separate nonpublic simulator
+must have a settled identity and no outstanding work. The responder checks
+the same records again before it starts the outdoor test. It leaves the
+shared course and all simulator settings unchanged.
+
+Only a dated, unfiltered club calendar with a signed list of all expected
+layouts can start this check. Two subsequent independent production reads
+must confirm the same test, venue, date and release. After an opening starts
+the test, an explicit dated empty sheet can also confirm monitoring. A club time
+does not identify a particular layout or its price. Access notices, mixed
+indoor calendars and missing evidence stay unresolved.
+If the dedicated test stopped without a new failure or a confirmed pair,
+the scheduler can start one fresh check after the 12-hour test cooldown.
+It requires a new signed opening and the same unowned investigation. It
+preserves the original escalation deadline and never restarts the old test.
+
 The Chrome reader handles one CPS course at a time. Other calendars can
 still run alongside it. After a polling timeout, the responder can check
 the original job for a late signed reply before starting another group.

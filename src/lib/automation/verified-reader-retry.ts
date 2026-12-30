@@ -7,6 +7,8 @@ import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitori
 import { assessAutomationPlaybook } from "./course-monitoring-playbook";
 import { lastSuccessUsedReader, type ActiveAutomationSearch } from "./db-service";
 import { reopenedOutdoorCheck } from "./outdoor-tenfore-reopening";
+import { authorizedClubCheck } from "./outdoor-club-retry";
+import { clubIdentity, multiLayoutClub } from "./outdoor-club-calendar";
 import { prisma } from "@/lib/prisma";
 
 type Preference = ActiveAutomationSearch["preferences"][number];
@@ -88,6 +90,13 @@ export async function verifiedReaderRetry(
   } else if (course.monitoringMode !== "AUTOMATIC") return null;
   const publicRead = course.bookingAccessMode === "PUBLIC_SIGNED_OUT" &&
     course.automationEligibility === "ALLOWED" && course.automationReason === "NONE";
+  if(multiLayoutClub(course) && !course.activeAccessRecipeId &&
+      (status.state!=="HEALTHY" || incident.status!=="RESOLVED")) {
+    if(!publicRead || course.monitoringMode!=="AUTOMATIC" || search.requestedLayoutHoles!=null ||
+        !clubIdentity(course) || (offering && (!offering.active || offering.publicAccessStatus!=="PUBLIC" ||
+          offering.providerFamilyKey!=="CHRONOGOLF" || offering.bookingUrl!==source || offering.activeAccessRecipeId)))return null;
+    return await authorizedClubCheck(prisma,search,preference,now) ? source : null;
+  }
   // CPS can be visible to an ordinary signed-out browser even when the
   // server request hit a challenge. Never change the server access policy.
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&

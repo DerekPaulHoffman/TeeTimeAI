@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { localReaderResultSchema, validateLocalReaderResultForJob, type LocalReaderResult } from "./contracts";
 
 const readerSource = readFileSync(resolve("tools/local-chrome-reader/chronogolf-reader.js"), "utf8");
 const contentSource = readFileSync(resolve("tools/local-chrome-reader/content.js"), "utf8");
@@ -17,6 +18,7 @@ async function readPublicPage(options: {
   history?: boolean;
   query?: string;
   change?: (sheet: Element) => void;
+  setup?: () => void;
 } = {}) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-16T16:00:00Z"));
@@ -88,7 +90,8 @@ async function readPublicPage(options: {
   }
   if (options.delayed) setTimeout(renderCards, 12_000);
   else renderCards();
-  const results: Array<{ status: string; slots: Array<{startsAtLocal: string}> }> = [];
+  options.setup?.();
+  const results: Array<Omit<LocalReaderResult,"jobId">> = [];
   runInNewContext(readerSource + "\n" + contentSource, {
     document, location: new URL(pageUrl + (options.query ?? "")), URL, Date, CSS: { escape: (s: string) => s },
     setTimeout, window: { setTimeout }, HTMLSelectElement,
@@ -169,5 +172,136 @@ describe("Chronogolf group capacity through the complete content reader", () => 
   });
   it("stops at an access challenge", async () => {
     expect(await readPublicPage({challenge: true})).toMatchObject({status: "ACCESS_CHALLENGE", slots: []});
+  });
+});
+
+describe("Chronogolf whole-club evidence", () => {
+  const courses = [
+    {uuid:"cccccccc-1234-4abc-8def-0123456789ab", name:"South", holes:18},
+    {uuid:"AAAAAAAA-1234-4ABC-8DEF-0123456789AB", name:"North", holes:18},
+    {uuid:"bbbbbbbb-1234-4abc-8def-0123456789ab", name:"Orchard Nine", holes:9},
+  ];
+  const profile = {id:42, slug:"overlook-golf-club", name:"Overlook Golf Club", active:true,
+    features:{onlineBookingEnabled:true}, state:"published", courses};
+  const proof = {clubId:42, courseIds:courses.map(c => c.uuid.toLowerCase()).sort()};
+  const job = {id:"controlled-job", courseKey:"chronogolf:overlook-golf-club" as const, targetDate:"2026-09-19",
+    courseName:profile.name, bookingUrl:"https://www.chronogolf.com/club/overlook-golf-club?date=2026-09-19&step=teetimes",
+    players:3, requestedAt:"2026-09-16T16:00:00.000Z", expiresAt:"2026-09-16T16:01:00.000Z", cardTextIncludes:[]};
+  const hydrated = "&coursesIds=&holes=&groupSize=0&deals=false";
+  function render(club:unknown = profile) {
+    const data = document.createElement("script");
+    data.id = "__NEXT_DATA__";
+    data.type = "application/json";
+    data.textContent = JSON.stringify({props:{pageProps:{club}}});
+    document.body.append(data);
+    for (const control of document.querySelectorAll("input[readonly], [aria-selected], [data-testid='teeTimeCard']")) {
+      if (!Object.hasOwn(control,"getClientRects"))
+        Object.defineProperty(control,"getClientRects",{value:() => [{}], configurable:true});
+    }
+    return data;
+  }
+  const snapshot = async (options:Parameters<typeof readPublicPage>[0] = {}) => ({
+    jobId:job.id, ...await readPublicPage({setup:() => render(),...options}),
+  });
+
+  it.each(["mobile","desktop"] as const)("signs only the sorted club set on a dated %s calendar", async calendar => {
+    const observation = await snapshot({calendar, query:hydrated, nativeButtons:true});
+    expect(observation.chronogolfClub).toEqual(proof);
+    expect(observation.status).toBe("AVAILABLE");
+    expect(observation.slots).toHaveLength(2);
+    for (const slot of observation.slots) {
+      expect(slot.priceCents).toBeNull();
+      expect(slot).not.toHaveProperty("courseId");
+      expect(slot).not.toHaveProperty("resourceId");
+    }
+    expect(validateLocalReaderResultForJob(job,observation).result).toEqual(observation);
+  });
+  it("allows the suspended opening animation only for rendered controls in an open background dialog", async () => {
+    try {
+      const result = await snapshot({nativeButtons:true, calendar:"desktop", suspendedDialog:"open"});
+      expect(result.chronogolfClub).toEqual(proof);
+    } finally { vi.restoreAllMocks(); }
+  });
+  it("accepts a dated sold-out calendar without assigning availability to any layout", async () => {
+    const observation = await snapshot({empty:"sold-out",query:hydrated});
+    expect(validateLocalReaderResultForJob(job,observation).result).toMatchObject({
+      status:"NO_AVAILABILITY",slots:[],chronogolfClub:proof,
+    });
+    expect(() => validateLocalReaderResultForJob(job,{...observation,
+      pageUrl:job.bookingUrl.replace("09-19","09-20")})).toThrow(/date/);
+    expect(() => validateLocalReaderResultForJob({...job,historyWindowCheck:true},observation)).toThrow(/job/);
+    expect(() => validateLocalReaderResultForJob({...job,bookingUrl:job.bookingUrl+"&holes=9"},observation)).toThrow();
+  });
+  it("accepts only a visible explicit empty state and the complete catalog at both supported sizes", async () => {
+    for (const size of [2,8]) {
+      const layouts = Array.from({length:size},(_,i) => ({
+        ...courses[0], uuid:i+courses[0].uuid.slice(1), name:"Layout "+i,
+      }));
+      const result = await snapshot({empty:"no-times", setup:() => {
+        render({...profile,courses:layouts});
+        Object.defineProperties(document.querySelector("#sheet")!,{
+          innerText:{value:"No tee times found"}, getClientRects:{value:() => [{}]},
+        });
+      }});
+      expect(validateLocalReaderResultForJob(job,result).result).toMatchObject({
+        status:"NO_AVAILABILITY",slots:[],chronogolfClub:{clubId:42,courseIds:layouts.map(c=>c.uuid)},
+      });
+    }
+    expect((await snapshot({empty:"no-times"})).chronogolfClub).toBeUndefined();
+  });
+  it("keeps history, challenges, partial calendars and active filters out of the proof", async () => {
+    for (const options of [
+      {history:true}, {challenge:true}, {malformed:true}, {calendar:"wrong"}, {empty:"waiting"}, {empty:"blank"},
+      {query:"&coursesIds="+courses[0].uuid}, {query:"&holes=18"}, {query:"&deals=true"}, {query:"&groupSize=3"},
+      {query:"&step=teetimes"}, {query:"&coursesIds=&coursesIds="}, {query:"&extra=something"},
+    ] as const) expect((await snapshot(options)).chronogolfClub).toBeUndefined();
+  });
+  it("keeps unverified profile data out of otherwise readable public cards", async () => {
+    const badCourse = (patch:object) => [...courses.slice(1),{...courses[0],...patch}];
+    for (const change of [
+      {slug:"other"}, {id:"42"}, {id:0}, {active:"true"}, {active:false}, {state:"unpublished"},
+      {features:{}}, {features:{onlineBookingEnabled:1}}, {features:{onlineBookingEnabled:false}},
+      {courses:null}, {courses:courses.slice(0,1)},
+      {courses:Array.from({length:9},(_,i)=>({...courses[0],uuid:i+courses[0].uuid.slice(1)}))},
+      {courses:badCourse({uuid:courses[1].uuid.toLowerCase()})}, {courses:badCourse({uuid:"bad"})},
+      {courses:badCourse({holes:6})}, {courses:badCourse({holes:"18"})}, {courses:badCourse({name:""})},
+      {courses:badCourse({isIndoor:true})}, {courses:badCourse({active:false})}, {courses:badCourse({name:"Simulator_Bay"})},
+      ...["Indoor Golf","Simulator 2","Bay #2","Driving Range","Golf Lessons","Members Only"].map(name=>({courses:badCourse({name})})),
+    ]) {
+      const observation = await snapshot({setup:() => render({...profile,...change})});
+      expect(observation.status).toBe("AVAILABLE");
+      expect(observation.slots[0].priceCents).toBe(3900);
+      expect(observation).not.toHaveProperty("chronogolfClub");
+    }
+  });
+  it("rejects invisible date controls, duplicate or malformed scripts, incomplete or indoor cards", async () => {
+    for (const change of [
+      () => document.querySelector("input")!.setAttribute("hidden",""),
+      () => document.querySelector("input")!.setAttribute("inert",""),
+      () => document.querySelector("input")!.setAttribute("aria-disabled","true"),
+      () => Object.defineProperty(document.querySelector("input")!,"getClientRects",{value:() => []}),
+      () => document.querySelector("#sheet")!.setAttribute("aria-busy","true"),
+      () => document.querySelector("[data-testid]")!.append("Indoor Simulator"),
+      () => document.querySelector("[title='Hole count']")!.remove(),
+      () => document.querySelector("#__NEXT_DATA__")!.remove(),
+      () => document.body.append(document.querySelector("#__NEXT_DATA__")!.cloneNode(true)),
+      () => document.querySelector("#__NEXT_DATA__")!.setAttribute("src","https://other.example/data"),
+      () => { document.querySelector("#__NEXT_DATA__")!.textContent = "invalid"; },
+    ]) expect((await snapshot({setup:() => {render();change();}})).chronogolfClub).toBeUndefined();
+  });
+  it("checks club, URL, parser, status and slot scope when accepting evidence", async () => {
+    const observation = await snapshot();
+    expect(localReaderResultSchema.safeParse(observation).success).toBe(true);
+    for (const change of [
+      {courseKey:"chronogolf:other"}, {readerVersion:"chronogolf-rendered-v2"},
+      {status:"READER_ERROR",slots:[]}, {status:"ACCESS_CHALLENGE",slots:[]},
+      {pageUrl:job.bookingUrl+"&holes=18"}, {pageUrl:job.bookingUrl+"&coursesIds="+courses[0].uuid},
+      {pageUrl:job.bookingUrl+"&date=2026-09-19"}, {pageUrl:job.bookingUrl.split("&")[0]},
+      {pageUrl:job.bookingUrl.replace("09-19","09-20")}, {pageUrl:job.bookingUrl.replace("09-19","09-31")},
+      {slots:[{...observation.slots[0], priceCents:3900}]}, {slots:[{...observation.slots[0], courseId:courses[0].uuid}]},
+      ...[{clubId:0},{clubId:"42"},{extra:true},{courseIds:proof.courseIds.slice(1,2)},
+        {courseIds:[...proof.courseIds].reverse()},{courseIds:[proof.courseIds[0],proof.courseIds[0]]},
+        {courseIds:["bad",proof.courseIds[1]]}].map(patch => ({chronogolfClub:{...proof,...patch}})),
+    ]) expect(localReaderResultSchema.safeParse({...observation,...change}).success).toBe(false);
   });
 });

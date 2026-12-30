@@ -198,6 +198,29 @@ export const localReaderSlotSchema = z
   })
   .strict();
 
+// A club observation describes the full outdoor catalog, never which layout
+// offered an individual slot. Keep the signed set canonical and duplicate-free.
+const chronogolfClubSchema = z.object({
+  clubId: z.number().int().min(1).max(2_147_483_647),
+  courseIds: z.array(z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u))
+    .min(2).max(8).refine(ids => ids.every((id, i) => i === 0 || ids[i - 1] < id)),
+}).strict();
+
+function unfilteredChronogolfDate(key: string, value: string) {
+  if (!key.startsWith("chronogolf:") || !URL.canParse(value) ||
+      !value.startsWith("https://www.chronogolf.com/club/" + key.slice("chronogolf:".length) + "?") ||
+      value.includes("#")) return null;
+  const params = new URL(value).searchParams;
+  const date = params.get("date");
+  if (!date || !localDateSchema.safeParse(date).success || params.get("step") !== "teetimes") return null;
+  const day = new Date(date + "T00:00:00Z");
+  if (!Number.isFinite(+day) || day.toISOString().slice(0, 10) !== date) return null;
+  const defaults = new Map([["date", date], ["step", "teetimes"], ["deals", "false"],
+    ["coursesIds", ""], ["holes", ""], ["groupSize", "0"]]);
+  return Array.from(params).every(([name, filter]) =>
+    defaults.get(name) === filter && params.getAll(name).length === 1) ? date : null;
+}
+
 export const localReaderResultSchema = z
   .object({
     jobId: z.string().min(1).max(128),
@@ -215,12 +238,22 @@ export const localReaderResultSchema = z
     pageUrl: z.string().url(),
     pageTitle: z.string().min(1).max(200),
     renderFlags: z.string().regex(/^[01]{7}$/).optional(),
+    chronogolfClub: chronogolfClubSchema.optional(),
     historyWindowDaysAhead: z.number().int().min(0).max(30).optional(),
     slots: z.array(localReaderSlotSchema).max(200),
     readerVersion: z.string().min(1).max(64)
   })
   .strict()
   .superRefine((result, context) => {
+    if (result.chronogolfClub) {
+      const date = unfilteredChronogolfDate(result.courseKey, result.pageUrl);
+      if (!date || result.readerVersion !== "chronogolf-rendered-v1" ||
+          !["AVAILABLE", "NO_AVAILABILITY"].includes(result.status) ||
+          result.slots.some(slot => !slot.startsAtLocal.startsWith(date + "T") ||
+            slot.priceCents !== null || slot.cartIncluded || slot.minimumPlayers > slot.availableSpots)) {
+        context.addIssue({code:"custom", path:["chronogolfClub"], message:"Expected a complete dated public club calendar"});
+      }
+    }
     const historyWindow = result.readerVersion === "chronogolf-history-window-v1";
     if (historyWindow !== (result.historyWindowDaysAhead !== undefined) ||
         (historyWindow && (result.status !== "READER_ERROR" || !result.courseKey.startsWith("chronogolf:")))) {
@@ -279,6 +312,11 @@ export function validateLocalReaderResultForJob(
 ) {
   const job = localReaderJobSchema.parse(jobValue);
   const result = localReaderResultSchema.parse(resultValue);
+  if (result.chronogolfClub && (job.historyWindowCheck ||
+      job.bookingUrl !== getLocalReaderJobUrl(job.courseKey, job.targetDate, job.players) ||
+      unfilteredChronogolfDate(result.courseKey, result.pageUrl) !== job.targetDate)) {
+    throw new Error("The Chronogolf club calendar does not belong to the requested date and job");
+  }
   if (result.historyWindowDaysAhead !== undefined && (!job.historyWindowCheck || result.pageUrl !== job.bookingUrl)) {
     throw new Error("The history window does not belong to the dated history job");
   }

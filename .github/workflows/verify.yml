@@ -54,6 +54,7 @@ jobs:
             src/lib/automation/outdoor-interrupted-checks.postgres.test.ts \
             src/lib/automation/outdoor-directory-website.postgres.test.ts \
             src/lib/automation/outdoor-county-roster.postgres.test.ts \
+            src/lib/automation/outdoor-club-calendar.postgres.test.ts \
             src/lib/automation/outdoor-noteefy-recheck.postgres.test.ts \
             src/lib/automation/outdoor-reader-update.postgres.test.ts \
             src/lib/automation/outdoor-cps-calendar.postgres.test.ts \
