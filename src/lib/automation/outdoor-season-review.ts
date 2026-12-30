@@ -62,14 +62,20 @@ function current(v:Venue,now:Date) {
 }
 
 export async function deferredOutdoorImplementations(db:Store,ids:string[],now:Date) {
-  const deferred=new Set<string>();
+  return new Set((await currentOutdoorSeasonReviews(db,ids,now)).keys());
+}
+
+// Use the dispatcher's exact eligibility, source and expiry checks for the
+// operator display. An old closure notice must not hide a new assignment.
+export async function currentOutdoorSeasonReviews(db:Store,ids:string[],now:Date) {
+  const deferred=new Map<string,z.infer<typeof observation>>();
   if(ids.length) for(const v of await venues(db,ids)){
     const r=current(v,now);
     if(!r?.url || !r.year || !["COURSE_CLOSED","WINTER_SCHEDULE"].includes(r.signal) ||
        !URL.canParse(r.url) || !URL.canParse(v.website))continue;
     const url=new URL(r.url);
     if(url.protocol==="https:" && url.hostname===new URL(v.website).hostname && !url.port && !url.username &&
-        !url.password && !url.search && !url.hash && /^\/[a-zA-Z0-9/-]*$/.test(url.pathname))deferred.add(v.id);
+        !url.password && !url.search && !url.hash && /^\/[a-zA-Z0-9/-]*$/.test(url.pathname))deferred.set(v.id,r);
   }
   return deferred;
 }

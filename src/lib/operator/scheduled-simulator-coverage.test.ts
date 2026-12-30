@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { maxSampleGap, progressVersion, type Progress } from "@/lib/automation/responder-progress";
+import {
+  restoredRevalidation, revalidationMaxAgeMs, revalidationOutcomes, revalidationVersion,
+} from "@/lib/automation/simulator-revalidation-observation";
+import { browserFamily, calendarMaxAge, calendars, venueClock } from "@/lib/simulators/browser-calendar";
+import { getSimulatorOfferingSourceFingerprint as fingerprint } from "@/lib/simulators/source-fingerprint";
+import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+
+const db = vi.hoisted(() => ({
+  automationRun: { findMany: vi.fn() }, courseOffering: { findMany: vi.fn() },
+  courseAccessRecipe: { findMany: vi.fn() },
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: db }));
+
+const now = new Date("2026-12-20T16:00:00Z"), minute = 60_000, checked = +now - minute;
+const runtime = "a".repeat(40), hash = "d".repeat(64), date = "2026-12-24";
+const [direct, local, berlin] = [1, 2, 3].map(n => "c" + String(n).repeat(24));
+type Read = NonNullable<Progress["venueCoverage"]>["calendarReads"][number];
+function report(simulators: string[], calendarReads: Read[] = [], at = checked) {
+  return {
+    startedAt: new Date(at), completedAt: new Date(at + 1000),
+    audit: {
+      cohort: "f".repeat(64), checked: at, since: null, samples: 0, evidenceVersion: 6,
+      dispatch: at, chrome: at, calendars: at, worktrees: 1, freeGB: 30, removed: 0,
+      interruptions: ["Responder dispatch overdue"], outdoor: 0, simulators: simulators.length,
+      today: 0, week: 0, reviewedOutdoor: 0, reviewedSimulators: 0, regressions: 0,
+      venueCoverage: { outdoor: [], simulators, calendarReads },
+    },
+  };
+}
+function offering(id: string) {
+  const bookingUrl = id === berlin ? calendars.berlin.booking : "https://example.org/rentals";
+  return {
+    id, courseId: "course-" + id, kind: "SIMULATOR", active: true, publicAccessStatus: "PUBLIC",
+    providerFamilyKey: id === berlin ? browserFamily : "ACUITY",
+    providerMetadata: id === berlin ? { calendar: "berlin" } : null,
+    verifiedAt: new Date(+now - 86400000), bookingUrl, evidenceUrl: bookingUrl,
+    activeAccessRecipeId: id === local ? "recipe" : null, maxPartySize: null, supportedDurationsMinutes: [60],
+    bookingWindowDaysAhead: null, bookingReleaseTimeLocal: null, monitoringMode: "AUTOMATIC",
+    automationEligibility: "ALLOWED", monitoringState: "HEALTHY", monitoringRevision: 4,
+    lastFailureAt: null, course: { timeZone: venueClock, updatedAt: new Date(+now - 86400000) },
+    simulatorSupportIncident: { status: "RESOLVED" }, publicCalendar: null,
+  };
+}
+function run(id: string, at = +now - 30 * minute) {
+  const row = offering(id);
+  const binding = {
+    offeringId: id, revision: row.monitoringRevision, sourceFingerprint: fingerprint(row),
+    courseUpdatedAt: row.course.updatedAt.toISOString(), recipeId: row.activeAccessRecipeId,
+    recipeHash: row.activeAccessRecipeId ? hash : null, runtime, reservationId: randomUUID(), date,
+  };
+  const audit = {
+    ...binding, kind: "SIMULATOR_REVALIDATION_V1", scheduled: true, outcome: "VERIFIED",
+    transport: row.activeAccessRecipeId ? "LOCAL_RECIPE" : "DIRECT_PUBLIC",
+    deadlineAt: new Date(at + 240000).toISOString(), nextCheckAt: new Date(at + 3600000).toISOString(),
+    adjacentDays: false, failureCount: 0, checkedAt: new Date(at).toISOString(),
+    observations: [2000, 1000].map(offset => ({
+      ...binding, kind: "SIMULATOR_REVALIDATION_OBSERVATION_V1", observationId: randomUUID(),
+      observedAt: new Date(at - offset).toISOString(), status: "VERIFIED", starts: 0,
+    })),
+  };
+  return { id: binding.reservationId, runtimeVersion: runtime, status: "COMPLETED", startedAt: new Date(at - minute),
+    completedAt: new Date(at), outcome: revalidationOutcomes.VERIFIED, audit };
+}
+const recipe = { id: "recipe", hash, courseId: offering(local).courseId, offeringId: local };
+function seed(reports: unknown[], rows: unknown[] = [], history: unknown[] = [], recipes: unknown[] = []) {
+  db.automationRun.findMany.mockImplementation(({ where }) => where.promptVersion === progressVersion ? reports : history);
+  db.courseOffering.findMany.mockResolvedValue(rows);
+  db.courseAccessRecipe.findMany.mockResolvedValue(recipes);
+}
+beforeEach(() => { vi.clearAllMocks(); });
+
+describe("scheduled simulator coverage", () => {
+  it("batches only nominated offerings and reports provider observations rather than completion or report times", async () => {
+    seed([report([direct, local])], [offering(direct), offering(local)], [run(direct), run(local)], [recipe]);
+    const pairs = await loadScheduledSimulatorPairs(now);
+    const pair = { first: new Date(+now - 30 * minute - 2000), last: new Date(+now - 30 * minute - 1000) };
+    expect(pairs).toEqual(new Map([[offering(direct).courseId, pair], [offering(local).courseId, pair]]));
+    expect(db.automationRun.findMany).toHaveBeenCalledTimes(2);
+    expect(db.automationRun.findMany.mock.calls[0][0]).toMatchObject({
+      where: { promptVersion: progressVersion, status: "COMPLETED" }, take: 2,
+    });
+    expect(db.automationRun.findMany.mock.calls[1][0]).toMatchObject({
+      where: { promptVersion: revalidationVersion, OR: [direct, local].map(id => ({ audit: { path: ["offeringId"], equals: id } })) },
+      orderBy: [{ completedAt: "desc" }, { id: "desc" }], take: expect.any(Number),
+    });
+    expect(db.courseOffering.findMany).toHaveBeenCalledTimes(1);
+    expect(db.courseOffering.findMany.mock.calls[0][0].where).toMatchObject({
+      id: { in: [direct, local] }, active: true, kind: "SIMULATOR", simulatorSupportIncident: { status: "RESOLVED" },
+    });
+    expect(db.courseAccessRecipe.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fall back to an older report or infer proof from a count", async () => {
+    const valid = report([direct]);
+    for (const latest of [
+      report([direct], [], +now - maxSampleGap - 1), report([direct], [], +now + 1),
+      report([direct, direct]), { ...valid, completedAt: null }, { ...valid, startedAt: now },
+      { ...valid, audit: { ...valid.audit, evidenceVersion: 5 } },
+      { ...valid, audit: { ...valid.audit, simulators: 8, venueCoverage: undefined } },
+      { ...valid, audit: { ...report([]).audit, simulators: 8 } },
+    ]) {
+      seed([latest, valid], [offering(direct)], [run(direct)]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+    expect(db.courseOffering.findMany).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on later failure, changed binding, duplicate reads and original expiry", async () => {
+    const success = run(local), newer = run(local, checked - minute);
+    const { audit } = success;
+    for (const [row, history, recipes] of [
+      [offering(local), [], [recipe]],
+      [offering(local), [{ ...newer, status: "FAILED" }, success], [recipe]],
+      [offering(local), [{ ...newer, audit: { offeringId: local } }, success], [recipe]],
+      [offering(local), [{ ...newer, outcome: revalidationOutcomes.REGRESSION }, success], [recipe]],
+      [offering(local), [run(local, +now - revalidationMaxAgeMs + 2000)], [recipe]],
+      [offering(local), [{ ...success, audit: { ...audit, observations: audit.observations.slice(1) } }], [recipe]],
+      [offering(local), [{ ...success, audit: { ...audit, observations: audit.observations.map(() => audit.observations[0]) } }], [recipe]],
+      [offering(local), [success], [{ ...recipe, hash: "e".repeat(64) }]],
+      [offering(local), [success], [{ ...recipe, offeringId: direct }]],
+      ...[{ lastFailureAt: success.completedAt }, { monitoringRevision: 5 }, { activeAccessRecipeId: null },
+        { bookingUrl: "https://example.org/changed" }, { course: { timeZone: venueClock, updatedAt: now } },
+        { simulatorSupportIncident: { status: "AUTO_INVESTIGATING" } },
+      ].map(change => [{ ...offering(local), ...change }, [success], [recipe]] as const),
+    ] as const) {
+      seed([report([local])], [row], [...history], [...recipes]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+  });
+
+  it("keeps a valid restoration's one revision increment and never refreshes its TTL on contention", async () => {
+    const success = run(direct), busy = run(direct, checked - minute), failedAt = new Date(+now - 40 * minute);
+    const row = { ...offering(direct), monitoringRevision: 5, lastFailureAt: failedAt };
+    const restored = { ...success, outcome: restoredRevalidation, audit: { ...success.audit,
+      restore: { incidentId: "incident", incidentAt: failedAt.toISOString(), failedAt: failedAt.toISOString(), failedRun: "failed" },
+      observations: success.audit.observations.map(o => ({ ...o, starts: 1 })) } };
+    const blocked = { ...busy, outcome: revalidationOutcomes.UNCONFIRMED, audit: { ...busy.audit, revision: 5,
+      outcome: "UNCONFIRMED", reason: "CAPACITY_BUSY", observations: busy.audit.observations.map(o =>
+        ({ ...o, revision: 5, status: "UNCONFIRMED", reason: "CAPACITY_BUSY" })) } };
+    seed([report([direct])], [row], [blocked, restored]);
+    expect((await loadScheduledSimulatorPairs(now)).get(row.courseId)?.last).toEqual(new Date(+success.completedAt - 1000));
+    seed([report([direct])], [row], [blocked, success]);
+    expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+  });
+});
+
+function calendar(observedAt: number) {
+  const row = offering(berlin), source = fingerprint(row);
+  const read = { offeringId: berlin, source, revision: row.monitoringRevision, observedAt, readerVersion: runtime, dates: [date] };
+  return { read, row: { ...row, monitoringVerifiedAt: new Date(observedAt), publicCalendar: {
+    offeringId: berlin, sourceFingerprint: source, observedAt: new Date(observedAt), readerVersion: runtime,
+    failure: null, days: [{ date, starts: [] }],
+  } } };
+}
+
+describe("rolling calendar coverage", () => {
+  const live = calendar(checked - minute), earlier = calendar(checked - 11 * minute);
+  const latest = report([berlin], [live.read]), prior = report([berlin], [earlier.read], checked - 10 * minute);
+
+  it("uses the preceding retained observation when live is the latest report's snapshot", async () => {
+    seed([latest, prior], [live.row]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual({
+      first: new Date(earlier.read.observedAt), last: new Date(live.read.observedAt),
+    });
+    expect(db.automationRun.findMany).toHaveBeenCalledTimes(1);
+    expect(db.courseAccessRecipe.findMany).not.toHaveBeenCalled();
+  });
+
+  it("pairs a newer live snapshot directly with the latest retained observation", async () => {
+    const next = calendar(+now - 1000);
+    seed([latest], [next.row]);
+    expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual({
+      first: new Date(live.read.observedAt), last: new Date(next.read.observedAt),
+    });
+  });
+
+  it("requires two distinct fresh snapshots of the same calendar, reader, revision and date after any failure", async () => {
+    const other = (change: Partial<Read>) => report([berlin], [{ ...earlier.read, ...change }], prior.audit.checked);
+    for (const previous of [
+      undefined, latest, { ...prior, audit: { ...prior.audit, cohort: "1".repeat(64) } },
+      report([berlin], [earlier.read, earlier.read], prior.audit.checked),
+      report([berlin], [calendar(checked - maxSampleGap - 1000).read], checked - maxSampleGap - 1),
+      other({ readerVersion: "b".repeat(40) }), other({ revision: 3 }), other({ source: "b".repeat(64) }),
+      other({ dates: ["2026-12-23"] }), other({ observedAt: prior.audit.checked - calendarMaxAge - 1 }),
+    ]) {
+      seed([latest, previous], [live.row]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+    for (const row of [calendar(+now - calendarMaxAge - 1).row,
+      { ...live.row, lastFailureAt: new Date(earlier.read.observedAt) },
+      { ...live.row, publicCalendar: { ...live.row.publicCalendar, failure: "TIMEOUT" } }]) {
+      seed([latest, prior], [row]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+    for (const change of [{ readerVersion: "b".repeat(40) }, { source: "b".repeat(64) }, { dates: ["2026-12-23"] }]) {
+      seed([report([berlin], [{ ...live.read, ...change }]), prior], [live.row]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    }
+  });
+});

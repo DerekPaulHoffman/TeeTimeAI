@@ -100,6 +100,33 @@ describe("bounded official booking navigation", () => {
     expect(result).toEqual({ reason: "CHECK_COURSE_IDENTITY", urls: [calendar] });
   });
 
+  it("checks a new facility link from collected phone instructions on the named page",async()=>{
+    const detail=home+"Tee%20Times.html",sheet="https://town.book.teeitup.com/?course=41";
+    const name="Town Golf Course",menu='<h1>Town Golf Course</h1><a href="/Tee Times.html">Tee Times</a>';
+    const html=menu+'Please call the pro shop to reserve tee times.<a href="'+sheet+'">Find Tee Times</a>';
+    const initial=await collectOfficialSiteEvidence(home,async input=>new Response(
+      String(input)===home?menu:String(input)===detail?html:"",{headers:{"Content-Type":"text/html"}}),name);
+    const reads:string[]=[];
+    const report=await followOutdoorSourceHints(home,name,initial,async finalUrl=>{
+      reads.push(finalUrl);return {html,finalUrl};
+    });
+    expect(reads).toEqual([detail]);
+    expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+    for(const page of [html.replace("<a href=\"https:","<a hidden href=\"https:"),html.replace("Town Golf","Other Golf"),
+      html.replace("course=41","course=42"),html+"Closed for the season.",
+      html+'<a href="https://other.example/times">Tee Times</a>']) {
+      const stale=await followOutdoorSourceHints(home,name,initial,async finalUrl=>({html:page,finalUrl}));
+      expect(stale.urls,page).toEqual([]);
+    }
+    const redirect=await followOutdoorSourceHints(home,name,initial,async()=>({html,finalUrl:home+"other"}));
+    expect(redirect.urls).toEqual([]);
+    const conflict=await followOutdoorSourceHints(home,name,{...initial,
+      linkCandidates:[...initial.linkCandidates??[],{label:"Tee Times",url:"https://other.example/times"}]},
+      async finalUrl=>{reads.push(finalUrl);return {html,finalUrl};});
+    expect(conflict.urls).toEqual([]);
+    expect(reads).toEqual([detail]);
+  });
+
   it("preserves phone-only evidence when the encoded page still requests a call or cannot be read", async () => {
     const source = { ...initial([home + "Tee%20Times.html"]), visibleText: "Call the golf shop for tee times." };
     for (const html of ["Please call the shop to reserve tee times.", '<a href="tel:5555551212">Book Tee Times</a><p>Call for tee times.</p>']) {

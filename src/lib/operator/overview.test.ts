@@ -16,7 +16,7 @@ const { db, loadFleet } = vi.hoisted(() => ({
     automationWorkerState: { findMany: vi.fn().mockResolvedValue([
       { workerKey: "course-support-responder", desiredState: "PAUSED" }
     ]) },
-    automationRun: { findMany: vi.fn().mockResolvedValue([{ status: "FAILED" }]) },
+    automationRun: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([{ status: "FAILED" }]) },
     courseSupportBatch: { count: vi.fn().mockResolvedValue(8) },
     courseDiscoveryJob: { count: vi.fn().mockResolvedValue(9) }
   }
@@ -68,6 +68,22 @@ describe("operator responder reads", () => {
         courseSupportAlert: { status: "PAUSED" }, courseSupportCampaign: { status: "RUNNING" },
         recentRuns: [{ status: "FAILED" }], activeSearches: { public: 3, test: 3 } }
     });
+  });
+
+  it("reports actual affected courses on the compact overview without fetching the full inventory",async()=>{
+    vi.clearAllMocks();
+    const issue=(id:string,activeRealSearchCount:number,preferences:number)=>({
+      id,revision:1,status:"AUTO_INVESTIGATING",activeRealSearchCount,
+      course:{id,updatedAt:now,monitoringStatus:null,_count:{preferences}}
+    });
+    db.courseSupportIncident.findMany.mockResolvedValueOnce([issue("current",0,2),issue("old",2,0)]);
+    const compact=await loadOperatorOverview({days:7,now,tab:"overview"});
+    expect(compact.attention.realDemandIncidents).toBe(1);
+    expect(compact.today.openIssues).toBe(2);
+    expect(loadFleet).not.toHaveBeenCalled();
+    expect(db.courseSupportIncident.findMany).toHaveBeenCalledOnce();
+    expect(db.courseSupportIncident.findMany.mock.calls[0][0].select.course.select._count.select.preferences.where)
+      .toEqual({teeSearch:{mode:"OUTDOOR",status:"ACTIVE",trafficClass:{notIn:["AUTOMATION","TEST"]}}});
   });
 
   it("retains the complete report when no tab is specified", async () => {

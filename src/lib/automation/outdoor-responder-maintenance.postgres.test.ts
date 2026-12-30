@@ -287,6 +287,12 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const inspect=vi.fn(async()=>({signal:"COURSE_CLOSED" as const,year:2026,url:"https://spring.example/"}));
     const check=()=>checkOutdoorSeasons(client,"a".repeat(40),()=>true,inspect);
     const withheld=(now=new Date())=>deferredOutdoorImplementations(client,[winter.id],now);
+    const {loadLiveOperatorSourceWatches}=await import("../operator/source-watches");
+    const {currentSourceWatch}=await import("./outdoor-watch");
+    const displayed=async(now=new Date())=>{
+      const notices=await loadLiveOperatorSourceWatches(client,now,[winter]);
+      return currentSourceWatch(notices.get(winter.id),{...winter,monitoringStatus:{state:"AUTO_INVESTIGATING"}},0);
+    };
     await check();
     expect(inspect).not.toHaveBeenCalled();
     await client.courseSupportBatch.create({data:{
@@ -302,6 +308,10 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     await check();
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(await withheld()).toEqual(new Set([winter.id]));
+    const closure=await displayed();
+    expect(closure?.message).toContain("seasonal closure");
+    expect(+closure!.nextAt - +closure!.checkedAt).toBe(86400000);
+    expect(await displayed(closure!.nextAt)).toBeUndefined();
     expect(await withheld(new Date(Date.now()+86400001))).toEqual(new Set());
     expect(await client.courseSupportIncident.findUnique({where:{courseId:winter.id}})).toEqual(winter.supportIncident);
     const user=await client.user.create({data:{email:randomUUID()+"@example.test",clerkUserId:randomUUID()}});
@@ -311,10 +321,12 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await withheld()).toEqual(new Set());
     await client.teeSearch.update({where:{id:preference.id},data:{status:"ACTIVE"}});
     expect(await withheld()).toEqual(new Set());
+    expect(await displayed()).toBeUndefined();
     await client.teeSearch.update({where:{id:preference.id},data:{status:"COMPLETED"}});
     expect(await withheld()).toEqual(new Set([winter.id]));
     await client.courseSupportIncident.update({where:{courseId:winter.id},data:{revision:{increment:1}}});
     expect(await withheld()).toEqual(new Set());
+    expect(await displayed()).toBeUndefined();
     await client.courseSupportIncident.update({where:{courseId:winter.id},data:{revision:{decrement:1}}});
     await client.course.update({where:{id:winter.id},data:{website:"https://another.example/"}});
     expect(await withheld()).toEqual(new Set());

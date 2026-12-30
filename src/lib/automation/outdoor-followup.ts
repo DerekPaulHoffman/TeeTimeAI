@@ -1,5 +1,5 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
@@ -272,8 +272,9 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     readers.observe?.({kind:"official",reason:"RECHECK_REOPENING",url:page.finalUrl});
     return "RECHECK_REOPENING";
   }
-  const facts=seasonal?.facts??inspectPage(page.html,page.finalUrl,c.name);
   const landing=new URL(page.finalUrl);
+  const instructions=teeTimeInstructions(landing)?inspectTeeInstructions(page.html,page.finalUrl,c.name):null;
+  const facts=seasonal?.facts??instructions??inspectPage(page.html,page.finalUrl,c.name);
   const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&
     landing.hostname.replace(/^www\./,"")===url.hostname.replace(/^www\./,"");
   const named=c.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
@@ -284,6 +285,11 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       readers.observe?.({kind:"official",reason,url:evidence});
     return reason;
   };
+  if(instructions) {
+    if(!sameSite || !instructions.headings.length)return "NO_CORROBORATED_VENUE";
+    if(instructions.ambiguous)return "NEEDS_RENDERED_REVIEW";
+    if(outdoorSourceFacts({observedUrls:[],visibleText:instructions.text}).paused)return official("RECHECK_REOPENING");
+  }
   const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
   const login=targets.filter(l=>driverSignIn.test(l.url));
   if(sameSite && (driverSignIn.test(c.detectedBookingUrl??"") || signInNavigation(facts.links,landing.origin))) {
@@ -325,11 +331,12 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       teeTimeInstructions(new URL(targets[0].url))) {
     const detail=await read(targets[0].url,page.finalUrl);
     if(detail.finalUrl!==targets[0].url)return "SOURCE_UNAVAILABLE";
-    const info=inspectPage(detail.html,detail.finalUrl,c.name);
+    const info=inspectTeeInstructions(detail.html,detail.finalUrl,c.name);
     if(!facts.headings.length || !info.headings.length)return "NO_CORROBORATED_VENUE";
-    const candidates=withoutInstructionTab(info.links,detail.finalUrl);
-    const destinations=teeTimeDestinations(candidates);
-    const hints=outdoorSourceHints({linkCandidates:candidates,visibleText:info.text,observedUrls:info.frames,finalUrl:detail.finalUrl});
+    if(info.ambiguous)return "NEEDS_RENDERED_REVIEW";
+    const destinations=teeTimeDestinations(info.links);
+    const hints=outdoorSourceHints({linkCandidates:info.links,visibleText:info.text,observedUrls:info.frames,finalUrl:detail.finalUrl});
+    if(hints.reason==="RESERVATIONS_PAUSED")return official("RECHECK_REOPENING",detail.finalUrl,true);
     if(destinations.length || hints.urls.length) {
       const next=hints.urls.length===1 ? new URL(hints.urls[0]) : null;
       return next && next.origin!==landing.origin && next.protocol==="https:" &&

@@ -380,6 +380,17 @@ describe("operator course inventory", () => {
     expect(variants.every((item) => item.automationQueueState === "NEEDS_HUMAN")).toBe(true);
   });
 
+  it("shows a scheduled seasonal recheck instead of an overdue background assignment", () => {
+    const sourceWatch = { message:"Seasonal closure", checkedAt:new Date(+NOW-60000),nextAt:new Date(+NOW+3600000) };
+    const [result] = buildCourseInventory([course({
+      sourceWatch, monitoringStatus: monitoringStatus("AUTO_INVESTIGATING"),
+      incident: {...automationStalledIncident({escalatedAt:new Date(+NOW-900000)}),status:"AUTO_INVESTIGATING",
+        nextAttemptAt:new Date(+NOW-7200000),activeBatchId:null},
+    })],NOW);
+    expect(result).toMatchObject({priorityGroup:"WATCH",statusLabel:"Automatic source recheck",
+      automationQueueState:"SCHEDULED_RETRY",sourceWatch});
+  });
+
   it("shows a current guarded source recheck ahead of an older parked endpoint", () => {
     const sourceWatch = {
       message: "The city has paused online reservations.",

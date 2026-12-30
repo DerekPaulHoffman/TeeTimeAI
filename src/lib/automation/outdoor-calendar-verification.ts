@@ -39,6 +39,13 @@ export function withoutInstructionTab<T extends {url:string;label:string}>(links
     ? links.filter(l=>l.url!==page || !/^tee times$/iu.test(l.label.trim())) : links;
 }
 
+export function publicCalendarButton(link:{url:string;label:string},instructions:boolean) {
+  return /^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/iu.test(link.label) ||
+    dailyRatesTeeTimes.test(link.label) || isFacilityOpeningsLink(link) ||
+    (instructions && teeItUpFacilityUrl.test(link.url) &&
+      /^(?:find (?:a |your )?|available )tee times?$/iu.test(link.label));
+}
+
 // Count unknown destinations as competitors too. Never discard a previously
 // broken portal just because a new booking button appeared alongside it.
 export function teeTimeDestinations(links:{url:string;label:string}[]) {
@@ -156,8 +163,22 @@ export function inspectSignInPage(html:string,base:string,name:string) {
   return {...facts,ambiguous:state.ambiguous};
 }
 
+// A hidden old calendar cannot grant a new lead. Keep competing destinations
+// from the complete markup as vetoes even when only one button is visible.
+export function inspectTeeInstructions(html:string,base:string,name:string) {
+  const state={ambiguous:false,instructions:true};
+  const visible=inspectMarkup(html,base,name,state);
+  const raw=inspectPage(html,base,name);
+  const links=withoutInstructionTab(visible.links,base);
+  const targets=teeTimeDestinations(withoutInstructionTab(raw.links,base));
+  const frames=raw.frames.filter(url=>teeItUpFacilityUrl.test(url));
+  const ambiguous=state.ambiguous || targets.length>1 || (frames.length>0 && (targets.length>0 || raw.frames.length>1)) ||
+    raw.links.some(link=>teeItUpFacilityUrl.test(link.url) && !publicCalendarButton(link,true));
+  return {...visible,links,ambiguous};
+}
+
 function inspectMarkup(html: string, base: string, name: string,
-    controls?:{ambiguous:boolean; county?:boolean}) {
+    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean}) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -177,7 +198,7 @@ function inspectMarkup(html: string, base: string, name: string,
     )) return "";
     if(controls && "tagName" in node) {
       const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
-      if(controls.county && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
+      if((controls.county || controls.instructions) && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
           /(?:^|;)\s*pointer-events\s*:\s*none/iu.test(attr("style")??"") ||
           (node.tagName==="details" && attr("open")===undefined)))return "";
       if(["head","title","form"].includes(node.tagName) || attr("disabled")!==undefined ||
@@ -204,6 +225,8 @@ function inspectMarkup(html: string, base: string, name: string,
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
+        if(controls?.instructions && teeItUpFacilityUrl.test(url) &&
+            node.attrs.some(a=>a.name==="onclick" || a.name==="download"))controls.ambiguous=true;
         if(controls?.county && (teeQuestCalendar.test(url) || countyBookingButton.test(text)) &&
             ((teeQuestCalendar.test(url) && href!==url) || node.attrs.some(a=>a.name==="onclick" || a.name==="download" ||
               ((a.name==="aria-label" || a.name==="title") && !countyBookingButton.test(a.value.trim())))))

@@ -6,7 +6,8 @@ import type { Evidence } from "@/lib/operator/coverage";
 import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
-function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false, paired = true) {
+function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false, paired = true,
+  options:{affected?:number;simulator?:boolean;watched?:boolean}={}) {
   const monitoringPair = paired ? { first: new Date(+now - 60_000), last: now } : undefined;
   const common = {
     mode: "OUTDOOR",
@@ -22,12 +23,14 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
     { ...common, id: "a", name: "Empty course", outcome: "NO_MATCH", monitoringPair,
       ...(reconfirming ? {repair: "Awaiting reconfirmation", readerReconfirmationPending: true} : {}) },
     { ...common, id: "b", name: "Waiting course", outcome: "BOOKING_NOT_OPEN" },
-    { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED", repair: "Queued" },
+    { ...common, id: "c", name: "Failed course", outcome: "FETCH_FAILED", repair: options.watched?"Watching source":"Queued" },
     {
       ...common,
       id: "d",
       name: "Indoor venue",
       mode: "SIMULATOR",
+      active:options.simulator?2:0,
+      support:options.simulator?"AUTO_INVESTIGATING":null,
       outcome: "NO_MATCH",
       monitoringPair,
     },
@@ -36,7 +39,7 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
     generatedAt: now,
     courseFleet: { courses: [] },
     today: {
-      activeAlerts: 0,
+      activeAlerts: options.affected || options.simulator ? 2 : 0,
       openIssues: 42,
       brokenFeedback: 18,
       pageViews: 1,
@@ -51,7 +54,7 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       unresolvedFeedbackCount: 100,
     },
     attention: {
-      realDemandIncidents: 0,
+      realDemandIncidents: options.affected??0,
       problemSearches: [],
       problemDeliveries: [],
     },
@@ -69,6 +72,20 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
 }
 afterEach(cleanup);
 describe("operator summary", () => {
+  it("flags active course incidents when scheduling and delivery are healthy",()=>{
+    report(true,0,now,false,true,{affected:1});
+    expect(screen.getByText("Customer alerts need attention")).toBeTruthy();
+    expect(screen.getByText("Affected courses · 1")).toBeTruthy();
+    expect(screen.getByRole("link",{name:/Review affected courses/}).getAttribute("href"))
+      .toBe("/operator?tab=responder#incidents-heading");
+  });
+  it("links an unresolved active simulator to coverage and keeps source watches out of the stalled queue",()=>{
+    report(true,0,null,false,true,{simulator:true,watched:true});
+    expect(screen.getByText("Affected simulators · 1")).toBeTruthy();
+    expect(screen.getByRole("link",{name:/Review active simulators/}).getAttribute("href"))
+      .toBe("/operator?tab=coverage&group=active&mode=SIMULATOR");
+    expect(screen.queryByText("Check the outdoor responder")).toBeNull();
+  });
   it("links directly to pending browser checks without including other failed courses", () => {
     report(false, 0, now, true);
     expect(screen.getByRole("link",{name:"1 awaiting reconfirmation"}).getAttribute("href"))

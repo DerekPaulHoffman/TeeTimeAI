@@ -530,7 +530,7 @@ function classifyCourseStatus(
         "No immediate action is required. Open the history only if you have new information or want to request a fresh AI recheck."
     });
   }
-  if (course.sourceWatch && course.incident?.status === "NEEDS_HUMAN") {
+  if (course.sourceWatch && (course.incident?.status === "NEEDS_HUMAN" || course.incident?.status === "AUTO_INVESTIGATING")) {
     const message = course.sourceWatch.message;
     return {
       ...withStatus(course, "REVIEW_REQUIRED", {
@@ -1338,7 +1338,7 @@ function deriveAutomationQueueState(
   ) {
     return null;
   }
-  if (course.sourceWatch && course.incident?.status === "NEEDS_HUMAN") return "SCHEDULED_RETRY";
+  if (course.sourceWatch && (course.incident?.status === "NEEDS_HUMAN" || course.incident?.status === "AUTO_INVESTIGATING")) return "SCHEDULED_RETRY";
   if (
     course.incident?.status === "NEEDS_HUMAN" &&
     course.incident.failureClass === "READER_PARSER_MISSING" &&

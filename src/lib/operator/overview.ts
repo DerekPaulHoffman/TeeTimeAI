@@ -7,9 +7,8 @@ import type {
 
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { prisma } from "@/lib/prisma";
-import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
-import { loadOperatorSourceWatches } from "./source-watches";
-import { isCourseWaitingForMaterialChange, summarizeCourseInventory } from "./course-status";
+import { loadOutdoorQueue } from "./outdoor-queue";
+import { summarizeCourseInventory } from "./course-status";
 
 import { loadOperatorCourseSupportCampaign } from "./course-support-campaign";
 import { loadOperatorCourseFleet } from "./course-fleet";
@@ -93,41 +92,6 @@ export function isFailedAutomationWorkerOutcome(value: string | null | undefined
   return typeof value === "string" && value.endsWith("_failed");
 }
 
-// Keep the same parked-work proof as the full inventory without fetching
-// discovery documents, reader results and every course's probe history.
-async function countOutdoorQueue(now: Date) {
-  const rows = await prisma.courseSupportIncident.findMany({
-    where: { status: { not: "RESOLVED" }, course: { OR: [
-      { offerings: { none: {} } }, { offerings: { some: { kind: "OUTDOOR", active: true } } }
-    ] } },
-    select: {
-      id: true, cycle: true, status: true, humanReviewReason: true, escalatedAt: true,
-      escalationDeadlineAt: true, nextAttemptAt: true, activeBatchId: true,
-      revision: true, decisionAt: true, resolution: true, resolvedAt: true,
-      activeRealSearchCount: true, failureClass: true,
-      course: { select: {
-        id: true, updatedAt: true, isPublic: true,
-        monitoringStatus: { select: { state: true, nextAutomaticAttemptAt: true, revalidationRequestedAt: true } },
-        _count: { select: { preferences: { where: { teeSearch: {
-          mode: "OUTDOOR", status: "ACTIVE", trafficClass: NON_SYNTHETIC_TRAFFIC
-        } } } } }
-      } },
-      monitoringEvents: { where: { eventType: "HUMAN_REVIEW_REQUESTED" },
-        orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 5,
-        select: { incidentId: true, eventType: true, occurredAt: true, audit: true } }
-    }
-  });
-  const watches = await loadOperatorSourceWatches(prisma, now, rows.map(i => i.course)).catch(() => new Map());
-  return rows.filter(i => {
-    const activeAlertCount = i.course._count.preferences;
-    return !isCourseWaitingForMaterialChange({
-      activeAlertCount, monitoringStatus: i.course.monitoringStatus,
-      sourceWatch: currentSourceWatch(watches.get(i.course.id), { ...i.course, supportIncident: i }, activeAlertCount),
-      incident: { ...i, activeRealSearchCount: activeAlertCount }
-    });
-  }).length;
-}
-
 function loadWorkerHealth(now: Date) {
   return Promise.all([
     prisma.automationWorkerState.findMany({
@@ -209,7 +173,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     probeCounts,
     courseFleet,
     courseSupportCampaign,
-    queueCount,
+    queue,
     responderHealth
   ] = await Promise.all([
     responderOnly ? [] : prisma.websiteEvent.findMany({
@@ -520,7 +484,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     }),
     responder ? loadOperatorCourseFleet({ now }) : { courses: [], counts: summarizeCourseInventory([]) },
     responder ? loadOperatorCourseSupportCampaign({ now }) : null,
-    responder ? null : countOutdoorQueue(now),
+    responder ? null : loadOutdoorQueue(now),
     responderOnly ? loadWorkerHealth(now) : null
   ]);
 
@@ -550,7 +514,8 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     const activeRealSearchCount = byId.get(i.courseId)?.activeAlertCount ?? 0;
     const course = byId.get(i.courseId);
     const sourceWatch = course?.incident?.id === i.id && course.incident.revision === i.revision
-      && i.status === "NEEDS_HUMAN" && !i.activeBatchId ? course.sourceWatch : undefined;
+      && (i.status === "NEEDS_HUMAN" || i.status === "AUTO_INVESTIGATING") && !i.activeBatchId &&
+      activeRealSearchCount === 0 ? course.sourceWatch : undefined;
     return { ...i, sourceWatch, activeRealSearchCount, earliestTargetDate: activeRealSearchCount ? i.earliestTargetDate : null };
   }).sort((a,b) => b.activeRealSearchCount - a.activeRealSearchCount);
   const operatorWorkIncidents = filterOperatorWorkIncidents(openIncidents, courseFleet.courses);
@@ -579,7 +544,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
   );
   const courseSupportAlert = buildCourseSupportResponderAlert({
     now,
-    openIncidentCount: queueCount ?? operatorWorkIncidents.length,
+    openIncidentCount: queue?.open ?? operatorWorkIncidents.length,
     worker: courseSupportWorker
   });
 
@@ -593,7 +558,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       pageViews: todayActivity?.pageViews ?? 0,
       matchesFound: matchesFoundToday,
       matchEmailsSent: matchEmailsSentToday,
-      openIssues: queueCount ?? operatorWorkIncidents.length,
+      openIssues: queue?.open ?? operatorWorkIncidents.length,
       brokenFeedback: brokenFeedbackCount
     },
     referrals,
@@ -609,8 +574,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
     },
     dailyActivity,
     attention: {
-      realDemandIncidents: openIncidents.filter((incident) => incident.activeRealSearchCount > 0)
-        .length,
+      realDemandIncidents: queue?.affected ?? openIncidents.filter((incident) => incident.activeRealSearchCount > 0).length,
       problemSearches: problemSearches.map((search) => ({
         ...search,
         user: { email: "[redacted]" }

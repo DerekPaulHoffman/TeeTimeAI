@@ -25,7 +25,7 @@ import { startSearchSchedule } from "@/lib/automation/search-scheduler";
 import { queueLocalReaderCourseVerification } from "@/lib/local-reader/service";
 import { prisma } from "@/lib/prisma";
 import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
-import { loadOperatorSourceWatches } from "./source-watches";
+import { loadLiveOperatorSourceWatches } from "./source-watches";
 
 const referenceSchema = z
   .string()
@@ -151,7 +151,7 @@ export async function loadOperatorCourseMonitoringDetail(reference: string, inpu
         },
       },
     }),
-    loadOperatorSourceWatches(prisma, now, [status.course]).catch(() => new Map()),
+    loadLiveOperatorSourceWatches(prisma, now, [status.course]).catch(() => new Map()),
   ]);
 
   return {

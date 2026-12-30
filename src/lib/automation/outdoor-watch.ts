@@ -30,7 +30,8 @@ const plan = z.object({
 }).strict();
 
 export type WatchPlan = z.infer<typeof plan>;
-export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic };
+export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
+  seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE" };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
   ACCESS_NOTICE: "The browser encountered a verification prompt.",
   STILL_LOADING: "The city page was still loading at the reader deadline.",
@@ -107,6 +108,19 @@ export function currentSourceWatch(
   activeAlerts: number,
 ): SourceWatch | undefined {
   const i = course.supportIncident;
+  if (row?.seasonal) {
+    if (row.reason !== "RECHECK_REOPENING" || course.id !== row.courseId || course.isPublic === false ||
+        activeAlerts !== 0 || !i || i.id !== row.incidentId || i.cycle !== row.cycle || i.revision !== row.revision ||
+        i.activeRealSearchCount !== 0 || i.decisionAt !== null || i.resolution !== null || i.resolvedAt !== null ||
+        i.activeBatchId !== null || !(
+          (i.status === "AUTO_INVESTIGATING" && course.monitoringStatus?.state === "AUTO_INVESTIGATING") ||
+          (i.status === "NEEDS_HUMAN" && i.humanReviewReason === "AUTOMATION_STALLED" &&
+            course.monitoringStatus?.state === "ENGINEERING_VERIFICATION_NEEDED")
+        )) return;
+    return { checkedAt:new Date(row.checked), nextAt:new Date(row.next),
+      message:row.seasonal === "COURSE_CLOSED" ? "The official course site reports a seasonal closure." :
+        "The official course site reports a winter schedule." };
+  }
   if (!row || course.id !== row.courseId || !course.isPublic || activeAlerts !== 0 ||
       course.monitoringStatus?.state !== "ENGINEERING_VERIFICATION_NEEDED" ||
       !i || i.status !== "NEEDS_HUMAN" || i.id !== row.incidentId || i.cycle !== row.cycle ||

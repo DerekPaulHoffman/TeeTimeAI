@@ -1,11 +1,13 @@
 import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { applySignedConfirmation, loadCoverage, lookupFields, verdict, type Evidence } from "./coverage";
+import { applySignedConfirmation, applySimulatorConfirmation, applySourceSchedule, loadCoverage, lookupFields, verdict, type Evidence } from "./coverage";
 
 const queries = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     courseOffering: {findMany: async()=>[]},
+    courseSupportIncident: {findMany: async()=>[]},
+    automationRun: {findMany: async()=>[], findFirst: async()=>null},
     $queryRaw: async (strings: TemplateStringsArray, ...values: Prisma.Sql[]) => {
       queries.push(Prisma.sql(strings, ...values).sql.replace(/\s+/gu, " "));
       return [];
@@ -33,12 +35,59 @@ describe("operator verification", () => {
     const weekly = queries.find(sql => sql.includes("WITH ranked"));
     expect(history).toContain("s.mode='OUTDOOR' AND p.outcome='NO_MATCH'");
     expect(history).toContain('p."rawSummary"->>\'reservationsPaused\'=\'true\'');
-    expect(history).toContain("max(at) FILTER (WHERE outcome IN ('NO_MATCH','MATCH_FOUND') AND paused IS NOT TRUE) AS success");
-    expect(history).toContain("array_agg(paused ORDER BY at DESC,id DESC)");
+    expect(history).toContain("latest.outcome IN ('NO_MATCH','MATCH_FOUND') AND latest.paused IS NOT TRUE");
+    expect(history).toContain('s.mode=t.mode AND p."observedAt"=t.last ORDER BY p.id DESC LIMIT 1');
+    expect(history).toContain('p."observedAt"<=t.last AND s.mode=t.mode');
+    expect(history).toContain("IS NOT TRUE AND (CASE WHEN p.outcome");
+    expect(history).not.toContain("array_agg(");
+    expect(weekly).toContain('WHERE p."courseId"=c.id');
     expect(weekly).toContain('PARTITION BY p."courseId",s.mode,date_trunc');
     expect(weekly).toContain('ORDER BY p."observedAt" DESC,p.id DESC');
     expect(weekly).toContain("WHERE k.n<=2");
     expect(weekly).not.toContain("WHERE p.outcome");
+  });
+  it("keeps source rechecks distinct from assignments and uses only the current unowned revision", () => {
+    const course = { ...row, mode: "OUTDOOR" as const, support:"NEEDS_HUMAN", repair:"Needs review",
+      incidentId:"incident", revision:4, active:0, retry:null };
+    const state = {incidentId:"incident",revision:4,parked:false,nextReview:new Date(+now+120000)};
+    const watched={...course};
+    applySourceSchedule(watched,state,now);
+    expect(watched).toMatchObject({repair:"Watching source",retry:state.nextReview});
+    const seasonal={...course,support:"AUTO_INVESTIGATING",repair:"Queued"};
+    applySourceSchedule(seasonal,state,now);
+    expect(seasonal).toMatchObject({repair:"Watching source",retry:state.nextReview});
+    const parked={...course};
+    applySourceSchedule(parked,{...state,parked:true,nextReview:undefined},now);
+    expect(parked.repair).toBe("Waiting for change");
+    for(const change of [{active:1},{incidentId:"changed"},{revision:5},{mode:"SIMULATOR" as const},
+      {support:"RESOLVED"},{repair:"In progress"},{repair:"Expired"}]) {
+      const value={...course,...change};
+      applySourceSchedule(value,state,now);
+      expect(value).toEqual({...course,...change});
+    }
+    applySourceSchedule(course,{...state,nextReview:now},now);
+    expect(course.repair).toBe("Needs review");
+  });
+  it("shows a validated simulator calendar without manufacturing an alert, overwriting a failure or claiming a repair", () => {
+    const old = new Date(+now-90*86400000);
+    const sim = { ...row, mode:"SIMULATOR" as const, support:"RESOLVED", monitoringPair:undefined,
+      active:0, customer:null, testing:old, last:old, success:null, outcome:"FETCH_FAILED" };
+    const pair = {first:new Date(+now-60000),last:now};
+    for (const last of [old,null]) {
+      const value={...sim,last};
+      applySimulatorConfirmation(value,pair,now);
+      expect(value).toMatchObject({monitoringPair:pair,source:"Scheduled",success:now,last:now,customer:null,testing:old});
+      expect(verdict(value,now)).toBe("Verified");
+      expect(value.repair).toBeUndefined();
+    }
+    for(const change of [{active:1},{support:"NEEDS_HUMAN"},{mode:"OUTDOOR" as const},{access:"MEMBERS_ONLY"},
+      {last:pair.first},{last:now},{failedAt:pair.first}]) {
+      const value={...sim,...change};
+      applySimulatorConfirmation(value,pair,now);
+      expect(value).toEqual({...sim,...change});
+    }
+    applySimulatorConfirmation(sim,{first:now,last:now},now);
+    expect(verdict(sim,now)).toBe("Stale");
   });
   it("distinguishes empty calendars from unopened windows and failed reads", () => {
     expect(verdict(row, now)).toBe("Verified");

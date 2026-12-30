@@ -1,6 +1,7 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
-import {advertisesPublicPlay,readMembershipCalendar,dailyRatesTeeTimes,driverSignIn,inspectPage,isFacilityOpeningsLink,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {advertisesPublicPlay,readMembershipCalendar,driverSignIn,inspectPage,inspectTeeInstructions,publicCalendarButton,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {outdoorSourceFacts} from "./outdoor-source-report";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -39,6 +40,7 @@ function teeItUp(bookingBaseUrl:string) {
 
 function enabledTeeLink(html:string,page:string,url:string) {
   let found=false;
+  const instructions=teeTimeInstructions(new URL(page));
   function visit(node:DefaultTreeAdapterMap["node"],blocked=false):string {
     if("value" in node)return blocked?"":node.value;
     if(!("childNodes" in node))return "";
@@ -54,8 +56,7 @@ function enabledTeeLink(html:string,page:string,url:string) {
     if("tagName" in node && node.tagName==="a" && !blocked) {
       const href=node.attrs.find(value=>value.name==="href")?.value;
       if(href && URL.canParse(href,page) && new URL(href,page).href===url &&
-          (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/iu.test(label) ||
-            dailyRatesTeeTimes.test(label) || isFacilityOpeningsLink({url,label})))found=true;
+          publicCalendarButton({url,label},instructions))found=true;
     }
     return label;
   }
@@ -209,11 +210,14 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
     const seasonal=depth===0 && balloonFiestaSource(c);
     const review=seasonal ? balloonFiestaReview(c,result,now) : null;
     if(seasonal && review?.kind!=="review")return null;
-    let facts=review?.kind==="review"?review.facts:inspectPage(result.html,result.finalUrl,c.name);
+    const instructions=teeTimeInstructions(landing)?inspectTeeInstructions(result.html,result.finalUrl,c.name):null;
+    if(instructions && (instructions.ambiguous || !instructions.headings.length ||
+        outdoorSourceFacts({observedUrls:[],visibleText:instructions.text}).paused))return null;
+    let facts=review?.kind==="review"?review.facts:instructions??inspectPage(result.html,result.finalUrl,c.name);
     // The seasonal page and play guide check their own headings. A linked
     // page must still establish its own identity.
     if(!facts.headings.length && !seasonal && !(depth===0 && result===initial)) return null;
-    const overview=depth===0 && !teeTimeDestinations(facts.links).length
+    const overview=depth===0 && !instructions && !teeTimeDestinations(facts.links).length
       ? await readMembershipCalendar(landing,facts,c.name,read) : null;
     if(overview) facts=inspectPage(overview.html,overview.finalUrl,c.name);
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
@@ -225,9 +229,7 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
     const frames=facts.frames.filter(url=>teeItUpFacilityUrl.test(url));
     if(frames.length) {
       if(facts.frames.length!==1 || urls.length || !advertisesPublicPlay(facts.text))return null;
-    } else if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] &&
-      (/^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/i.test(l.label) ||
-        dailyRatesTeeTimes.test(l.label) || isFacilityOpeningsLink(l)))) return null;
+    } else if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] && publicCalendarButton(l,!!instructions))) return null;
     const target=teeItUp(frames[0]??urls[0]);
     if(target) {
       if(seasonal && !enabledTeeLink(result.html,result.finalUrl,target.metadata.bookingBaseUrl).enabled)return null;

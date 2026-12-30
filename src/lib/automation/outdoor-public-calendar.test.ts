@@ -420,13 +420,13 @@ it("allows a scheduled handoff only for the same active review and link",async()
   for(const patch of [{audit:{...event.audit,cycle:2}},{audit:null},{evidenceUrl:calendar+"2"},{courseId:"other"},
     {incidentId:"other"},{occurredAt:new Date(+now-1)},{source:"OPERATOR"}]) expect(await check(patch)).toBe(false);
 });
-it("revisits phone instructions and checks a new public calendar even when the call notice remains",async()=>{
+it.each(["Book Tee Times","Find Tee Times","Available Tee Times"])("checks a visible %s link even when the call notice remains",async label=>{
   const course={...scheduled,...venue,id:"c"+"b".repeat(24),address:"1 Main St, Dallas, TX 75001, USA"};
   const target="https://green-valley.book.teeitup.com/?course=41";
   const page=venue.website+"Tee%20Times.html";
   const menu='<h1>Green Valley Golf Club</h1><a href="/Tee Times.html">Tee Times</a>';
   const phone=menu+"Please call the golf shop to reserve a tee time.";
-  const book='<a href="'+target+'">Book Tee Times</a>';
+  const book='<a href="'+target+'">'+label+'</a>';
   const observe=vi.fn();
   const lookup=vi.fn(async()=>false);
   let html=phone;
@@ -445,6 +445,8 @@ it("revisits phone instructions and checks a new public calendar even when the c
     .toMatchObject({sheet:{metadata:{bookingBaseUrl:target}}});
   expect(await readCandidateCalendar(store as unknown as Store,course,now,read,async()=>Response.json([
     {id:42,name:course.name,address:course.address,timeZone:course.timeZone}]))).toBeNull();
+  expect(await readCandidateCalendar(store as unknown as Store,course,now,read,async()=>Response.json([
+    {id:41,name:course.name,address:"2 Main St, Dallas, TX 75001, USA",timeZone:course.timeZone}]))).toBeNull();
   html+='<a href="https://other.example/times">Book Tee Times</a>';
   expect(await checkOutdoorSource(course,lookup,{read,observe})).toBe("NEEDS_RENDERED_REVIEW");
   expect(await findPublicCalendar(course,read)).toBeNull();
@@ -457,6 +459,39 @@ it("revisits phone instructions and checks a new public calendar even when the c
   expect(observe).not.toHaveBeenCalled();
   expect(lookup).not.toHaveBeenCalled();
   expect(read.mock.calls.every(([url])=>[page,venue.website].includes(url))).toBe(true);
+});
+
+it("does not follow hidden, inactive, paused or conflicting calendars from phone instructions",async()=>{
+  const course={...scheduled,...venue,id:"c"+"b".repeat(24),address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const page=venue.website+"Tee%20Times.html";
+  const menu='<h1>Green Valley Golf Club</h1><a href="/Tee Times.html">Tee Times</a>';
+  const phone=menu+"Please call the golf shop to reserve a tee time.";
+  const book='<a href="'+target+'">Find Tee Times</a>';
+  const {store}=scheduledReview(course,target);
+  const provider=vi.fn(async()=>{throw Error("Unexpected provider read");});
+  for(const html of [
+    ...["hidden","inert","disabled",'class="disabled"','class="is-hidden"','class="d-none"',
+      'style="display:none"','style="pointer-events:none"','aria-disabled="true"','aria-hidden="true"']
+      .map(attr=>phone+"<div "+attr+">"+book+"</div>"),
+    phone+"<details>"+book+"</details>",phone+book.replace("<a ",'<a aria-label="Members Only" '),
+    phone+book.replace("<a ",'<a title="Book a Simulator" '),phone+book.replace("<a ",'<a download '),
+    phone+book.replace("Find","Members Only"),phone+book.replace("Find","<span hidden>Members only</span>Find"),
+    phone.replace("<h1>","<h1 hidden>")+book,
+    phone.replace("Green Valley","Sibling")+book,phone+"Online reservations are paused."+book,
+    phone+book+'<div hidden>'+book.replace("course=41","course=42")+'</div>',
+    phone+book+'<a href="https://other.example/times">Tee Times</a>',
+  ]) {
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===venue.website?menu:html}));
+    const result=await checkOutdoorSource(course,async()=>false,{read});
+    expect(result,html).not.toBe("CHECK_NEW_BOOKING_LINK");
+    const report=await followOutdoorSourceHints(course.website,course.name,{observedUrls:[],
+      linkCandidates:[{label:"Tee Times",url:page}]},read);
+    expect(report.urls,html).toEqual([]);
+    expect(await readCandidateCalendar(store as unknown as Store,course,now,read,provider),html).toBeNull();
+    expect(read.mock.calls.every(([url])=>[page,venue.website].includes(url))).toBe(true);
+  }
+  expect(provider).not.toHaveBeenCalled();
 });
 
 it.each(["com","golf"])("carries a rates-page opening on .%s through the report, review and fresh facility check",async suffix=>{

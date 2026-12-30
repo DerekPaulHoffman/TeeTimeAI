@@ -10,7 +10,7 @@ import {
   isLocalReaderCandidateUrl,
 } from "@/lib/local-reader/course-key";
 import { prisma } from "@/lib/prisma";
-import { loadOperatorSourceWatches } from "./source-watches";
+import { loadLiveOperatorSourceWatches, loadOperatorSourceWatches } from "./source-watches";
 import { currentReaderRechecks, recentRestorationIds } from "./outdoor-sheet-recheck";
 
 import {
@@ -205,7 +205,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
         _all: true,
       },
     }),
-    loadOperatorSourceWatches(prisma, now, allCourses).catch(() => new Map()),
+    loadLiveOperatorSourceWatches(prisma, now, allCourses).catch(() => new Map()),
   ]);
   const history = await loadFleetPairs(prisma, allLatestProbes, now);
   const allLatestProbeByCourse = new Map(

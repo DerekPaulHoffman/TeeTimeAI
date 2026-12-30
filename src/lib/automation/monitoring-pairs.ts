@@ -69,10 +69,15 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
   const since = new Date(+now - (simulatorSources ? 90 : 30) * 86400000);
   const [sources, rows] = await Promise.all([simulatorSources, db.$queryRaw<Stored[]>`
     WITH ranked AS (
-      SELECT p.id,p."courseId",s.mode,${week} AS week,
-        row_number() OVER (PARTITION BY p."courseId",s.mode,${week} ORDER BY p."observedAt" DESC,p.id DESC) AS n
-      FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
-      WHERE p."observedAt" BETWEEN ${since} AND ${now} ${simulatorSources ? Prisma.empty : Prisma.sql`AND s.mode='OUTDOOR'`}
+      -- Rank one course at a time using the course/date index. This avoids a
+      -- global sort of every probe while retaining the same weekly boundaries.
+      SELECT by_course.* FROM "Course" c CROSS JOIN LATERAL (
+        SELECT p.id,p."courseId",s.mode,${week} AS week,
+          row_number() OVER (PARTITION BY p."courseId",s.mode,${week} ORDER BY p."observedAt" DESC,p.id DESC) AS n
+        FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+        WHERE p."courseId"=c.id AND p."observedAt" BETWEEN ${since} AND ${now}
+          ${simulatorSources ? Prisma.empty : Prisma.sql`AND s.mode='OUTDOOR'`}
+      ) by_course
     )
     SELECT k.week,k.mode::text AS mode,p."courseId",p."teeSearchId",p."offeringId",p."runtimeVersion",p."observedAt",
       p.outcome::text AS outcome,p.message,
@@ -85,7 +90,9 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
         ),'[]'::jsonb))
         ELSE p."rawSummary" END AS "rawSummary",
       p."automationRunId",r.status::text AS "runStatus",r."runtimeVersion" AS "runVersion"
-    FROM ranked k JOIN "CourseProbe" p ON p.id=k.id LEFT JOIN "AutomationRun" r ON r.id=p."automationRunId"
+    FROM ranked k
+    JOIN LATERAL (SELECT * FROM "CourseProbe" WHERE id=k.id LIMIT 1) p ON true
+    LEFT JOIN LATERAL (SELECT status,"runtimeVersion" FROM "AutomationRun" WHERE id=p."automationRunId" LIMIT 1) r ON true
     WHERE k.n<=2 ORDER BY p."observedAt" DESC,p.id DESC`]);
   const outdoor = new Map<string,MonitoringPair>(), indoor = new Map<string,MonitoringPair>();
   const weeks = new Map<number,{week: Date; checked: number; passed: number}>();

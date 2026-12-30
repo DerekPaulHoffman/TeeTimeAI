@@ -1,7 +1,7 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPage, publicMembershipOverview, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, withoutInstructionTab } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPage, inspectTeeInstructions, publicMembershipOverview, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -220,6 +220,29 @@ export async function followOutdoorSourceHints(
   if (!URL.canParse(website) || !URL.canParse(initial.finalUrl ?? website)) return first;
   const home = new URL(website);
   const root = new URL(initial.finalUrl ?? website);
+  // The collector can combine the menu, its instructions and a facility
+  // into one result ending at the provider. Re-read only the exact official
+  // instructions. The combined result cannot prove a visible booking link.
+  const facility=first.urls.find(url=>teeItUpFacilityUrl.test(url));
+  const destinations=teeTimeDestinations(initial.linkCandidates??[]);
+  const instruction=teeTimeInstructions(home)?home.href:destinations.find(url=>URL.canParse(url) && teeTimeInstructions(new URL(url)));
+  if(facility && instruction) {
+    const unknown={reason:"NEEDS_RENDERED_REVIEW",urls:[]};
+    const detail=new URL(instruction);
+    if(!publicSourceHost(home) || home.port || home.username || home.password || home.origin!==detail.origin ||
+        publicSourcePath(website,home)===null || ![home.href,instruction,facility].includes(root.href) ||
+        (instruction!==home.href && !initial.observedUrls.includes(instruction)) ||
+        [...destinations,...first.urls].some(url=>url!==instruction && url!==facility))return unknown;
+    const page=await read(instruction,home.href).catch(()=>null);
+    if(!page || page.finalUrl!==instruction)return unknown;
+    const facts=inspectTeeInstructions(page.html,instruction,courseName);
+    if(facts.ambiguous || !facts.headings.length)return unknown;
+    const evidence={finalUrl:instruction,linkCandidates:facts.links,observedUrls:facts.frames,visibleText:facts.text};
+    observe?.(evidence);
+    const current=outdoorSourceHints(evidence);
+    if(current.reason==="RESERVATIONS_PAUSED")return {reason:current.reason,urls:[]};
+    return current.urls.length===1 && current.urls[0]===facility?current:unknown;
+  }
   if (!publicSourceHost(home) || !publicSourceHost(root) || home.username || home.password || home.port ||
       root.username || root.password || root.port || publicSourcePath(website, home) === null ||
       publicSourcePath(initial.finalUrl ?? website, root) === null ||
@@ -279,10 +302,17 @@ export async function followOutdoorSourceHints(
     if (overview ? page.finalUrl!==overview :
         !safe(page.finalUrl) || (visited.has(page.finalUrl) && page.finalUrl !== navigation[0])) return viaOverview?first:result;
     visited.add(page.finalUrl);
-    const facts = inspectPage(page.html, page.finalUrl, courseName);
-    evidence = { linkCandidates: withoutInstructionTab(facts.links,page.finalUrl), observedUrls: facts.frames, visibleText: facts.text, finalUrl: page.finalUrl };
+    const instructions=teeTimeInstructions(new URL(navigation[0])) || teeTimeInstructions(new URL(page.finalUrl))
+      ? inspectTeeInstructions(page.html,page.finalUrl,courseName) : null;
+    if(instructions && (page.finalUrl!==navigation[0] || instructions.ambiguous))
+      return {reason:"NEEDS_RENDERED_REVIEW",urls:[]};
+    const facts = instructions??inspectPage(page.html, page.finalUrl, courseName);
+    evidence = { linkCandidates: facts.links, observedUrls: facts.frames, visibleText: facts.text, finalUrl: page.finalUrl };
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
+    if(instructions && next.reason==="RESERVATIONS_PAUSED")return {reason:next.reason,urls:[]};
+    if(instructions && !instructions.headings.length && next.urls.some(url=>new URL(url).origin!==root.origin))
+      return {reason:"NEEDS_RENDERED_REVIEW",urls:[]};
     if (next.urls.length > 1 || viaOverview && teeTimeDestinations(facts.links).length>1)
       return { reason: "NEEDS_RENDERED_REVIEW", urls: [] };
     result = retainLead(next,evidence.visibleText);

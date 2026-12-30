@@ -105,6 +105,9 @@ export function Verification({
   const recentRepairs = repairs.filter(r => r.repair === "Restored" && r.repairedAt &&
     r.repairedAt.getTime() >= now.getTime() - 7 * 86400000);
   const waiting = repairs.filter(r => r.repair === "Scheduled" || r.repair === "Queued");
+  const watched = repairs.filter(r => r.repair === "Watching source").length;
+  const affectedSimulators = rows.filter(r => r.mode === "SIMULATOR" && r.active > 0 &&
+    (r.support === "NEEDS_HUMAN" || r.support === "AUTO_INVESTIGATING")).length;
   const reconfirming = repairs.filter(r => r.readerReconfirmationPending).length;
   const queued = waiting.filter(r => r.repair === "Queued").length;
   const idle = queued > 0 && !repairs.some(r => r.repair === "In progress") &&
@@ -193,6 +196,7 @@ export function Verification({
   const { today, attention, health } = overview;
   const problems = Boolean(
     attention.realDemandIncidents ||
+      affectedSimulators ||
       health.problemSearchCount ||
       health.problemDeliveryCount,
   );
@@ -215,7 +219,7 @@ export function Verification({
     <section className="ops-report">
       <div className="ops-line">
         <strong>Outdoor repairs</strong>
-        <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
+        <span>{recentRepairs.length} restored in 7 days · {repairs.filter(r => r.repair === "In progress").length} working · {waiting.length} waiting{watched > 0 && ` · ${watched} sources watched`} · {repairs.filter(r => r.repair === "Expired" || r.repair === "On hold" || r.repair === "Needs review").length} need attention</span>
         {reconfirming > 0 && <Link prefetch={false}
           href={pageLink({tab:"coverage"}, {mode:"OUTDOOR", result:"Awaiting reconfirmation"})}>
           {reconfirming} awaiting reconfirmation
@@ -240,6 +244,7 @@ export function Verification({
                   ? [
                       attention.realDemandIncidents &&
                         `Affected courses · ${attention.realDemandIncidents}`,
+                      affectedSimulators && `Affected simulators · ${affectedSimulators}`,
                       health.problemSearchCount &&
                         `Failed or overdue searches · ${health.problemSearchCount}`,
                       health.problemDeliveryCount &&
@@ -260,6 +265,11 @@ export function Verification({
           </div>
           {problems && (
             <div className="ops-issues">
+              {affectedSimulators > 0 && (
+                <Link prefetch={false} href={pageLink({tab:"coverage", group:"active"}, {mode:"SIMULATOR"})}>
+                  Review active simulators →
+                </Link>
+              )}
               {attention.realDemandIncidents > 0 && (
                 <Link
                   prefetch={false}
@@ -605,9 +615,9 @@ export function Verification({
                           (r.support?.replaceAll("_", " ") ?? "No incident")
                         )}
                         {r.repairedAt && r.repair === "Restored" && <small>{date(r.repairedAt)}</small>}
-                        {r.retry && (r.mode === "OUTDOOR" ? ["Queued", "Scheduled"].includes(r.repair ?? "") : r.support === "AUTO_INVESTIGATING") && (
+                        {r.retry && (r.mode === "OUTDOOR" ? ["Queued", "Scheduled", "Watching source"].includes(r.repair ?? "") : r.support === "AUTO_INVESTIGATING") && (
                           <small>
-                            {r.retry <= now ? "Due since" : "Retry"}{" "}
+                            {r.repair === "Watching source" ? "Next review" : r.retry <= now ? "Due since" : "Retry"}{" "}
                             {date(r.retry)}
                           </small>
                         )}

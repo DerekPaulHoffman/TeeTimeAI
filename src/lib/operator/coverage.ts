@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 import { currentReaderRechecks } from "./outdoor-sheet-recheck";
+import { loadOutdoorQueue, type QueueDisposition } from "./outdoor-queue";
+import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
 import { currentPair, currentSimulatorSources, monitoringHistory, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 
 export type Evidence = {
@@ -22,6 +24,8 @@ export type Evidence = {
   active: number;
   retry: Date | null;
   support: string | null;
+  incidentId?: string | null;
+  revision?: number | null;
   repair?: string | null;
   repairedAt?: Date | null;
   readerReconfirmationPending?: boolean;
@@ -34,10 +38,15 @@ export type Evidence = {
 // choosing the latest observation would revive a previous successful read.
 const pausedObservation = Prisma.sql`CASE WHEN s.mode='OUTDOOR' AND p.outcome='NO_MATCH'
   THEN p."rawSummary"->>'reservationsPaused'='true' ELSE false END`;
+const displayedOutcome = Prisma.sql`CASE WHEN p.outcome='NO_MATCH' AND (
+  p.message LIKE 'Booking for % opens at %' OR p.message LIKE 'Booking for % is expected to open%' OR
+  p.message LIKE 'Based on recent releases, online tee times%' OR
+  (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
+  THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END`;
 
 export async function loadCoverage(now: Date) {
   const since = new Date(now.getTime() - 60 * 86400000);
-  const [dispatch, rows, speed, history] = await Promise.all([
+  const [dispatch, rows, speed, history, queue, simulatorPairs] = await Promise.all([
     prisma.$queryRaw<{ startedAt: Date }[]>`
       SELECT "startedAt" FROM "AutomationRun"
       WHERE "promptVersion" = 'course-support-course-dispatch-v1'
@@ -49,7 +58,8 @@ export async function loadCoverage(now: Date) {
         SELECT c.id, c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state, o.kind AS mode,
           coalesce(o."providerFamilyKey", c."providerFamilyKey") AS provider,
           o."publicAccessStatus"::text AS access, i.status::text AS support, i."retryAt" AS retry,
-          null::text AS repair, null::timestamp AS "repairedAt", null::timestamp AS "incidentStart", o."lastFailureAt" AS "failedAt"
+          null::text AS repair, null::timestamp AS "repairedAt", null::timestamp AS "incidentStart", o."lastFailureAt" AS "failedAt",
+          null::text AS "incidentId", null::int AS revision
         FROM "CourseOffering" o JOIN "Course" c ON c.id=o."courseId"
         LEFT JOIN "SimulatorSupportIncident" i ON i."offeringId"=o.id
         WHERE o.active AND o.kind='SIMULATOR'
@@ -57,14 +67,14 @@ export async function loadCoverage(now: Date) {
         SELECT c.id,c.name, coalesce(c."stateCode",substring(c.address from ', ([A-Z]{2}) [0-9]{5}')) AS state,'OUTDOOR',c."providerFamilyKey",
           coalesce(o."publicAccessStatus"::text,'LEGACY'), i.status::text,i."nextAttemptAt",
           CASE WHEN i.status='RESOLVED' AND i.resolution='MONITORING_RESTORED' THEN 'Restored'
-               WHEN i.status='NEEDS_HUMAN' AND i."nextAttemptAt" IS NULL THEN 'Needs review'
                WHEN i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') THEN
                  CASE WHEN b."verificationRuntimeHold" IS NOT NULL THEN 'On hold'
                       WHEN b.id IS NOT NULL AND b."leaseExpiresAt" <= ${now} THEN 'Expired'
                       WHEN b.id IS NOT NULL THEN 'In progress'
+                      WHEN i.status='NEEDS_HUMAN' THEN 'Needs review'
                       WHEN i."nextAttemptAt" > ${now} THEN 'Scheduled'
                       ELSE 'Queued' END END,
-          i."resolvedAt", i."firstSeenAt", m."lastFailureAt"
+          i."resolvedAt", i."firstSeenAt", m."lastFailureAt", i.id, i.revision
         FROM "Course" c LEFT JOIN "CourseOffering" o ON o."courseId"=c.id AND o.kind='OUTDOOR'
         LEFT JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
         LEFT JOIN "CourseSupportIncident" i ON i."courseId"=c.id
@@ -75,22 +85,37 @@ export async function loadCoverage(now: Date) {
           count(*) FILTER (WHERE s.status='ACTIVE')::int AS active
         FROM "CoursePreference" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
         WHERE s."trafficClass"='PUBLIC' GROUP BY 1,2
-      ), evidence AS (
-        SELECT p."courseId",s.mode,p."observedAt" AS at, p.id, s."trafficClass"::text AS source,
-          ${pausedObservation} AS paused,
-          CASE WHEN p.outcome='NO_MATCH' AND (p.message LIKE 'Booking for % opens at %' OR p.message LIKE 'Booking for % is expected to open%' OR p.message LIKE 'Based on recent releases, online tee times%' OR (s.mode='SIMULATOR' AND p."rawSummary"->>'bookingNotOpen'='true'))
-            THEN 'BOOKING_NOT_OPEN' ELSE p.outcome::text END AS outcome
-        FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
-        WHERE p."observedAt" <= ${now}
+      ), last_per_search AS (
+        -- Keep the first pass narrow. Joining and sorting every message and
+        -- calendar payload spills the full probe history to disk.
+        SELECT "courseId","teeSearchId",max("observedAt") AS at
+        FROM "CourseProbe" WHERE "observedAt" <= ${now} GROUP BY 1,2
+      ), times AS (
+        SELECT p."courseId",s.mode,max(p.at) AS last,
+          max(p.at) FILTER (WHERE s."trafficClass"='PUBLIC') AS customer,
+          max(p.at) FILTER (WHERE s."trafficClass"='TEST') AS testing
+        FROM last_per_search p JOIN "TeeSearch" s ON s.id=p."teeSearchId" GROUP BY 1,2
       ), observations AS (
-        SELECT "courseId", mode, max(at) AS last,
-          max(at) FILTER (WHERE outcome IN ('NO_MATCH','MATCH_FOUND') AND paused IS NOT TRUE) AS success,
-          max(at) FILTER (WHERE source='PUBLIC') AS customer,
-          max(at) FILTER (WHERE source='TEST') AS testing,
-          (array_agg(outcome ORDER BY at DESC,id DESC))[1] AS outcome,
-          (array_agg(paused ORDER BY at DESC,id DESC))[1] AS paused,
-          (array_agg(source ORDER BY at DESC,id DESC))[1] AS source
-        FROM evidence GROUP BY 1,2
+        SELECT t.*, latest.*,
+          CASE WHEN latest.outcome IN ('NO_MATCH','MATCH_FOUND') AND latest.paused IS NOT TRUE
+            THEN t.last ELSE prior.success END AS success
+        FROM times t
+        CROSS JOIN LATERAL (
+          SELECT s."trafficClass"::text AS source, ${pausedObservation} AS paused, ${displayedOutcome} AS outcome
+          FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+          WHERE p."courseId"=t."courseId" AND s.mode=t.mode AND p."observedAt"=t.last
+          ORDER BY p.id DESC LIMIT 1
+        ) latest
+        -- Keep the latest failure or pause visible. Only look back for the
+        -- separate last success, including equal timestamps with other IDs.
+        LEFT JOIN LATERAL (
+          SELECT p."observedAt" AS success
+          FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
+          WHERE (latest.outcome NOT IN ('NO_MATCH','MATCH_FOUND') OR latest.paused IS TRUE)
+            AND p."courseId"=t."courseId" AND p."observedAt"<=t.last AND s.mode=t.mode
+            AND (${pausedObservation}) IS NOT TRUE AND (${displayedOutcome}) IN ('NO_MATCH','MATCH_FOUND')
+          ORDER BY p."observedAt" DESC LIMIT 1
+        ) prior ON true
       )
       SELECT v.*,e.last,e.success,e.customer,e.testing,e.outcome,e.source,
         coalesce(e.paused,false) AS "reservationsPaused",
@@ -105,6 +130,8 @@ export async function loadCoverage(now: Date) {
         WHERE s."trafficClass" IN ('PUBLIC','TEST') AND s."createdAt" BETWEEN ${since} AND ${new Date(now.getTime() - 60000)}
         GROUP BY s.id) t GROUP BY source`,
     monitoringHistory(prisma, now, currentSimulatorSources(prisma)),
+    loadOutdoorQueue(now),
+    loadScheduledSimulatorPairs(now).catch(() => new Map<string, MonitoringPair>()),
   ]);
   const confirmed = new Map<string,MonitoringPair>();
   const pending = await currentReaderRechecks(prisma, rows.filter(row => row.mode === "OUTDOOR" &&
@@ -112,6 +139,7 @@ export async function loadCoverage(now: Date) {
     (row.provider === "PUBLIC_SHEET" || +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart))).map(row => row.id),
     rows.filter(row => row.mode === "OUTDOOR" && row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed);
   for (const row of rows) {
+    applySourceSchedule(row, queue.dispositions.get(row.id), now);
     if (pending.has(row.id) && row.mode === "OUTDOOR") {
       row.readerReconfirmationPending = true;
       row.repair = "Awaiting reconfirmation";
@@ -120,6 +148,7 @@ export async function loadCoverage(now: Date) {
     const pair = (row.mode==="OUTDOOR" ? history.outdoor : history.indoor).get(row.id);
     if (pair && row.last && +pair.last===+row.last && (!row.failedAt || pair.first>row.failedAt))
       row.monitoringPair=pair;
+    applySimulatorConfirmation(row, simulatorPairs.get(row.id), now);
     if (row.repair === "Restored") {
       const reader = confirmed.get(row.id);
       applySignedConfirmation(row, reader, now);
@@ -128,7 +157,33 @@ export async function loadCoverage(now: Date) {
           row.failedAt && evidence.first<=row.failedAt) row.repair="Awaiting confirmation";
     }
   }
-  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch[0]?.startedAt ?? null };
+  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch.length ? dispatch[0].startedAt : null };
+}
+
+export function applySourceSchedule(row: Evidence, state: QueueDisposition | undefined, now: Date) {
+  if (!state || row.mode !== "OUTDOOR" || !(
+      row.support === "NEEDS_HUMAN" && row.repair === "Needs review" ||
+      row.support === "AUTO_INVESTIGATING" && (row.repair === "Queued" || row.repair === "Scheduled")
+    ) ||
+      row.active > 0 || row.incidentId !== state.incidentId || row.revision !== state.revision) return;
+  if (state.parked) row.repair = "Waiting for change";
+  else if (state.nextReview && state.nextReview > now) {
+    row.retry = state.nextReview;
+    row.repair = "Watching source";
+  }
+}
+
+// Scheduled evidence describes the public venue, never a golfer's own
+// search. Any newer or overlapping search result takes precedence.
+export function applySimulatorConfirmation(row: Evidence, pair: MonitoringPair | undefined, now: Date) {
+  if (!pair || row.mode !== "SIMULATOR" || row.access !== "PUBLIC" || row.support !== "RESOLVED" ||
+      row.active > 0 || !currentPair(pair, now) || (row.last && pair.first <= row.last) ||
+      (row.failedAt && pair.first <= row.failedAt)) return;
+  row.monitoringPair = pair;
+  row.last = row.success = pair.last;
+  row.source = "Scheduled";
+  row.outcome = "CALENDAR_VERIFIED";
+  row.reservationsPaused = false;
 }
 
 // Detached verification jobs are independent signed checks with no customer
