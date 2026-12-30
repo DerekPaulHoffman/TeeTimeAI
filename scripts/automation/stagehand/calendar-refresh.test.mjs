@@ -35,7 +35,7 @@ function calendarHarness(nextCalendar, read, onEvent) {
 test("reports closed timing stages only after delivery without copying reader data",async()=>{
   const events = [];
   const h = calendarHarness(() => ({job:{key:"mullys",leaseToken:"private"}}), async (_job,_signal,progress) => {
-    progress("LAUNCH"); progress("NAVIGATION"); progress("private");
+    progress("LAUNCH"); progress("RELAUNCH"); progress("NAVIGATION"); progress("private");
     return {failure:"PAGE",detail:"private"};
   }, event => events.push(event));
   await h.sup.start();
@@ -44,7 +44,7 @@ test("reports closed timing stages only after delivery without copying reader da
   assert.equal(saved.length,1);
   assert.equal(saved[0].calendar,"mullys");
   assert.equal(saved[0].phase,"NAVIGATION");
-  assert.deepEqual(saved[0].times,{LAUNCH:0,NAVIGATION:0});
+  assert.deepEqual(saved[0].times,{LAUNCH:0,RELAUNCH:0,NAVIGATION:0});
   assert.equal(saved[0].outcome,"PAGE");
   assert.ok(!JSON.stringify(saved).includes("private"));
   await h.sup.stop();

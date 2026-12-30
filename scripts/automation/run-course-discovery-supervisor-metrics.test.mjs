@@ -27,7 +27,7 @@ function project(value,shell='pwsh',mode='generic'){
 
 test('calendar logs keep bounded timings and fixed diagnostic codes only',()=>{
   const data={event:'calendar_reported',runtimeVersion:'b'.repeat(40),calendar:'berlin',outcome:'READ',
-    phase:'CALENDAR',elapsedMs:15000,times:{LAUNCH:0,NAVIGATION:123,IDENTITY:456,CALENDAR:789}};
+    phase:'CALENDAR',elapsedMs:15000,times:{LAUNCH:0,RELAUNCH:100,NAVIGATION:123,IDENTITY:456,CALENDAR:789}};
   for(const shell of process.platform==='win32'?['pwsh','powershell.exe']:['pwsh']) {
     assert.deepEqual(project({...data,html:'PRIVATE',times:{...data.times,extra:'PRIVATE'}},shell,'line'),data);
     assert.deepEqual(project({event:data.event,calendar:'PRIVATE',outcome:['READ','PRIVATE'],phase:'Private',

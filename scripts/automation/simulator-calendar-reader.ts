@@ -211,13 +211,15 @@ export function calendarPageMatches(key: CalendarKey, raw: string, date: string)
 }
 // Chrome startup and first paint slow down together when the host is busy.
 // Spend only the unused part of this lease. Never navigate twice or extend it.
+const afterLaunchReserve = 35_000;
+const minimumRelaunchWindow = afterLaunchReserve + 5_000;
 export function calendarPhaseBudget(phase: "launch" | "navigation", left: number) {
-  const reserve = phase === "launch" ? 35_000 : 20_000;
+  const reserve = phase === "launch" ? afterLaunchReserve : 20_000;
   if (!Number.isFinite(left) || left < 1000) throw Error("Calendar deadline elapsed");
   return Math.min(phase === "launch" ? 25_000 : 35_000, Math.max(Math.min(left, 5000), left - reserve));
 }
 export async function readCalendar(input: unknown, signal: AbortSignal,
-  progress?: (stage: "LAUNCH" | "NAVIGATION" | "IDENTITY" | "CALENDAR") => void): Promise<Result> {
+  progress?: (stage: "LAUNCH" | "RELAUNCH" | "NAVIGATION" | "IDENTITY" | "CALENDAR") => void): Promise<Result> {
   const job = calendarJob.parse(input);
   const { key, dates } = job;
   const remaining = Math.min(70_000, Date.parse(job.deadline) - Date.now() - 3000);
@@ -234,16 +236,35 @@ export async function readCalendar(input: unknown, signal: AbortSignal,
   const backNineKey = key === "concord" || key === "berlin" ? key : null;
   try {
     const env = simulatorBrowserEnv();
-    progress?.("LAUNCH");
-    launcher = await prepareCalendarBrowser(env);
-    stop.throwIfAborted();
-    browser = await launchPublicReadBrowser({
-      ...launcher.options,
-      env,
-      args: ["--disable-quic"],
-      timeout: calendarPhaseBudget("launch", finishBy - Date.now()),
-      proxy: { server: proxy.server, bypass: "<-loopback>" },
-    });
+    // Only the local launch can be retried. No provider page has been
+    // requested yet. Keep the original lease, abort signal and proxy.
+    for (let attempt = 0; ; attempt++) {
+      stop.throwIfAborted();
+      if (attempt && finishBy - Date.now() < minimumRelaunchWindow) return { failure: "TIMEOUT" };
+      progress?.(attempt ? "RELAUNCH" : "LAUNCH");
+      launcher = await prepareCalendarBrowser(env);
+      stop.throwIfAborted();
+      const left = finishBy - Date.now();
+      if (attempt && left < minimumRelaunchWindow) return { failure: "TIMEOUT" };
+      try {
+        browser = await launchPublicReadBrowser({
+          ...launcher.options,
+          env,
+          args: ["--disable-quic"],
+          timeout: calendarPhaseBudget("launch", left),
+          proxy: { server: proxy.server, bypass: "<-loopback>" },
+        });
+        break;
+      } catch (error) {
+        if (attempt || stop.aborted || !(error instanceof Error) || error.name !== "TimeoutError" ||
+            finishBy - Date.now() < minimumRelaunchWindow) throw error;
+        // The failed launch has already released its profile. Retire
+        // the executable before preparing one more isolated launcher.
+        const failedLauncher = launcher;
+        launcher = undefined;
+        await failedLauncher.cleanup();
+      }
+    }
     stop.throwIfAborted();
     stop.addEventListener("abort", () => void browser?.close().catch(() => {}), { once: true });
     const context = await browser.newContext({

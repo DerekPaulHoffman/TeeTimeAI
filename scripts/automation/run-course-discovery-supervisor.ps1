@@ -176,7 +176,7 @@ function ConvertTo-SafeDiscoveryLogLine {
       if ($record.event -ceq 'calendar_reported') {
         if ($record.calendar -is [string] -and $record.calendar -cin @('anthony','shattuck','mullys','berlin','concord','unknown')) { $safe.calendar = $record.calendar }
         if ($record.outcome -is [string] -and $record.outcome -cin @('PAGE','TIMEOUT','IDENTITY','CALENDAR','READ','UNKNOWN')) { $safe.outcome = $record.outcome }
-        $stages = @('LAUNCH','NAVIGATION','IDENTITY','CALENDAR')
+        $stages = @('LAUNCH','RELAUNCH','NAVIGATION','IDENTITY','CALENDAR')
         if ($record.phase -is [string] -and ($record.phase -ceq 'START' -or $record.phase -cin $stages)) { $safe.phase = $record.phase }
         $durations = [ordered]@{}
         foreach ($stage in @('elapsedMs') + $stages) {

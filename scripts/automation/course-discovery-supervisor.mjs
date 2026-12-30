@@ -388,7 +388,7 @@ export function createCourseDiscoverySupervisor({ client, startWorker, executeRe
       let phase = "START";
       const times = {};
       const result = await readCalendar(job, controller.signal, stage => {
-        if (["LAUNCH","NAVIGATION","IDENTITY","CALENDAR"].includes(stage)) {
+        if (["LAUNCH","RELAUNCH","NAVIGATION","IDENTITY","CALENDAR"].includes(stage)) {
           phase = stage;
           times[stage] = Math.max(0, now() - began);
         }

@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { existsSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as browserLauncher from "../course-discovery/public-browser-launch";
+import * as nativeBrowser from "../course-discovery/native-public-browser";
 import * as calendarBrowser from "../../../scripts/automation/simulator-calendar-browser";
 import { calendars, hourStart, validCalendarDays, venueClock } from "./browser-calendar";
 import { readAppointments, readHourSheet, readPublicBays, readReviewedBackNineFranchise } from "../../../scripts/automation/simulator-calendar-data";
@@ -56,6 +57,104 @@ describe("signed-out simulator calendar evidence", () => {
       prepare.mockRestore();
       launch.mockRestore();
     }
+  });
+  describe("isolated Chrome startup recovery", () => {
+    afterEach(() => vi.restoreAllMocks());
+    const timeout = () => Object.assign(new Error("Chrome timed out"), { name: "TimeoutError" });
+    function isolatedRead() {
+      const controller = new AbortController();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      const events: string[] = [];
+      const proxy = {
+        server: "http://127.0.0.1:12345", close: vi.fn(async () => {}), allowHostConnections: vi.fn(),
+        cancelHostConnections: vi.fn(async () => {}), stats: () => ({ connections: 0, activeSockets: 0, bytes: 0 }),
+      };
+      const createProxy = vi.spyOn(nativeBrowser, "createNativePublicBrowserProxy").mockResolvedValue(proxy);
+      const launcher = (id: number) => ({
+        options: { executablePath: `isolated-${id}.exe`, headless: false },
+        cleanup: vi.fn(async () => { await Promise.resolve(); events.push(`cleaned ${id}`); }),
+      });
+      const first = launcher(1), second = launcher(2);
+      // Fail closed even on an unexpected third attempt. Never fall through to a real launcher.
+      const prepare = vi.spyOn(calendarBrowser, "prepareCalendarBrowser").mockRejectedValue(new Error("extra prepare"));
+      const launch = vi.spyOn(browserLauncher, "launchPublicReadBrowser").mockRejectedValue(new Error("extra launch"));
+      const goto = vi.fn().mockRejectedValue(timeout());
+      const page = { goto, setDefaultTimeout: vi.fn(), on: vi.fn() };
+      const context = { newPage: async () => page, addInitScript: vi.fn(), routeWebSocket: vi.fn(), route: vi.fn() };
+      const browser = { newContext: async () => context, close: vi.fn(async () => {}) } as unknown as
+        Awaited<ReturnType<typeof browserLauncher.launchPublicReadBrowser>>;
+      const run = () => readCalendar(job(), controller.signal, stage => events.push(stage));
+      return { prepare, launch, first, second, browser, goto, controller, createProxy, proxy, events, run,
+        elapsed: (ms: number) => clock.mockReturnValue(start + ms) };
+    }
+    it.each([25_000, 27_000])("recreates Chrome before navigation after %i ms without resetting the lease", async elapsed => {
+      const t = isolatedRead();
+      t.prepare.mockResolvedValueOnce(t.first).mockImplementationOnce(async () => {
+        t.events.push("prepare 2");
+        return t.second;
+      });
+      t.launch.mockImplementationOnce(async () => { t.elapsed(elapsed); throw timeout(); }).mockResolvedValueOnce(t.browser);
+      expect(await t.run()).toEqual({ failure: "PAGE" });
+      expect(t.events).toEqual(["LAUNCH", "cleaned 1", "RELAUNCH", "prepare 2", "NAVIGATION", "cleaned 2"]);
+      expect(t.createProxy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requireHostAdmission: true }));
+      expect(t.proxy.close).toHaveBeenCalledOnce();
+      expect(t.launch).toHaveBeenCalledTimes(2);
+      const [first, second] = t.launch.mock.calls.map(([options]) => options);
+      expect(first).toMatchObject({ ...t.first.options, timeout: 25_000, args: ["--disable-quic"],
+        proxy: { server: t.proxy.server, bypass: "<-loopback>" } });
+      // 70s job minus 3s for submission, elapsed startup, and 35s for remaining work.
+      expect(second).toEqual({ ...first, ...t.second.options, timeout: 67_000 - elapsed - 35_000 });
+      expect(t.goto).toHaveBeenCalledOnce();
+      expect(t.first.cleanup).toHaveBeenCalledOnce();
+      expect(t.second.cleanup).toHaveBeenCalledOnce();
+    });
+    it("stops after the second launch timeout and disposes both isolated launchers", async () => {
+      const t = isolatedRead();
+      t.prepare.mockResolvedValueOnce(t.first).mockResolvedValueOnce(t.second);
+      t.launch.mockRejectedValue(timeout());
+      expect(await t.run()).toEqual({ failure: "PAGE" });
+      expect(t.events).toEqual(["LAUNCH", "cleaned 1", "RELAUNCH", "cleaned 2"]);
+      expect(t.prepare).toHaveBeenCalledTimes(2);
+      expect(t.launch).toHaveBeenCalledTimes(2);
+      expect(t.first.cleanup).toHaveBeenCalledOnce();
+      expect(t.second.cleanup).toHaveBeenCalledOnce();
+    });
+    it.each(["cleanup", "second preparation"])("checks the remaining lease again after %s", async stage => {
+      const t = isolatedRead();
+      t.launch.mockImplementationOnce(async () => { t.elapsed(25_000); throw timeout(); });
+      if (stage === "cleanup") t.first.cleanup.mockImplementationOnce(async () => { t.elapsed(27_001); });
+      t.prepare.mockResolvedValueOnce(t.first).mockImplementationOnce(async () => {
+        t.elapsed(27_001);
+        return t.second;
+      });
+      expect(await t.run()).toEqual({ failure: "TIMEOUT" });
+      expect(t.prepare).toHaveBeenCalledTimes(stage === "cleanup" ? 1 : 2);
+      expect(t.launch).toHaveBeenCalledOnce();
+      expect(t.first.cleanup).toHaveBeenCalledOnce();
+      expect(t.second.cleanup).toHaveBeenCalledTimes(stage === "cleanup" ? 0 : 1);
+    });
+    it.each(["aborted", "39,999 ms left", "preparation", "navigation", "non-Error", "other error"])(
+      "does not relaunch for %s", async reason => {
+        const t = isolatedRead();
+        if (reason === "preparation") t.prepare.mockRejectedValueOnce(timeout());
+        else t.prepare.mockResolvedValueOnce(t.first);
+        if (reason === "navigation") t.launch.mockResolvedValueOnce(t.browser);
+        else t.launch.mockImplementationOnce(async () => {
+          if (reason === "aborted") t.controller.abort();
+          if (reason === "39,999 ms left") t.elapsed(27_001);
+          if (reason === "non-Error") throw { name: "TimeoutError" };
+          if (reason === "other error") throw new Error("TimeoutError");
+          throw timeout();
+        });
+        expect(await t.run()).toEqual({ failure: reason === "aborted" ? "TIMEOUT" : "PAGE" });
+        expect(t.events).not.toContain("RELAUNCH");
+        expect(t.prepare).toHaveBeenCalledOnce();
+        expect(t.launch).toHaveBeenCalledTimes(reason === "preparation" ? 0 : 1);
+        expect(t.first.cleanup).toHaveBeenCalledTimes(reason === "preparation" ? 0 : 1);
+        expect(t.goto).toHaveBeenCalledTimes(reason === "navigation" ? 1 : 0);
+      },
+    );
   });
   it("uses spare time for slow startup and navigation within one existing lease", () => {
     expect(calendarPhaseBudget("launch", 70000)).toBe(25000);
