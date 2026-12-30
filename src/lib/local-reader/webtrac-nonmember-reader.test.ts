@@ -143,10 +143,10 @@ it("will not reveal an ambiguous, disabled, transactional or wrong-town control"
   expect(click).not.toHaveBeenCalled();
 });
 
-async function runPackaged(html: string, expand = false) {
+async function runPackaged(html: string, expand = false, pageTitle = title) {
   vi.useFakeTimers();
   const click = vi.spyOn(HTMLElement.prototype, "click");
-  document.title = title;
+  document.title = pageTitle;
   document.body.innerHTML = html;
   const toggle = document.querySelector("button.filter-button");
   if (expand) toggle?.addEventListener("click", () => document.querySelector("dialog")!.setAttribute("open",""));
@@ -159,9 +159,74 @@ async function runPackaged(html: string, expand = false) {
         if (message.type === "LOCAL_READER_RESULT") results.push(message.result);
       } } }
   });
-  await vi.advanceTimersByTimeAsync(26_000);
-  return {click,toggle,results};
+  await vi.advanceTimersByTimeAsync(250);
+  const immediate = results.length;
+  await vi.advanceTimersByTimeAsync(25_750);
+  return {click,toggle,results,immediate};
 }
+
+const denied = "Reader error: The public town search returned HTTP 403.";
+const challenge = "Reader error: The public town search displayed an access challenge.";
+const navigation = {entryType:"navigation",name:job.bookingUrl,responseStatus:403,redirectCount:0};
+function useTiming(entries: unknown[]) {
+  const getEntriesByType = vi.fn((kind: string) => kind === "navigation" ? entries : []);
+  vi.spyOn(window,"performance","get").mockReturnValue({getEntriesByType} as unknown as Performance);
+  return getEntriesByType;
+}
+
+it.each([
+  ["Access Denied - private title", "Forbidden"],
+  ["Just a moment...", "private text"],
+  ["private title", "Access denied - private text"],
+  ["private title", "Verify you are human"],
+  [title, compact+"<p>Security verification</p>"],
+])("reports explicit nonmember notices before waiting for a date (%s)", async (pageTitle, html) => {
+  const {click,results,immediate} = await runPackaged(html,false,pageTitle);
+  expect(immediate).toBe(1);
+  expect(click).not.toHaveBeenCalled();
+  expect(results).toEqual([{courseKey:job.courseKey,observedAt:expect.any(String),readerVersion:"webtrac-rendered-v2",
+    status:"ACCESS_CHALLENGE",pageUrl:job.bookingUrl,pageTitle:challenge,slots:[]}]);
+  expect(read(html,pageTitle)).toMatchObject({status:"ACCESS_CHALLENGE",pageTitle:challenge});
+});
+
+it("recognizes an exact 403 before a date or controls appear and emits a fixed diagnostic", async () => {
+  const entries = useTiming([navigation]);
+  const {click,results,immediate} = await runPackaged("<p>private text</p>",false,"private title");
+  expect(immediate).toBe(1);
+  expect(click).not.toHaveBeenCalled();
+  expect(results).toEqual([{courseKey:job.courseKey,observedAt:expect.any(String),readerVersion:"webtrac-rendered-v2",
+    status:"ACCESS_CHALLENGE",pageUrl:job.bookingUrl,pageTitle:denied,slots:[]}]);
+  expect(read(noRows)).toMatchObject({status:"ACCESS_CHALLENGE",pageTitle:denied,slots:[]});
+  read(compact);
+  expect(reader.revealAppliedCriteria(document,job.bookingUrl,job)).toBe(false);
+  const legacy = {...job,bookingUrl:base};
+  entries.mockReturnValue([{...navigation,name:base}]);
+  document.title = "Access denied";
+  expect(reader.readSnapshot(document,base,legacy).status).not.toBe("ACCESS_CHALLENGE");
+});
+
+it("ignores redirects, subresources, ambiguous or inaccessible timing, and URL differences", () => {
+  const entries = useTiming([]);
+  for(const rows of [[navigation,navigation],[{...navigation,redirectCount:1}],[{...navigation,entryType:"resource"}],
+    [{...navigation,name:base}],[{...navigation,name:job.bookingUrl+"&token=secret"}],
+    [{...navigation,responseStatus:0}],[{...navigation,responseStatus:200}],[{...navigation,responseStatus:503}],[]]) {
+    entries.mockReturnValue(rows);
+    expect(read(noRows).status).toBe("NO_AVAILABILITY");
+  }
+  entries.mockReturnValue([navigation]);
+  expect(reader.readSnapshot(document,base+design.replaceAll("+","%20"),job).status).toBe("NO_AVAILABILITY");
+  entries.mockImplementation(()=>{ throw Error("Timing disabled"); });
+  expect(read(noRows).status).toBe("NO_AVAILABILITY");
+  expect(read(noRows,"private title")).toMatchObject({status:"PAGE_MISMATCH",pageTitle:expect.not.stringContaining("private")});
+  expect(read(noRows,"Access denied")).toMatchObject({status:"ACCESS_CHALLENGE",pageTitle:challenge});
+});
+
+it("does not infer blocked access from a missing town title or day alone", async () => {
+  const {results,immediate} = await runPackaged("<p>Loading</p>",false,"private title");
+  expect(immediate).toBe(0);
+  expect(results).toMatchObject([{status:"READER_ERROR",pageTitle:"Reader error: The public town search page did not appear.",
+    pageUrl:job.bookingUrl,slots:[]}]);
+});
 
 it("passes a settled empty public search through the packaged reader without changing filters", async () => {
   const {click,results}=await runPackaged(noRows);

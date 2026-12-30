@@ -32,10 +32,12 @@ it("selects the plan visible when the page started even if another sweep commits
 it("uses one city history read for all verified refusals and discards superseded or unrelated notices",async()=>{
   const now=new Date("2026-12-29T19:00:00Z");
   const checked=+now-600000, next=+now+3600000, previous=+now-2*86400000;
-  const venues=["a","b","edited","missing"].map(id=>({
+  const venues=["a","b","edited","access","missing"].map(id=>({
     id,name:id,updatedAt:new Date(previous+(id==="edited"?1:-1)),incidentId:"incident-"+id,cycle:1,revision:4,
   }));
-  const receipts=venues.map(c=>sourceObservation(c,{kind:"directoryProbe",url:"https://parks.omaha.gov/golf-course/",
+  const receipts=venues.map(c=>sourceObservation(c,c.id==="access" ? {kind:"directoryAccessNotice",
+    url:"https://parks.omaha.gov/golf-course/",reason:"DIRECTORY_ACCESS_NOTICE",job:"blocked",
+    observed:checked,readerResult:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE"} : {kind:"directoryProbe",url:"https://parks.omaha.gov/golf-course/",
     reason:"DIRECTORY_SERVER_DENIED",job:"recent",observed:checked-1000,readerResult:"NO_RESULT",httpStatus:403},
     checked,next,"a".repeat(40))!);
   const rows=receipts.map(({audit:a})=>({courseId:a.courseId,incidentId:a.incidentId,cycle:a.cycle,
@@ -53,7 +55,7 @@ it("uses one city history read for all verified refusals and discards superseded
   const later=completed("recent",checked-1000,false);
   const failed={...later,result:{...later.result,readFailure:"NO_RESULT",readDiagnostic:"STILL_LOADING"}};
   const history=vi.fn().mockResolvedValue([failed,notice]);
-  const db={automationRun:{findFirst:async()=>({completedAt:now,audit:{rows}}),findMany:async()=>receipts.slice(0,3)},
+  const db={automationRun:{findFirst:async()=>({completedAt:now,audit:{rows}}),findMany:async()=>receipts.slice(0,-1)},
     localReaderJob:{findMany:history}} as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
   const load=()=>loadOperatorSourceWatches(db,now,venues);
   const display=await load();
@@ -62,6 +64,8 @@ it("uses one city history read for all verified refusals and discards superseded
   for(const id of ["a","b"])expect(display.get(id)).toMatchObject({previousPauseAt:previous,checked,next,
     readDiagnostic:"STILL_LOADING"});
   expect(display.get("edited")).not.toHaveProperty("previousPauseAt");
+  expect(display.get("access")).toMatchObject({previousPauseAt:previous,checked,next,reason:"DIRECTORY_ACCESS_NOTICE"});
+  expect(display.get("access")).not.toHaveProperty("readDiagnostic");
   expect(display.has("missing")).toBe(false);
   for(const other of [completed("different",checked-1000,false),completed("recent",checked-1001,false)]) {
     history.mockResolvedValueOnce([{...other,result:{...other.result,readFailure:"NO_RESULT",readDiagnostic:"NO_CALLBACK"}},notice]);

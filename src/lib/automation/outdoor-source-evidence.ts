@@ -31,6 +31,9 @@ const source = z.discriminatedUnion("kind", [
     url:z.literal("https://parks.omaha.gov/golf-course/"), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("directoryDenied"), reason:z.literal("DIRECTORY_READ_DENIED"),
     url:z.literal("https://parks.omaha.gov/golf-course/"), httpStatus:z.literal(403), job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("directoryAccessNotice"), reason:z.literal("DIRECTORY_ACCESS_NOTICE"),
+    url:z.literal("https://parks.omaha.gov/golf-course/"), readerResult:z.literal("NO_RESULT"),
+    readDiagnostic:z.literal("ACCESS_NOTICE"), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("directoryProbe"), reason:z.literal("DIRECTORY_SERVER_DENIED"),
     url:z.literal("https://parks.omaha.gov/golf-course/"), httpStatus:z.literal(403),
     readerResult:z.literal("NO_RESULT"), job, observed:timestamp }).strict(),
@@ -39,6 +42,9 @@ const source = z.discriminatedUnion("kind", [
   z.object({ kind:z.literal("challenge"), reason:z.literal("READER_ACCESS_CHALLENGE"),
     url:url.refine(value=>/^https:\/\/[a-z0-9-]+\.cps\.golf\/onlineresweb\/search-teetime$/.test(value)),
     job, observed:timestamp }).strict(),
+  z.object({ kind:z.literal("townCalendarNotice"), reason:z.literal("READER_ACCESS_CHALLENGE"),
+    site:z.string().regex(/^[a-z]{3,60}web\.myvscloud\.com$/), targetDate:z.iso.date(),
+    signal:z.enum(["HTTP_403","ACCESS_NOTICE"]), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("tenForeNotice"),reason:z.enum(["READER_ACCESS_CHALLENGE","RESERVATIONS_PAUSED"]),
     url:url.refine(value=>/^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(value)),
     targetDate:z.iso.date(), job, observed:timestamp }).strict(),
@@ -54,6 +60,7 @@ export function sourceObservation(c:Event, finding:SourceEvidence, checked:numbe
   const row = audit.safeParse({courseId:c.id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
     courseUpdated:+c.updatedAt,checked,expires,source:finding});
   if (!row.success || !release.test(sha) || +c.updatedAt>checked || expires<=checked ||
+      ((finding.kind==="directoryAccessNotice" || finding.kind==="townCalendarNotice") && finding.observed!==checked) ||
       (finding.kind==="countyProbe" && c.name!==(finding.page.endsWith("/Latah-Creek")
         ?"Latah Creek Golf Course":"Liberty Lake Golf Course")) ||
       expires-checked>7*86400000 || ("observed" in finding &&
@@ -71,6 +78,7 @@ export function matchesObservation(r:Observation, watch:WatchPlan, updatedAt:Dat
     a.courseId===watch.courseId && a.courseUpdated===+updatedAt && a.courseUpdated<=watch.checked &&
     a.incidentId===watch.incidentId && a.cycle===watch.cycle && a.revision===watch.revision &&
     a.checked===watch.checked && a.expires===watch.next && a.source.reason===watch.reason &&
+    ((a.source.kind!=="directoryAccessNotice" && a.source.kind!=="townCalendarNotice") || a.source.observed===watch.checked) &&
     (!("observed" in a.source) || (a.source.observed<=watch.checked && watch.checked-a.source.observed<=3600000));
 }
 
@@ -135,7 +143,8 @@ export async function observedWatchPlans(db:Store, watches:ReadonlyMap<string,Wa
 // on the next idle pass. A store failure is not evidence of a missing row.
 export async function reconcileSourceWatches(db:Store, watches:WatchPlan[],
     courses:readonly {id:string;updatedAt:Date}[], prior:Record<string,Attempt>, now:number) {
-  const verified=await observedWatchPlans(db,new Map(watches.map(w=>[w.courseId,w])),courses);
+  const sources=new Map<string,SourceEvidence>();
+  const verified=await observedWatchPlans(db,new Map(watches.map(w=>[w.courseId,w])),courses,sources);
   const due=new Set<string>();
   const attempts={...prior};
   for(const watch of watches) {
@@ -147,7 +156,7 @@ export async function reconcileSourceWatches(db:Store, watches:WatchPlan[],
     attempts[watch.courseId]=attempt;
     if(sourceReviewDue(attempt,watch.next,now))due.add(watch.courseId);
   }
-  return {verified,due,attempts};
+  return {verified,due,attempts,sources};
 }
 
 export async function planScheduledSources<T extends Parameters<typeof watchDuringSourceRefresh>[0]>(

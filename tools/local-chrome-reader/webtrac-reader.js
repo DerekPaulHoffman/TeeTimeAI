@@ -8,6 +8,8 @@
   const NON_MEMBER_HEADING = "Non-Member Tee Time Search";
   const TOWN_ACCESS_NOTICE =
     /just a moment|checking your browser|security verification|access denied|verify you are human|captcha|turnstile|waiting room/i;
+  const TOWN_DENIED = "Reader error: The public town search returned HTTP 403.";
+  const TOWN_CHALLENGE = "Reader error: The public town search displayed an access challenge.";
   const EMPTY_NON_MEMBER_SEARCH =
     "Your search did not return any matching results. Please try changing some of your filter settings and search again.";
   const CHALLENGE_TEXT =
@@ -216,12 +218,41 @@
       "web.myvscloud.com";
   }
 
+  // Only the current, direct top-level navigation can corroborate a 403.
+  // A missing timing entry says nothing about access. Never report the
+  // rendered denial title, request identifiers or any navigation metadata.
+  function townAccessNotice(doc, job, pageUrl) {
+    if (!isAllowedPageUrl(job, pageUrl) ||
+        !new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return null;
+    if (pageUrl === job.bookingUrl) {
+      try {
+        const view = doc?.defaultView;
+        const entries = view && view === view.top ? view.performance?.getEntriesByType?.("navigation") : null;
+        const entry = entries?.length === 1 ? entries[0] : null;
+        if (entry?.entryType === "navigation" && entry.name === job.bookingUrl &&
+            entry.redirectCount === 0 && entry.responseStatus === 403) return TOWN_DENIED;
+      } catch { /* Some browsers do not expose navigation timing. */ }
+    }
+    return TOWN_ACCESS_NOTICE.test(normalizeText(doc?.title)) || TOWN_ACCESS_NOTICE.test(visibleText(doc?.body))
+      ? TOWN_CHALLENGE : null;
+  }
+
+  function failureSnapshot(job, pageUrl, status, doc) {
+    if (status !== "ACCESS_CHALLENGE" || !isAllowedPageUrl(job, pageUrl) ||
+        !new URL(job.bookingUrl).searchParams.has("interfaceparameter")) return null;
+    return {
+      courseKey: job.courseKey, status, observedAt: new Date().toISOString(),
+      pageUrl: job.bookingUrl, pageTitle: townAccessNotice(doc, job, pageUrl) || TOWN_CHALLENGE,
+      slots: [], readerVersion: READER_VERSION
+    };
+  }
+
   // Compact WebTrac layouts move the applied filters into a closed dialog.
   // Only reveal it. Never adjust a filter, submit the form or use a result action.
   function revealAppliedCriteria(doc, pageUrl, job) {
     if (!new URL(job.bookingUrl).searchParams.has("interfaceparameter") ||
         !isAllowedPageUrl(job, pageUrl) || !townMatches(job, normalizeText(doc.title)) ||
-        doc.querySelector("dialog[open]") || TOWN_ACCESS_NOTICE.test(visibleText(doc.body))) return false;
+        doc.querySelector("dialog[open]") || townAccessNotice(doc, job, pageUrl)) return false;
     const single = selector => {
       const nodes = doc.querySelectorAll(selector);
       return nodes.length === 1 ? nodes[0] : null;
@@ -318,27 +349,29 @@
 
   function readSnapshot(documentRoot, pageUrl, job) {
     const pageTitle = normalizeText(documentRoot.title);
+    const scope = isAllowedPageUrl(job, job.bookingUrl) ? new URL(job.bookingUrl).searchParams : null;
+    const town = scope?.has("interfaceparameter");
     const result = (status, slots) => ({
       courseKey: job.courseKey,
       status,
       observedAt: new Date().toISOString(),
       pageUrl: job.bookingUrl,
-      pageTitle: pageTitle || job.courseName,
+      pageTitle: town && status !== "AVAILABLE" && status !== "NO_AVAILABILITY"
+        ? "Reader error: The public town calendar could not be verified." : pageTitle || job.courseName,
       slots,
       readerVersion: READER_VERSION
     });
-    if (!isAllowedPageUrl(job, pageUrl)) {
+    if (!scope || !isAllowedPageUrl(job, pageUrl)) {
       return result("PAGE_MISMATCH", []);
+    }
+    if (town) {
+      const notice = townAccessNotice(documentRoot, job, pageUrl);
+      if (notice) return { ...result("ACCESS_CHALLENGE", []), pageTitle: notice };
+      return readNonMemberSearch(documentRoot, job, result, pageTitle);
     }
     const bodyText = normalizeText(documentRoot.body?.innerText || documentRoot.body?.textContent);
     if (CHALLENGE_TEXT.test(bodyText)) {
       return result("ACCESS_CHALLENGE", []);
-    }
-
-    const scope = new URL(job.bookingUrl).searchParams;
-    if (scope.has("interfaceparameter")) {
-      if (TOWN_ACCESS_NOTICE.test(bodyText) || TOWN_ACCESS_NOTICE.test(pageTitle)) return result("ACCESS_CHALLENGE", []);
-      return readNonMemberSearch(documentRoot, job, result, pageTitle);
     }
     const rows = rowsForTargetDate(documentRoot, job.targetDate);
     if (scope.has("secondarycode")) {
@@ -412,6 +445,8 @@
     SKIP_DATE_SELECTION: true,
     SKIP_PLAYER_SELECTION: true,
     countRenderedSlots,
+    isAccessChallenge: (doc, job, pageUrl) => !!townAccessNotice(doc, job, pageUrl),
+    failureSnapshot,
     revealAppliedCriteria,
     describeUnsettledSearch,
     hasAppliedSearchDate,

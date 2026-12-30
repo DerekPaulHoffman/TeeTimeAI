@@ -13,7 +13,8 @@ export function sourceWatchRunId(time: number, pending: boolean) {
 const maxAge = 16 * 60_000;
 const maxDelay = 7 * 86_400_000;
 const reason = z.enum([
-  "CITY_BOOKING_PAUSED", "DIRECTORY_READ_DENIED", "DIRECTORY_SERVER_DENIED", "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
+  "CITY_BOOKING_PAUSED", "DIRECTORY_READ_DENIED", "DIRECTORY_SERVER_DENIED", "DIRECTORY_ACCESS_NOTICE",
+  "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
   "VERIFY_REOPENED_COUNTY_PORTAL", "COUNTY_PAGE_DENIED",
   "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
   "EMAIL_VERIFICATION_REQUIRED", "READER_ACCESS_CHALLENGE", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
@@ -30,6 +31,9 @@ const plan = z.object({
 }).strict();
 
 export type WatchPlan = z.infer<typeof plan>;
+export function isDirectoryBarrier(reason: string | undefined) {
+  return reason === "DIRECTORY_ACCESS_NOTICE" || reason === "DIRECTORY_READ_DENIED" || reason === "DIRECTORY_SERVER_DENIED";
+}
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
   seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE" };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
@@ -39,10 +43,13 @@ const directoryDetails: Record<DirectoryDiagnostic,string> = {
   TAB_UNAVAILABLE: "The reader lost access to its browser tab.",
   NO_CALLBACK: "The city page loaded but returned no result to the reader.",
   MISSING_HEADING: "The page did not identify the city golf directory.",
+  DIRECTORY_IDENTITY_UNCONFIRMED: "The reader could not verify the city golf directory from its heading or course listings.",
+  EMPTY_DOCUMENT: "The city page did not display any text.",
   AMBIGUOUS_NOTICE: "The city reservation notice was unclear.",
   EMPTY_DIRECTORY: "The city directory showed no booking notice or named calendar.",
 };
 export const identityMessages = {
+  DIRECTORY_ACCESS_NOTICE: "The browser encountered an access notice on the city directory. Online booking status is unverified.",
   DIRECTORY_READ_DENIED: "The city directory refused the background reader’s request (HTTP 403). Online booking status is unverified.",
   DIRECTORY_SERVER_DENIED: "The browser could not verify the city directory. The server received HTTP 403. Online booking status is unknown.",
   VERIFY_REOPENED_COUNTY_PORTAL: "The county portal responded. The calendar for this course still needs verification.",
@@ -134,7 +141,7 @@ export function currentSourceWatch(
   let message = messages[row.reason];
   if (row.reason === "DIRECTORY_SERVER_DENIED" && row.readDiagnostic)
     message = directoryDetails[row.readDiagnostic] + " The server received HTTP 403. Online booking status is unknown.";
-  if ((row.reason === "DIRECTORY_SERVER_DENIED" || row.reason === "DIRECTORY_READ_DENIED") &&
+  if (isDirectoryBarrier(row.reason) &&
       row.previousPauseAt && row.previousPauseAt > 0 && row.previousPauseAt < row.checked) {
     const date = new Date(row.previousPauseAt).toLocaleDateString("en-US", {
       month:"short", day:"numeric", year:"numeric", timeZone:"America/Chicago",

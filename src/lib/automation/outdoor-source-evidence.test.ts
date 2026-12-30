@@ -4,7 +4,7 @@ import { chooseOutdoorWork, outdoorFinding, outdoorRetryDelay, recordSourceRevie
 import { checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
 import { OfficialSiteHttpError } from "./search-monitoring-discovery";
-import { inspectDirectories,lateDirectoryNotices,signedCityNotice,sourceConfirmationGroup } from "./outdoor-directory-recovery";
+import { dueCityLayoutReview,inspectDirectories,lateDirectoryNotices,signedCityNotice,sourceConfirmationGroup } from "./outdoor-directory-recovery";
 import { directoryResult } from "../local-reader/outdoor-directory";
 import type { LocalReaderJob } from "@prisma/client";
 
@@ -270,7 +270,7 @@ it("schedules a real dated reader check while the signed barrier still covers th
   const c={...venue,ct:false,incidentStatus:"NEEDS_HUMAN",lateRead:false,family:"CPS",
     detectedBookingUrl:"https://town.cps.golf/"};
   const a={fingerprint:"source",checked,outcome:reason,sourceReview:1 as const};
-  const row={...watch,reason};
+  const row:WatchPlan={...watch,reason};
   const old=sourceObservation(c,{kind:"challenge",url,observed:checked-20,job:"reader",reason},checked,next,sha)!;
   const findMany=vi.fn().mockResolvedValue([old]);
   const db={automationRun:{findMany}} as unknown as Parameters<typeof dueReaderRefreshes>[0];
@@ -413,6 +413,36 @@ const row={id:"signed",deviceId:"reader",claimedAt:new Date(result.observedAt),c
   jobExpiresAt:new Date(checked+240000),resultExpiresAt:new Date(checked+240000)};
 const store=(job:unknown)=>({localReaderJob:{findFirst:async()=>job},
   $queryRaw:async()=>[{now:current}]} as unknown as Parameters<typeof inspectDirectories>[0]);
+it("tries new city layout evidence once for the exact, unchanged group with the older heading failure",async()=>{
+  const legacy={...row,result:{...result,paused:false,readFailure:"NO_RESULT",readDiagnostic:"MISSING_HEADING"}};
+  const now=new Date(checked+2*3600000);
+  const venues=Array.from({length:7},(_,i)=>({...city,id:"city"+i,incidentId:"support"+i}));
+  const attempts=Object.fromEntries(venues.map(c=>[c.id,{checked:+current,outcome:"DIRECTORY_SERVER_DENIED",fingerprint:"same"}]));
+  const watches=venues.map(c=>({...watch,courseId:c.id,incidentId:c.incidentId,checked:+current,reason:"DIRECTORY_SERVER_DENIED" as const}));
+  const observations=venues.map(c=>sourceObservation(c,{kind:"directoryProbe",reason:"DIRECTORY_SERVER_DENIED",
+    url,httpStatus:403,readerResult:"NO_RESULT",job:row.id,observed:+row.claimedAt},+current,next,sha)!);
+  const db={automationRun:{findMany:vi.fn().mockResolvedValue(observations)}} as unknown as Parameters<typeof reconcileSourceWatches>[0];
+  const review=await reconcileSourceWatches(db,watches,venues,attempts,+now);
+  const eligible=await dueCityLayoutReview(store(legacy),venues,review,now);
+  expect([...eligible]).toEqual(venues.map(c=>c.id));
+  for(const changed of [null,row,{...legacy,status:"PENDING"},{...legacy,deviceId:null},
+    {...legacy,id:"later",result:{...legacy.result,jobId:"later"}},
+    {...legacy,result:{...legacy.result,readDiagnostic:"DIRECTORY_IDENTITY_UNCONFIRMED"}}])
+    expect((await dueCityLayoutReview(store(changed),venues,review,now)).size).toBe(0);
+  for(const time of [checked+30000,checked+3599999,next,checked+86400001])
+    expect((await dueCityLayoutReview(store(legacy),venues,review,new Date(time))).size).toBe(0);
+  review.attempts.city0.reviewRetryAt=+now-1;
+  review.verified.delete("city1");
+  review.sources.delete("city2");
+  venues[3].revision++;
+  venues[4].incidentUpdatedAt=current;
+  venues[5].directoryEligible=false;
+  expect([...(await dueCityLayoutReview(store(legacy),venues,review,now))]).toEqual(["city6"]);
+  const map=new Map<string,SourceEvidence>();
+  expect((await inspectDirectories(store(legacy),venues,map,"browser-only")).get("city6")).toBe("DIRECTORY_UNAVAILABLE");
+  expect(map.size).toBe(0);
+});
+
 it("confirms a shared city notice once without splitting the seven courses or delaying Connecticut",()=>{
   const venues=Array.from({length:10},(_,i)=>({...city,id:"city"+i}));
   const due=venues.map((c,i)=>({id:c.id,ct:false,next:checked+i}));
@@ -499,7 +529,7 @@ it("shares a late signed city result across eligible groups without issuing a ne
 
 it("distinguishes a signed directory refusal from a missing answer or reservation pause",async()=>{
   const denied={...result,paused:false,readFailure:"HTTP_403"};
-  const proof=signedCityNotice({...row,result:denied} as LocalReaderJob,current);
+  const proof=signedCityNotice({...row,result:denied} as unknown as LocalReaderJob,current);
   expect(proof).toMatchObject({kind:"directoryDenied",httpStatus:403,reason:"DIRECTORY_READ_DENIED"});
   expect(sourceObservation(city,proof!,+row.claimedAt,next,sha)?.audit.source).toEqual(proof);
   expect(outdoorFinding(proof!.reason)?.latestMessage).toContain("unverified");
@@ -512,7 +542,67 @@ it("distinguishes a signed directory refusal from a missing answer or reservatio
     {jobExpiresAt:current},{claimedAt:new Date(checked-1)},{completedAt:new Date(+current+1)},
     {bookingUrl:url+"other"},{purpose:"COURSE_VERIFICATION"},{requiredParserVersion:1},
     {courseKey:"directory:other"},{result:{...denied,readFailure:"NO_RESULT"}}])
-    expect(signedCityNotice({...row,result:denied,...patch} as LocalReaderJob,current)).toBeUndefined();
+    expect(signedCityNotice({...row,result:denied,...patch} as unknown as LocalReaderJob,current)).toBeUndefined();
+});
+
+it("shares a signed city access notice without probing the server or treating it as a reservation pause",async()=>{
+  const blocked={...row,result:{...result,paused:false,readFailure:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE"}};
+  const request=vi.fn(async()=>{throw Error("No server request expected");});
+  const courses=Array.from({length:7},(_,i)=>({...city,id:"city"+i}));
+  const evidence=new Map<string,SourceEvidence>();
+  const observed=+row.claimedAt;
+  const reason="DIRECTORY_ACCESS_NOTICE";
+  const notes=await inspectDirectories(store(blocked),courses,evidence,request);
+  expect([...notes.values()]).toEqual(courses.map(()=>reason));
+  expect(evidence.size).toBe(7);
+  expect(new Set(evidence.values()).size).toBe(1);
+  const finding=evidence.get("city0")!;
+  expect(finding).toEqual({kind:"directoryAccessNotice",reason,url,job:row.id,observed,
+    readerResult:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE"});
+  const saved=sourceObservation(courses[0],finding,observed,next,sha)!;
+  const plan={...watch,courseId:courses[0].id,checked:observed,reason} as const;
+  expect(matchesObservation(saved,plan,city.updatedAt)).toBe(true);
+  expect(matchesObservation(saved,{...plan,revision:4},city.updatedAt)).toBe(false);
+  expect(matchesObservation(saved,{...plan,reason:"DIRECTORY_SERVER_DENIED"},city.updatedAt)).toBe(false);
+  expect(sourceObservation(courses[0],finding,observed+1,next,sha)).toBeNull();
+  for(const change of [{httpStatus:403},{readDiagnostic:"MISSING_HEADING"},{readerResult:"HTTP_403"},
+    {url:url+"?private"},{job:""},{observed:observed-1}]) {
+    expect(matchesObservation({...saved,audit:{...saved.audit,source:{...finding,...change}}},plan,city.updatedAt)).toBe(false);
+  }
+  const attempt={outcome:reason,fingerprint:"city",checked:observed};
+  expect(outdoorRetryDelay(attempt)).toBe(6*3600000);
+  expect(outdoorRetryDelay({...attempt,unchangedAttempts:30})).toBe(86400000);
+  expect(unchangedOutdoorSource(attempt,reason)).toBe(true);
+  expect(unchangedOutdoorSource(attempt,"CHECK_NEW_BOOKING_LINK")).toBe(false);
+  expect(unchangedOutdoorSource(attempt,"CHECK_CITY_REOPENING")).toBe(false);
+  const prior=Object.fromEntries(courses.map(c=>[c.id,{...attempt,sourceReview:1 as const,
+    checked:checked-3600000,awaitingDirectoryAt:checked+48000}]));
+  const late=await lateDirectoryNotices(store(blocked),courses,prior,new Date(checked+600000),request);
+  expect([...late.values()]).toEqual(courses.map(()=>finding));
+  expect((await lateDirectoryNotices(store(blocked),courses,prior,new Date(checked+3600000),request)).size).toBe(0);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("rejects an unbound, changed, or equivocal city access notice",async()=>{
+  const blocked={...row,result:{...result,paused:false,readFailure:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE"}};
+  const request=vi.fn(async()=>{throw Error("No server request expected");});
+  for (const patch of [{deviceId:null},{teeSearchId:"alert"},{verificationKey:"other"},{claimedAt:current},
+    {bookingUrl:url+"other"},{requiredParserVersion:1},{jobExpiresAt:current},{completedAt:new Date(+current+1)},
+    ...[{jobId:"stale"},{paused:true},{directory:"albuquerque"},{bookingLinks:[]},{readFailure:"HTTP_403"},
+      {entries:[{name:"Municipal Golf",code:"1",holes:18}]}].map(r=>({result:{...blocked.result,...r}}))]) {
+    const invalid={...blocked,...patch};
+    expect(signedCityNotice(invalid as unknown as LocalReaderJob,current)).toBeUndefined();
+    const evidence=new Map<string,SourceEvidence>();
+    expect((await inspectDirectories(store(invalid),[city],evidence,request)).get(city.id)).toBe("DIRECTORY_UNAVAILABLE");
+    expect(evidence.size).toBe(0);
+  }
+  const changed=[{directoryEligible:false},{incidentStatus:"AUTO_INVESTIGATING"},{updatedAt:current},
+    {incidentUpdatedAt:current}].map((patch,i)=>({...city,...patch,id:"changed"+i}));
+  const evidence=new Map<string,SourceEvidence>();
+  const notes=await inspectDirectories(store(blocked),changed,evidence,request);
+  expect([...notes.values()]).toEqual(changed.map(()=>"DIRECTORY_UNAVAILABLE"));
+  expect(evidence.size).toBe(0);
+  expect(request).not.toHaveBeenCalled();
 });
 
 it("requires an independent direct server refusal after an authenticated browser timeout",async()=>{

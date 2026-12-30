@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { observedWatchPlans, type SourceEvidence } from "@/lib/automation/outdoor-source-evidence";
-import { outdoorWatchVersion, readSourceWatches, type DisplayWatch } from "@/lib/automation/outdoor-watch";
+import { isDirectoryBarrier, outdoorWatchVersion, readSourceWatches, type DisplayWatch } from "@/lib/automation/outdoor-watch";
 import { omahaReaderHistory } from "@/lib/local-reader/outdoor-directory";
 import { currentOutdoorSeasonReviews } from "@/lib/automation/outdoor-season-review";
 
@@ -24,8 +24,7 @@ export async function loadOperatorSourceWatches(
   const plan = readSourceWatches(report, now);
   const denied = courses.filter(course => {
     const watch = plan.get(course.id);
-    return watch && +course.updatedAt <= watch.checked &&
-      (watch.reason === "DIRECTORY_READ_DENIED" || watch.reason === "DIRECTORY_SERVER_DENIED");
+    return watch && +course.updatedAt <= watch.checked && isDirectoryBarrier(watch.reason);
   });
   const evidence = new Map<string, SourceEvidence>();
   const [verified, history] = await Promise.all([

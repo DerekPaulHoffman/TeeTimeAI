@@ -527,9 +527,11 @@ export async function verifyOutdoor() {
                 cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
             }
             if (!read || read.status === "PENDING") continue;
-            if (rotation && c.family==="CPS" && c.detectedBookingUrl===bookingUrl &&
-                read.status==="TERMINAL" && ["ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(read.resultStatus)) {
-              process.send?.({type:"cps-access-observation",courseId:c.id,jobId:job.id,
+            if (rotation && c.detectedBookingUrl===bookingUrl && read.status==="TERMINAL" &&
+                ((c.family==="CPS" && ["ACCESS_CHALLENGE","PAGE_MISMATCH"].includes(read.resultStatus)) ||
+                 (c.family==="WEBTRAC" && read.resultStatus==="ACCESS_CHALLENGE"))) {
+              process.send?.({type:c.family==="WEBTRAC"?"municipal-access-observation":"cps-access-observation",
+                courseId:c.id,jobId:job.id,
                 targetDate,observed:+read.observedAt,since:+since,incidentId:c.incidentId,
                 cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
             }

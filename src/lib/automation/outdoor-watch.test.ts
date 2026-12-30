@@ -46,6 +46,10 @@ describe("scheduled source rechecks", () => {
     expect(detail.message).toContain("verification prompt");
     expect(detail.message).toContain("status is unknown");
     expect(detail.nextAt).toEqual(result.nextAt);
+    expect(currentSourceWatch({...denied,readDiagnostic:"DIRECTORY_IDENTITY_UNCONFIRMED"},course,0)?.message)
+      .toContain("heading or course listings");
+    expect(currentSourceWatch({...denied,readDiagnostic:"EMPTY_DOCUMENT"},course,0)?.message)
+      .toContain("did not display any text");
     expect(currentSourceWatch({...denied,reason:"PHONE",readDiagnostic:"ACCESS_NOTICE"},course,0)?.message)
       .not.toContain("verification prompt");
     expect(sourceWatchPlan(denied,+now)).toBeNull();
@@ -60,6 +64,21 @@ describe("scheduled source rechecks", () => {
       { nextAttemptAt: new Date(watch.next+1) }, { humanReviewReason: "OTHER_TECHNICAL_LIMITATION" }]) {
       expect(currentSourceWatch(watch, { ...course, supportIncident: { ...incident, ...patch } }, 0)).toBeUndefined();
     }
+  });
+  it("labels a browser access notice separately from a historical pause and never infers a server refusal", () => {
+    const blocked = { ...watch, reason:"DIRECTORY_ACCESS_NOTICE" as const };
+    const row = readSourceWatches({completedAt:now,audit:{rows:[blocked]}},now).get(course.id);
+    expect(row).toEqual(blocked);
+    const message = currentSourceWatch(row,course,0)?.message;
+    expect(message).toContain("access notice");
+    expect(message).not.toMatch(/paused|403|server/);
+    const previousPauseAt = Date.parse("2026-12-22T03:00:00Z");
+    const display = currentSourceWatch({...blocked,previousPauseAt},course,0)!;
+    expect(display.message).toContain("unverified. On Dec 21, 2026, the city reported a pause");
+    expect(display.checkedAt).toEqual(new Date(watch.checked));
+    expect(display.nextAt).toEqual(new Date(watch.next));
+    expect(currentSourceWatch(blocked,course,1)).toBeUndefined();
+    expect(currentSourceWatch(blocked,{...course,supportIncident:{...incident,activeBatchId:"owned"}},0)).toBeUndefined();
   });
   it("shows observed barriers on their actual schedule without excusing generic technical errors",()=>{
     const technical={...course,supportIncident:{...incident,humanReviewReason:"OTHER_TECHNICAL_LIMITATION"}};

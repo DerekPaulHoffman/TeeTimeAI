@@ -15,7 +15,7 @@ export function directoryFor(c:{website:string|null;address:string|null}) {
 }
 
 const diagnostic=z.enum(["TAB_UNAVAILABLE","STILL_LOADING","ROUTE_CHANGED","NO_CALLBACK",
-  "ACCESS_NOTICE","MISSING_HEADING","AMBIGUOUS_NOTICE","EMPTY_DIRECTORY"]);
+  "ACCESS_NOTICE","MISSING_HEADING","DIRECTORY_IDENTITY_UNCONFIRMED","EMPTY_DOCUMENT","AMBIGUOUS_NOTICE","EMPTY_DIRECTORY"]);
 export type DirectoryDiagnostic=z.infer<typeof diagnostic>;
 export const directoryResult=z.object({
   purpose:z.literal("OUTDOOR_DIRECTORY"),jobId:z.string().min(1).max(128),

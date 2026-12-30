@@ -7,8 +7,9 @@ const script=readFileSync("tools/local-chrome-reader/official-source-content.js"
 const heading="Omaha\u00a0Parks   &\nRecreation operates eight public courses. ";
 const link={innerText:"Book Tee Times at Knolls",href:"https://omaha.book.teeitup.com/?course=123"};
 async function read(notice:string,links:typeof link[]=[],{
-  location=directories.omaha,intro=heading,late,lostReply,
-}:{location?:string;intro?:string;late?:{notice:string;links?:typeof link[]};lostReply?:boolean}={}) {
+  location=directories.omaha,intro=heading,late,lostReply,title="",tables=[],hidden=false,
+}:{location?:string;intro?:string;late?:{notice:string;links?:typeof link[];at?:number};lostReply?:boolean;
+   title?:string;tables?:string[][];hidden?:boolean}={}) {
   vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
   try {
     const job={id:"omaha-test",purpose:"OUTDOOR_DIRECTORY",directory:"omaha",bookingUrl:directories.omaha,
@@ -16,7 +17,14 @@ async function read(notice:string,links:typeof link[]=[],{
     const sendMessage=vi.fn<(message:{type:string})=>Promise<{tabId:number}|undefined>>().mockResolvedValue({tabId:1});
     if(lostReply)sendMessage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("sleeping"))
       .mockResolvedValueOnce({tabId:-1});
-    const document={body:{innerText:intro+notice},querySelectorAll:()=>links};
+    const visible={closest:()=>null,checkVisibility:()=>true};
+    const document={title,body:{innerText:intro+notice},querySelectorAll:(selector:string)=>{
+      const index=["table#tablepress-25","table#tablepress-26"].indexOf(selector);
+      if(index<0)return links;
+      const names=tables[index];
+      return names?[{...visible,rows:[{},...names.map(name=>({...visible,cells:[
+        {...visible,innerText:name+"\n402-555-0100",checkVisibility:()=>!hidden}]}))]}]:[];
+    }};
     runInNewContext(script,{
       document,location:new URL(location),URL,Date,setTimeout,clearTimeout,
       chrome:{runtime:{sendMessage,onMessage:{addListener:()=>{}}},storage:{local:{get:async()=>({pendingJobs:{"1":{job}}})}}}
@@ -24,7 +32,7 @@ async function read(notice:string,links:typeof link[]=[],{
     if(late) setTimeout(()=>{
       document.body.innerText=intro+late.notice;
       links=late.links??[];
-    },1250);
+    },late.at??1250);
     await vi.advanceTimersByTimeAsync(21_000);
     expect(sendMessage).toHaveBeenCalledWith({type:"LOCAL_READER_IDENTIFY_TAB"});
     expect(vi.getTimerCount()).toBe(0);
@@ -90,7 +98,36 @@ it.each([
   "NotOmaha Parks & Recreation operates eight golf courses. ",
 ])("ignores unrelated notices with heading %s",async intro=>{
   expect(await read("Online booking is paused.",[link],{intro}))
-    .toMatchObject({readFailure:"NO_RESULT",readDiagnostic:"MISSING_HEADING",paused:false});
+    .toMatchObject({readFailure:"NO_RESULT",readDiagnostic:"DIRECTORY_IDENTITY_UNCONFIRMED",paused:false});
+});
+
+it.each(["Just a moment...","Access denied","Checking your browser"])("identifies a browser barrier in the page title %s",async title=>{
+  const blocked=await read("Online booking is paused.",[link],{title});
+  expect(blocked).toMatchObject({readFailure:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE",paused:false});
+  expect(blocked).not.toHaveProperty("bookingLinks");
+  expect(JSON.stringify(blocked)).not.toContain(title);
+});
+
+it("distinguishes a blank document and still reads older unanswered jobs",async()=>{
+  const blank=await read("",[],{intro:""});
+  expect(blank).toMatchObject({readFailure:"NO_RESULT",readDiagnostic:"EMPTY_DOCUMENT",paused:false});
+  expect(directoryResult.safeParse({...blank,readDiagnostic:"MISSING_HEADING"}).success).toBe(true);
+});
+
+it("requires the entire visible city listing and a stable pause when the introduction has moved",async()=>{
+  const tables=[["Benson","Elmwood Park","Johnny Goodman","Knolls"],["Spring Lake","Steve Hogan","Warren Swigart","Westwood"]]
+    .map(group=>group.map(name=>name+" Golf Course"));
+  const intro="Official Website Of The City Of Omaha, NE Omaha’s Premier Golf Courses 18-Hole Golf Courses "+
+    tables[0].join(" ")+" 9-Hole Golf Courses "+tables[1].join(" ")+" ";
+  const page={intro,tables,title:"Golf Course \u2013 City of Omaha Parks and Recreation"};
+  const pause="Online reservations will be temporarily unavailable for several months.";
+  expect(await read(pause,[],page)).toMatchObject({paused:true,entries:[]});
+  for(const change of [{hidden:true},{title:"Golf Course"},{tables:[tables[0]]},{tables:[tables[1],tables[1]]},
+    {intro:intro.replace("Benson","Unrelated")},{intro:intro.replace("Omaha, NE","Other City")}])
+    expect(await read(pause,[],{...page,...change})).toMatchObject({paused:false,readDiagnostic:"DIRECTORY_IDENTITY_UNCONFIRMED"});
+  expect(await read("Reservations have resumed.",[],page)).toMatchObject({paused:false,readFailure:"NO_RESULT"});
+  expect(await read(pause,[link],page)).toMatchObject({paused:false,readDiagnostic:"AMBIGUOUS_NOTICE"});
+  expect(await read("",[],{...page,late:{at:19000,notice:pause}})).toMatchObject({paused:false,readDiagnostic:"AMBIGUOUS_NOTICE"});
 });
 
 it("waits for the city notice instead of treating a heading as a reopening",async()=>{

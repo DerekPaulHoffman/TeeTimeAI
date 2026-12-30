@@ -437,7 +437,7 @@
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
-      if (CHALLENGE_TEXT.test(body) || reader?.isAccessChallenge?.(document)) {
+      if (CHALLENGE_TEXT.test(body) || reader?.isAccessChallenge?.(document, job, location.href)) {
         throw new Error("The public page displayed an access challenge.");
       }
       if (job.historyWindowCheck && reader.readHistoryWindow) {
@@ -585,7 +585,7 @@
           "The public page did not return to the allowlisted search route.",
         );
       }
-      if (reader.isAccessChallenge?.(document)) {
+      if (reader.isAccessChallenge?.(document, pending.job, location.href)) {
         throw new Error("The public page displayed an access challenge.");
       }
       await chooseCourse(pending.job);
@@ -633,14 +633,14 @@
           ? error.message
           : String(error || "Unknown error");
       const body = document.body?.innerText || "";
-      const status = CHALLENGE_TEXT.test(body) || reader.isAccessChallenge?.(document)
+      const status = CHALLENGE_TEXT.test(body) || reader.isAccessChallenge?.(document, pending.job, location.href)
         ? "ACCESS_CHALLENGE"
         : location.pathname.includes("/auth/")
           ? "PAGE_MISMATCH"
           : "READER_ERROR";
       await chrome.runtime.sendMessage({
         type: "LOCAL_READER_RESULT",
-        result: reader?.failureSnapshot?.(pending.job,location.href,status) ?? {
+        result: reader?.failureSnapshot?.(pending.job,location.href,status,document) ?? {
           courseKey: pending.job.courseKey,
           status,
           observedAt: new Date().toISOString(),

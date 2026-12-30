@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources, reserveParkedSourceSlot } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
 import { municipalCalendarReview, municipalDeferralReason } from "@/lib/automation/outdoor-municipal-calendar";
+import { municipalCheck, signedMunicipalBarrier, type MunicipalCheck } from "@/lib/automation/outdoor-municipal-barrier";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { tenForeReopening } from "@/lib/automation/outdoor-tenfore-reopening";
 import { scheduledTenForeNotices } from "@/lib/automation/outdoor-tenfore-notice";
@@ -16,7 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
-import {inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
+import {dueCityLayoutReview,inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
@@ -122,7 +123,7 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
@@ -191,6 +192,11 @@ async function main() {
   const refreshes=!arrived.size && !group.length && process.env.SCHEDULED_VERIFICATION==="1"
     ? await dueReaderRefreshes(prisma,watches,courses,review?.attempts??prior,+plannedAt)
       .catch(()=>{console.warn("Reader refresh deferred to the normal check.");return [];}) : [];
+  // Use idle capacity only. Never reset a city cooldown for a release or
+  // turn the new layout check into another request to a denied endpoint.
+  const layout=review && !group.length && !confirmations.length && !refreshes.length && !arrived.size
+    ? await dueCityLayoutReview(prisma,courses,review,plannedAt).catch(()=>new Set<string>()) : null;
+  if(layout?.size)confirmations.push(...deferred.filter(c=>layout.has(c.id)));
   const confirming=arrived.size>0 || (!group.length && !refreshes.length && confirmations.length>0);
   const selected=arrived.size ? confirmations.filter(c=>arrived.has(c.id)) :
     confirming ? sourceConfirmationGroup(confirmations,courses)
@@ -224,7 +230,7 @@ async function main() {
     return;
   }
   const before=new Date();
-  const accessChecks=new Map<string,CpsCheck|CpsTimeout|null>();
+  const accessChecks=new Map<string,CpsCheck|CpsTimeout|MunicipalCheck|null>();
   const blockedSheets=new Set<string>();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
   const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
@@ -250,7 +256,7 @@ async function main() {
         blockedSheets.add(message.courseId);
         return;
       }
-      const check=cpsCheck.or(cpsTimeout).safeParse(message);
+      const check=cpsCheck.or(cpsTimeout).or(municipalCheck).safeParse(message);
       if(check.success && batch.some(v=>v.id===check.data.courseId)) {
         const id=check.data.courseId;
         accessChecks.set(id,accessChecks.has(id)?null:check.data);
@@ -265,7 +271,7 @@ async function main() {
   // Reconcile late signed findings during idle sweeps only. This path must
   // never enqueue a second directory job or launch a test search.
   const directory=await inspectDirectories(prisma,courses.filter(c=>actionable.some(a=>a.id===c.id) &&
-    !(confirming && (late.has(c.id) || arrived.has(c.id)))),evidence);
+    !(confirming && (late.has(c.id) || arrived.has(c.id)))),evidence,layout?.size?"browser-only":undefined);
   // Date one server observation once. The signed reader claim has its own
   // timestamp and remains mandatory for each eligible course in this group.
   const directoryCheckedAt=Date.now();
@@ -293,7 +299,7 @@ async function main() {
       directory.set(c.id,cached.reason);
     }
     const notice=evidence.get(c.id);
-    if(notice?.kind==="directory" || notice?.kind==="directoryDenied" || notice?.kind==="directoryProbe") {
+    if(notice?.kind==="directory" || notice?.kind==="directoryDenied" || notice?.kind==="directoryAccessNotice" || notice?.kind==="directoryProbe") {
       sources.set(c.id,notice.reason);
       continue;
     }
@@ -399,6 +405,7 @@ async function main() {
     else if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,
+          createdAt:true,jobExpiresAt:true,sourceContext:true,
           claimedAt:true,completedAt:true,result:true,courseId:true,players:true,targetDate:true,purpose:true,teeSearchId:true,
           resultExpiresAt:true,verificationKey:true,readerVersion:true,requiredCapabilityKey:true,requiredParserVersion:true},
         orderBy:[{claimedAt:"desc"},{id:"desc"}]});
@@ -409,6 +416,15 @@ async function main() {
         const proof={url:job.bookingUrl,job:job.id,observed:check.observed};
         evidence.set(c.id,barrier.reason==="READER_ACCESS_CHALLENGE"
           ? {kind:"challenge",reason:barrier.reason,...proof} : {kind:"redirect",reason:barrier.reason,...proof});
+      }
+      else if(job && check?.type==="municipal-access-observation" && venue.family==="WEBTRAC" && readerCandidate(venue)) {
+        const [clock]=await prisma.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]);
+        const notice=clock && signedMunicipalBarrier(job,check,venue,clock.now,before);
+        if(notice) {
+          outcome=notice.reason;
+          barrierChecked=notice.observed;
+          evidence.set(c.id,notice);
+        }
       }
       else if(!job && venue.family==="WEBTRAC" && readerCandidate(venue)) {
         outcome=municipalDeferrals.get(c.id) ?? "READER_UNCONFIRMED";
@@ -444,7 +460,7 @@ async function main() {
       ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
     const observed=evidence.get(c.id);
     const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
-      observed?.kind==="directory" || observed?.kind==="directoryDenied" ? observed.observed : undefined;
+      observed?.kind==="directory" || observed?.kind==="directoryDenied" || observed?.kind==="directoryAccessNotice" ? observed.observed : undefined;
     const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
     let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&

@@ -18,6 +18,30 @@
     return /\bOmaha Parks & Recreation operates\b/i.test(text) ||
       /\bOmaha Parks (?:&|and) Recreation (?:manages|operates) (?:(?:[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten) )?(?:(?:public|municipal) )?golf courses?\b/i.test(text);
   }
+  // If the introductory sentence moves, a visible, city-branded listing
+  // can still corroborate a citywide pause. It cannot authorize a new URL.
+  function omahaCourseTables(text) {
+    if (!/^Golf Course [–-] City of Omaha Parks and Recreation$/i.test(document.title?.trim()??"") ||
+        !/\bOfficial Website Of The City Of Omaha, NE\b/i.test(text) ||
+        !/\bOmaha['’]s Premier Golf Courses\b/i.test(text) ||
+        !text.includes("18-Hole Golf Courses") || !text.includes("9-Hole Golf Courses")) return false;
+    const shown=node=>!!node && !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]') &&
+      node.checkVisibility?.({visibilityProperty:true,opacityProperty:true})===true;
+    const names=new Set();
+    for (const id of ["tablepress-25","tablepress-26"]) {
+      const tables=document.querySelectorAll("table#"+id);
+      if(tables.length!==1 || !shown(tables[0]) || tables[0].rows.length!==5)return false;
+      for(const row of Array.from(tables[0].rows).slice(1)) {
+        const cell=row.cells[0];
+        if(!shown(row) || !shown(cell))return false;
+        const name=cell.innerText.replace(/\s+/g," ").match(/^([a-z][a-z .'-]{2,55} golf course)\b/i)?.[1];
+        if(!name || !text.toLowerCase().includes(name.toLowerCase()))return false;
+        names.add(name.toLowerCase());
+      }
+    }
+    return names.size===8;
+  }
+  const accessNotice = /\b(?:access denied|request (?:was )?blocked|just a moment|checking your browser|verify (?:that )?you are human|security (?:verification|check)|captcha|turnstile|waiting room)\b/i;
   // A generic booking instruction can coexist with a current citywide pause.
   // Only an explicit statement of availability contradicts the pause. Do not
   // turn an old, negated or conflicting notice into a reopening signal.
@@ -59,7 +83,8 @@
         if(here!==job.bookingUrl.replace(/\/$/,"") || !(Date.parse(job.expiresAt)>Date.now()))return;
         const omaha=job.directory==="omaha" && location.href==="https://parks.omaha.gov/golf-course/";
         if(!omaha && !city)return;
-        if(/captcha|security verification|verify you are human/i.test(text)) {
+        if(/captcha|security verification|verify you are human/i.test(text) ||
+            (omaha && (accessNotice.test(text) || accessNotice.test(document.title??"")))) {
           if(omaha)await failedDirectory(job,"ACCESS_NOTICE");
           return;
         }
@@ -78,12 +103,15 @@
             entries.push({name,code,holes});
           }
         }
-        if(city ? !entries.length : !omahaDirectory(text)) {
-          if(omaha && Date.now()-startedAt>=19_500)await failedDirectory(job,"MISSING_HEADING");
+        let paused=city ? false : omahaPause(text);
+        const needsTables=omaha && !omahaDirectory(text);
+        if(city ? !entries.length : needsTables && (paused!==true || !omahaCourseTables(text))) {
+          if(needsTables)pauseSeenAt=undefined;
+          if(omaha && Date.now()-startedAt>=19_500)
+            await failedDirectory(job,text?"DIRECTORY_IDENTITY_UNCONFIRMED":"EMPTY_DOCUMENT");
           else retry();
           return;
         }
-        let paused=city ? false : omahaPause(text);
         const bookingLinks=[];
         if(omaha) {
           // Only public booking links explicitly labeled with a course.
@@ -104,6 +132,10 @@
             bookingLinks.push({name,url:u.href});
             if(bookingLinks.length>40) return;
           }
+          if(needsTables && bookingLinks.length) {
+            await failedDirectory(job,"AMBIGUOUS_NOTICE");
+            return;
+          }
           // The heading can render before the notice or the course links.
           // Recheck this document only. An empty page never proves reopening.
           if(paused===true)pauseSeenAt??=Date.now();
@@ -114,6 +146,7 @@
                 (!paused || Date.now()-pauseSeenAt<2_000)) {
               retry();return;
             }
+            if(needsTables && Date.now()-pauseSeenAt<2_000) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
             if(!paused) {await failedDirectory(job,"EMPTY_DIRECTORY");return;}
           }
         }

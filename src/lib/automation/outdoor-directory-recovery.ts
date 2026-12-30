@@ -5,21 +5,24 @@ import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-m
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
 import type {SourceEvidence} from "./outdoor-source-evidence";
+import type {Attempt} from "./outdoor-recovery";
+import type {WatchPlan} from "./outdoor-watch";
 import {activeScheduledCalendar} from "./outdoor-directory-authority";
+import {isDirectoryBarrier} from "./outdoor-watch";
 
 type Venue={id:string;cycle:number;website:string|null;address:string|null;name:string;detectedBookingUrl:string|null;
   incidentStatus?:string;incidentId?:string;revision?:number;updatedAt?:Date;
   directoryEligible?:boolean;incidentUpdatedAt?:Date};
 
-type CityNotice=Extract<SourceEvidence,{kind:"directory"|"directoryDenied"|"directoryProbe"}>;
+type CityNotice=Extract<SourceEvidence,{kind:"directory"|"directoryDenied"|"directoryProbe"|"directoryAccessNotice"}>;
 const cityHour=3600000;
 
 // The result can arrive after the caller's bounded wait. Only the latest job
 // may supply an observation, even when a newer attempt failed. The one-hour
 // reuse window is for research only, never for availability.
-function latestCityJob(db:Prisma.TransactionClient,city:Directory,now:Date) {
+function latestCityJob(db:Prisma.TransactionClient,city:Directory,now:Date,lookback=cityHour) {
   return db.localReaderJob.findFirst({where:{purpose:"OFFICIAL_SOURCE_DISCOVERY",courseKey:"directory:"+city,
-    bookingUrl:directories[city],teeSearchId:null,createdAt:{gt:new Date(+now-cityHour)}},
+    bookingUrl:directories[city],teeSearchId:null,createdAt:{gt:new Date(+now-lookback)}},
     orderBy:[{createdAt:"desc"},{id:"desc"}]});
 }
 
@@ -30,6 +33,11 @@ function signedCityRead(job:LocalReaderJob|null,now:Date) {
 
 export function signedCityNotice(job:LocalReaderJob|null,now:Date):CityNotice|undefined {
   const read=signedCityRead(job,now);
+  // A signed browser access notice is conclusive about this read only.
+  // There is no reason to probe the server or infer a city booking policy.
+  if(read?.reading.readFailure==="NO_RESULT" && read.reading.readDiagnostic==="ACCESS_NOTICE")
+    return {...read.proof,kind:"directoryAccessNotice",reason:"DIRECTORY_ACCESS_NOTICE",
+      readerResult:"NO_RESULT",readDiagnostic:"ACCESS_NOTICE"};
   if(read?.reading.readFailure==="HTTP_403")
     return {...read.proof,kind:"directoryDenied",reason:"DIRECTORY_READ_DENIED",httpStatus:403};
   if(read?.reading.paused) return {...read.proof,kind:"directory",reason:"CITY_BOOKING_PAUSED"};
@@ -41,6 +49,34 @@ function appliesToVenue(c:Venue,notice:{observed:number}) {
     c.incidentUpdatedAt && +c.incidentUpdatedAt<=notice.observed;
 }
 
+// Only the old reader returned MISSING_HEADING. Its last signed failure
+// can justify trying the new layout once, never a booking determination.
+// The latest attempt of any kind supersedes it, including a timeout.
+export async function dueCityLayoutReview(db:Prisma.TransactionClient,courses:Venue[],review:{
+  verified:ReadonlyMap<string,WatchPlan>;sources:ReadonlyMap<string,SourceEvidence>;attempts:Record<string,Attempt>
+},now:Date) {
+  const eligible=courses.filter(c=>{
+    const w=review.verified.get(c.id), a=review.attempts[c.id], source=review.sources.get(c.id);
+    return w && w.courseId===c.id && w.incidentId===c.incidentId && w.revision===c.revision &&
+      w.cycle===c.cycle && w.reason==="DIRECTORY_SERVER_DENIED" && w.checked<=+now && +now<w.next &&
+      a?.sourceReview===1 && a.checked===w.checked && a.outcome===w.reason && a.reviewRetryAt===undefined &&
+      source?.kind==="directoryProbe" && appliesToVenue(c,source);
+  });
+  const selected=new Set<string>();
+  if(!eligible.length)return selected;
+  const latest=await latestCityJob(db,"omaha",now,24*cityHour);
+  if(!latest?.completedAt || latest.completedAt>now || +latest.createdAt>+now-cityHour ||
+      +latest.createdAt<=+now-24*cityHour)return selected;
+  const read=signedOmahaDirectory(latest,latest.completedAt);
+  if(read?.reading.readFailure!=="NO_RESULT" || read.reading.readDiagnostic!=="MISSING_HEADING")return selected;
+  for(const c of eligible) {
+    const source=review.sources.get(c.id);
+    if(source?.kind==="directoryProbe" && source.job===read.proof.job && source.observed===read.proof.observed)
+      selected.add(c.id);
+  }
+  return selected;
+}
+
 // An unanswered browser read cannot establish a pause, an access refusal
 // or a reopening. Check the exact public endpoint once for the group.
 // An explicit 403 attests only to server access. Never follow a redirect,
@@ -48,7 +84,8 @@ function appliesToVenue(c:Venue,notice:{observed:number}) {
 async function checkDirectoryResponse(job:LocalReaderJob,now:Date,venues:Venue[],
     request:typeof fetch):Promise<CityNotice|undefined> {
   const read=signedCityRead(job,now);
-  if(read?.reading.readFailure!=="NO_RESULT" || !venues.some(c=>appliesToVenue(c,read.proof))) return;
+  if(read?.reading.readFailure!=="NO_RESULT" || read.reading.readDiagnostic==="ACCESS_NOTICE" ||
+      !venues.some(c=>appliesToVenue(c,read.proof))) return;
   const response=await request(directories.omaha,{redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(7500)});
   await response.body?.cancel();
   if(response.status===403 && response.url===directories.omaha && !response.redirected)
@@ -73,7 +110,7 @@ function missedAt(attempt?:PriorDirectoryCheck) {
   if(!attempt)return;
   if(attempt.outcome==="DIRECTORY_UNAVAILABLE")return attempt.checked;
   if(attempt.sourceReview===1 && attempt.awaitingDirectoryAt && attempt.awaitingDirectoryAt>attempt.checked &&
-      ["CITY_BOOKING_PAUSED","DIRECTORY_READ_DENIED","DIRECTORY_SERVER_DENIED"].includes(attempt.outcome))
+      (attempt.outcome==="CITY_BOOKING_PAUSED" || isDirectoryBarrier(attempt.outcome)))
     return attempt.awaitingDirectoryAt;
 }
 
@@ -217,7 +254,7 @@ export async function linkedRound(c:Venue,read:(url:string,home:string)=>Promise
 }
 
 export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venue[],evidence?:Map<string,SourceEvidence>,
-    request?:typeof fetch) {
+    request?:typeof fetch|"browser-only") {
   const notes=new Map<string,string>();
   async function record(c:Venue,url:string,directoryJob?:string) {
     const incident=await db.courseSupportIncident.findFirst({where:{courseId:c.id,cycle:c.cycle,status:"NEEDS_HUMAN",
@@ -251,7 +288,7 @@ export async function inspectDirectories(db:Prisma.TransactionClient,venues:Venu
       ? (await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]))[0] : null;
     const cityRead=clock?.now && job ? signedOmahaDirectory(job,clock.now) : undefined;
     let notice=clock?.now && job ? signedCityNotice(job,clock.now) : undefined;
-    if(clock?.now && job && parsed.success && parsed.data.readFailure==="NO_RESULT" && evidence)
+    if(!notice && request!=="browser-only" && clock?.now && job && parsed.success && parsed.data.readFailure==="NO_RESULT" && evidence)
       notice=await checkDirectoryResponse(job,clock.now,group,request??createAddressPinnedPublicFetch()).catch(()=>undefined);
     for(const c of group) {
       if(!job || !parsed.success || parsed.data.directory!==city || parsed.data.jobId!==job.id ||
