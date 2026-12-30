@@ -4603,6 +4603,7 @@ describe("runSearchCheck email cadence", () => {
     expect(supportIncidentMocks.reportCourseSupportIssue).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "READER_CANDIDATE",
+        readerStatus: "ACCESS_CHALLENGE",
         providerObservedAt: new Date("2026-07-11T12:01:00.000Z"),
         failureObservedAt: new Date("2026-07-11T12:01:00.000Z"),
         readPath: "LOCAL_READER_TERMINAL",

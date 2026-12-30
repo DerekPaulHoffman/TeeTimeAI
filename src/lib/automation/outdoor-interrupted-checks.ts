@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
-import { confirmedOutdoorReadTime, outdoorProofFields } from "./outdoor-monitoring-proof";
+import { confirmedOutdoorReadTime, outdoorProofFields, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 import { noOutdoorBatch } from "./outdoor-parked-source";
 import { verifiedSheetIdentity } from "./outdoor-recovery";
 import { outdoorVerificationEmail, outdoorVerificationOwner } from "./outdoor-verification-owner";
@@ -17,6 +17,34 @@ const jobs={id:true,courseId:true,teeSearchId:true,courseKey:true,purpose:true,b
   status:true,result:true,readerVersion:true,requiredCapabilityKey:true} satisfies Prisma.LocalReaderJobSelect;
 type Probe=Prisma.CourseProbeGetPayload<{select:typeof probes}>;
 type Job=Prisma.LocalReaderJobGetPayload<{select:typeof jobs}>;
+
+// A completed handoff ends only our delivery-free test. The incident stays
+// open for the responder and these failures never become a monitoring pair.
+export function interruptedCheckHandedOff(
+  probes:OutdoorProofProbe[], id:string, search:{id:string;createdAt:Date}, runtime:string,
+) {
+  const recent=probes.filter(p=>p.courseId===id).slice(-3);
+  if(recent.length!==3 || !/^[a-f0-9]{40}$/.test(runtime) ||
+      new Set(recent.map(p=>p.automationRunId)).size!==3 ||
+      recent.some(p=>!p.automationRunId || p.teeSearchId!==search.id ||
+        p.automationRun?.status!=="COMPLETED" || p.automationRun.runtimeVersion!==runtime)) return false;
+  const [prior,last,next]=recent;
+  const action=next.rawSummary as {nextAction?:unknown}|null;
+  if(next.outcome!=="NEEDS_ADAPTER" || next.runtimeVersion!==runtime ||
+     action?.nextAction!=="INDEPENDENT_CONFIRMATION" || !(next.observedAt>last.observedAt)) return false;
+  let after=+search.createdAt;
+  for(const p of [prior,last]) {
+    const summary=p.rawSummary as {readerStatus?:unknown;providerObservedAt?:unknown;providerExecution?:unknown}|null;
+    if(p.outcome!=="FETCH_FAILED" || summary?.providerExecution!=="LOCAL_BROWSER_READER" ||
+       typeof summary.readerStatus!=="string" ||
+       !["ACCESS_CHALLENGE","READER_ERROR","PAGE_MISMATCH"].includes(summary.readerStatus) ||
+       typeof summary.providerObservedAt!=="string") return false;
+    const read=Date.parse(summary.providerObservedAt);
+    if(!(read>after && read<=+p.observedAt)) return false;
+    after=+p.observedAt;
+  }
+  return true;
+}
 
 // A pair interrupted by a release is a reason to start over, never proof.
 // Require the exact current reader target and both original signed jobs.

@@ -1907,6 +1907,7 @@ async function checkSearch(
             providerObservedAt: localReaderObservation.observedAt,
             failureObservedAt: localReaderObservation.observedAt,
             readPath: "LOCAL_READER_TERMINAL",
+            ...(accessChallenge ? { readerStatus: "ACCESS_CHALLENGE" as const } : {}),
             onSourceAccepted: consumeLocalReaderObservationInTransaction,
             nextAction: accessChallenge
               ? "Preserve the technical access classification and require independent review."

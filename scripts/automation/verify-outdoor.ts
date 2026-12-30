@@ -31,7 +31,7 @@ import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarg
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
-import {interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
+import {interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
@@ -1215,7 +1215,8 @@ export async function verifyOutdoor() {
       }
       if (
         courses.every(
-          (o) => repeatOutdoorProof(probes,o.courseId),
+          (o) => repeatOutdoorProof(probes,o.courseId) ||
+            (interruptedRelease && interruptedCheckHandedOff(probes,o.courseId,run,interruptedRelease)),
         )
       )
         break;

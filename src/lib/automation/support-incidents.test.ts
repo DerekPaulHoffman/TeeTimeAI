@@ -586,6 +586,37 @@ describe("course support incidents", () => {
     });
   });
 
+  it.each([
+    ["signed denial", true, true, "LOCAL_READER_TERMINAL", "CHALLENGE"],
+    ["render timeout", false, true, "LOCAL_READER_TERMINAL", "READER_PARSER_MISSING"],
+    ["unconfirmed source", true, false, "LOCAL_READER_TERMINAL", "READER_PARSER_MISSING"],
+    ["missing parser", true, true, "LOCAL_READER_ALLOWLIST", "READER_PARSER_MISSING"]
+  ] as const)("preserves the reader failure class for a %s", async (_, denied, confirmed, readPath, failureClass) => {
+    prismaMocks.teeSearch.findUnique.mockResolvedValue({ trafficClass: "TEST", syntheticMultiCycle: true });
+    prismaMocks.teeSearch.aggregate.mockResolvedValue({ _count: { id: 0 }, _min: { date: null } });
+    prismaMocks.courseSupportIncident.findUnique.mockResolvedValue(null);
+    prismaMocks.courseSupportIncident.create.mockResolvedValue(incident({ engineeringOnly: true }));
+    const result = await reportCourseSupportIssue({
+      course: {
+        id: "course-1", name: "County golf", timeZone: "America/Chicago", detectedPlatform: "UNKNOWN",
+        detectedBookingUrl: "https://wimilwaukeectyweb.myvscloud.com/webtrac/web/search.html?module=GR&secondarycode=10&numberofholes=9",
+        providerFamilyKey: "WEBTRAC", website: "https://example.com/"
+      },
+      searchId: "search-multi-cycle", kind: "READER_CANDIDATE", readPath,
+      message: "The reader needs an independent check.",
+      ...(denied ? { readerStatus: "ACCESS_CHALLENGE" as const } : {}),
+      ...(confirmed ? { providerObservedAt: now, onSourceAccepted: vi.fn() } : {}),
+      failureObservedAt: now, now
+    });
+    expect(result).toMatchObject({ status: "AUTO_INVESTIGATING", ownerAlerted: false });
+    expect(prismaMocks.courseSupportIncident.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        failureClass, engineeringOnly: true, confirmedAt: null,
+        failureFingerprint: buildProviderFailureFingerprint({providerFamilyKey:"WEBTRAC",failureClass,operation:"AVAILABILITY"})
+      })
+    });
+  });
+
   it("opens a synthetic-sourced incident as real demand when a real alert already exists", async () => {
     const opened = incident({
       engineeringOnly: false,

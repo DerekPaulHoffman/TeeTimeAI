@@ -52,6 +52,7 @@ export type CourseSupportIssueInput = {
   error?: unknown;
   nextAction?: string;
   readPath?: string;
+  readerStatus?: "ACCESS_CHALLENGE";
   now?: Date;
   failureObservedAt: Date;
   providerObservedAt?: Date;
@@ -248,10 +249,13 @@ async function reportCourseSupportIssueWithLease(
     error: input.error ?? input.message,
     readinessFailure,
   });
-  const failureClass =
-    input.kind === "READER_CANDIDATE"
-      ? ("READER_PARSER_MISSING" as const)
-      : failure.failureClass;
+  // Only the signed alert observation can distinguish blocked access from
+  // a missing parser. Do not infer a denial from an error message or timeout.
+  const readerChallenge = input.kind === "READER_CANDIDATE" &&
+    input.readerStatus === "ACCESS_CHALLENGE" && input.readPath === "LOCAL_READER_TERMINAL" &&
+    input.providerObservedAt != null && input.onSourceAccepted != null;
+  const failureClass = input.kind !== "READER_CANDIDATE" ? failure.failureClass
+    : readerChallenge ? "CHALLENGE" : "READER_PARSER_MISSING";
   const failureFingerprint = buildProviderFailureFingerprint({
     providerFamilyKey: provider.providerFamilyKey,
     failureClass,
@@ -326,7 +330,7 @@ async function reportCourseSupportIssueWithLease(
   const monitoringFailure = await recordCourseMonitoringFailure({
     courseId: input.course.id,
     outcome:
-      input.kind === "NEEDS_ADAPTER" || input.kind === "READER_CANDIDATE"
+      input.kind === "NEEDS_ADAPTER" || (input.kind === "READER_CANDIDATE" && !readerChallenge)
         ? "NEEDS_ADAPTER"
         : input.kind === "BLOCKED_AUTH"
           ? "BLOCKED_AUTH"
