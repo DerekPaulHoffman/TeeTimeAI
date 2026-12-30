@@ -17,7 +17,7 @@ const reason = z.enum([
   "COUNTY_BOOKING_404", "SIGN_IN_LINK", "PHONE",
   "VERIFY_REOPENED_COUNTY_PORTAL", "COUNTY_PAGE_DENIED",
   "WALK_IN", "RECHECK_REOPENING", "RESERVATIONS_PAUSED",
-  "EMAIL_VERIFICATION_REQUIRED", "READER_ACCESS_CHALLENGE", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
+  "EMAIL_VERIFICATION_REQUIRED", "READER_ACCESS_CHALLENGE", "NOTEEFY_ACCESS_NOTICE", "PLACE_TEMPORARILY_CLOSED", "PLACE_WITHOUT_WEBSITE",
   "PRIVATE_CLUB_NOTICE", "RESIDENT_ASSOCIATION", "PRACTICE_FACILITY", "PACKAGE_DIRECTORY",
 ]);
 const plan = z.object({
@@ -66,6 +66,7 @@ export const identityMessages = {
 export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date };
 const messages: Record<WatchPlan["reason"], string> = {
   ...identityMessages,
+  NOTEEFY_ACCESS_NOTICE: "Chrome encountered an access check on the dated booking page. The responder will check the official link again.",
   CITY_BOOKING_PAUSED: "The city has paused online reservations.",
   COUNTY_BOOKING_404: "The county booking page returned a 404.",
   SIGN_IN_LINK: "The booking link opens a sign-in page. No public calendar was verified.",
@@ -134,7 +135,9 @@ export function currentSourceWatch(
       i.revision !== row.revision || i.activeRealSearchCount !== 0 || i.decisionAt !== null ||
       i.resolution !== null || i.resolvedAt !== null || i.activeBatchId !== null ||
       (i.nextAttemptAt && +i.nextAttemptAt > row.next) ||
-      !["MISSING_SOURCE","MISSING_METADATA"].includes(i.failureClass ?? "") ||
+      (row.reason==="NOTEEFY_ACCESS_NOTICE"
+        ? i.failureClass!=="CHALLENGE" || i.humanReviewReason!=="AUTOMATION_STALLED"
+        : !["MISSING_SOURCE","MISSING_METADATA"].includes(i.failureClass ?? "")) ||
       !["AUTOMATION_STALLED", "SOURCE_UNVERIFIED"].includes(i.humanReviewReason ?? "") &&
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;

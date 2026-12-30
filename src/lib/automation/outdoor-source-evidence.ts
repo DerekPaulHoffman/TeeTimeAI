@@ -45,6 +45,9 @@ const source = z.discriminatedUnion("kind", [
   z.object({ kind:z.literal("townCalendarNotice"), reason:z.literal("READER_ACCESS_CHALLENGE"),
     site:z.string().regex(/^[a-z]{3,60}web\.myvscloud\.com$/), targetDate:z.iso.date(),
     signal:z.enum(["HTTP_403","ACCESS_NOTICE"]), job, observed:timestamp }).strict(),
+  z.object({kind:z.literal("noteefyNotice"),reason:z.literal("NOTEEFY_ACCESS_NOTICE"),
+    url:url.refine(value=>/^https:\/\/booking\.noteefy\.app\/e\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value)),
+    targetDate:z.iso.date(),job,observed:timestamp}).strict(),
   z.object({ kind:z.literal("tenForeNotice"),reason:z.enum(["READER_ACCESS_CHALLENGE","RESERVATIONS_PAUSED"]),
     url:url.refine(value=>/^https:\/\/fox\.tenfore\.golf\/[a-z0-9][a-z0-9-]{0,127}$/.test(value)),
     targetDate:z.iso.date(), job, observed:timestamp }).strict(),
@@ -60,7 +63,7 @@ export function sourceObservation(c:Event, finding:SourceEvidence, checked:numbe
   const row = audit.safeParse({courseId:c.id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
     courseUpdated:+c.updatedAt,checked,expires,source:finding});
   if (!row.success || !release.test(sha) || +c.updatedAt>checked || expires<=checked ||
-      ((finding.kind==="directoryAccessNotice" || finding.kind==="townCalendarNotice") && finding.observed!==checked) ||
+      ((finding.kind==="directoryAccessNotice" || finding.kind==="townCalendarNotice" || finding.kind==="noteefyNotice") && finding.observed!==checked) ||
       (finding.kind==="countyProbe" && c.name!==(finding.page.endsWith("/Latah-Creek")
         ?"Latah Creek Golf Course":"Liberty Lake Golf Course")) ||
       expires-checked>7*86400000 || ("observed" in finding &&
@@ -78,7 +81,7 @@ export function matchesObservation(r:Observation, watch:WatchPlan, updatedAt:Dat
     a.courseId===watch.courseId && a.courseUpdated===+updatedAt && a.courseUpdated<=watch.checked &&
     a.incidentId===watch.incidentId && a.cycle===watch.cycle && a.revision===watch.revision &&
     a.checked===watch.checked && a.expires===watch.next && a.source.reason===watch.reason &&
-    ((a.source.kind!=="directoryAccessNotice" && a.source.kind!=="townCalendarNotice") || a.source.observed===watch.checked) &&
+    ((a.source.kind!=="directoryAccessNotice" && a.source.kind!=="townCalendarNotice" && a.source.kind!=="noteefyNotice") || a.source.observed===watch.checked) &&
     (!("observed" in a.source) || (a.source.observed<=watch.checked && watch.checked-a.source.observed<=3600000));
 }
 

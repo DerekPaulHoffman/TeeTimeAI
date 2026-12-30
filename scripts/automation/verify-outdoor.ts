@@ -40,7 +40,7 @@ import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
-import {noteefyRechecks, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
+import {noteefyRechecks, readerResultTime, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
 import {
   outdoorVerificationOwner as owner,
   outdoorVerificationEmail as email,
@@ -1052,7 +1052,7 @@ export async function verifyOutdoor() {
             const recheck=renewed.get(candidate.id);
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result) ||
                 (noteefy.has(candidate.id) && (!recheck || recheck.device!==noteefy.get(candidate.id)?.device ||
-                  !validNoteefyRecheck(recheck,job,date.toISOString().slice(0,10),receipt.since,new Date()))) ||
+                  !validNoteefyRecheck(recheck,job,date.toISOString().slice(0,10),receipt.since,await readerResultTime(tx)))) ||
                 ((candidate.cpsReview || named?.cpsUrl) && !signedCpsCalendar(sheet,job,date.toISOString().slice(0,10),receipt.since,createdAt)) ||
                 (sheet.family==="WEBTRAC" && (!key || !candidate.detectedBookingUrl ||
                   job.createdAt<receipt.since || job.createdAt<=candidate.updatedAt ||

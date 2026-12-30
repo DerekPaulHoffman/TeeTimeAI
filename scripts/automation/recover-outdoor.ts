@@ -31,7 +31,7 @@ import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publ
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
-import {noteefyRechecks,noteefyObservation} from "@/lib/automation/outdoor-noteefy-recheck";
+import {noteefyRechecks,noteefyNotice,readerResultTime,type NoteefyNotice} from "@/lib/automation/outdoor-noteefy-recheck";
 import {cpsCheck,cpsTimeout,reconcileCpsTimeout,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
@@ -141,11 +141,26 @@ async function main() {
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
+  const notices:NoteefyNotice[]=[];
   const noteefy=await noteefyRechecks(prisma,process.env.SCHEDULED_VERIFICATION==="1" ?
-    courses.filter(c=>c.noteefyChallenge).map(c=>c.id):[],plannedAt).catch(()=>{
+    courses.filter(c=>c.noteefyChallenge).map(c=>c.id):[],plannedAt,undefined,notices).catch(()=>{
       console.warn("Could not verify prior reader evidence. Deferring Noteefy checks.");
       return new Map<string,never>();
     });
+  // A result may arrive after the verifier returned. Reconstruct only the
+  // remaining cooldown on the latest signed job. Never launch a second tab.
+  if(notices.length && apply && enabled() && runtime===git("rev-parse","HEAD")) {
+    const data=notices.flatMap(({watch,source})=>{
+      const venue=courses.find(c=>c.id===watch.courseId && c.cycle===watch.cycle &&
+        c.revision===watch.revision && c.incidentId===watch.incidentId && c.detectedBookingUrl===source.url);
+      const record=venue && sourceObservation(venue,source,watch.checked,watch.next,runtime);
+      if(!record)return [];
+      proposed.push(watch);
+      return [record];
+    });
+    if(data.length)await prisma.automationRun.createMany({skipDuplicates:true,data})
+      .catch(()=>console.warn("Could not save signed calendar notices. Existing deadlines still apply."));
+  }
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
     (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
@@ -470,9 +485,13 @@ async function main() {
       if(retained) {
         // A site lookup cannot explain a reader failure. Keep the signed
         // reason or a neutral diagnostic until there is dated evidence.
-        const r=job && job.deviceId===retained.device &&
-          noteefyObservation(retained,job,job.targetDate,before,new Date());
-        outcome=r && r.status==="ACCESS_CHALLENGE" ? "READER_ACCESS_CHALLENGE" : "READER_UNCONFIRMED";
+        const clock=job && await readerResultTime(prisma).catch(()=>null);
+        const notice=job && clock && job.createdAt>=before && noteefyNotice(retained,job,clock);
+        outcome=notice ? notice.watch.reason : "READER_UNCONFIRMED";
+        if(notice) {
+          barrierChecked=notice.watch.checked;
+          evidence.set(c.id,notice.source);
+        }
       }
       else if(job && check?.type==="cps-access-observation" && barrier){
         outcome=barrier.reason;

@@ -164,7 +164,9 @@ const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK"
   "PHONE","WALK_IN","NO_VERIFIED_CALENDAR","NO_CORROBORATED_VENUE","LISTING_MISMATCH","DIRECTORY_UNAVAILABLE",
   "NO_DIRECTORY_MATCH","CHECK_CITY_REOPENING","COURSE_WITHOUT_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS","VERIFY_PLAYABLE_COURSE"]);
 
+export const noteefyRecheckDelayMs=12*3600000;
 export function outdoorRetryDelay(previous:Attempt|undefined) {
+  if(previous?.outcome==="NOTEEFY_ACCESS_NOTICE")return noteefyRecheckDelayMs;
   // No request was possible. Give the next tick a chance without spinning
   // inside the current sweep. Sustained contention backs off to an hour.
   if(previous?.outcome==="MUNICIPAL_CAPACITY_BUSY")

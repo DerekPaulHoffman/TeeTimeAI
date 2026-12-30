@@ -76,6 +76,10 @@ the stopped responder test and its linked expired check only. A previous
 calendar can guide research, but the official course link must match again.
 Require a new signed, dated read before starting a delivery-free test.
 Only two independent successful monitoring checks count as a repair.
+When a new, signed Noteefy check reports an access notice, the operator
+page shows the next review 12 hours after the reader claimed the job.
+The scheduler verifies the latest job against the database clock and can
+recover the remaining wait on a later pass. A restart cannot extend it.
 
 The Chrome reader handles one CPS course at a time. Other calendars can
 still run alongside it. After a polling timeout, the responder can check

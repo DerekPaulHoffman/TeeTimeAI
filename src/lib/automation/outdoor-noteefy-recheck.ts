@@ -5,7 +5,9 @@ import {localReaderResultSchema} from "../local-reader/contracts";
 import {createLocalReaderCourseVerificationKey} from "../local-reader/course-verification-key";
 import {noOutdoorBatch} from "./outdoor-parked-source";
 import {outdoorVerificationWhere} from "./outdoor-verification-owner";
-import {verifiedSheetIdentity} from "./outdoor-recovery";
+import {noteefyRecheckDelayMs,verifiedSheetIdentity} from "./outdoor-recovery";
+import type {SourceEvidence} from "./outdoor-source-evidence";
+import type {WatchPlan} from "./outdoor-watch";
 
 type Candidate={id:string;name:string;url:string;cycle:number;incident:string;revision:number;
   failure:Date;changed:Date;search:string;updated:Date};
@@ -14,6 +16,15 @@ type Job=Pick<LocalReaderJob,"id"|"courseId"|"purpose"|"deviceId"|"teeSearchId"|
   "requiredCapabilityKey"|"requiredParserVersion"|"createdAt"|"claimedAt"|"completedAt"|"jobExpiresAt"|"resultExpiresAt"|"sourceContext">;
 export type NoteefyReview=Candidate & {device:string;upgrade:boolean};
 type Source=Pick<Candidate,"id"|"name"|"url">;
+export type NoteefyNotice={watch:WatchPlan;source:Extract<SourceEvidence,{kind:"noteefyNotice"}>};
+
+// Production job completion is stamped by the service. The local host can
+// be behind by a fraction of a second even after a committed row is visible.
+export async function readerResultTime(db:Pick<Prisma.TransactionClient,"$queryRaw">) {
+  const [row]=await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
+  if(!Number.isFinite(+row?.now))throw Error("Reader clock unavailable");
+  return row.now;
+}
 
 export function noteefyObservation(c:Source,j:Job,day:string,since:Date,now:Date) {
   const key=getLocalReaderCourseKey(c.url);
@@ -40,11 +51,26 @@ export function validNoteefyRecheck(c:NoteefyReview,j:Job,day:string,since:Date,
     verifiedSheetIdentity({name:c.name,family:"NOTEEFY",detectedBookingUrl:c.url},j.bookingUrl,r);
 }
 
+// A signed notice remains useful as history after the result expires. It
+// cannot qualify as a positive read. Anchor the deadline to the actual job,
+// never the time the scheduler rediscovers it after a restart.
+export function noteefyNotice(c:NoteefyReview,j:Job,now:Date):NoteefyNotice|undefined {
+  if(!j.claimedAt || j.purpose!=="COURSE_VERIFICATION" || j.teeSearchId!==null || j.sourceContext!==null ||
+     j.deviceId!==c.device || j.createdAt<=c.changed || j.createdAt<=c.updated ||
+     j.verificationKey!==createLocalReaderCourseVerificationKey(c.id,j.targetDate,2) ||
+     noteefyObservation(c,j,j.targetDate,c.changed,now)?.status!=="ACCESS_CHALLENGE")return;
+  const checked=+j.claimedAt,reason="NOTEEFY_ACCESS_NOTICE" as const;
+  const next=checked+noteefyRecheckDelayMs;
+  if(next<=+now)return;
+  return {watch:{courseId:c.id,incidentId:c.incident,cycle:c.cycle,revision:c.revision,reason,checked,next},
+    source:{kind:"noteefyNotice",reason,url:c.url,job:j.id,targetDate:j.targetDate,observed:checked}};
+}
+
 // A prior-cycle calendar is a lead only for the same retained public binding
 // when the next cycle came from two signed failures of our own stopped test.
 // The official site and its named, dated calendar must both be read again.
 export async function noteefyRechecks(db:Prisma.TransactionClient,ids:string[],now:Date,
-    completing?:ReadonlyMap<string,{id:string}>) {
+    completing?:ReadonlyMap<string,{id:string}>,notices?:NoteefyNotice[]) {
   const ready=new Map<string,NoteefyReview>();
   if(!ids.length || ids.length>100)return ready;
   const candidates=await db.$queryRaw<Candidate[]>`
@@ -99,10 +125,13 @@ export async function noteefyRechecks(db:Prisma.TransactionClient,ids:string[],n
         !last.claimedAt || +last.claimedAt!==+c.failure ||
         test.localReaderJobs.some(j=>j.purpose!=="ALERT_CHECK" || j.teeSearchId!==c.search ||
           noteefyObservation(c,j,day,test.createdAt,now)?.status!=="ACCESS_CHALLENGE"))continue;
-    const newest=await db.localReaderJob.findFirst({where:{courseId:c.id},orderBy:[{createdAt:"desc"},{id:"desc"}],
-      select:{id:true,createdAt:true,status:true}});
-    if(!newest || (completing ? newest.id!==completing.get(c.id)?.id :
-        newest.id!==last.id && +now-+newest.createdAt<12*3600000))continue;
+    const newest=await db.localReaderJob.findFirst({where:{courseId:c.id},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+    if(!newest || (completing && newest.id!==completing.get(c.id)?.id))continue;
+    if(!completing && newest.id!==last.id) {
+      const notice=noteefyNotice({...c,device:last.deviceId,upgrade:false},newest,now);
+      if(notice)notices?.push(notice);
+      if(notice || +now-+newest.createdAt<noteefyRecheckDelayMs)continue;
+    }
     const agent=await db.localReaderAgent.findUnique({where:{deviceId:last.deviceId},select:{lastSeenAt:true,buildId:true}});
     if(!agent || agent.buildId!==liveReaderBuildId || agent.lastSeenAt>now || +now-+agent.lastSeenAt>120000)continue;
     const change=await signedUpdateAfter(db,last.deviceId,last.completedAt,now,now);
@@ -110,7 +139,7 @@ export async function noteefyRechecks(db:Prisma.TransactionClient,ids:string[],n
     // challenge. Only its signed corrective update can shorten this wait.
     const upgrade=change?.from==="chrome-extension-1.13.64" && change.to==="chrome-extension-1.13.65" &&
       change.at>c.changed && (completing ? change.at<=newest.createdAt : newest.id===last.id);
-    if(!upgrade && +now-+test.createdAt<12*3600000)continue;
+    if(!upgrade && +now-+test.createdAt<noteefyRecheckDelayMs)continue;
     ready.set(c.id,{...c,device:last.deviceId,upgrade});
   }
   return ready;
