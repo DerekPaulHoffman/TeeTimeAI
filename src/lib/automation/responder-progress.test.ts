@@ -238,6 +238,17 @@ it("requires exact roster membership and accepts each watched limit once without
   expect(pending).toMatchObject({since:null,samples:0,simulators:7,regressions:0,unconfirmedRentals:0});
   expect(canEnrollReviewedCalendars(pending)).toBe(true);
   expect(canEnrollReviewedCalendars(measure({...lag,overdueWorkers:1},null))).toBe(false);
+  const delayed={...lag,overdueWorkers:1};
+  const observed={overdue:1,intervention:false,independentOutdoorDelayAt:t};
+  const report=measure(delayed,null);
+  expect(canEnrollReviewedCalendars(report,observed)).toBe(true);
+  expect(report).toMatchObject({since:null,samples:0,simulators:7,overdueWorkers:1});
+  expect(report.interruptions).toContain("1 overdue assignment");
+  for(const change of [{overdue:2},{intervention:true},{independentOutdoorDelayAt:t-1},{independentOutdoorDelayAt:undefined}])
+    expect(canEnrollReviewedCalendars(report,{...observed,...change})).toBe(false);
+  for(const change of [{paused:true},{intervention:true},{workerEvidenceAvailable:false},{ownerGap:true},
+    {healthy:false},{unhealthyGap:true},{chrome:t-300001},{freeGB:50}])
+    expect(canEnrollReviewedCalendars(measure({...delayed,...change},null),observed)).toBe(false);
   expect(measure({...input,venueCoverage:{...input.venueCoverage,simulators:[ids[28],...ids.slice(28)]}},null).since).toBeNull();
 });
 it("keeps older v6 observations readable without inheriting unsupported venue coverage",()=>{

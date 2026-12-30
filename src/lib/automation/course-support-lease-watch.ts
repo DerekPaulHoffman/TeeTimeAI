@@ -35,10 +35,28 @@ export async function runCourseSupportLeaseWatch(input: {
     input.sleep ??
     ((milliseconds: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
-  const deadline = now() + maxMinutes * 60_000;
+  let lastClock = 0;
+  const readClock = () => {
+    const value = now();
+    if (!Number.isSafeInteger(value) || value < lastClock) {
+      throw new Error("Course-support lease watch clock is invalid; ownership is unconfirmed.");
+    }
+    lastClock = value;
+    return value;
+  };
+  const deadline = readClock() + maxMinutes * 60_000;
   let renewalCount = 0;
+  let expiry: number | undefined;
 
-  while (now() < deadline) {
+  // A suspended process can resume after either deadline. A previous
+  // heartbeat cannot authorize another write or attest to a live lease then.
+  while (true) {
+    const before = readClock();
+    if (expiry !== undefined && expiry <= before) {
+      throw new Error("Course-support lease expired during the watch; ownership is unconfirmed.");
+    }
+    if (before >= deadline) break;
+    // Let the original write settle even when its response arrives late.
     const result = await input.renew();
     if (renewalCount === 0 && result.heartbeatRecorded === false &&
         result.outcome === "implementation_path_required" && result.stateChanged === false &&
@@ -47,24 +65,40 @@ export async function runCourseSupportLeaseWatch(input: {
         stateChanged: false as const, requiredAction: "CLAIM_IMPLEMENTATION_PATH" as const,
         renewalCount: 0, maxMinutes };
     }
-    if (!result.heartbeatRecorded) {
+    if (result.outcome === "writer_busy") {
+      throw new Error("Course-support lease watch writer admission remained busy; ownership is unconfirmed.");
+    }
+    if (result.heartbeatRecorded !== true) {
       throw new Error("Course-support lease watch lost durable batch ownership.");
     }
+    const received = readClock();
+    if (received >= deadline) {
+      throw new Error("Course-support renewal reached the watch deadline; ownership is unconfirmed.");
+    }
+    const stamp = typeof result.leaseExpiresAt === "string" ? Date.parse(result.leaseExpiresAt) : NaN;
+    if ((result.outcome !== undefined && result.outcome !== "ready") ||
+        !Number.isFinite(stamp) || stamp <= received || new Date(stamp).toISOString() !== result.leaseExpiresAt) {
+      throw new Error("Course-support lease watch received no valid future expiry; ownership is unconfirmed.");
+    }
+    expiry = stamp;
     renewalCount += 1;
     input.onRenewed?.({
       renewalCount,
       leaseExpiresAt: result.leaseExpiresAt
     });
-    const remainingMs = deadline - now();
-    if (remainingMs <= intervalMs) {
-      break;
-    }
-    await sleep(intervalMs);
+    const next = before + intervalMs;
+    if (next >= deadline) break;
+    const delay = next - readClock();
+    if (delay > 0) await sleep(delay);
   }
 
+  if (expiry === undefined || expiry <= readClock()) {
+    throw new Error("Course-support lease expired during the watch; ownership is unconfirmed.");
+  }
   return {
     outcome: "lease_watch_complete" as const,
     heartbeatRecorded: true,
+    leaseExpiresAt: new Date(expiry).toISOString(),
     renewalCount,
     maxMinutes
   };

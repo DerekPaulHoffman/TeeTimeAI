@@ -6,6 +6,7 @@ import { calendarDates, calendarDays, calendarKey, calendarMaxAge, validCalendar
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { calendarRestorationOutcome, calendarRestorationSchema, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 import type { RecoveryReceipt } from "./responder-progress-proof";
+import type { WorkerHealth } from "./responder-worker-health";
 
 export const progressVersion = "responder-progress-v1";
 export const outdoorProofVersion = "responder-outdoor-proof-v1";
@@ -129,10 +130,18 @@ function venueGaps(sample:Pick<Progress,"outdoor"|"simulators"|"watchedLimits"|"
   return gaps;
 }
 
-// Waiting for a missing calendar to enroll is the reason to run enrollment.
-// All other operational checks and the enrollment transaction still apply.
-export function canEnrollReviewedCalendars(sample:Progress) {
-  return sample.interruptions.every(issue=>issue===outdoorPending || issue===simulatorPending);
+const overdueMessage=(count:number)=>count===1?"1 overdue assignment":count+" overdue assignments";
+
+// A stalled outdoor batch still interrupts the seven-day run. It need not
+// prevent a separate reviewed simulator from starting verification. Only the
+// live, same-tick owner scan can prove independence, never a stored report.
+export function canEnrollReviewedCalendars(sample:Progress,workers?:WorkerHealth|null) {
+  if(!sample.workerEvidenceAvailable || sample.overdueWorkers===undefined) return false;
+  const overdue=sample.overdueWorkers;
+  if(overdue>0 && (!workers || workers.intervention || workers.overdue!==overdue ||
+    workers.independentOutdoorDelayAt!==sample.checked)) return false;
+  return sample.interruptions.every(issue=>issue===outdoorPending || issue===simulatorPending ||
+    overdue>0 && issue===overdueMessage(overdue));
 }
 
 export function ownerReviewMessage(sample:Progress|null|undefined,now:number) {
@@ -233,7 +242,7 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
   if(ownerGap) interruptions.push("Overdue responder owner since last report");
   if(!sample.ownerGapCheckedAt) interruptions.push("Responder owner history unavailable");
   if (!sample.workerEvidenceAvailable || sample.overdueWorkers===undefined) interruptions.push("Worker status unavailable");
-  else if (sample.overdueWorkers>0) interruptions.push(sample.overdueWorkers===1?"1 overdue assignment":sample.overdueWorkers+" overdue assignments");
+  else if (sample.overdueWorkers>0) interruptions.push(overdueMessage(sample.overdueWorkers));
   if (sample.unconfirmedRentals===undefined || sample.revalidatedRentals===undefined)
     interruptions.push("Simulator checks unavailable");
   else if (sample.unconfirmedRentals>0) interruptions.push(sample.unconfirmedRentals===1?

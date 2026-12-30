@@ -49,11 +49,17 @@ function runtimeHeld(batch:Batch, checked:number) {
     batch.incidents.some(entry=>entry.incidentId===hold.incidentId && entry.cycle===hold.cycle);
 }
 
+export type WorkerHealth = {
+  overdue:number; intervention:boolean; ownerReviewCourses?:string[];
+  // Only for this scheduled observation. Never persist as enrollment authority.
+  independentOutdoorDelayAt?:number;
+};
+
 /** Global outstanding owners can block this cohort's shared slots. Historical
  * terminal owners are irrelevant. Operator intervention is scoped to the cohort.
  * Missing, corrupt or truncated evidence throws; callers must report UNKNOWN. */
 export async function assessWorkerHealth(database:Database, input:{outdoor:string[];simulators:string[];
-  checked:number;previousChecked:number}):Promise<{overdue:number;intervention:boolean;ownerReviewCourses?:string[]}> {
+  checked:number;previousChecked:number}):Promise<WorkerHealth> {
   try {
     const scope=inputSchema.parse(input);
     const [batches,runs,offerings]=await Promise.all([
@@ -73,6 +79,8 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
         new Set(offerings.map(row=>row.id)).size!==offerings.length ||
         offerings.some(row=>!scope.simulators.includes(row.id) || !id.safeParse(row.courseId).success)) throw unavailable();
     const overdue=new Set<string>();
+    const simulatorParents=new Set(offerings.map(row=>row.courseId));
+    let independentOutdoorOnly=simulatorParents.size>0;
     const ownerReviewCourses=new Set<string>();
     const late=(deadline:number)=>scope.checked>deadline+workerRecoveryGraceMs;
     for(const value of batches) {
@@ -82,7 +90,10 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
       if(+batch.heartbeatAt>scope.checked+clockTolerance || +batch.leaseExpiresAt>scope.checked+leaseMs+clockTolerance) throw unavailable();
       if(runtimeHeld(batch,scope.checked)) continue;
       if(!late(+batch.leaseExpiresAt)) continue;
-      for(const entry of batch.incidents) overdue.add(targetKey(entry.courseId));
+      for(const entry of batch.incidents) {
+        overdue.add(targetKey(entry.courseId));
+        if(simulatorParents.has(entry.courseId)) independentOutdoorOnly=false;
+      }
       // Use the planner's exact replay veto. The public-facing report carries
       // course names only, never thread ids, paths or private batch summaries.
       if(batch.status==="IMPLEMENTING" && !batch.releaseSha && batch.summary && ownerReviewCourses.size<3) {
@@ -125,7 +136,10 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
             a.state==="BOUND" && (!a.childThreadId || !Number.isFinite(bound) || bound<started || bound>scope.checked+clockTolerance)) throw unavailable();
         deadline=(a.state==="BOUND"?bound:started)+startupMs;
       }
-      if(late(deadline)) overdue.add(targetKey(a.target.courseId,a.target.mode==="SIMULATOR"?a.target.offeringId:undefined));
+      if(late(deadline)) {
+        independentOutdoorOnly=false;
+        overdue.add(targetKey(a.target.courseId,a.target.mode==="SIMULATOR"?a.target.offeringId:undefined));
+      }
     }
     const courseIds=[...new Set([...scope.outdoor,...offerings.map(row=>row.courseId)])];
     const operator=await database.courseMonitoringEvent.findFirst({where:{courseId:{in:courseIds},
@@ -137,6 +151,7 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
         +operator.occurredAt<=scope.previousChecked || +operator.occurredAt>scope.checked ||
         !operator.operatorActorId && !["OPERATOR_DASHBOARD","OPERATOR_CLI"].includes(operator.source))) throw unavailable();
     return {overdue:overdue.size,intervention:!!operator,
+      ...(overdue.size && independentOutdoorOnly && !operator ? {independentOutdoorDelayAt:scope.checked}:{}),
       ...(ownerReviewCourses.size?{ownerReviewCourses:[...ownerReviewCourses]}:{})};
   } catch { throw unavailable(); }
 }

@@ -103,6 +103,28 @@ describe("read-only responder worker health",()=>{
     expect(await assessWorkerHealth(db,input)).toMatchObject({overdue:1});
   });
 
+  it("separates unrelated outdoor batches only after checking every simulator parent and dispatch",async()=>{
+    const {db,batches,runs,write}=database();
+    const late={...batch(),status:"IMPLEMENTING",leaseExpiresAt:date(-40*minute)};
+    batches.mockResolvedValue([late]);
+    expect(await assessWorkerHealth(db,input)).toMatchObject({overdue:1,independentOutdoorDelayAt:checked});
+    expect(await assessWorkerHealth(db,{...input,simulators:[]})).not.toHaveProperty("independentOutdoorDelayAt");
+    batches.mockResolvedValue([{...late,incidents:[...late.incidents,
+      {...late.incidents[0],courseId:"simulator-parent",incidentId:"other"}]}]);
+    expect(await assessWorkerHealth(db,input)).toEqual({overdue:2,intervention:false});
+    batches.mockResolvedValue([late]);
+    // A separate overdue dispatch on the same course must not disappear through deduplication.
+    const run=dispatch();
+    Object.assign(run.audit,{reservedAt:iso(-40*minute),expiresAt:iso(-30*minute),
+      target:{courseId:late.incidents[0].courseId}});
+    runs.mockResolvedValue([run]);
+    expect(await assessWorkerHealth(db,input)).toEqual({overdue:1,intervention:false});
+    runs.mockResolvedValue([{...run,audit:{...run.audit,
+      target:{mode:"SIMULATOR",courseId:"simulator-parent",offeringId:"original-simulator"}}}]);
+    expect(await assessWorkerHealth(db,input)).toEqual({overdue:2,intervention:false});
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("ignores an exact published-runtime hold without treating a shaped but unrelated hold as authority",async()=>{
     const {db,batches}=database();
     batches.mockResolvedValue([heldBatch()]);

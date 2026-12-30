@@ -38,7 +38,94 @@ describe("runCourseSupportLeaseWatch", () => {
     });
 
     expect(result.renewalCount).toBe(3);
+    expect(result).toMatchObject({
+      outcome: "lease_watch_complete",
+      leaseExpiresAt: new Date(23 * 60_000).toISOString()
+    });
     expect(renew).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([5, 45])("stops on resume after expiry with a %i-minute watch", async maxMinutes => {
+    let now = 0;
+    const renew = vi.fn(async () => ({
+      heartbeatRecorded: true, leaseExpiresAt: new Date(now + 15 * 60_000).toISOString()
+    }));
+    const onRenewed = vi.fn();
+    await expect(runCourseSupportLeaseWatch({
+      maxMinutes, renew, onRenewed, now: () => now,
+      sleep: async () => { now += 16 * 60_000; }
+    })).rejects.toThrow("lease expired");
+    expect(renew).toHaveBeenCalledOnce();
+    expect(onRenewed).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, null, "", "invalid", "2030-02-30T00:00:00.000Z",
+    "2030-01-01T00:00:00.000Z", "2029-12-31T23:59:59.999Z"])(
+    "rejects an invalid or stale renewal receipt with expiry %s", async leaseExpiresAt => {
+      const renew = vi.fn(async () => ({ outcome: "ready", heartbeatRecorded: true, leaseExpiresAt }));
+      const onRenewed = vi.fn(), sleep = vi.fn(async () => { throw new Error("unexpected sleep"); });
+      await expect(runCourseSupportLeaseWatch({
+        renew, onRenewed, sleep, now: () => Date.parse("2030-01-01T00:00:00.000Z")
+      })).rejects.toThrow("ownership is unconfirmed");
+      expect(renew).toHaveBeenCalledOnce();
+      expect(onRenewed).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+    }
+  );
+
+  it("waits for an in-flight renewal to settle and rejects its late receipt without replay", async () => {
+    let now = 0;
+    const renew = vi.fn(async () => {
+      now += 5 * 60_000;
+      return { heartbeatRecorded: true, leaseExpiresAt: new Date(now + 15 * 60_000).toISOString() };
+    });
+    const onRenewed = vi.fn();
+    await expect(runCourseSupportLeaseWatch({ maxMinutes: 5, renew, onRenewed, now: () => now }))
+      .rejects.toThrow("watch deadline");
+    expect(onRenewed).not.toHaveBeenCalled();
+    expect(renew).toHaveBeenCalledOnce();
+  });
+
+  it("checks the last recorded expiry again before reporting success", async () => {
+    let now = 0;
+    const renew = vi.fn(async () => ({
+      heartbeatRecorded: true, leaseExpiresAt: new Date(now + 15 * 60_000).toISOString()
+    }));
+    await expect(runCourseSupportLeaseWatch({
+      maxMinutes: 5, intervalMs: 5 * 60_000, renew, now: () => now,
+      onRenewed: () => { now += 15 * 60_000; }
+    })).rejects.toThrow("lease expired");
+    expect(renew).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the configured interval between renewals when responses take time", async () => {
+    let now = 0;
+    const starts: number[] = [];
+    await runCourseSupportLeaseWatch({
+      maxMinutes: 10, now: () => now,
+      renew: async () => {
+        starts.push(now);
+        now += 25_000;
+        return { outcome: "ready", heartbeatRecorded: true, leaseExpiresAt: new Date(now + 900_000).toISOString() };
+      },
+      sleep: async delay => { now += delay; }
+    });
+    expect(starts).toEqual([0, 240_000, 480_000]);
+  });
+
+  it.each([NaN, 999])("stops without another write when the clock becomes invalid or rolls back", async after => {
+    let now = 1000;
+    const renew = vi.fn(async () => ({ heartbeatRecorded: true, leaseExpiresAt: new Date(900_000).toISOString() }));
+    await expect(runCourseSupportLeaseWatch({
+      now: () => now, renew, sleep: async () => { now = after; }
+    })).rejects.toThrow("clock is invalid");
+    expect(renew).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes writer contention from ownership loss and never replays a renewal", async () => {
+    const renew = vi.fn(async () => ({ outcome: "writer_busy", heartbeatRecorded: false }));
+    await expect(runCourseSupportLeaseWatch({ renew })).rejects.toThrow("writer admission remained busy");
+    expect(renew).toHaveBeenCalledOnce();
   });
 
   it("stops immediately when durable ownership is lost", async () => {

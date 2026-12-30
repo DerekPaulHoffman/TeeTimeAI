@@ -4,8 +4,7 @@ import { readFileSync, readdirSync, statfsSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
-import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
+import { enrollReviewedCalendars } from "@/lib/automation/responder-calendar-enrollment";
 import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress, overrunObservationAllowed,
   originalCalendarEvidence, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow,
@@ -48,34 +47,6 @@ async function checkRelease() {
     git("status","--porcelain") || git("rev-parse","origin/main")!==sha ||
     git("branch","--show-current")!=="automation/course-support-live-recovery") throw Error();
   return sha;
-}
-
-// Only the already-upgraded calendar worker can consume a new reviewed key.
-// No demand is created and no alert rechecks or deliveries are scheduled.
-async function enrollReviewedCalendars(ids:string[],sha:string) {
-  if (!await prisma.simulatorCalendar.findFirst({where:{readerVersion:sha,failure:null,
-    observedAt:{gt:new Date(Date.now()-300000)}},select:{offeringId:true}})) return;
-  const where={id:{in:ids},kind:"SIMULATOR" as const,active:true,publicCalendar:null,
-    providerFamilyKey:null, observationToken:null,
-    discoveryJobs:{none:{activeTargetKey:{not:null}}},
-    simulatorSupportIncident:{status:"AUTO_INVESTIGATING" as const,reason:"DISCOVERY_CODE_REPAIR",resolvedAt:null,
-      OR:[{retryAt:null},{retryAt:{lte:new Date()}}]},
-    preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"] as ("ACTIVE"|"PAUSED")[]}}}}};
-  const rows=await prisma.courseOffering.findMany({where,include:{course:{select:{timeZone:true}}}});
-  for(const row of rows) {
-    if(!enrollment(row,row.course.timeZone,new Date()) || !enabled()) continue;
-    await prisma.$transaction(async tx=>{
-      const current=await tx.courseOffering.findFirst({where:{...where,id:row.id,updatedAt:row.updatedAt},
-        include:{course:{select:{timeZone:true}}}});
-      if(!current || await hasSimulatorSupportOwnership(tx,row.id)) return;
-      const data=enrollment(current,current.course.timeZone,new Date());
-      if(!data) return;
-      await tx.courseOffering.update({where:{id:row.id,updatedAt:row.updatedAt,monitoringRevision:row.monitoringRevision},
-        data:{...data,monitoringState:"VERIFYING",monitoringRevision:{increment:1}}});
-      await tx.automationRun.create({data:{promptVersion:calendarRecoveryVersion,runtimeVersion:sha,
-        status:"COMPLETED",completedAt:new Date(),outcome:"calendar_enrolled",audit:{offeringId:row.id,...data.providerMetadata}}});
-    },{isolationLevel:"Serializable",timeout:10000});
-  }
 }
 
 async function main(){
@@ -240,6 +211,7 @@ async function main(){
     ...(overrun?{notes:"Scheduled observation during a long verification."}:{}),
     startedAt:new Date(checked),completedAt:new Date(),status:"COMPLETED",audit:sample,
     outcome:sample.since?"observed":"interrupted"}]});
-  if(!overrun && canEnrollReviewedCalendars(sample)) await enrollReviewedCalendars(roster.simulators,runtimeVersion);
+  if(!overrun && canEnrollReviewedCalendars(sample,workers))
+    await enrollReviewedCalendars(prisma,roster.simulators,runtimeVersion,enabled);
 }
 main().catch(()=>{console.error("Responder observation unavailable");process.exitCode=1}).finally(()=>prisma.$disconnect());
