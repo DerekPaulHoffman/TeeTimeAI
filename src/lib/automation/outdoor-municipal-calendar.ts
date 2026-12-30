@@ -1,11 +1,10 @@
 import { Prisma } from "@prisma/client";
-import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import { getLocalReaderCourseKey, nonMemberWebTrac } from "@/lib/local-reader/course-key";
 import { inspectPage, inspectTeeInstructions } from "./outdoor-calendar-verification";
 import { noOutdoorBatch } from "./outdoor-parked-source";
-import { tryBackgroundProviderRead } from "./provider-request-lease";
-import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
+import { OutdoorCapacityBusy, readScheduledSite as readMunicipalSite } from "./outdoor-scheduled-site";
+export { readMunicipalSite };
 
 // A retained town link can predate support for separate member and public
 // calendars. Admission is independent of the historic recovery roster. Both
@@ -44,21 +43,6 @@ export function municipalCalendarReview(scheduled: boolean) {
 type MunicipalCourse = { name: string; address: string | null; website: string | null; detectedBookingUrl: string | null };
 type Page = { html: string; finalUrl: string };
 type Read = (url: string) => Promise<Page>;
-class MunicipalCapacityBusy extends Error {}
-
-// Wait outside the transaction. Only a lost slot can retry here. Once a
-// worker has made the request, never repeat it on an error or a denial.
-type Claim = (family: string, run: () => Promise<Page>) => Promise<{acquired:true; value:Page} | {acquired:false}>;
-export async function readMunicipalSite(url: string, claim: Claim = tryBackgroundProviderRead,
-  pause: (ms: number) => Promise<void> = wait) {
-  const family = new URL(url).hostname.replace(/^www\./, "");
-  for (const delay of [0, 500, 1000, 2000, 3000]) {
-    if (delay) await pause(delay);
-    const result = await claim(family, () => readOfficialOutdoorPage(url, url));
-    if (result.acquired) return result.value;
-  }
-  throw new MunicipalCapacityBusy();
-}
 
 const municipalDeferral = z.object({
   type: z.literal("municipal-calendar-deferred"),
@@ -84,7 +68,7 @@ export async function municipalPreflight(c: MunicipalCourse & Binding, read: Rea
     if (await confirmMunicipalCalendar(c, read)) return null;
     reason = "MUNICIPAL_LINK_UNCONFIRMED";
   } catch (error) {
-    reason = error instanceof MunicipalCapacityBusy ? "MUNICIPAL_CAPACITY_BUSY" : "MUNICIPAL_SITE_UNAVAILABLE";
+    reason = error instanceof OutdoorCapacityBusy ? "MUNICIPAL_CAPACITY_BUSY" : "MUNICIPAL_SITE_UNAVAILABLE";
   }
   return {type:"municipal-calendar-deferred" as const, courseId:c.id, incidentId:c.incidentId,
     cycle:c.cycle, revision:c.revision, updated:+c.updatedAt, reason};

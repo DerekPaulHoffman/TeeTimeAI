@@ -169,9 +169,10 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
   if(previous?.outcome==="NOTEEFY_ACCESS_NOTICE")return noteefyRecheckDelayMs;
   // No request was possible. Give the next tick a chance without spinning
   // inside the current sweep. Sustained contention backs off to an hour.
-  if(previous?.outcome==="MUNICIPAL_CAPACITY_BUSY")
+  if(previous?.outcome==="MUNICIPAL_CAPACITY_BUSY" || previous?.outcome==="CLUB_CAPACITY_BUSY")
     return Math.min(60,5*2**Math.min(4,Math.max(0,(previous.unchangedAttempts??1)-1)))*60000;
-  if(previous?.outcome==="MUNICIPAL_SITE_UNAVAILABLE")
+  if(previous && ["MUNICIPAL_SITE_UNAVAILABLE","CLUB_SITE_UNAVAILABLE","CLUB_PROFILE_UNAVAILABLE",
+    "CLUB_JOB_UNAVAILABLE","CLUB_READER_TIMEOUT"].includes(previous.outcome))
     return Math.min(24,2**Math.min(5,Math.max(0,(previous.unchangedAttempts??1)-1)))*3600000;
   if(previous?.outcome==="WORKER_FAILED") return 3600000;
   // A dropped directory job says nothing about a venue. Back off per

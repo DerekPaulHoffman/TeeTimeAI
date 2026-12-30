@@ -1,9 +1,11 @@
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { clubIdentity, type ClubVenue } from "./outdoor-club-calendar";
 import { inspectPage } from "./outdoor-calendar-verification";
 import { noOutdoorBatch } from "./outdoor-parked-source";
-import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { tryBackgroundProviderRead } from "./provider-request-lease";
+import { OutdoorCapacityBusy, readScheduledSite } from "./outdoor-scheduled-site";
+import { tryScheduledRevalidationRead } from "./provider-request-lease";
+import { getKnownProviderFamilyForHostname } from "./provider-capabilities";
 import { outdoorVerificationOwner, outdoorVerificationEmail } from "./outdoor-verification-owner";
 
 // Only revisit a previously working public club after a failed read. An
@@ -117,12 +119,42 @@ export function publicClubProfile(c:ClubVenue,page:Page) {
         typeof row.uuid==="string") && profile.courses.map((row:{uuid:string})=>row.uuid).sort().join(",")===club.ids.join(",");
   }catch{return false;}
 }
-export async function inspectClub(c:ClubVenue) {
+const clubDeferral = z.object({
+  type:z.literal("club-calendar-deferred"), courseId:z.string(), incidentId:z.string(),
+  cycle:z.number().int(), revision:z.number().int(), updated:z.number().int(),
+  reason:z.enum(["CLUB_CAPACITY_BUSY","CLUB_SITE_UNAVAILABLE","CLUB_PROFILE_UNAVAILABLE",
+    "CLUB_BINDING_CHANGED","CLUB_WIDGET_CHANGED","CLUB_PROFILE_CHANGED","CLUB_JOB_UNAVAILABLE",
+    "CLUB_READER_TIMEOUT","CLUB_READER_STOPPED","CLUB_NO_OPENINGS"]),
+}).strict();
+type Binding = {id:string; incidentId:string; revision:number; cycle:number; updatedAt:Date};
+type Reason = z.infer<typeof clubDeferral>["reason"];
+
+// Deferrals only select a retry interval. They never certify a calendar or
+// authorize a write to an offering, incident or customer search.
+export function deferClub(c:Binding,reason:Reason) {
+  return {type:"club-calendar-deferred" as const,courseId:c.id,incidentId:c.incidentId,
+    cycle:c.cycle,revision:c.revision,updated:+c.updatedAt,reason};
+}
+export function clubDeferralReason(message:unknown,venue:Binding & {family:string;club:string|null}) {
+  const parsed=clubDeferral.safeParse(message);
+  if(!parsed.success || venue.family!=="CHRONOGOLF" || !venue.club)return null;
+  const m=parsed.data;
+  return m.courseId===venue.id && m.incidentId===venue.incidentId && m.cycle===venue.cycle &&
+    m.revision===venue.revision && m.updated===+venue.updatedAt ? m.reason : null;
+}
+export function readClubSite(url:string,claim:Parameters<typeof readScheduledSite>[1]=tryScheduledRevalidationRead,
+  pause?:Parameters<typeof readScheduledSite>[2]) {
+  return readScheduledSite(url,(host,run)=>claim(getKnownProviderFamilyForHostname(host)??host,run),pause);
+}
+export async function inspectClub(c:ClubVenue,read:(url:string)=>Promise<Page>=readClubSite):Promise<Reason|null> {
   const club=clubIdentity(c);
-  if(!club)return false;
-  const read=(url:string)=>tryBackgroundProviderRead(new URL(url).hostname,()=>readOfficialOutdoorPage(url,url));
-  const home=await read(club.site);
-  if(!home.acquired || !officialWidget(c,home.value))return false;
-  const profile=await read(club.url);
-  return profile.acquired && publicClubProfile(c,profile.value);
+  if(!club)return "CLUB_BINDING_CHANGED";
+  let stage:Reason="CLUB_SITE_UNAVAILABLE";
+  try {
+    if(!officialWidget(c,await read(club.site)))return "CLUB_WIDGET_CHANGED";
+    stage="CLUB_PROFILE_UNAVAILABLE";
+    return publicClubProfile(c,await read(club.url)) ? null : "CLUB_PROFILE_CHANGED";
+  } catch(error) {
+    return error instanceof OutdoorCapacityBusy ? "CLUB_CAPACITY_BUSY" : stage;
+  }
 }

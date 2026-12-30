@@ -123,7 +123,7 @@ export function tryBackgroundProviderRead<T>(family: string, worker: () => Promi
 // already queued same-origin scripts/styles can share one serial turn.
 // Documents, data and form requests always claim separately. Keep all
 // history, discovery, and the rolling calendar on their existing slot.
-export function tryScheduledSimulatorResource<T>(family: string, worker: () => Promise<T>) {
+export function tryScheduledRevalidationRead<T>(family: string, worker: () => Promise<T>) {
   return runWithProviderRequestLease(family, worker, {
     ...defaultDependencies,
     claim: key => prisma.$transaction(tx => {
@@ -132,6 +132,8 @@ export function tryScheduledSimulatorResource<T>(family: string, worker: () => P
     })
   }, 1);
 }
+
+export const tryScheduledSimulatorResource = tryScheduledRevalidationRead;
 
 export async function claimProviderRequestLease(providerFamilyKey: string, background = false) {
   providerFamilyKey = normalizeProviderFamilyKey(providerFamilyKey);

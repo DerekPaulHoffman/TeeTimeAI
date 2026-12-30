@@ -29,7 +29,7 @@ import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-ow
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
-import {clubReview} from "@/lib/automation/outdoor-club-admission";
+import {clubReview,clubDeferralReason} from "@/lib/automation/outdoor-club-admission";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
@@ -173,7 +173,7 @@ async function main() {
   }
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
     (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
-    strategyVersion:c.club ? "public-club-calendar-v1" :
+    strategyVersion:c.club ? "public-club-calendar-v2" :
       c.outdoor ? "tenfore-outdoor-reopening-v1" :
       noteefy.has(c.id) ? "noteefy-public-header-v2" :
       c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v3" :
@@ -272,6 +272,7 @@ async function main() {
   const accessChecks=new Map<string,CpsCheck|CpsTimeout|MunicipalCheck|null>();
   const blockedSheets=new Set<string>();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
+  const clubDeferrals=new Map<string,ReturnType<typeof clubDeferralReason>>();
   const run = (batch:{id:string;name:string}[],reconfirm=false) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
     const verificationEnv={...process.env};
@@ -283,6 +284,14 @@ async function main() {
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
     child.on("message",message=>{
+      if(message && typeof message==="object" && "type" in message && message.type==="club-calendar-deferred") {
+        for(const {id} of batch) {
+          const venue=courses.find(v=>v.id===id);
+          const reason=venue && clubDeferralReason(message,venue);
+          if(reason)clubDeferrals.set(id,clubDeferrals.has(id)?null:reason);
+        }
+        return;
+      }
       if(message && typeof message==="object" && "type" in message && message.type==="municipal-calendar-deferred") {
         for(const {id} of batch) {
           const venue=courses.find(v=>v.id===id);
@@ -420,7 +429,7 @@ async function main() {
       if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(source) ||
           (publicPlayGuide(venue) && source==="WALK_IN" && evidence.has(c.id)))continue;
     }
-    if(venue && !noteefy.has(c.id) && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
+    if(venue && !venue.club && !noteefy.has(c.id) && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
         !changedOutdoorSource(previous,research.find(r=>r.id===c.id))))) {
       const entry=directory.get(c.id);
       const source=entry && entry!=="NO_DIRECTORY_MATCH" && entry!=="DIRECTORY_UNAVAILABLE" ? entry :
@@ -528,6 +537,10 @@ async function main() {
           barrierChecked=notice.observed;
           evidence.set(c.id,notice);
         }
+      }
+      else if(venue.club) {
+        // A missing reader result is not evidence of a new booking link.
+        outcome=clubDeferrals.get(c.id) ?? "READER_UNCONFIRMED";
       }
       else if(!job && venue.family==="WEBTRAC" && readerCandidate(venue)) {
         outcome=municipalDeferrals.get(c.id) ?? "READER_UNCONFIRMED";

@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LocalReaderJob } from "@prisma/client";
 import { createLocalReaderCourseVerificationKey } from "@/lib/local-reader/course-verification-key";
-import { officialWidget,publicClubProfile } from "./outdoor-club-admission";
+import { clubDeferralReason,deferClub,inspectClub,officialWidget,publicClubProfile,readClubSite } from "./outdoor-club-admission";
+import { outdoorRetryDelay,recordOutdoorAttempt } from "./outdoor-recovery";
 import { clubBinding,clubIdentity,clubReading,confirmedClubCalendar } from "./outdoor-club-calendar";
 import { authorizedClubCheck } from "./outdoor-club-retry";
 import { confirmsBrowserRead } from "./outdoor-cps-proof";
@@ -38,6 +39,40 @@ function receipt(n:number,verification=false,patch:object={}):LocalReaderJob {
 }
 
 describe("complete public club calendars",()=>{
+  it("waits on busy slots per resource and shares the provider lock with normal calendar reads",async()=>{
+    const pause=vi.fn(async()=>{});
+    const claim=vi.fn().mockResolvedValueOnce({acquired:false})
+      .mockResolvedValueOnce({acquired:true,value:{html:widget,finalUrl:c.website}})
+      .mockResolvedValueOnce({acquired:false}).mockResolvedValueOnce({acquired:true,value:page()});
+    expect(await inspectClub(c,url=>readClubSite(url,claim,pause))).toBeNull();
+    expect(claim.mock.calls.map(([family])=>family)).toEqual(["town.example","town.example","CHRONOGOLF","CHRONOGOLF"]);
+    expect(pause.mock.calls).toEqual([[500],[500]]);
+    const busy=vi.fn().mockResolvedValue({acquired:false});
+    expect(await inspectClub(c,url=>readClubSite(url,busy,pause))).toBe("CLUB_CAPACITY_BUSY");
+    expect(busy).toHaveBeenCalledTimes(5);
+    const denied=vi.fn().mockResolvedValueOnce({acquired:true,value:{html:widget,finalUrl:c.website}})
+      .mockRejectedValue(Error("denied"));
+    expect(await inspectClub(c,url=>readClubSite(url,denied,pause))).toBe("CLUB_PROFILE_UNAVAILABLE");
+    expect(denied).toHaveBeenCalledTimes(2);
+    expect(await inspectClub(c,async()=>{throw Error("site");})).toBe("CLUB_SITE_UNAVAILABLE");
+    expect(await inspectClub(c,async()=>page())).toBe("CLUB_WIDGET_CHANGED");
+    expect(await inspectClub(c,async u=>u===url?page({active:false}):{html:widget,finalUrl:c.website})).toBe("CLUB_PROFILE_CHANGED");
+  });
+  it("defers only the same incident and gives contention a chance next tick without retrying a changed profile",()=>{
+    const venue={...c,incidentId:"i",cycle:5,revision:44,club:"binding",family:"CHRONOGOLF"};
+    const m=deferClub(venue,"CLUB_CAPACITY_BUSY");
+    expect(clubDeferralReason(m,venue)).toBe(m.reason);
+    for(const change of [{courseId:"other"},{incidentId:"old"},{cycle:4},{revision:43},{updated:1},
+        {reason:"verified"},{searchId:"unrelated"},{type:"outdoor-check-stopped"}])
+      expect(clubDeferralReason({...m,...change},venue)).toBeNull();
+    expect(clubDeferralReason(m,{...venue,club:null})).toBeNull();
+    expect(clubDeferralReason(m,{...venue,family:"CPS"})).toBeNull();
+    const attempt=recordOutdoorAttempt(undefined,"abc",m.reason,100);
+    expect(outdoorRetryDelay(attempt)).toBe(300000);
+    expect(outdoorRetryDelay({...attempt,unchangedAttempts:25})).toBe(3600000);
+    expect(outdoorRetryDelay({...attempt,outcome:"CLUB_PROFILE_UNAVAILABLE"})).toBe(3600000);
+    expect(outdoorRetryDelay({...attempt,outcome:"CLUB_PROFILE_CHANGED"})).toBeGreaterThanOrEqual(86400000);
+  });
   it("corroborates one widget, address and all outdoor UUIDs before reading",()=>{
     const home={html:widget,finalUrl:c.website};
     expect(officialWidget(c,home)).toBe(true);

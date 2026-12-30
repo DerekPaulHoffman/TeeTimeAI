@@ -36,7 +36,7 @@ import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
 import { tenForeReopening, sameReopening, type Reopening } from "@/lib/automation/outdoor-tenfore-reopening";
-import { clubReview, inspectClub } from "@/lib/automation/outdoor-club-admission";
+import { clubReview, deferClub, inspectClub } from "@/lib/automation/outdoor-club-admission";
 import { clubBinding,confirmedClubCalendar } from "@/lib/automation/outdoor-club-calendar";
 import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
@@ -549,7 +549,11 @@ export async function verifyOutdoor() {
         if(key.startsWith("cps:")) cpsReaders.add(c.id);
         updates.set(c.id, async () => {
           if(c.club) {
-            if(discovered || !await inspectClub(c))throw Error("Public club calendar changed");
+            const reason=discovered ? "CLUB_BINDING_CHANGED" : await inspectClub(c);
+            if(reason) {
+              process.send?.(deferClub(c,reason));
+              throw Error("Club review deferred");
+            }
             sharedClubs.set(c.id,c.club);
           }
           if (c.family==="WEBTRAC") {
@@ -605,7 +609,11 @@ export async function verifyOutdoor() {
           }
           const req = { courseId:c.id, targetDate, players:2, bookingUrl, notBefore:since,
             ...(c.outdoor && c.previous ? {evidenceRenewal:{historicalVerificationKey:c.previous}} : {}) };
-          const job = await queueLocalReaderCourseVerification(req);
+          const job = await queueLocalReaderCourseVerification(req).catch(error=>{
+            if(c.club)process.send?.(deferClub(c,"CLUB_JOB_UNAVAILABLE"));
+            throw error;
+          });
+          if(c.club && (!job || job.bookingUrl!==url))process.send?.(deferClub(c,"CLUB_JOB_UNAVAILABLE"));
           if (!job || job.bookingUrl !== url || (c.outdoor && (job.createdAt<since ||
               job.purpose!=="COURSE_VERIFICATION" || job.teeSearchId || job.sourceContext!==null))) throw Error("Calendar changed");
           for (let n=0;n<36;n++) {
@@ -626,11 +634,16 @@ export async function verifyOutdoor() {
                 targetDate,observed:+read.observedAt,since:+since,incidentId:c.incidentId,
                 cycle:c.cycle,revision:c.revision,updated:+c.updatedAt});
             }
-            if (read.status !== "COMPLETED" || (!read.slots.length && (c.family==="MEMBERSPORTS" || c.outdoor || c.club))) break;
+            if (c.club && (read.status!=="COMPLETED" || !read.slots.length)) {
+              process.send?.(deferClub(c,read.status==="COMPLETED"?"CLUB_NO_OPENINGS":"CLUB_READER_STOPPED"));
+              throw Error("Club reader did not confirm openings");
+            }
+            if (read.status !== "COMPLETED" || (!read.slots.length && (c.family==="MEMBERSPORTS" || c.outdoor))) break;
             dated.set(c.id, { id:job.id, url, since, revision:c.revision, updatedAt:c.updatedAt,
               cycle:c.cycle, incidentId:c.incidentId, cpsReview:c.cpsReview });
             return;
           }
+          if(c.club)process.send?.(deferClub(c,"CLUB_READER_TIMEOUT"));
           throw Error("No named public tee times");
         });
         approved.add(c.id);
