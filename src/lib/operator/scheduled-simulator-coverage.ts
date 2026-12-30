@@ -16,11 +16,17 @@ import { previousCalendarReads, type TransitionCandidate } from "@/lib/simulator
 type Offering = RevalidationCurrentOffering & { publicCalendar: SimulatorCalendar | null };
 type Report = { startedAt: Date; completedAt: Date | null; audit: unknown };
 
-function report(row: Report | undefined, cutoff: number) {
+function report(row: Report | undefined, cutoff: number, read?: { start: number; end: number }) {
   const sample = sampleSchema.safeParse(row?.audit).data;
+  // A progress sample can be committed while this query is in flight. Only
+  // its write may cross the cutoff. The sample and all provider observations
+  // must already exist at the original cutoff. Never backfill older reports.
+  const concurrentWrite = read && row?.completedAt &&
+    +row.completedAt >= read.start && +row.completedAt <= read.end;
   if (!row?.completedAt || !sample?.venueCoverage || sample.evidenceVersion !== 6 ||
       !/^[a-f0-9]{64}$/.test(sample.cohort) || sample.checked !== +row.startedAt ||
-      sample.checked > +row.completedAt || +row.completedAt > cutoff ||
+      sample.checked > +row.completedAt || sample.checked > cutoff ||
+      (+row.completedAt > cutoff && !concurrentWrite) ||
       cutoff - sample.checked > maxSampleGap) return null;
   const { simulators, outdoor } = sample.venueCoverage;
   if (new Set(simulators).size !== simulators.length || simulators.some(id => outdoor.includes(id))) return null;
@@ -94,12 +100,13 @@ async function scheduledRentals(rows: Offering[], now: Date, pairs: Map<string, 
  * of venues counted or unrelated interruptions in the seven-day streak. */
 export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string, MonitoringPair>> {
   const pairs = new Map<string, MonitoringPair>();
+  const start = Date.now();
   const reports = await prisma.automationRun.findMany({
     where: { promptVersion: progressVersion, status: "COMPLETED" },
     orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 2,
     select: { startedAt: true, completedAt: true, audit: true },
   });
-  const latest = report(reports[0], +now);
+  const latest = report(reports[0], +now, { start, end: Date.now() });
   if (!latest?.venueCoverage) return pairs;
   const previous = report(reports[1], latest.checked);
   // If the first new observation was sampled before its confirmation, the

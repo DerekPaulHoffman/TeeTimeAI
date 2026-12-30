@@ -161,6 +161,37 @@ describe("rolling calendar coverage", () => {
   const live = calendar(checked - minute), earlier = calendar(checked - 11 * minute);
   const latest = report([berlin], [live.read]), prior = report([berlin], [earlier.read], checked - 10 * minute);
 
+  it("keeps both kinds of paired evidence when the report finishes during the operator read", async () => {
+    const overlap = { ...report([berlin, direct], [live.read]), completedAt: new Date(+now + 108) };
+    const receipt = run(direct);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const read = async (current: typeof overlap, rental = receipt) => {
+        vi.setSystemTime(now);
+        seed([current, prior], [live.row, offering(direct)], [rental]);
+        db.automationRun.findMany.mockImplementationOnce(async () => {
+          vi.setSystemTime(+now + 120);
+          return [current, prior];
+        });
+        return loadScheduledSimulatorPairs(now);
+      };
+      const pairs = await read(overlap);
+      expect(pairs.get(live.row.courseId)).toEqual({
+        first: new Date(earlier.read.observedAt), last: new Date(live.read.observedAt),
+      });
+      expect(pairs.has(offering(direct).courseId)).toBe(true);
+      // Only the report write may overlap. Never move the provider cutoff.
+      expect((await read(overlap, run(direct, +now + 50))).has(offering(direct).courseId)).toBe(false);
+      expect(await read({ ...overlap, completedAt: new Date(+now + 121) })).toEqual(new Map());
+      expect(await read({ ...report([direct], [], +now + 1), completedAt: overlap.completedAt })).toEqual(new Map());
+      vi.setSystemTime(+now + 1000);
+      seed([overlap, prior], [live.row, offering(direct)], [receipt]);
+      expect(await loadScheduledSimulatorPairs(now)).toEqual(new Map());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the preceding retained observation when live is the latest report's snapshot", async () => {
     seed([latest, prior], [live.row]);
     expect((await loadScheduledSimulatorPairs(now)).get(live.row.courseId)).toEqual({
