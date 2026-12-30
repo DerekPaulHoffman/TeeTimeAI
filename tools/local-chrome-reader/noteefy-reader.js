@@ -40,18 +40,30 @@
     const key = name.toLowerCase().replace(/ golf (course|center)$/,"");
     return new Set([...groups].filter(([,group])=>group===key).map(([label])=>label));
   }
+  // Exclude only a complete, passive attribution line. A simultaneous
+  // verification request or any other challenge wording must still stop us.
+  function challengeText(text) {
+    return text.replace(/^[ \t]*This site is protected by (?:re)?CAPTCHA\.?[ \t]*$/gim,"");
+  }
+  function isAccessChallenge(doc) {
+    return /\b(?:verify (?:that )?you(?:'re| are) (?:a )?human|(?:re|h)?captcha|security verification|turnstile|checking your browser|waiting room|just a moment)\b/i.test(challengeText(doc.body?.innerText || ""));
+  }
   function readSnapshot(doc,pageUrl,job) {
     const slots=[];
     const result = status=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
       readerVersion:"noteefy-rendered-v1",observedAt:new Date().toISOString(),slots:status==="AVAILABLE"?slots:[]});
     if (!isAllowedPageUrl(job,pageUrl)) return result("PAGE_MISMATCH");
     const text=doc.body.innerText;
-    if (!/^Log in$/im.test(text) || /verify you are human|captcha required/i.test(text)) return result("ACCESS_CHALLENGE");
+    if (isAccessChallenge(doc)) return result("ACCESS_CHALLENGE");
+    const lines=text.split("\n").map(s=>s.trim()).filter(Boolean);
+    const start=lines.findIndex(line=>/^Log in$/i.test(line))+1;
+    // A partial render can omit the public header. Wait within the normal
+    // snapshot deadline and never accept a signed-in or ambiguous view.
+    if (!start || lines.some(line=>/^(?:log\s*out|sign\s*out|my account|(?:log|sign) in to continue)\b/i.test(line)))
+      return result("READER_ERROR");
     // The next open day can appear below an empty sheet. Only a single
     // named venue with an explicit dated notice proves an empty result.
-    const lines=text.split("\n").map(s=>s.trim()).filter(Boolean);
     const headings=lines.filter(s=>/^[A-Z][a-z]{2}\. [A-Z][a-z]+ \d{1,2}, \d{4}$/.test(s));
-    const start=lines.indexOf("Log in")+1;
     const venue=lines[start]==="Book Tee Times"?lines[start+1]:lines[start];
     if (!cards(doc).length && !lines.includes("Courses") && !lines.includes("Select all") &&
         start>0 && venue===job.courseName && headings.length===1 &&
@@ -86,7 +98,7 @@
     return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
       readerVersion:"noteefy-rendered-v1",observedAt:new Date().toISOString(),slots:[]};
   }
-  root.TeeTimeSpotNoteefyReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,failureSnapshot,
+  root.TeeTimeSpotNoteefyReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,failureSnapshot,challengeText,isAccessChallenge,
     WAIT_FOR_EXPLICIT_EMPTY_STATE:true,isAllowedPageUrl,readSnapshot,countRenderedSlots:doc=>cards(doc).length,
     isTargetDateVisible:(doc,url,date,job)=>isAllowedPageUrl(job,url) &&
       doc.body.innerText.split("\n").some(s=>s.trim()===dayHeading(date))};

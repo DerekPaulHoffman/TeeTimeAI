@@ -30,6 +30,8 @@ import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
+import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
+import {noteefyRechecks,noteefyObservation} from "@/lib/automation/outdoor-noteefy-recheck";
 import {cpsCheck,cpsTimeout,reconcileCpsTimeout,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
@@ -67,10 +69,16 @@ async function main() {
       .catch(()=>console.warn("Detached reader reconfirmation deferred."));
   }
   const courses=await prisma.$queryRaw<{id:string;name:string;website:string|null;address:string|null;cycle:number;revision:number;
-    incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;
+    incidentId:string;incidentStatus:string;family:string;detectedBookingUrl:string|null;lateRead:boolean;noteefyChallenge:boolean;
     incidentUpdatedAt:Date;directoryEligible:boolean;outdoor:string|null;notice:string|null;
     googlePlaceId:string|null;updatedAt:Date;latitude:number;longitude:number;identityReview:boolean;ct:boolean}[]>`
     SELECT c.id,c.name,c.website,c.address,i.cycle,i.revision,i.id AS "incidentId",i.status::text AS "incidentStatus",
+      (c."providerFamilyKey"='NOTEEFY' AND i."failureClass"='CHALLENGE' AND i."engineeringOnly"
+        AND i.status='NEEDS_HUMAN' AND i."humanReviewReason"='AUTOMATION_STALLED'
+        AND i.kind='READER_CANDIDATE' AND EXISTS (
+          SELECT FROM "CourseMonitoringEvent" e WHERE e."courseId"=c.id AND e."incidentId"=i.id
+            AND e.source='COURSE_SUPPORT_RESPONDER' AND e."evidenceUrl"=c."detectedBookingUrl"
+            AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=(i.cycle-1)::text)) AS "noteefyChallenge",
       c."providerFamilyKey" family,c."detectedBookingUrl",reopening.outdoor,reopening.notice,
       i."updatedAt" AS "incidentUpdatedAt",
       (i.status='NEEDS_HUMAN' AND c."providerFamilyKey"='SOURCE_MISSING' AND c."detectedBookingUrl" IS NULL
@@ -129,18 +137,25 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
-  const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
+  const noteefy=await noteefyRechecks(prisma,process.env.SCHEDULED_VERIFICATION==="1" ?
+    courses.filter(c=>c.noteefyChallenge).map(c=>c.id):[],plannedAt).catch(()=>{
+      console.warn("Could not verify prior reader evidence. Deferring Noteefy checks.");
+      return new Map<string,never>();
+    });
+  const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
+    (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
+      noteefy.has(c.id) ? "noteefy-public-header-v2" :
       c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v3" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
-      prior[c.id]?.outcome==="SIGN_IN_LINK" ||
+      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-rates-v4" :
         (prior[c.id]?.outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
         ? calendarVersion+"-public-details-v3" :
       prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
@@ -238,6 +253,7 @@ async function main() {
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
+        OUTDOOR_NOTEEFY_RECHECK:reconfirm?"":batch.filter(c=>noteefy.has(c.id)).map(c=>c.id).join(","),
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
     child.on("message",message=>{
@@ -328,6 +344,17 @@ async function main() {
       directory.set(c.id,cached.reason);
     }
     const notice=evidence.get(c.id);
+    if(scheduled && venue && notice?.kind==="directoryAccessNotice" &&
+        await recoverDirectoryWebsite(prisma,venue,notice,previous,
+          ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain")).catch(()=>{
+            console.warn("Alternate course website unconfirmed",venue.name);
+            return false;
+          })) {
+      evidence.delete(c.id);
+      directory.delete(c.id);
+      sources.set(c.id,"MATCHING_OFFICIAL_WEBSITE");
+      continue;
+    }
     if(notice?.kind==="directory" || notice?.kind==="directoryDenied" || notice?.kind==="directoryAccessNotice" || notice?.kind==="directoryProbe") {
       sources.set(c.id,notice.reason);
       continue;
@@ -358,7 +385,7 @@ async function main() {
       if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY","RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(source) ||
           (publicPlayGuide(venue) && source==="WALK_IN" && evidence.has(c.id)))continue;
     }
-    if(venue && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
+    if(venue && !noteefy.has(c.id) && (confirming || (unchangedOutdoorSource(previous,previous?.outcome) &&
         !changedOutdoorSource(previous,research.find(r=>r.id===c.id))))) {
       const entry=directory.get(c.id);
       const source=entry && entry!=="NO_DIRECTORY_MATCH" && entry!=="DIRECTORY_UNAVAILABLE" ? entry :
@@ -439,7 +466,15 @@ async function main() {
           resultExpiresAt:true,verificationKey:true,readerVersion:true,requiredCapabilityKey:true,requiredParserVersion:true},
         orderBy:[{claimedAt:"desc"},{id:"desc"}]});
       const barrier=job && check?.type==="cps-access-observation" && await readCpsBarrier(prisma,venue,job,check,before);
-      if(job && check?.type==="cps-access-observation" && barrier){
+      const retained=noteefy.get(c.id);
+      if(retained) {
+        // A site lookup cannot explain a reader failure. Keep the signed
+        // reason or a neutral diagnostic until there is dated evidence.
+        const r=job && job.deviceId===retained.device &&
+          noteefyObservation(retained,job,job.targetDate,before,new Date());
+        outcome=r && r.status==="ACCESS_CHALLENGE" ? "READER_ACCESS_CHALLENGE" : "READER_UNCONFIRMED";
+      }
+      else if(job && check?.type==="cps-access-observation" && barrier){
         outcome=barrier.reason;
         barrierChecked=barrier.checked;
         const proof={url:job.bookingUrl,job:job.id,observed:check.observed};

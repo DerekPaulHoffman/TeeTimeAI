@@ -1,4 +1,4 @@
-import { driverSignIn, inspectPage, inspectSignInPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
@@ -54,6 +54,12 @@ function namedPage(c:Site, facts:Facts, detail:boolean) {
 const button=/^(?:(?:book|reserve|find|view|online) )?(?:a |your |public |online )?tee times?$|^check openings$|^golf reservations$/i;
 const review={kind:"review"} as const;
 
+function ratesNavigation(links:Facts["links"],url:string) {
+  const controls=links.filter(l=>l.url===url);
+  return controls.length>0 && controls.every(l=>button.test(l.label) ||
+    dailyRatesTeeTimes.test(l.label) || /^(?:daily )?rates$/i.test(l.label));
+}
+
 // The initial parse also includes screen-reader notes and hidden navigation.
 // Use that only to select the stricter review, never as booking evidence.
 export function signInNavigation(links:Facts["links"],origin:string) {
@@ -61,9 +67,9 @@ export function signInNavigation(links:Facts["links"],origin:string) {
     (l.url===origin+"/course-details/" && /\bcourse details\b/i.test(l.label)));
 }
 
-// Never request the sign-in destination. Inspect at most one public details
-// or rates page linked from the course home. A different login, multiple
-// calendars or an unknown competing button prevents automatic replacement.
+// Never request the sign-in destination. Inspect at most one details page
+// from the course home and one public rates page linked by either page.
+// A different login or competing calendar on any page vetoes replacement.
 export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:string}, scope:Facts, read:Read,
   onReview?:()=>void, observe?:(page:SourceEvidence)=>void) {
   const landing=page.finalUrl;
@@ -85,10 +91,9 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
 
   const accounts=new Set<string>(c.detectedBookingUrl?[c.detectedBookingUrl]:[]);
   const candidates=new Set<string>();
-  let located=identity==="located";
   let loginButton=false;
-  let next=details ? root.origin+"/course-details/" : null;
-  function inspect(page:ReturnType<typeof inspectSignInPage>, detail:boolean) {
+  let rates:string|undefined;
+  function inspect(page:ReturnType<typeof inspectSignInPage>, current:string) {
     if(page.ambiguous)return false;
     const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
     observe?.(evidence);
@@ -104,12 +109,15 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
       } else if(!link.url.startsWith("tel:") &&
          (button.test(link.label) || /^(?:book online|reserve online|book now)$/i.test(link.label))) targets.add(link.url);
     }
+    // A rates page can repeat its own navigation beside the booking button.
+    // Never follow a second rates URL or accept a frame as navigation.
+    if(current===rates && ratesNavigation(page.links,current))targets.delete(current);
     if(accounts.size>1 || targets.size>1)return false;
     for(const url of targets) {
       const u=new URL(url);
-      if(!detail && !next && u.origin===root.origin && !u.search && !u.hash && !u.username && !u.password &&
-          /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname)) {
-        next=url;
+      if(url===root.origin+u.pathname && /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname)) {
+        if((rates && url!==rates) || !ratesNavigation(page.links,url))return false;
+        rates=url;
         continue;
       }
       if(u.protocol!=="https:" || u.origin===root.origin || !hints.urls.includes(url) ||
@@ -118,14 +126,16 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
     }
     return true;
   }
-  if(!inspect(home,false))return review;
-  if(next) {
-    const child=await read(next,root.href);
-    if(child.finalUrl!==next)return review;
+  async function inspectChild(url:string) {
+    const child=await read(url,root.href);
+    if(child.finalUrl!==url)return false;
     const facts=inspectSignInPage(child.html,child.finalUrl,c.name);
-    if(namedPage(c,facts,true)!=="located" || !inspect(facts,true))return review;
-    if(details && driver)located=true;
+    return namedPage(c,facts,true)==="located" && inspect(facts,url);
   }
+  if(!inspect(home,landing))return review;
+  if(details && !await inspectChild(root.origin+"/course-details/"))return review;
+  if(rates && !await inspectChild(rates))return review;
+  const located=identity==="located" || (details && driver);
   if(candidates.size===1){
     const [url]=candidates;
     return located && teeItUpFacilityUrl.test(url) ? {kind:"calendar" as const,url} : {kind:"lead" as const,url};

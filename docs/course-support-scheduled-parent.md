@@ -60,6 +60,23 @@ produce a replacement link. An unresolved technical issue can receive an
 early review for a changed link observed after the issue began. Account
 restrictions, CAPTCHA and human decisions keep their existing protections.
 
+For a public site that leads to sign-in, the scheduled reader may follow
+the site's own course details and one explicitly linked rates page. It
+stops on conflicting courses, addresses, calendars or access notices.
+After two signed Omaha directory access notices, a changed website on the
+same Google Place can trigger a source review. The new site must independently
+confirm the public course and full address. Keep the prior URL as evidence.
+Neither a website change nor a directory read counts as monitoring.
+
+Noteefy can show a partially loaded account header. A missing public login
+label leaves the read unconfirmed. An explicit verification prompt stops it.
+Only the signed upgrade from 1.13.64 to 1.13.65 can shorten the normal
+12-hour wait for a prior pair of ambiguous reader failures. This applies to
+the stopped responder test and its linked expired check only. A previous
+calendar can guide research, but the official course link must match again.
+Require a new signed, dated read before starting a delivery-free test.
+Only two independent successful monitoring checks count as a repair.
+
 The Chrome reader handles one CPS course at a time. Other calendars can
 still run alongside it. After a polling timeout, the responder can check
 the original job for a late signed reply before starting another group.

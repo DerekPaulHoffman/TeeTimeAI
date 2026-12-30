@@ -40,6 +40,7 @@ import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import {noteefyRechecks, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
 import {
   outdoorVerificationOwner as owner,
   outdoorVerificationEmail as email,
@@ -114,10 +115,13 @@ const test = {
 
 // Recheck only independently readable calendars. A catalog is selection
 // evidence, never a repair. Only the deployed workflow can restore monitoring.
-async function reviewCandidates(
+export async function reviewCandidates(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
   savedCalendars:string[]=[],
+  rechecks:ReadonlyMap<string,NoteefyReview>=new Map(),
 ) {
+  const eligible=[...rechecks.keys()].filter(id=>selected.includes(id));
+  const updates=eligible.filter(id=>rechecks.get(id)?.upgrade);
   // Only the scheduled rotation may inspect a retained sign-in. Apply this
   // predicate again in the serializable write, together with the ordinary
   // course, incident, assignment, demand and recent-test exclusions below.
@@ -176,10 +180,11 @@ async function reviewCandidates(
         OR (c.id=ANY(${selected}::text[]) AND c."monitoringMode"='LOCAL_READER_ONLY'
           AND c."providerFamilyKey"='NOTEEFY' AND c."automationReason"='OTHER'
           AND i.status='NEEDS_HUMAN' AND i."humanReviewReason"='AUTOMATION_STALLED'
-          AND c."bookingAccessMode"='PUBLIC_SIGNED_OUT' AND EXISTS (
+          AND c."bookingAccessMode"='PUBLIC_SIGNED_OUT' AND (c.id=ANY(${eligible}::text[]) OR
+            (i."failureClass"<>'CHALLENGE' AND EXISTS (
             SELECT FROM "CourseMonitoringEvent" e WHERE e."incidentId"=i.id AND e."courseId"=c.id
               AND e."evidenceUrl"=c."detectedBookingUrl" AND e.source='COURSE_SUPPORT_RESPONDER'
-              AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))
+              AND e.audit->>'action'='verify_dated_outdoor_sheet' AND e.audit->>'cycle'=i.cycle::text)))))
       AND (NOT ${rotation} OR (c.id=ANY(${selected}::text[]) AND c."activeAccessRecipeId" IS NULL))
       AND (scope.municipal OR scope."cpsReview" OR scope."loginReview" OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='mountsnow.quick18.com'
           AND c."bookingMetadata" IS NULL AND c."bookingMethod"='UNKNOWN' AND c."automationEligibility"='NEEDS_REVIEW'
@@ -237,6 +242,20 @@ async function reviewCandidates(
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
           (t."trafficClass"='TEST' AND t."createdAt" > (now() AT TIME ZONE 'UTC') - interval '12 hours'
+           -- A signed parser change can revisit only its own stopped
+           -- challenge test and the exact unsigned expiry it replaced.
+           AND NOT (c.id=ANY(${updates}::text[]) AND i."firstAffectedSearchId" IS NOT NULL
+             AND t."syntheticMultiCycle" AND t.mode='OUTDOOR' AND t.status='CANCELLED'
+             AND t."checkStatus"='STOPPED' AND t."nextCheckAt" IS NULL AND t.players=2
+             AND t."alertEmail" IS NOT NULL AND t."alertEmail"=${email} AND cardinality(t."additionalEmails")=0
+             AND EXISTS (SELECT FROM "User" u WHERE u.id=t."userId" AND u."clerkUserId"=${owner} AND u.email=${email})
+             AND NOT EXISTS (SELECT FROM "SearchEmailDelivery" d WHERE d."teeSearchId"=t.id)
+             AND (t.id=i."firstAffectedSearchId" OR EXISTS (
+               SELECT FROM "AutomationRun" a JOIN "LocalReaderJob" j ON j.id=a.audit->>'expiredJob'
+               WHERE a."promptVersion"='outdoor-interrupted-check-v1' AND a.status='COMPLETED'
+                 AND a.outcome='test_prepared' AND a.audit->>'courseId'=c.id AND a.audit->>'incident'=i.id
+                 AND a.audit->>'search'=i."firstAffectedSearchId" AND a.audit->>'cycle'=(i.cycle-1)::text
+                 AND j."courseId"=c.id AND j."teeSearchId"=t.id AND j.status='EXPIRED' AND j.result IS NULL)))
            AND NOT (((c.id=ANY(${clubs}::text[]) AND c."providerFamilyKey"='MEMBERSPORTS')
              OR (c.id=ANY(${selected}::text[]) AND c."providerFamilyKey"='NOTEEFY'
                AND EXISTS (SELECT FROM "User" u WHERE u.id=t."userId" AND u."clerkUserId"=${owner})))
@@ -254,8 +273,8 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
-async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & Partial<Pick<CalendarCandidate,"updatedAt"|"cpsReview"|"missingCps"|"detectedBookingUrl">>,
-  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cpsUrl?:string;signIn?:{prior:string|null}}) {
+export async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & Partial<Pick<CalendarCandidate,"updatedAt"|"cpsReview"|"missingCps"|"detectedBookingUrl">>,
+  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cpsUrl?:string;signIn?:{prior:string|null};noteefy?:NoteefyReview}) {
   if(source.cpsUrl!==undefined && (!candidate.missingCps || candidate.incidentStatus!=="AUTO_INVESTIGATING" ||
     source.family!=="CPS" || !source.jobId || cpsSearchRoot(source.cpsUrl)!==source.url))return false;
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
@@ -264,6 +283,11 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled) return true;
   const state=await tx.courseMonitoringStatus.findUnique({where:{courseId:candidate.id}});
   const incident=await tx.courseSupportIncident.findUnique({where:{id:candidate.incidentId}});
+  const prior=source.noteefy;
+  if(prior && (source.family!=="NOTEEFY" || !source.jobId || prior.url!==source.url ||
+      candidate.id!==prior.id || candidate.cycle!==prior.cycle || candidate.revision!==prior.revision ||
+      incident?.id!==prior.incident || incident.status!=="NEEDS_HUMAN" || incident.failureClass!=="CHALLENGE" ||
+      !incident.engineeringOnly || incident.decisionActorId || !state || state.stateChangedAt>=source.observedAt))return false;
   if(candidate.cpsReview && (source.family!=="CPS" || !source.jobId ||
       source.url!==candidate.detectedBookingUrl || !state || state.stateChangedAt>source.observedAt ||
       incident?.courseId!==candidate.id || incident.bookingUrlSnapshot!==source.url+"onlineresweb/search-teetime" ||
@@ -300,7 +324,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
             (!incident.nextAttemptAt || incident.nextAttemptAt<=source.observedAt))) ||
-        !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass)) ||
+        (!prior && !["MISSING_SOURCE","MISSING_METADATA"].includes(incident.failureClass))) ||
       !source.url || (state.lastFailureAt && state.lastFailureAt>=source.observedAt)) {
     return false;
   }
@@ -324,7 +348,7 @@ async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick
     eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",fromState:state.state,
     toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
     message:source.signIn?"The official site and public provider confirmed the same calendar. Monitoring proof is pending.":
-      repair || source.family==="WEBTRAC"?"The updated reader confirmed the calendar. Monitoring proof is pending.":
+      repair || prior || source.family==="WEBTRAC"?"The updated reader confirmed the calendar. Monitoring proof is pending.":
       "A fresh public calendar replaced the missing source. Monitoring proof is pending.",
     audit:{...(source.family==="QUICK18" || source.family==="TEEITUP"?
         {action:"verified_public_calendar",cycle:incident.cycle+1}:{}),priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
@@ -361,6 +385,9 @@ export async function verifyOutdoor() {
   if(interruptedRelease && (!rotation || !apply || !process.send || process.env.SCHEDULED_VERIFICATION!=="1" ||
       !/^[a-f0-9]{40}$/.test(interruptedRelease) || selected.length>3))throw Error("Scheduled recheck required");
   const interrupted=interruptedRelease?await interruptedOutdoorChecks(prisma,selected):[];
+  const noteefyIds=rotation && !interruptedRelease && process.env.SCHEDULED_VERIFICATION==="1"
+    ? selected.filter(id=>(process.env.OUTDOOR_NOTEEFY_RECHECK??"").split(",").includes(id)):[];
+  const noteefy=await noteefyRechecks(prisma,noteefyIds,now);
   if(interruptedRelease) {
     for(const c of interrupted)if(names.includes(c.name))approved.add(c.id);
     if(!approved.size)return;
@@ -419,7 +446,7 @@ export async function verifyOutdoor() {
       rounds.set(a.id, a);
       approved.add(a.id);
     }
-    for (const c of await reviewCandidates(prisma)) {
+    for (const c of await reviewCandidates(prisma,[],noteefy)) {
       if (approved.size >= 5) break;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
@@ -929,7 +956,8 @@ export async function verifyOutdoor() {
         }
         if(!courses.length)throw Error("Interrupted verification was superseded");
       } else if (responder) {
-        const ready = new Map((await reviewCandidates(tx,[...calendars.keys()])).map((c) => [c.id, c]));
+        const renewed=await noteefyRechecks(tx,[...noteefy.keys()],new Date(),dated);
+        const ready = new Map((await reviewCandidates(tx,[...calendars.keys()],renewed)).map((c) => [c.id, c]));
         const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id));
         for (let i = courses.length - 1; i >= 0; i--) {
           const check=openingChecks.find(c=>c.id===courses[i].courseId);
@@ -1021,7 +1049,10 @@ export async function verifyOutdoor() {
             }});
             const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
             const original=reopened.get(candidate.id);
+            const recheck=renewed.get(candidate.id);
             if (!job || !verifiedSheetIdentity(sheet, receipt.url, job.result) ||
+                (noteefy.has(candidate.id) && (!recheck || recheck.device!==noteefy.get(candidate.id)?.device ||
+                  !validNoteefyRecheck(recheck,job,date.toISOString().slice(0,10),receipt.since,new Date()))) ||
                 ((candidate.cpsReview || named?.cpsUrl) && !signedCpsCalendar(sheet,job,date.toISOString().slice(0,10),receipt.since,createdAt)) ||
                 (sheet.family==="WEBTRAC" && (!key || !candidate.detectedBookingUrl ||
                   job.createdAt<receipt.since || job.createdAt<=candidate.updatedAt ||
@@ -1036,7 +1067,8 @@ export async function verifyOutdoor() {
             }
             if ((sheet.family==="WEBTRAC" || sheet.family==="CHRONOGOLF" || sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
                 !await requestCalendarCheck(tx,candidate,createdAt,{
-              family:sheet.family,url:sheet.detectedBookingUrl!,cpsUrl:named?.cpsUrl,observedAt:job.createdAt,jobId:job.id,municipal:!!countyCoursePage(candidate)})) {
+              family:sheet.family,url:sheet.detectedBookingUrl!,cpsUrl:named?.cpsUrl,observedAt:job.createdAt,jobId:job.id,
+              noteefy:recheck,municipal:!!countyCoursePage(candidate)})) {
               courses.splice(i,1);
               continue;
             }
@@ -1060,7 +1092,8 @@ export async function verifyOutdoor() {
                 ...(candidate.cpsReview || named?.cpsUrl?{detachedCps:cpsFollowup?"followup":"initial",website:candidate.website,address:candidate.address}:{}),
                 ...(named?.cpsUrl?{sourceUrl:named.cpsUrl}:{}),
                 ...(original?{verificationStartedAt:createdAt.toISOString(),offeringId:courses[i].id}:{}),cycle:candidate.cycle+
-                (named?.cpsUrl || (candidate.incidentStatus==="NEEDS_HUMAN" && (candidate.cpsReview || sheet.family==="TENFORE" || sheet.family==="WEBTRAC"))?1:0),jobId:receipt.id}}});
+                (named?.cpsUrl || (candidate.incidentStatus==="NEEDS_HUMAN" && (candidate.cpsReview || sheet.family==="TENFORE" ||
+                  sheet.family==="WEBTRAC" || sheet.family==="NOTEEFY"))?1:0),jobId:receipt.id}}});
             continue;
           }
           const proof = verifiedReaders.get(courses[i].courseId);

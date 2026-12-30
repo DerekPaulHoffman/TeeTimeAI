@@ -437,7 +437,7 @@
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
-      if (CHALLENGE_TEXT.test(body) || reader?.isAccessChallenge?.(document, job, location.href)) {
+      if (CHALLENGE_TEXT.test(reader?.challengeText?.(body) ?? body) || reader?.isAccessChallenge?.(document, job, location.href)) {
         throw new Error("The public page displayed an access challenge.");
       }
       if (job.historyWindowCheck && reader.readHistoryWindow) {
@@ -633,7 +633,7 @@
           ? error.message
           : String(error || "Unknown error");
       const body = document.body?.innerText || "";
-      const status = CHALLENGE_TEXT.test(body) || reader.isAccessChallenge?.(document, pending.job, location.href)
+      const status = CHALLENGE_TEXT.test(reader?.challengeText?.(body) ?? body) || reader.isAccessChallenge?.(document, pending.job, location.href)
         ? "ACCESS_CHALLENGE"
         : location.pathname.includes("/auth/")
           ? "PAGE_MISMATCH"

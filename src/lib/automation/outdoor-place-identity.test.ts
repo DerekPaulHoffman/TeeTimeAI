@@ -15,6 +15,26 @@ function readers(value:unknown=place(),official=html()){
   return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
 }
 describe("bounded exact outdoor place identity inspection",()=>{
+  it.each(["https://parks.omaha.gov/golf-course/","http://parks.cityofomaha.org/venues/","https://www.parks.omaha.gov/",
+    "https://course.example/login.php","https://course.example/challenge/start","https://town.cps.golf/"])(
+    "never requests a city, booking or gated page during independent site recovery (%s)",async websiteUri=>{
+      const deps=readers({...place(),websiteUri});
+      expect(await inspectOutdoorPlaceIdentity(identity,{...deps,independentOmahaSite:true})).toEqual({kind:"NO_CORROBORATED_VENUE"});
+      expect(deps.googleFetch).toHaveBeenCalledTimes(1);
+      expect(deps.publicFetch).not.toHaveBeenCalled();
+    });
+  it.each(["<h2>Other Golf Course</h2>","<h1>Omaha directory</h1>","<form><input type=password></form>",
+    "<p>Sign in to proceed</p>","<p>Verify you are human</p>","<iframe src='/captcha'></iframe>",
+    "<meta http-equiv='refresh' content='0;url=/login'>"])("rejects competing or gated site evidence (%s)",async markup=>{
+    const deps=readers(place(),html().replace("</body>",markup+"</body>"));
+    expect(await inspectOutdoorPlaceIdentity(identity,{...deps,independentOmahaSite:true})).toEqual({kind:"NO_CORROBORATED_VENUE"});
+  });
+  it("stops a public venue redirect back to the city before a second request",async()=>{
+    const deps=readers();
+    deps.publicFetch.mockResolvedValueOnce(new Response(null,{status:302,headers:{location:"https://parks.omaha.gov/golf-course/"}}));
+    expect(await inspectOutdoorPlaceIdentity(identity,{...deps,independentOmahaSite:true})).toEqual({kind:"SOURCE_UNAVAILABLE"});
+    expect(deps.publicFetch).toHaveBeenCalledTimes(1);
+  });
   it("returns only an independently corroborated website through two fixed signed-out GETs",async()=>{
     const deps=readers();expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:"https://course.example/"});
     expect(deps.googleFetch).toHaveBeenCalledExactlyOnceWith(`https://places.googleapis.com/v1/places/${identity.googlePlaceId}`,expect.objectContaining({

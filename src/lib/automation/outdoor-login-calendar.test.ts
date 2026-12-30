@@ -28,6 +28,76 @@ const pages=(home=homepage+button(login),child=details+button(sheet))=>vi.fn(asy
 });
 const directory=()=>vi.fn(async()=>Response.json([facility]));
 
+const rates=site+"daily-rates-and-tee-times/";
+const ratesLink=button(rates,"Daily Rates &amp; Online Tee Times");
+function publicPages(home:string,child:string,prices:string,finalRates=rates) {
+  const source=pages(home,child);
+  return vi.fn(async(url:string)=>url===rates?{finalUrl:finalRates,html:prices}:source(url));
+}
+
+it.each([true,false])("rechecks named details and a linked public rates page with a saved sign-in %s",async saved=>{
+  const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const home=homepage.replace(address,"")+button(login)+(saved?ratesLink:"");
+  const read=publicPages(home,details+button(login)+ratesLink,details+ratesLink+button(sheet));
+  const observe=vi.fn(),provider=directory();
+  const expected=[c.website,detail,rates];
+  expect(await signInSourceReport(course,observe,read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(observe).toHaveBeenCalledTimes(3);
+  expect(read.mock.calls.map(([url])=>url)).toEqual(expected);
+  read.mockClear();
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls.map(([url])=>url)).toEqual(expected);
+  read.mockClear();
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({
+    signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual(expected);
+  expect(provider).toHaveBeenCalledOnce();
+  provider.mockResolvedValueOnce(Response.json([{...facility,address:"123 Another Street"}]));
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toBeNull();
+});
+
+it("does not let a rates page override missing identity, restricted access or a competing sheet",async()=>{
+  const home=homepage+button(login)+ratesLink,provider=directory();
+  for(const read of [
+    publicPages(home,details,details.replace("Blank","Other")+button(sheet)),
+    publicPages(home,details,details.replace("808","1808")+button(sheet)),
+    publicPages(home,details,details.replace(address,"")+button(sheet)),
+    publicPages(home,details,details+button(sheet)+"Verify you are human"),
+    publicPages(home,details,details+button(sheet)+"Online reservations temporarily suspended"),
+    publicPages(home,details,details+button(sheet,"Members only")),
+    publicPages(home,details,details+button(login.replace("fixture","other"))+button(sheet)),
+    publicPages(home,details,details+button(sheet)+button(site+"tee-times/")),
+    publicPages(home,details,details+ratesLink+button(rates,"Members only")+button(sheet)),
+    publicPages(home,details+button(sheet+"2"),details+button(sheet)),
+    publicPages(home,details,details+button(sheet),site+"account/"),
+  ]) {
+    expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,rates,c.website,detail,rates]);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("stops before an unsafe, hidden or conflicting second public page",async()=>{
+  const provider=directory();
+  for(const [home,child] of [
+    [homepage+ratesLink,details.replace("808","1808")],
+    [homepage+ratesLink,details+button(site+"tee-times/")],
+    [homepage,details+button(rates+"?token=1")],
+    [homepage,details+button(rates+"#login")],
+    [homepage,details+button("https://other.example/tee-times/")],
+    [homepage,details+button(site+"account/tee-times/")],
+    [homepage,details+ratesLink+button(rates,"Members only")],
+    [homepage,details+"<div hidden>"+ratesLink+"</div>"],
+    [homepage,details+'<iframe src="'+rates+'"></iframe>'],
+  ]) {
+    const read=publicPages(home+button(login),child,details+button(sheet));
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it.each([true,false])("corroborates an unlocated named DriverPOS homepage on its exact public details page (saved login %s)",async saved=>{
   const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
   const read=pages(homepage.replace(address,"")+button(login)),provider=directory(),observe=vi.fn();

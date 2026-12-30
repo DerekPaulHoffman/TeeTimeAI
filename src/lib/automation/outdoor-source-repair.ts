@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { acquireCourseMonitoringWriteLockInTransaction } from "./course-monitoring";
 import type { OutdoorPlaceIdentity } from "./outdoor-place-identity";
 import { localReaderResultSchema } from "../local-reader/contracts";
@@ -36,16 +36,23 @@ export async function saveCorroboratedWebsite(db:PrismaClient, candidate:Candida
       preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
     },data:{website},select:{updatedAt:true}});
     if(updated.length!==1)return false;
-    const discovery=await tx.courseAutomationDiscovery.create({data:{courseId:c.id,status:"NEEDS_REVIEW",
+    await appendWebsiteDiscovery(tx,c,website,updated[0].updatedAt);
+    return true;
+  },{isolationLevel:"Serializable",timeout:10000});
+}
+
+// Both an absent site and a replaced city directory feed the same dated
+// evidence check. Keep the previous source when replacing a public URL.
+export async function appendWebsiteDiscovery(tx:Prisma.TransactionClient,c:Candidate,website:string,updatedAt:Date,
+    directory?:{previousWebsite:string;directoryJob:string;priorDirectoryJob:string}) {
+  const discovery=await tx.courseAutomationDiscovery.create({data:{courseId:c.id,status:"NEEDS_REVIEW",
       sourceUrl:website,evidence:{learnedFrom:"outdoor-exact-place-website",cycle:c.cycle,
-        publicPageIdentityMatched:true,calendarVerified:false}},select:{id:true}});
-    await tx.courseMonitoringEvent.create({data:{courseId:c.id,incidentId:c.incidentId,eventType:"AUTOMATION_ATTEMPTED",
+        publicPageIdentityMatched:true,calendarVerified:false,...directory}},select:{id:true}});
+  await tx.courseMonitoringEvent.create({data:{courseId:c.id,incidentId:c.incidentId,eventType:"AUTOMATION_ATTEMPTED",
       source:"COURSE_SUPPORT_RESPONDER",evidenceUrl:website,
       message:"The official site matches the course and address. A public calendar still needs verification.",
       audit:{action:"outdoor_official_site_recovered",cycle:c.cycle,discoveryId:discovery.id,monitoringProofRecorded:false,
-        revision:c.revision,siteUpdatedMs:+updated[0].updatedAt}}});
-    return true;
-  },{isolationLevel:"Serializable",timeout:10000});
+        revision:c.revision,siteUpdatedMs:+updatedAt}}});
 }
 
 // A website change intentionally invalidates the local comparison. For a first

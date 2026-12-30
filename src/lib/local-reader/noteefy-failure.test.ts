@@ -61,17 +61,37 @@ async function readPage(innerText: string, url = page) {
 }
 
 describe("Noteefy results submitted by the content script", () => {
+  const datedEmpty = "Heron Lakes Golf Course\nWed. December 23, 2026\nNo tee times on this date";
+
   it.each([
-    ["READER_ERROR", "Log in\nLoading..."],
-    ["ACCESS_CHALLENGE", "Verify you are human"],
-    ["NO_AVAILABILITY", "Log in\nHeron Lakes Golf Course\nWed. December 23, 2026\nNo tee times on this date"]
-  ])("accepts one scoped %s without reporting openings", async (status, body) => {
+    ["a loading timeout", "READER_ERROR", "Log in\nLoading..."],
+    ["missing sign-out evidence", "READER_ERROR", datedEmpty],
+    ["human verification", "ACCESS_CHALLENGE", "Verify you are human"],
+    ["a required CAPTCHA", "ACCESS_CHALLENGE", `Log in\n${datedEmpty}\nCAPTCHA required`],
+    ["a challenge with attribution", "ACCESS_CHALLENGE",
+      `Log in\n${datedEmpty}\nThis site is protected by CAPTCHA\nVerify you are human`],
+    ["a dated empty calendar", "NO_AVAILABILITY", `Log in\n${datedEmpty}`],
+    ["a padded login label", "NO_AVAILABILITY", `  Log in \t\n${datedEmpty}`],
+    ["reCAPTCHA attribution", "NO_AVAILABILITY", `Log in\n${datedEmpty}\nThis site is protected by reCAPTCHA`],
+    ["CAPTCHA attribution", "NO_AVAILABILITY", `Log in\n${datedEmpty}\nThis site is protected by CAPTCHA`]
+  ])("reports %s as %s without openings", async (_, status, body) => {
     const replies = await readPage(body);
     expect(replies).toHaveLength(1);
     const { result } = validateLocalReaderResultForJob(job, replies[0]);
     expect(result).toMatchObject({
       status, pageUrl: page, pageTitle: job.courseName, readerVersion: "noteefy-rendered-v1", slots: []
     });
+  });
+
+  it.each([
+    ["sign-in prompt", `Log in to continue\n${datedEmpty}`],
+    ["conflicting account controls", `Log in\n${datedEmpty}\nLog out`]
+  ])("keeps %s from qualifying as a public calendar", async (_, body) => {
+    const replies = await readPage(body);
+    expect(replies).toHaveLength(1);
+    const { result } = validateLocalReaderResultForJob(job, replies[0]);
+    expect(["READER_ERROR", "PAGE_MISMATCH", "ACCESS_CHALLENGE"]).toContain(result.status);
+    expect(result.slots).toEqual([]);
   });
 
   it.each([
