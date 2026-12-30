@@ -285,7 +285,23 @@ describe("county TeeQuest calendars", () => {
     }
   });
 
-  it.each(["https://town.example/", "https://www.spokanecounty.gov/1234/MeadowWood"])(
+  it("requires MeadowWood's own full county address, dates and provider identity",async()=>{
+    const website="https://www.spokanecounty.gov/1234/MeadowWood";
+    const venue={id:"meadow",name:"MeadowWood Golf Course",
+      address:"24501 E Valleyway Ave, Liberty Lake, WA 99019, USA",website};
+    const first=page.replace("Latah Creek","MeadowWood");
+    const identity=provider.replace("Latah Creek","MeadowWood")
+      .replace("2210 E Hangman Valley Road, Spokane, WA 99223","24501 E Valleyway Ave, Liberty Lake, WA 99019");
+    stub(first,first,website,child,identity,dated.replace(provider,identity));
+    expect(await proveOutdoorCalendar(venue,date)).toMatchObject({sourceUrl:website,bookingUrl:url});
+    const transport=stub(first,first,website);
+    expect(await proveOutdoorCalendar({...venue,address:"123 Main St, Town, CO 80001, USA"},date)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    stub(first,first,website);
+    expect(await proveOutdoorCalendar(venue,date)).toBeUndefined();
+  });
+  it.each(["https://town.example/", "https://www.spokanecounty.gov/5678/Other-Page"])(
     "preserves unrelated /teetimes routes on %s but rejects redirects into a reviewed county venue", async website => {
     const first = '<h1>MeadowWood Golf Course</h1><a href="/teetimes">Book a Tee Time</a>';
     const identity = provider.replace("Latah Creek","MeadowWood")

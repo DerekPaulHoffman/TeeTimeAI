@@ -16,7 +16,7 @@ import { outdoorProofVersion } from "@/lib/automation/responder-progress";
 import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, calendarLead, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
-import {dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
+import {deferredSourceSchedule,dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
 import manifest from "../../tools/local-chrome-reader/manifest.json";
 import {dueCityLayoutReview,inspectDirectories,lateDirectoryNotices,sourceConfirmationGroup} from "@/lib/automation/outdoor-directory-recovery";
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
@@ -27,7 +27,8 @@ import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-che
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
 import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
-import {balloonFiestaSource,checkOutdoorSource,countyPortal,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
+import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
 import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
@@ -57,9 +58,15 @@ async function main() {
         git("status","--porcelain") || !process.env.AUTOMATION_API_KEY) throw Error("Awaiting clean production runtime");
     const session=await prisma.localReaderAgent.findFirst({where:{lastSeenAt:{gt:new Date(Date.now()-120000)},
       buildId:"chrome-extension-"+manifest.version},select:{deviceId:true}});
-    if (!session) throw Error("Awaiting current reader");
-    if (await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
+    if (!session || await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
       status:"ACTIVE",user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) {
+      if(process.env.SCHEDULED_VERIFICATION==="1") {
+        const plan=await deferredSourceSchedule(prisma,new Date(),runtime).catch(()=>null);
+        if(plan && enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+          await prisma.automationRun.createMany({skipDuplicates:true,data:[plan]})
+            .catch(()=>console.warn("Could not retain unfinished source reviews."));
+      }
+      if (!session) throw Error("Awaiting current reader");
       console.log({eligible:0,deferred:"Outdoor verification in progress"});
       return;
     }
@@ -99,6 +106,7 @@ async function main() {
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     ${tenForeReopening(process.env.SCHEDULED_VERIFICATION==="1",true)}
     WHERE (c.id=ANY(${ids}::text[]) OR reopening.outdoor IS NOT NULL OR
+      ${countyRosterReview(process.env.SCHEDULED_VERIFICATION==="1",roster)} OR
       ${detachedCpsReview(process.env.SCHEDULED_VERIFICATION==="1")} OR
       ${municipalCalendarReview(process.env.SCHEDULED_VERIFICATION==="1")})
     AND c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
@@ -343,8 +351,9 @@ async function main() {
         none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
   };
   const runnable=[];
+  const countyRead=countyPortalSweep();
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
-    {observe:source=>evidence.set(venue.id,source),
+    {countyRead,observe:source=>evidence.set(venue.id,source),
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
     const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
@@ -391,6 +400,14 @@ async function main() {
       }
       sources.set(c.id,source);
       continue;
+    }
+    // Check a county page only once when it still refuses public access.
+    // A changed destination still requires a fresh, named provider read.
+    if(venue?.identityReview && countyPortal(venue)) {
+      const source=await inspectSource(venue);
+      sources.set(c.id,source);
+      if(["COUNTY_PAGE_DENIED","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE"].includes(source))
+        continue;
     }
     // Re-evaluate multi-course package sites rather than excluding a domain
     // forever. A changed page can return to normal calendar discovery.

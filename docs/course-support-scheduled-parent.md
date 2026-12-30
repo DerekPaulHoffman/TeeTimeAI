@@ -53,6 +53,26 @@ An unavailable evidence store cannot publish an empty schedule. The previous
 schedule still ages out after 16 minutes. None of these checks earns
 monitoring credit.
 
+When a new schedule is late, the observer waits up to six seconds before
+sampling. It checks all timestamps again at the new cutoff. A long test
+can occupy the next Windows start. The running task can then take one
+additional status sample after ten minutes, only while its verification
+child is still running. This requires its first saved sample, the same
+release and the same group of venues. It cannot enroll a calendar, launch
+a check or fill a missed interval retroactively.
+
+If another test is active or Chrome is updating, the scheduler can carry
+forward one review of unaffected outdoor sources. It checks each original
+observation against the current course, version, incident, ownership and
+demand. It preserves the original deadlines. A deferred review cannot be
+carried forward a second time.
+
+Spokane County lists three public courses on one booking service. The
+responder checks each named course independently, including MeadowWood
+when it is present only on the larger outdoor roster. Within one sweep,
+the portal status can be shared for 30 seconds. A refusal on one course
+page never describes a sibling. A shared page alone cannot verify times.
+
 When more courses rotate through the daily scan than fit in its 100 rows,
 the responder keeps up to 720 comparison hashes for seven days in one
 local file. These contain no booking links. Only a new official scan can

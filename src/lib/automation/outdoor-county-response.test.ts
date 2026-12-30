@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
+import { checkOutdoorSource, countyCoursePage, countyPortalSweep } from "./outdoor-followup";
+import { countySites } from "./outdoor-county-sites";
+import { sourceObservation } from "./outdoor-source-evidence";
 
 // Keep the real source reader and error handling. Only replace the transport.
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
@@ -19,6 +21,29 @@ const observe = vi.fn();
 const unavailable = vi.fn();
 const check = () => checkOutdoorSource(course, async () => false, { observe, unavailable });
 beforeEach(() => { request.mockReset(); observe.mockClear(); unavailable.mockClear(); });
+
+it("reads the shared portal once, retaining only the refusal for each named course", async()=>{
+  let now=Date.now();
+  const countyRead=countyPortalSweep(undefined,()=>now);
+  for(const [i,site] of countySites.entries()) {
+    request.mockResolvedValueOnce(new Response(null,{status:403}));
+    if(!i)request.mockResolvedValueOnce(new Response(null,{status:404}));
+    const c={...site,website:site.page};
+    expect(countyCoursePage({...c,website:site.former})).toBe(site.page);
+    expect(countyCoursePage({...c,address:countySites[(i+1)%3].address})).toBeNull();
+    expect(await checkOutdoorSource(c,async()=>false,{countyRead,observe})).toBe("COUNTY_PAGE_DENIED");
+    const evidence=observe.mock.calls[i][0];
+    expect(evidence.page).toBe(site.page);
+    const entry={id:"course",name:c.name,updatedAt:new Date(now-5000),incidentId:"case",cycle:2,revision:1};
+    expect(sourceObservation(entry,evidence,now,now+3600000,"a".repeat(40))).not.toBeNull();
+    expect(sourceObservation({...entry,name:countySites[(i+1)%3].name},evidence,now,now+3600000,"a".repeat(40))).toBeNull();
+  }
+  expect(request.mock.calls.map(([url])=>url)).toEqual([countySites[0].page,portal,countySites[1].page,countySites[2].page]);
+  now+=30000;
+  request.mockResolvedValueOnce(new Response(null,{status:403}));
+  expect(await countyRead()).toBe(403);
+  expect(request).toHaveBeenCalledTimes(5);
+});
 
 it.each([false, true])("preserves an exact county 403 without using its body (challenge %s)", async challenge => {
   const headers = new Headers({ "content-type": "text/html" });

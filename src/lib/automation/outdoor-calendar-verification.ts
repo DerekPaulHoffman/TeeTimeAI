@@ -476,7 +476,7 @@ type OfficialPage = { html: string; finalUrl: string };
 function reviewedCountyPath(value: string) {
   const url = new URL(value);
   return /^(?:\/1141\/(?:Latah-Creek|Hangman-Valley)|\/1210\/Liberty-Lake)\/?$/i.test(url.pathname) ||
-    (/(?:^|\.)spokanecounty\.(?:gov|org)\.?$/.test(url.hostname) && /^\/(?:1141|1210)(?:\/|$)/.test(url.pathname));
+    (/(?:^|\.)spokanecounty\.(?:gov|org)\.?$/.test(url.hostname) && /^\/(?:1141|1210|1234)(?:\/|$)/.test(url.pathname));
 }
 
 // A county operates several courses. Do not borrow a sibling's page, inherit

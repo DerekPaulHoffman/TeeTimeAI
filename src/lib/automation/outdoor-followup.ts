@@ -4,6 +4,8 @@ import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoor
 import {followOutdoorSourceHints,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
+import {countyCoursePage} from "./outdoor-county-sites";
+export {countyCoursePage};
 
 type Venue={name:string;website:string|null;address:string|null;detectedBookingUrl?:string|null};
 // These are source observations. They never revoke public access or
@@ -75,19 +77,8 @@ export function balloonFiestaReview(c:Venue,page:{html:string;finalUrl:string},n
     return {kind:"closed" as const};
   return {kind:"review" as const,facts:inspectPage(serialize(document),page.finalUrl,c.name)};
 }
-// Both county pages linked this shared portal in signed-out Chrome. It is
-// a reachability check only, never a course-specific booking assignment.
 export function countyPortal(c:Venue) {
-  if(c.name==="Latah Creek Golf Course" && c.address==="2210 E Hangman Valley Rd, Spokane, WA 99223, USA" &&
-    ["https://www.spokanecounty.org/1141/Hangman-Valley","https://www.spokanecounty.gov/1141/Latah-Creek"].includes(c.website??"")) return county;
-  if(c.name==="Liberty Lake Golf Course" && c.address==="24403 E Sprague Ave, Liberty Lake, WA 99019, USA" &&
-    ["http://www.spokanecounty.org/1210/Liberty-Lake","https://www.spokanecounty.gov/1210/Liberty-Lake"].includes(c.website??"")) return county;
-  return null;
-}
-export function countyCoursePage(c:Venue) {
-  if (!countyPortal(c)) return null;
-  return c.name==="Latah Creek Golf Course" ? "https://www.spokanecounty.gov/1141/Latah-Creek" :
-    "https://www.spokanecounty.gov/1210/Liberty-Lake";
+  return countyCoursePage(c)?county:null;
 }
 
 // The reviewed guide is a fallback, never a replacement for current home
@@ -156,6 +147,7 @@ export function nextEvidence(text:string,booking:boolean) {
 }
 
 type SourceReaders={read?:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>;publicFetch?:typeof fetch;now?:()=>Date;
+  countyRead?:ReturnType<typeof countyPortalSweep>;
   unavailable?:(stage:"county-identity"|"county-page"|"county-destination"|"county-portal")=>void;
   observe?:(source:SourceEvidence)=>void};
 
@@ -231,6 +223,28 @@ async function readableCountyPortal(response:Response) {
   return !!text.trim() && !challenge.test(text) && !error.test(text);
 }
 
+// A rotation may contain several venues on the same county portal. Share
+// only its short-lived status, never page HTML, identity or a calendar.
+export function countyPortalSweep(request?:typeof fetch,clock=Date.now) {
+  const load=async()=>{
+    const response=await (request??createAddressPinnedPublicFetch())(county,
+      {redirect:"manual",signal:AbortSignal.timeout(7500)});
+    if(response.status===200)return await readableCountyPortal(response)?200:null;
+    await response.body?.cancel();
+    return response.status;
+  };
+  let pending:ReturnType<typeof load>|undefined;
+  let started=0;
+  return ()=>{
+    const now=clock();
+    if(!pending || now<started || now-started>=30_000) {
+      started=now;
+      pending=load();
+    }
+    return pending;
+  };
+}
+
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
@@ -265,31 +279,28 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       }
       denied=true;
     }
-    let response:Response;
+    let status:number|null;
     try {
-      response=await (readers.publicFetch??createAddressPinnedPublicFetch())(portal,{redirect:"manual",signal:AbortSignal.timeout(7500)});
-      if(response.status===200) {
-        if(!await readableCountyPortal(response)) {
-          // A soft error is not a 404. Keep an exact refusal of the named
-          // county page without renewing a two-status receipt.
-          readers.unavailable?.("county-portal");
-          return denied?"COUNTY_PAGE_DENIED":"COUNTY_PORTAL_UNAVAILABLE";
-        }
-      } else await response.body?.cancel();
+      status=await (readers.countyRead??countyPortalSweep(readers.publicFetch))();
+      if(status===null) {
+        // A soft error cannot renew the prior pair of HTTP responses.
+        readers.unavailable?.("county-portal");
+        return denied?"COUNTY_PAGE_DENIED":"COUNTY_PORTAL_UNAVAILABLE";
+      }
     } catch {
       readers.unavailable?.("county-portal");
       return "COUNTY_PORTAL_UNAVAILABLE";
     }
-    if(denied && response.status===404) {
+    if(denied && status===404) {
       readers.observe?.({kind:"countyProbe",url:portal,httpStatus:404,page:coursePage,
         pageStatus:403,reason:"COUNTY_PAGE_DENIED"});
       return "COUNTY_PAGE_DENIED";
     }
-    if(response.status===404)readers.observe?.({kind:"portal",url:portal,httpStatus:404,reason:"COUNTY_BOOKING_404"});
+    if(status===404)readers.observe?.({kind:"portal",url:portal,httpStatus:404,reason:"COUNTY_BOOKING_404"});
     // The county shares one portal. A successful HTTP request is a change in
     // reachability only. It cannot identify either course or prove availability.
-    if(response.status===200)readers.observe?.({kind:"reachablePortal",url:portal,httpStatus:200,reason:"VERIFY_REOPENED_COUNTY_PORTAL"});
-    return response.status===404?"COUNTY_BOOKING_404":response.status===200?"VERIFY_REOPENED_COUNTY_PORTAL":"COUNTY_PORTAL_UNAVAILABLE";
+    if(status===200)readers.observe?.({kind:"reachablePortal",url:portal,httpStatus:200,reason:"VERIFY_REOPENED_COUNTY_PORTAL"});
+    return status===404?"COUNTY_BOOKING_404":status===200?"VERIFY_REOPENED_COUNTY_PORTAL":"COUNTY_PORTAL_UNAVAILABLE";
   }
   if(!c.website) return await lookup()?"CHECK_MATCHING_VENUE":"NO_CORROBORATED_VENUE";
   const seasonalSource=balloonFiestaSource(c);

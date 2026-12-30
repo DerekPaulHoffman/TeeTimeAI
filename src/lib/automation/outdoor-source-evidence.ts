@@ -1,4 +1,5 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import {countySites} from "./outdoor-county-sites";
 import { sourceReviewDue, watchDuringSourceRefresh, type Attempt, type Review } from "./outdoor-recovery";
 import { z } from "zod";
 import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
@@ -24,7 +25,7 @@ const source = z.discriminatedUnion("kind", [
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(404) }).strict(),
   z.object({ kind:z.literal("countyProbe"), reason:z.literal("COUNTY_PAGE_DENIED"),
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(404),pageStatus:z.literal(403),
-    page:z.enum(["https://www.spokanecounty.gov/1141/Latah-Creek","https://www.spokanecounty.gov/1210/Liberty-Lake"]) }).strict(),
+    page:z.enum(countySites.map(site=>site.page)) }).strict(),
   z.object({ kind:z.literal("reachablePortal"), reason:z.literal("VERIFY_REOPENED_COUNTY_PORTAL"),
     url:z.literal("https://spokanecounty.szenconnect.com/"), httpStatus:z.literal(200) }).strict(),
   z.object({ kind:z.literal("directory"), reason:z.literal("CITY_BOOKING_PAUSED"),
@@ -64,8 +65,7 @@ export function sourceObservation(c:Event, finding:SourceEvidence, checked:numbe
     courseUpdated:+c.updatedAt,checked,expires,source:finding});
   if (!row.success || !release.test(sha) || +c.updatedAt>checked || expires<=checked ||
       ((finding.kind==="directoryAccessNotice" || finding.kind==="townCalendarNotice" || finding.kind==="noteefyNotice") && finding.observed!==checked) ||
-      (finding.kind==="countyProbe" && c.name!==(finding.page.endsWith("/Latah-Creek")
-        ?"Latah Creek Golf Course":"Liberty Lake Golf Course")) ||
+      (finding.kind==="countyProbe" && !countySites.some(site=>site.name===c.name && site.page===finding.page)) ||
       expires-checked>7*86400000 || ("observed" in finding &&
         (finding.observed>checked || checked-finding.observed>3600000))) return null;
   return {id:idFor(c.id,checked),promptVersion:sourceEvidenceVersion,status:"COMPLETED" as const,
@@ -191,21 +191,70 @@ export function sourceWatchSnapshot(review:{verified:ReadonlyMap<string,WatchPla
 }
 
 type Current = Parameters<typeof currentSourceWatch>[1] & {updatedAt:Date;preferences:unknown[]};
-export async function observedSourceLimits(db:Store, courses:Current[], now:Date) {
-  // The scheduler and progress sampler run concurrently. A plan written
-  // after this sample's cutoff belongs to the next sample. Selecting it
-  // would displace an otherwise current plan and create a false outage.
-  const report=await db.automationRun.findFirst({where:{promptVersion:outdoorWatchVersion,
+function latestSchedule(db:Store,now:Date) {
+  return db.automationRun.findFirst({where:{promptVersion:outdoorWatchVersion,
     status:"COMPLETED",outcome:"source_watch_planned",startedAt:{lte:now}},
-    orderBy:[{startedAt:"desc"},{id:"desc"}],select:{completedAt:true,audit:true}});
-  const plan=checkedSourceWatches(report,now);
-  if (!plan) return null;
+    orderBy:[{startedAt:"desc"},{id:"desc"}],select:{id:true,completedAt:true,audit:true}});
+}
+
+// The planner and observer start together. After an interruption the new plan
+// can arrive just behind the observer. Wait before taking ANY sample inputs.
+// The final read still rejects a plan written after the new sample cutoff.
+export async function waitForOutdoorSchedule(db:Store,clock=Date.now,
+    sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))) {
+  for (const delay of [1000,2000,3000]) {
+    const now=new Date(clock());
+    if (checkedSourceWatches(await latestSchedule(db,now),now)) return;
+    await sleep(delay);
+  }
+}
+
+function currentPlans(plan:ReadonlyMap<string,WatchPlan>,courses:Current[]) {
   const eligible=new Map<string,WatchPlan>();
   for (const c of courses) {
     const watch=plan.get(c.id);
     if (watch && watch.reason!=="VERIFY_REOPENED_COUNTY_PORTAL" && currentSourceWatch(watch,c,c.preferences.length))
       eligible.set(c.id,watch);
   }
+  return eligible;
+}
+
+// A busy verifier can't start more work. Re-plan unaffected venues once,
+// only while both the previous schedule and individual receipts are current.
+// Never roll a deferral into another deferral or renew an original deadline.
+export async function deferredSourceSchedule(db:Store & Pick<Prisma.TransactionClient,"course">,
+    now:Date,runtime:string) {
+  const last=await latestSchedule(db,now);
+  if(!last || last.id.endsWith("-deferred") || !release.test(runtime))return null;
+  const plan=checkedSourceWatches(last,now);
+  if(!plan?.size)return null;
+  const courses=await db.course.findMany({where:{id:{in:[...plan.keys()]},
+    offerings:{some:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
+    supportBatchIncidents:{none:{batch:{OR:[{status:{in:["CLAIMED","IMPLEMENTING","VERIFYING"]}},
+      {verificationRuntimeHold:{not:Prisma.DbNull}}]}}}},
+    select:{id:true,isPublic:true,updatedAt:true,monitoringStatus:{select:{state:true}},
+      preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
+      supportIncident:{select:{id:true,status:true,cycle:true,revision:true,activeRealSearchCount:true,
+        decisionAt:true,resolvedAt:true,resolution:true,activeBatchId:true,failureClass:true,humanReviewReason:true,nextAttemptAt:true}}}});
+  const eligible=currentPlans(plan,courses);
+  if(!eligible.size)return null;
+  const owners=await db.automationRun.findMany({where:{status:"RUNNING",promptVersion:"course-support-course-dispatch-v1",
+    OR:[...eligible.keys()].map(id=>({audit:{path:["target","courseId"],equals:id}}))},select:{audit:true},take:101});
+  if(owners.length>100)return null;
+  for(const owner of owners) {
+    const target=z.object({target:z.object({courseId:z.string()})}).safeParse(owner.audit);
+    if(!target.success)return null;
+    eligible.delete(target.data.target.courseId);
+  }
   const verified=await observedWatchPlans(db,eligible,courses);
+  if(!verified.size)return null;
+  const snapshot=sourceWatchSnapshot({verified},now,true,runtime)!;
+  return {...snapshot,id:snapshot.id+"-deferred"};
+}
+
+export async function observedSourceLimits(db:Store, courses:Current[], now:Date) {
+  const plan=checkedSourceWatches(await latestSchedule(db,now),now);
+  if(!plan)return null;
+  const verified=await observedWatchPlans(db,currentPlans(plan,courses),courses);
   return Array.from(verified.values(),w=>idFor(w.courseId,w.checked));
 }

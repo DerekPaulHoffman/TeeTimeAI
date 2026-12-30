@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { hasSimulatorSupportOwnership } from "@/lib/automation/simulator-support-incidents";
 import { calendarRecoveryVersion, enrollment } from "@/lib/simulators/calendar-recovery";
 import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
-import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress,
+import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress, overrunObservationAllowed,
   originalCalendarEvidence, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow,
   calendarReturnWindow, verifiedCalendarReturn } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
@@ -15,7 +15,7 @@ import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} from "@/lib/automation/responder-progress-recurring";
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
-import { observedSourceLimits } from "@/lib/automation/outdoor-source-evidence";
+import { observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
@@ -37,7 +37,8 @@ function isReleaseAncestor(from:string,to:string) {
     return true;
   } catch { return false; }
 }
-const apply=process.argv[2]==="--scheduled";
+const overrun=process.argv[2]==="--verification-overrun";
+const apply=overrun || process.argv[2]==="--scheduled";
 async function checkRelease() {
   if(!enabled() || !process.env.AUTOMATION_API_KEY || process.env.SCHEDULED_VERIFICATION!=="1") throw Error();
   const sha=git("rev-parse","HEAD");
@@ -82,6 +83,7 @@ async function main(){
   const runtimeVersion=apply ? await checkRelease() : "preview";
   const roster=rosterSchema.parse(JSON.parse(read("responder-cohort.json")));
   const start=new Date(roster.since);
+  if(apply && !overrun)await waitForOutdoorSchedule(prisma).catch(()=>undefined);
   const proofUntil=new Date();
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
   const [worker,calendars,outdoor,rentals,last,proofs,restoration]=await Promise.all([
@@ -98,7 +100,7 @@ async function main(){
     prisma.courseOffering.findMany({where:{id:{in:roster.simulators},kind:"SIMULATOR",active:true},include:{
       course:{select:{timeZone:true,updatedAt:true}},simulatorSupportIncident:{select:{status:true}},publicCalendar:true}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion,status:"COMPLETED",completedAt:{lte:proofUntil}},
-      orderBy:{startedAt:"desc"},select:{audit:true}}),
+      orderBy:{startedAt:"desc"},select:{audit:true,startedAt:true,runtimeVersion:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
       promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified",restoredRevalidation]},
       OR:[...roster.outdoor.map(id=>({audit:{path:["courseId"],equals:id}})),
@@ -116,6 +118,8 @@ async function main(){
   ]);
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
+  if(overrun && !overrunObservationAllowed(Number(process.env.OUTDOOR_TICK_START),
+    Date.now(),runtimeVersion,last,previous))return;
   const readerGaps=await readReaderProgress(previous && (previous.evidenceVersion??0)>=4?previous:null);
   const checked=Date.now();
   const dispatch=worker?.lastOutcome===completedDispatch?+(worker.lastCompletedAt??0):0;
@@ -230,9 +234,12 @@ async function main(){
   console.log(JSON.stringify(sample));
   if(!apply || !enabled() || runtimeVersion!==git("rev-parse","HEAD")) return;
   const id="responder-progress-"+cohort.slice(0,12)+"-"+sampleWindow(checked);
+  if(overrun && (!overrunObservationAllowed(Number(process.env.OUTDOOR_TICK_START),checked,runtimeVersion,last,previous) ||
+    await checkRelease()!==runtimeVersion))return;
   await prisma.automationRun.createMany({skipDuplicates:true,data:[{id,promptVersion:progressVersion,runtimeVersion,
+    ...(overrun?{notes:"Scheduled observation during a long verification."}:{}),
     startedAt:new Date(checked),completedAt:new Date(),status:"COMPLETED",audit:sample,
     outcome:sample.since?"observed":"interrupted"}]});
-  if(canEnrollReviewedCalendars(sample)) await enrollReviewedCalendars(roster.simulators,runtimeVersion);
+  if(!overrun && canEnrollReviewedCalendars(sample)) await enrollReviewedCalendars(roster.simulators,runtimeVersion);
 }
 main().catch(()=>{console.error("Responder observation unavailable");process.exitCode=1}).finally(()=>prisma.$disconnect());
