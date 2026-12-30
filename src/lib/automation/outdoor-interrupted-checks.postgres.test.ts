@@ -4,6 +4,7 @@ import {PrismaPg} from "@prisma/adapter-pg";
 import {PrismaClient} from "@prisma/client";
 import {expect,it} from "vitest";
 import {getLocalReaderCourseKey,getLocalReaderJobUrl} from "@/lib/local-reader/course-key";
+import {liveReaderBuildId,liveReaderVersion} from "@/lib/local-reader/heartbeat-gap";
 import {interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "./outdoor-interrupted-checks";
 import {outdoorVerificationOwner,outdoorVerificationEmail} from "./outdoor-verification-owner";
 
@@ -95,6 +96,68 @@ it.skipIf(!database)("restarts only interrupted signed reader pairs with no inte
       await recordInterruptedCheck(db,retry,{id:"another",createdAt:new Date()},"c".repeat(40));
       expect(await fresh()).toEqual([]);
       expect(await db.searchEmailDelivery.count({where:{teeSearchId:search.id}})).toBe(0);
+
+      // A launch that got as far as the reader must never use the empty
+      // launch exception. A timed-out reader gets one separately proven turn.
+      async function expiredCheck(source:typeof c) {
+        const {id:courseId,offering:offeringId}=source;
+        const runtimeVersion="c".repeat(40);
+        const run=await db.automationRun.create({data:{promptVersion:"check",status:"COMPLETED",
+          runtimeVersion,startedAt:at(33),completedAt:at(34)}});
+        const x=await db.teeSearch.create({data:{userId:user.id,trafficClass:"TEST",syntheticMultiCycle:true,
+          createdAt:at(27),scheduleVersion:2,alertGeneration:1,lastCheckedAt:at(35),status:"CANCELLED",checkStatus:"STOPPED",
+          mode:"OUTDOOR",date:new Date(targetDate),startTime:"06:00",endTime:"17:00",players:2,
+          alertEmail:outdoorVerificationEmail,additionalEmails:[],preferences:{create:{courseId,offeringId,rank:1}}}});
+        await recordInterruptedCheck(db,source,x,runtimeVersion);
+        const probe=await db.courseProbe.create({data:{teeSearchId:x.id,courseId,observedAt:at(33.5),
+          automationRunId:run.id,runtimeVersion,outcome:"FETCH_FAILED",
+          message:"The local public-page reader did not complete within its bounded check window; independent confirmation is required."}});
+        const job=await db.localReaderJob.create({data:{teeSearchId:x.id,courseId,courseKey,bookingUrl,
+          purpose:"ALERT_CHECK",scheduleVersion:1,targetDate,players:2,requiredCapabilityKey:"WEBTRAC_RENDERED",
+          requiredParserVersion:1,createdAt:at(27.2),jobExpiresAt:at(39),completedAt:at(40),status:"EXPIRED"}});
+        return {x,probe,job};
+      }
+      const north=original[1];
+      const {x,probe,job}=await expiredCheck(north);
+      const expired=()=>interruptedOutdoorChecks(db,[north.id]);
+      expect(await expired()).toEqual([]);
+      const deviceId="current";
+      const agent={deviceId,readerVersion:liveReaderVersion,buildId:liveReaderBuildId,
+        capabilities:[{key:"WEBTRAC_RENDERED",parserVersion:2}],lastSeenAt:at(2879),lastSuccessfulAt:at(2878)};
+      await db.localReaderAgent.create({data:agent});
+      const [check]=await expired();
+      expect(check).toMatchObject({id:north.id,retry:true,first:north.first,last:north.last,timeoutProbe:probe.id,timeoutJob:job.id});
+      for(const update of [{timeoutJob:probe.id},{timeoutProbe:job.id}])
+        expect(sameInterruptedSource(check,{...check,...update})).toBe(false);
+      for(const data of [{lastSeenAt:at(2800)},{lastSuccessfulAt:at(39)},{buildId:"old"},{capabilities:[]}]) {
+        await db.localReaderAgent.update({where:{deviceId},data});
+        expect(await expired()).toEqual([]);
+        await db.localReaderAgent.update({where:{deviceId},data:agent});
+      }
+      for(const data of [{deviceId:"wrong"},{bookingUrl:url+"2"},{requiredParserVersion:2},{leaseToken:"busy"}]) {
+        await db.localReaderJob.update({where:{id:job.id},data});
+        expect(await expired()).toEqual([]);
+        await db.localReaderJob.update({where:{id:job.id},data:{deviceId:null,bookingUrl,requiredParserVersion:1,leaseToken:null}});
+      }
+      await db.localReaderJob.update({where:{id:job.id},data:{deviceId,claimedAt:at(35)}});
+      expect(await expired()).toHaveLength(1);
+      await db.courseProbe.update({where:{id:probe.id},data:{message:"A separate provider failure"}});
+      expect(await expired()).toEqual([]);
+      await db.courseProbe.update({where:{id:probe.id},data:{message:probe.message}});
+      await db.teeSearch.update({where:{id:x.id},data:{additionalEmails:["other@example.org"]}});
+      expect(await expired()).toEqual([]);
+      await db.teeSearch.update({where:{id:x.id},data:{additionalEmails:[]}});
+      const south=await seed("South","CT");
+      await expiredCheck((await interruptedOutdoorChecks(db,[south.courseId]))[0]);
+      expect((await interruptedOutdoorChecks(db)).map(c=>c.name)).toEqual(["South"]);
+      expect(sameInterruptedSource(check,(await expired())[0])).toBe(true);
+      await recordInterruptedCheck(db,check,{id:"new-test",createdAt:new Date()},"d".repeat(40));
+      expect(await expired()).toEqual([]);
+      expect(await db.localReaderJob.findUnique({where:{id:job.id}})).toMatchObject({status:"EXPIRED",teeSearchId:x.id});
+      expect(await db.searchEmailDelivery.count({where:{teeSearchId:x.id}})).toBe(0);
+      await db.courseProbe.create({data:{courseId:south.courseId,teeSearchId:south.search.id,
+        observedAt:at(42),outcome:"NO_MATCH"}});
+      expect(await interruptedOutdoorChecks(db)).toEqual([]);
       throw rollback;
     },{timeout:20000});
     throw Error("Expected rollback");

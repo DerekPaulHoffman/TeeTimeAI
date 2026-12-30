@@ -79,7 +79,14 @@
     if (!named || slots.length>200) return result("READER_ERROR");
     return result(slots.length?"AVAILABLE":"NO_AVAILABILITY");
   }
-  root.TeeTimeSpotNoteefyReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
+  // A deadline or challenge may occur before any dated cards render. Keep
+  // the failure on the validated tenant and date, with no availability.
+  function failureSnapshot(job,pageUrl,status) {
+    if (!isAllowedPageUrl(job,pageUrl) || !["READER_ERROR","ACCESS_CHALLENGE"].includes(status)) return null;
+    return {courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
+      readerVersion:"noteefy-rendered-v1",observedAt:new Date().toISOString(),slots:[]};
+  }
+  root.TeeTimeSpotNoteefyReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,failureSnapshot,
     WAIT_FOR_EXPLICIT_EMPTY_STATE:true,isAllowedPageUrl,readSnapshot,countRenderedSlots:doc=>cards(doc).length,
     isTargetDateVisible:(doc,url,date,job)=>isAllowedPageUrl(job,url) &&
       doc.body.innerText.split("\n").some(s=>s.trim()===dayHeading(date))};

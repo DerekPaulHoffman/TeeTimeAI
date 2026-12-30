@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
+import { getRequiredLocalReaderCapability, localReaderCapabilitiesSchema, readerSupportsCapability } from "@/lib/local-reader/capabilities";
+import { liveReaderBuildId, liveReaderVersion } from "@/lib/local-reader/heartbeat-gap";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import { confirmedOutdoorReadTime, outdoorProofFields, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 import { noOutdoorBatch } from "./outdoor-parked-source";
@@ -10,6 +12,7 @@ type Source = {
   id:string; name:string; family:string; url:string; updated:Date; incident:string; revision:number;
   cycle:number; offering:string; search:string; first:string; last:string; date:Date; failed:Date|null;
   started:Date; restored:Date; stateRevision:number; retry:boolean; namedCalendar:boolean;
+  timeoutJob?:string; timeoutProbe?:string;
 };
 const probes={...outdoorProofFields,id:true,courseId:true,observedAt:true,message:true,outcome:true,runtimeVersion:true};
 const jobs={id:true,courseId:true,teeSearchId:true,courseKey:true,purpose:true,bookingUrl:true,createdAt:true,
@@ -90,6 +93,7 @@ export function interruptedReaderSource(c:Source, older:Probe, newer:Probe, hist
 
 export function sameInterruptedSource(a:Source,b:Source) {
   return a.id===b.id && a.retry===b.retry && a.search===b.search && a.first===b.first && a.last===b.last &&
+    a.timeoutJob===b.timeoutJob && a.timeoutProbe===b.timeoutProbe &&
     a.incident===b.incident && a.cycle===b.cycle && a.revision===b.revision && a.stateRevision===b.stateRevision &&
     a.offering===b.offering && a.url===b.url && a.family===b.family && +a.updated===+b.updated;
 }
@@ -104,17 +108,81 @@ export async function recordInterruptedCheck(tx:Prisma.TransactionClient,source:
     promptVersion:marker,runtimeVersion:runtime,status:"COMPLETED",outcome:"test_prepared",auditSchemaVersion:1,
     startedAt:search.createdAt,completedAt:search.createdAt,
     audit:{courseId:source.id,incident:source.incident,cycle:source.cycle,first:source.first,last:source.last,
-      search:search.id,retry:source.retry},
+      search:search.id,retry:source.retry,...(source.timeoutJob && source.timeoutProbe ?
+        {expiredJob:source.timeoutJob,failedProbe:source.timeoutProbe}:{})},
   }});
 }
 
-// One bounded group on an otherwise idle scheduled check. A normal newer
-// search supersedes this pair. Allow one delayed retry only if our own
-// first launch ended before any workflow, job, probe or delivery appeared.
+// An expired lease is a failure of the test, not a provider observation.
+// Only look behind a single unsigned timeout from our own stopped test.
+// Neither that test nor its reader job is ever resumed or modified.
+const expiredPair=Prisma.sql`
+  JOIN "AutomationRun" attempt ON attempt."promptVersion"=${marker}
+    AND attempt.audit->>'courseId'=c.id AND attempt."startedAt">now() AT TIME ZONE 'UTC'-interval '2 days'
+    AND attempt."startedAt"<now() AT TIME ZONE 'UTC'-interval '30 minutes'
+  JOIN "CourseProbe" latest ON latest.id=attempt.audit->>'last' AND latest."courseId"=c.id
+  JOIN "CourseProbe" prior ON prior.id=attempt.audit->>'first' AND prior."courseId"=c.id
+  JOIN "TeeSearch" x ON x.id=attempt.audit->>'search'
+  JOIN "CourseProbe" failure ON failure."courseId"=c.id AND failure."teeSearchId"=x.id
+  JOIN "AutomationRun" check_run ON check_run.id=failure."automationRunId"
+  JOIN "LocalReaderJob" j ON j."teeSearchId"=x.id AND j."courseId"=c.id`;
+
+const expiredConditions=Prisma.sql`
+  attempt.id='outdoor-pair-start-'||latest.id AND attempt."completedAt"=attempt."startedAt"
+  AND attempt."runtimeVersion" ~ '^[a-f0-9]{40}$' AND check_run."runtimeVersion"=attempt."runtimeVersion"
+  AND check_run.status='COMPLETED' AND check_run."startedAt">=x."createdAt"
+  AND failure."runtimeVersion"=attempt."runtimeVersion" AND failure.outcome='FETCH_FAILED'
+  AND failure."observedAt" BETWEEN check_run."startedAt" AND check_run."completedAt"
+  AND failure."observedAt" BETWEEN j."createdAt" AND x."lastCheckedAt"
+  AND failure.message='The local public-page reader did not complete within its bounded check window; independent confirmation is required.'
+  AND (failure."rawSummary" IS NULL OR failure."rawSummary"='null'::jsonb)
+  AND (failure."offeringId" IS NULL OR failure."offeringId"=o.id)
+  AND NOT EXISTS (SELECT FROM "CourseProbe" q WHERE q."courseId"=c.id AND q."observedAt">=prior."observedAt"
+    AND q.id NOT IN (failure.id,latest.id,prior.id))
+  AND x."userId"=u.id AND x."createdAt"=attempt."startedAt" AND x."createdAt">latest."observedAt"
+  AND x.status='CANCELLED' AND x."checkStatus"='STOPPED' AND x."nextCheckAt" IS NULL
+  AND x."scheduleVersion"=2 AND x."alertGeneration"=1 AND x."checkLeaseExpiresAt" IS NULL
+  AND x."checkLeaseToken" IS NULL AND x."workflowRunId" IS NULL AND x."recheckRequestedAt" IS NULL
+  AND x."trafficClass"='TEST' AND x.mode='OUTDOOR' AND x."syntheticMultiCycle" AND x.players=2
+  AND x."alertEmail"=u.email AND cardinality(x."additionalEmails")=0
+  AND EXISTS (SELECT FROM "CoursePreference" p WHERE p."teeSearchId"=x.id AND p."courseId"=c.id AND p."offeringId"=o.id)
+  AND NOT EXISTS (SELECT FROM "SearchEmailDelivery" e WHERE e."teeSearchId"=x.id)
+  AND j.status='EXPIRED' AND j.purpose='ALERT_CHECK' AND j."scheduleVersion"=1
+  AND j."createdAt">=x."createdAt" AND j."jobExpiresAt"<=j."completedAt"
+  AND j."completedAt"<now() AT TIME ZONE 'UTC' AND j.players=2 AND j."targetDate"=to_char(x.date,'YYYY-MM-DD')
+  AND j."leaseToken" IS NULL AND j."leaseExpiresAt" IS NULL AND j."readerVersion" IS NULL
+  AND j.result IS NULL AND j."resultExpiresAt" IS NULL AND j."verificationKey" IS NULL
+  AND NOT EXISTS (SELECT FROM "LocalReaderJob" other WHERE other."courseId"=c.id AND other.id<>j.id
+    AND other."createdAt">latest."observedAt")
+  AND (m."lastSuccessfulAt" IS NULL OR m."lastSuccessfulAt"<x."createdAt")
+  AND (m."lastFailureAt" IS NULL OR m."lastFailureAt"<x."createdAt")`;
+
+type TimeoutSource=Source & {timeoutJob:string;timeoutProbe:string;timeoutKey:string;timeoutUrl:string;
+  timeoutDate:string;capability:string;parser:number;capabilities:Prisma.JsonValue};
+
+function readyAfterTimeout(c:TimeoutSource) {
+  const key=getLocalReaderCourseKey(c.url);
+  if(!key || c.timeoutKey!==key || c.timeoutUrl!==getLocalReaderJobUrl(key,c.timeoutDate,2,c.url))return false;
+  const required=getRequiredLocalReaderCapability(key,c.name,c.url);
+  const caps=localReaderCapabilitiesSchema.safeParse(c.capabilities).data;
+  return !!caps && required.key===c.capability && required.parserVersion===c.parser &&
+    readerSupportsCapability(caps,c.capability,c.parser);
+}
+
+// Share the source, ownership and signed-pair checks across initial attempts
+// and recovery. A launch failure and a timeout share one retry allowance.
 export async function interruptedOutdoorChecks(db:Prisma.TransactionClient,ids?:string[]) {
   if (ids && (!ids.length || ids.length>3)) return [];
-  const rows=await db.$queryRaw<Source[]>`
+  const ordinary=await eligiblePairs(db,ids,false);
+  return ordinary.length ? ordinary : eligiblePairs(db,ids,true);
+}
+
+async function eligiblePairs(db:Prisma.TransactionClient,ids:string[]|undefined,expired:boolean) {
+  const rows=await db.$queryRaw<(Source|TimeoutSource)[]>`
     SELECT c.id,c.name,c."providerFamilyKey" family,c."detectedBookingUrl" url,c."updatedAt" updated,
+      ${expired ? Prisma.sql`j.id "timeoutJob", failure.id "timeoutProbe", j."courseKey" "timeoutKey",
+        j."targetDate" "timeoutDate", j."bookingUrl" "timeoutUrl", j."requiredCapabilityKey" capability,
+        j."requiredParserVersion" parser, agent.capabilities,` : Prisma.empty}
       i.id incident,i.cycle,i.revision,o.id offering,t.id search,t.date,latest.id AS last,prior.id AS first,
       i."firstSeenAt" started,i."resolvedAt" restored,m."lastFailureAt" failed,m.revision "stateRevision",
       attempt.id IS NOT NULL AS retry,
@@ -122,13 +190,18 @@ export async function interruptedOutdoorChecks(db:Prisma.TransactionClient,ids?:
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
     JOIN "CourseOffering" o ON o."courseId"=c.id AND o.active AND o.kind='OUTDOOR'
-    JOIN LATERAL (SELECT * FROM "CourseProbe" p WHERE p."courseId"=c.id
+    ${expired ? Prisma.sql`${expiredPair}
+      JOIN "LocalReaderAgent" agent ON (j."deviceId" IS NULL OR j."deviceId"=agent."deviceId")
+        AND agent."buildId"=${liveReaderBuildId} AND agent."readerVersion"=${liveReaderVersion}
+        AND agent."lastSeenAt" BETWEEN (now() AT TIME ZONE 'UTC'-interval '2 minutes') AND (now() AT TIME ZONE 'UTC')
+        AND agent."lastSuccessfulAt">j."completedAt" AND agent."lastSuccessfulAt"<=agent."lastSeenAt"`
+      : Prisma.sql`JOIN LATERAL (SELECT * FROM "CourseProbe" p WHERE p."courseId"=c.id
       ORDER BY p."observedAt" DESC,p.id DESC LIMIT 1) latest ON true
     JOIN LATERAL (SELECT * FROM "CourseProbe" p WHERE p."courseId"=c.id
       ORDER BY p."observedAt" DESC,p.id DESC OFFSET 1 LIMIT 1) prior ON true
+    LEFT JOIN "AutomationRun" attempt ON attempt.id='outdoor-pair-start-'||latest.id`}
     JOIN "TeeSearch" t ON t.id=latest."teeSearchId" AND t.id=prior."teeSearchId"
     JOIN "User" u ON u.id=t."userId"
-    LEFT JOIN "AutomationRun" attempt ON attempt.id='outdoor-pair-start-'||latest.id
     WHERE ${ids ? Prisma.sql`c.id=ANY(${ids}::text[])` : Prisma.sql`true`}
       AND c."isPublic" AND c."activeAccessRecipeId" IS NULL AND c."monitoringMode"='LOCAL_READER_ONLY'
       AND c."providerFamilyKey" IN ('WEBTRAC','CHRONOGOLF','NOTEEFY') AND c."detectedBookingUrl" LIKE 'https://%'
@@ -164,7 +237,7 @@ export async function interruptedOutdoorChecks(db:Prisma.TransactionClient,ids?:
         AND attempt.outcome='test_prepared' AND attempt."auditSchemaVersion"=1
         AND attempt.audit @> jsonb_build_object('courseId',c.id,'incident',i.id,'cycle',i.cycle,
           'first',prior.id,'last',latest.id,'retry',false)
-        AND EXISTS (SELECT FROM "TeeSearch" x JOIN "CoursePreference" p ON p."teeSearchId"=x.id
+        AND ${expired ? expiredConditions : Prisma.sql`EXISTS (SELECT FROM "TeeSearch" x JOIN "CoursePreference" p ON p."teeSearchId"=x.id
           WHERE x.id=attempt.audit->>'search' AND p."courseId"=c.id AND p."offeringId"=o.id AND x."userId"=u.id
             AND x."createdAt"=attempt."startedAt" AND x."createdAt">latest."observedAt"
             AND x."createdAt"<(now() AT TIME ZONE 'UTC' - interval '30 minutes')
@@ -176,14 +249,14 @@ export async function interruptedOutdoorChecks(db:Prisma.TransactionClient,ids?:
             AND x."alertEmail"=u.email AND cardinality(x."additionalEmails")=0
             AND NOT EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."teeSearchId"=x.id)
             AND NOT EXISTS (SELECT FROM "CourseProbe" q WHERE q."teeSearchId"=x.id)
-            AND NOT EXISTS (SELECT FROM "SearchEmailDelivery" e WHERE e."teeSearchId"=x.id))))
+            AND NOT EXISTS (SELECT FROM "SearchEmailDelivery" e WHERE e."teeSearchId"=x.id))`}))
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (s.status IN ('ACTIVE','PAUSED') OR
           (s."createdAt">t."createdAt" AND s.id IS DISTINCT FROM attempt.audit->>'search')))
       AND latest."runtimeVersion"<>prior."runtimeVersion" AND prior."observedAt">c."updatedAt"
       AND latest.outcome IN ('NO_MATCH','MATCH_FOUND') AND prior.outcome IN ('NO_MATCH','MATCH_FOUND')
       AND latest."observedAt" BETWEEN (now() AT TIME ZONE 'UTC' - interval '30 days') AND (now() AT TIME ZONE 'UTC' - interval '20 minutes')
-      AND NOT EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j."createdAt">latest."observedAt")
+      ${expired ? Prisma.empty : Prisma.sql`AND NOT EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."courseId"=c.id AND j."createdAt">latest."observedAt")`}
     ORDER BY (c."stateCode"='CT') DESC NULLS LAST,latest."observedAt",c.id LIMIT 48`;
   if (!rows.length) return [];
   const [observations,readings]=await Promise.all([
@@ -197,9 +270,12 @@ export async function interruptedOutdoorChecks(db:Prisma.TransactionClient,ids?:
     if(!a || !b || selected.some(r=>r.name===c.name)) continue;
     const pair=readings.filter(j=>j.courseId===c.id&&j.teeSearchId===c.search).slice(0,2);
     try {
+      if("timeoutKey" in c && !readyAfterTimeout(c)) continue;
       if (interruptedReaderSource(c,a,b,pair)) selected.push(c);
     } catch { continue; }
-    if(selected.length===3)break;
+    // The browser serializes checks on the same booking site. Give each
+    // expired venue the whole bounded window, without delaying other work.
+    if(selected.length===(expired?1:3))break;
   }
   return selected;
 }
