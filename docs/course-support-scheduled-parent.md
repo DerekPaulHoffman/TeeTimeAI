@@ -70,8 +70,9 @@ that points back to the same tenant records only the known link. A genuinely
 new public provider can enter ordinary review. Neither the old link nor a
 replacement clears the access challenge or proves monitoring.
 
-When a new schedule is late, the observer waits up to six seconds before
-sampling. It checks all timestamps again at the new cutoff. A long test
+When a new schedule is late or the existing plan expires within six seconds,
+the observer waits up to six seconds before sampling. The wait includes
+database read time. It checks all timestamps again at the new cutoff. A long test
 can occupy the next Windows start. The running task can then take one
 additional status sample after ten minutes, only while its verification
 child is still running. This requires its first saved sample, the same
@@ -83,6 +84,15 @@ forward one review of unaffected outdoor sources. It checks each original
 observation against the current course, version, incident, ownership and
 demand. It preserves the original deadlines. A deferred review cannot be
 carried forward a second time.
+
+Scheduled simulator checks can run alongside repairs for different venues.
+One loop can start at most two pairs in the first 45 seconds. Venues in a
+repair group wait until the repairs finish and must still qualify under the
+database lock. All reads use the existing provider and browser limits.
+For Mindbody, only a verified first read can lend up to 40 unused seconds
+to an independent second read of the same date, venue and method. Both
+must finish within the original four minutes and the worker's time limit.
+An incomplete or late grid earns no monitoring credit.
 
 Spokane County lists three public courses on one booking service. The
 responder checks each named course independently, including MeadowWood

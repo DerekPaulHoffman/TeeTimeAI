@@ -426,7 +426,7 @@ it("lets a slow second Mindbody grid finish using only the same verified pair's 
   const t=(seconds:number)=>new Date(+now+seconds*1000);
   let clock=now;
   const execute=vi.fn(async (_recipe:unknown,_window:unknown,config:{deadlineAt:Date;mindbodySecondRead?:true})=>{
-    const finish=+clock===+now?t(93):new Date(+clock+121000);
+    const finish=+clock===+now?t(81):new Date(+clock+150000);
     if(finish>=config.deadlineAt) throw Error("DEADLINE_EXCEEDED");
     clock=finish;
     return {status:"EMPTY",complete:true,sourceUrl:booking,observedAt:clock.toISOString(),slots:[],
@@ -440,12 +440,27 @@ it("lets a slow second Mindbody grid finish using only the same verified pair's 
   expect(last().deadlineAt).toEqual(t(120));
   expect(last().mindbodySecondRead).toBeUndefined();
   const second=await run(true,first);
-  expect(last()).toMatchObject({deadlineAt:t(233),mindbodySecondRead:true});
+  expect(last()).toMatchObject({deadlineAt:t(240),mindbodySecondRead:true});
   expect(validRevalidationPair(r,[first,second],clock)?.map(x=>x.status)).toEqual(["VERIFIED","VERIFIED"]);
-  expect(clock).toEqual(t(214));
+  expect(clock).toEqual(t(231));
+  clock=t(90);
+  expect((await run(true,first)).status).toBe("UNCONFIRMED");
+  expect(last().deadlineAt).toEqual(t(240));
   clock=t(115);
   await run(true,first);
   expect(last().deadlineAt).toEqual(t(240));
+  clock=t(128);
+  await run(true,first);
+  expect(last().deadlineAt).toEqual(t(240));
+  for(const observedAt of [t(100),t(241)]) {
+    clock=t(128);
+    execute.mockImplementationOnce(async()=>{
+      clock=new Date(Math.max(+clock,+observedAt));
+      return {status:"EMPTY",complete:true,sourceUrl:booking,observedAt:observedAt.toISOString(),slots:[],
+        evidence:{recipeHash:hash,venueVerified:true,dateVerified:true,capacityVerified:true,durationVerified:true,completeVerified:true}};
+    });
+    expect((await run(true,first)).status).toBe("UNCONFIRMED");
+  }
   clock=t(93);
   expect((await run(true,first,t(211))).status).toBe("UNCONFIRMED");
   expect(last().deadlineAt).toEqual(t(211));

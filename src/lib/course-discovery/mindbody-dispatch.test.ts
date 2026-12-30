@@ -46,7 +46,8 @@ const recipe = () => parseAccessRecipe({ schemaVersion: 1, engine: "EXISTING_ADA
 describe("Mindbody fixed dispatch through actual catalog and grid interpretation", () => {
   it.each([
     { second: false, provided: 180_000, expected: 120_000 },
-    { second: true, provided: 180_000, expected: 140_000 },
+    { second: true, provided: 180_000, expected: 160_000 },
+    { second: true, provided: 158_000, expected: 158_000 },
     { second: true, provided: 132_000, expected: 132_000 },
     { second: true, provided: 40_000, expected: 40_000 },
   ])("enforces the scheduled controller's Mindbody deadline through dispatch: %j", async ({second, provided, expected}) => {

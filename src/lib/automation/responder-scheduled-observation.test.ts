@@ -46,6 +46,27 @@ it("bounds the wait and still reports missing or malformed evidence",async()=>{
   expect(clock()-t).toBe(6000);
   expect(await observedSourceLimits(db,[course],new Date(clock()))).toBeNull();
 });
+it("allows a replacement at the edge of schedule expiry without applying it to the earlier report",async()=>{
+  const {db,plans,clock,sleep}=setup();
+  const old=new Date(clock());
+  plans.unshift(schedule(+old+2000),schedule(+old-16*minute+1000));
+  await waitForOutdoorSchedule(db,clock,sleep);
+  expect(clock()-+old).toBe(3000);
+  expect(await observedSourceLimits(db,[course],new Date(+old+1500))).toBeNull();
+  expect(await observedSourceLimits(db,[course],new Date(clock()))).toEqual([proof.id]);
+});
+it("counts slow database polls against the six second wait and never refreshes an expired plan",async()=>{
+  const {db,plans,clock,sleep,findFirst}=setup();
+  const start=clock();
+  plans.unshift(schedule(start-16*minute+1000));
+  findFirst.mockImplementationOnce(async()=>{
+    await sleep(4800);
+    return plans[0];
+  });
+  await waitForOutdoorSchedule(db,clock,sleep);
+  expect(clock()-start).toBe(6000);
+  expect(await observedSourceLimits(db,[course],new Date(clock()))).toBeNull();
+});
 it("revalidates unaffected venues once at ten minutes and retains the original evidence and deadline",async()=>{
   const {db,plans,clock}=setup();
   const deferred=await deferredSourceSchedule(db,new Date(start+10*minute),sha);

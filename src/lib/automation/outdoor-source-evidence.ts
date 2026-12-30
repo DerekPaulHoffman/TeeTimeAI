@@ -202,10 +202,17 @@ function latestSchedule(db:Store,now:Date) {
 // The final read still rejects a plan written after the new sample cutoff.
 export async function waitForOutdoorSchedule(db:Store,clock=Date.now,
     sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))) {
+  const until=clock()+6000;
   for (const delay of [1000,2000,3000]) {
     const now=new Date(clock());
-    if (checkedSourceWatches(await latestSchedule(db,now),now)) return;
-    await sleep(delay);
+    if(+now>=until)return;
+    const plan=await latestSchedule(db,now);
+    // A plan about to age out can expire while the observer gathers its
+    // other inputs. Wait for its replacement within the same six seconds.
+    if(checkedSourceWatches(plan,now) && checkedSourceWatches(plan,new Date(until)))return;
+    const remaining=until-clock();
+    if(remaining<=0)return;
+    await sleep(Math.min(remaining,delay));
   }
 }
 

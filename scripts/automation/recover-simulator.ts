@@ -27,6 +27,7 @@ import {rosterSchema} from "@/lib/automation/responder-progress";
 import {reserveScheduledSimulatorRevalidation,currentSimulatorRevalidationTarget,observeSimulatorRevalidationRecipe,
   revalidationObservationSchema,settleSimulatorRevalidation,unconfirmedRevalidation,type RevalidationObservation} from "@/lib/automation/simulator-revalidation";
 import {canStartSimulatorRevalidation,revalidationReadStopMs} from "@/lib/automation/simulator-revalidation-observation";
+import {runSimulatorVerificationGroups} from "@/lib/automation/simulator-verification-groups";
 
 const profile=z.object({tenant:z.string().regex(/^[a-z0-9_-]{3,100}$/),serviceName:z.literal("Simulator Booking"),
   serviceId:z.string().regex(/^[1-9]\d{0,9}$/),venueName:z.string().min(2).max(150)}).strict();
@@ -129,12 +130,13 @@ function newRentalIds() {
       r.urls.some(url=>url==="https://fiveirongolf.com/book-now" || /^https:\/\/[a-z][a-z0-9-]{1,60}\.as\.me\//.test(url))).map(r=>r.id);
   } catch { return []; }
 }
-async function revalidateHealthySimulators(ids:string[],runtime:string) {
-  if (!process.argv.includes("--apply") || process.env.SCHEDULED_VERIFICATION!=="1") return;
-  for(let count=0;count<2;count++) {
-    if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
+async function revalidateHealthySimulators(ids:string[],runtime:string,limit:number) {
+  if (!process.argv.includes("--apply") || process.env.SCHEDULED_VERIFICATION!=="1") return 0;
+  let count=0;
+  for(;count<limit;count++) {
+    if(!canStartSimulatorRevalidation(process.uptime()*1000)) break;
     if(await release()!==runtime) throw Error("Revalidation release changed");
-    if(!canStartSimulatorRevalidation(process.uptime()*1000)) return;
+    if(!canStartSimulatorRevalidation(process.uptime()*1000)) break;
     const current=await reserveScheduledSimulatorRevalidation(ids,runtime,release);
     if(!current) break;
     const r=current.reservation,observations:RevalidationObservation[]=[];
@@ -166,6 +168,7 @@ async function revalidateHealthySimulators(ids:string[],runtime:string) {
     const result=await settleSimulatorRevalidation(r,observations);
     console.log({revalidated:current.offering.course.name,outcome:result.outcome});
   }
+  return count;
 }
 async function main(){
   if(process.argv.slice(2).some(a=>a!=="--apply")) throw Error("Invalid arguments");
@@ -188,7 +191,10 @@ async function main(){
     for(const entry of entries) if(baySource(entry)) bays.add(entry.id);
   }
   const hosted=new Set(leads.filter(hostedSource).map(o=>o.id));
-  const freshIds=[...newRentalIds(),...hosted,...leads.filter(o=>poolSource(o)||isFiveIronSource(o.bookingUrl??"")).map(o=>o.id)];
+  // A saved discovery hint can outlive a repair. Only currently unverified
+  // offerings belong to that group. Leave resolved ones in the normal rotation.
+  const freshIds=[...newRentalIds().filter(id=>leads.some(o=>o.id===id)),...hosted,
+    ...leads.filter(o=>poolSource(o)||isFiveIronSource(o.bookingUrl??"")).map(o=>o.id)];
   const legacy=new Set(targets.filter(o=>o.providerFamilyKey==="ACUITY").map(o=>o.id));
   // Reserve independently, allowing at most one candidate per provider group.
   // One slow browser session must not starve other venues or spawn extra checkouts.
@@ -303,10 +309,9 @@ async function main(){
     }
     return false;
   };
-  const settled=await Promise.allSettled(groups.map(runGroup));
-  if(!settled.some(item=>item.status==="fulfilled" && item.value)) console.log({eligible:0});
-  await revalidateHealthySimulators(roster.simulators,runtime);
-  if(settled.some(item=>item.status==="rejected")) throw Error("Verification group unavailable");
+  const selected=await runSimulatorVerificationGroups(roster.simulators,groups,runGroup,
+    (ids,limit)=>revalidateHealthySimulators(ids,runtime,limit));
+  if(!selected) console.log({eligible:0});
 }
 const recovery = process.platform === "win32" ? withSimulatorRecoveryChrome(prepareSimulatorRecoveryChrome, main) : main();
 recovery.catch(()=>{console.error("Public rental verification deferred");process.exitCode=1}).finally(()=>prisma.$disconnect());

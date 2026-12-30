@@ -84,7 +84,7 @@ async function withCatalog<T>(source: MindbodyAppointmentSource, requested: Acce
   // independent read. Never manufacture that allowance without its deadline.
   const second = deps.mindbodySecondRead === true;
   if (second && !(deps.deadlineAt instanceof Date)) fail("DEADLINE_EXCEEDED");
-  const deadline = Math.min(realNow + (second ? 140_000 : 120_000), deps.deadlineAt?.getTime() ?? Infinity);
+  const deadline = Math.min(realNow + (second ? 160_000 : 120_000), deps.deadlineAt?.getTime() ?? Infinity);
   if (!Number.isFinite(deadline) || deadline <= realNow) fail("DEADLINE_EXCEEDED");
   let session: MindbodyAppointmentSession | undefined, primary: unknown;
   try {

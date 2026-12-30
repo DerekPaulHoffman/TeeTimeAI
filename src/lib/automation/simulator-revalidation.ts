@@ -358,7 +358,7 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
   const leaseEnd=Date.parse(r.deadlineAt), reservedAt=leaseEnd-revalidationLeaseMs;
   const limit=Math.min(leaseEnd,deps.deadlineAt?+deps.deadlineAt:Infinity);
   const normalEnd=+started+(r.adjacentDays?85_000:window.budget);
-  // Allow the second independent appointment grid to use up to 20 unused
+  // Allow the second independent appointment grid to use up to 40 unused
   // seconds from the first. Both must still fit the original two read
   // budgets, the process watchdog and the same reservation.
   const first=deps.firstRead;
@@ -370,7 +370,7 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     first.recipeId===r.recipeId && first.recipeHash===r.recipeHash && first.courseUpdatedAt===r.courseUpdatedAt &&
     Date.parse(first.observedAt)>=reservedAt && Date.parse(first.observedAt)<=+started;
   const deadline=Math.min(limit,share
-    ? Math.max(normalEnd,Math.min(normalEnd+20_000,reservedAt+2*window.budget))
+    ? Math.min(normalEnd+40_000,reservedAt+2*window.budget)
     : normalEnd);
   if(!Number.isFinite(deadline) || deadline<=+started) return unconfirmedRevalidation(r,date,"RESERVATION_EXPIRED",started);
   const unconfirmed=(category:GridIssue["category"],grid?:Pick<GridIssue,"stage"|"pendingReads"|"elapsedMs">)=>{
@@ -393,6 +393,8 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
       readNativeOfficialPage:(source,url,deadline)=>readNativeOfficialIdentityPage(source,url,deadline,{
         requestLease:tryScheduledSimulatorResource,trustedContext:current.active!.trustedContext,
       })}));
+    if(adapter?.family==="MINDBODY" && (+now()>=deadline || Date.parse(result.observedAt)<+started))
+      return unconfirmed("INVALID_RESULT",result.evidence.diagnostic?.mindbodyReplay);
     if(result.sourceUrl!==o.bookingUrl || result.evidence.recipeHash!==r.recipeHash) return unconfirmedRevalidation(r,date,"SOURCE_SUPERSEDED",now());
     if (result.status==="ACCESS_REQUIRED") return rejected(r,date,"PUBLIC_ACCESS_CHANGED",now());
     const code=result.evidence.diagnostic?.simulatorError?.code;
