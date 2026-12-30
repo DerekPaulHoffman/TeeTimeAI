@@ -11,7 +11,16 @@ export type SourceEvidence = {
   finalUrl?: string;
 };
 
-const pausedSource = (text:string) => /online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)|closed for (?:the |this )?(?:\d{4} )?(?:season|winter)/i.test(text);
+export function outdoorBookingPaused(text:string) {
+  const visible=text.replace(/\s+/gu," ").trim();
+  if (/online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)/iu.test(visible))
+    return true;
+  // A parks department can append the same restroom bulletin to every
+  // course. Exclude only that explicit subject at a sentence boundary.
+  // Keep joint closures, separate course hours and every booking notice.
+  const play=visible.replace(/(^|[.!?] )restrooms (?:at regional park facilities )?are closed for (?:the |this )?(?:\d{4} )?(?:season|winter)\b/giu,"$1");
+  return /\bclosed for (?:the |this )?(?:\d{4} )?(?:season|winter)/iu.test(play);
+}
 // A walk-on facility can still offer reservations. Require the explicit
 // no-tee-time instruction too. A public calendar link keeps priority.
 function walkOnInstructions(text:string) {
@@ -21,7 +30,7 @@ function walkOnInstructions(text:string) {
 }
 export function outdoorSourceFacts(evidence:SourceEvidence,courseName="") {
   const text=(evidence.visibleText??"").replace(/\s+/gu," ").trim().toLowerCase();
-  return {paused:pausedSource(text),publicPlay:/\b(?:public golf (?:course|club)|open to (?:the )?public|public play|visitors? welcome)\b/iu.test(text),
+  return {paused:outdoorBookingPaused(text),publicPlay:/\b(?:public golf (?:course|club)|open to (?:the )?public|public play|visitors? welcome)\b/iu.test(text),
     privateMention:/\b(?:members? only|private golf (?:course|club)|owner\/residents)\b/iu.test(text),
     trainingMention:/\b(?:learning center|youth development|golf academy|practice facility)\b/iu.test(text),
     nineHoles:/\b9[- ]hole\b/u.test(text),eighteenHoles:/\b18[- ]hole\b/u.test(text),
@@ -192,7 +201,7 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     .slice(0, 4)
     .map(([url]) => url);
   const text = evidence.visibleText ?? "";
-  const paused = pausedSource(text);
+  const paused = outdoorBookingPaused(text);
   const reason = paused
     ? "RESERVATIONS_PAUSED"
     : urls.length

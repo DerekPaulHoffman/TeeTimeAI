@@ -50,6 +50,36 @@ describe("Official public calendar for a detached course", () => {
     expect(confirmedCpsLink(other, {html, finalUrl: other.website})).toBe(false);
   });
 
+  it("recognizes Meadowbrook's full Road suffix only at the end of the stored street", () => {
+    const meadowbrook = {
+      name: "Meadowbrook Golf Course",
+      address: "201 Meadowbrook Rd, Hopkins, MN 55343, USA",
+      website: "https://www.minneapolisparks.org/golf/courses/meadowbrook_golf_club/",
+      detectedBookingUrl: "https://minneapolismeadowbrook.cps.golf/",
+    };
+    const street = "201 Meadowbrook Road Hopkins, MN 55343";
+    const link = button(meadowbrook.detectedBookingUrl);
+    const official = (address = street, booking = link, name = "Meadowbrook Golf Club") => ({
+      finalUrl: meadowbrook.website, html: `<h1>${name}</h1><address>${address}</address>${booking}`,
+    });
+    expect(confirmedCpsLink(meadowbrook, official())).toBe(true);
+    expect(confirmedCpsLink({...meadowbrook, address: meadowbrook.address.replace(" Rd,", " Road,")},
+      official(street.replace("Road", "Rd.")))).toBe(true);
+    for (const address of [street.replace("201", "1201"), street.replace("Meadowbrook", "West Meadowbrook"),
+      street.replace("Road", "Road N"), street.replace("Road", "Roadway"), street.replace("Road", "Drive"),
+      street.replace("Hopkins", "Minneapolis"), street.replace("MN", "WI"), street.replace("55343", "553431"),
+      `<span hidden>${street}</span>`])
+      expect(confirmedCpsLink(meadowbrook, official(address)), address).toBe(false);
+    for (const invalid of [official(street, button(root)), official(street, ""), official(street, `<div hidden>${link}</div>`),
+      official(street, link, "Hiawatha Golf Club"), official(street, link + button(root))])
+      expect(confirmedCpsLink(meadowbrook, invalid)).toBe(false);
+    // An ordinary street or city name must not become equivalent by rewriting every "Road" token.
+    const other = {...meadowbrook, address: "201 Old Road Rd, Road Lake, MN 55343, USA"};
+    expect(confirmedCpsLink(other, official("201 Old Road Road Road Lake, MN 55343"))).toBe(true);
+    for (const mismatch of ["201 Old Rd Road Road Lake, MN 55343", "201 Old Road Road Rd Lake, MN 55343"])
+      expect(confirmedCpsLink(other, official(mismatch))).toBe(false);
+  });
+
   it("requires the exact official URL and stored HTTPS tenant root", () => {
     for (const finalUrl of ["https://another.org/", website + "other/", website + "#booking"])
       expect(confirmedCpsLink(course, {...page(), finalUrl})).toBe(false);

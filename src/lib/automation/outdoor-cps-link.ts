@@ -21,6 +21,16 @@ const restricted = /\b(?:members?[- ]only|residents?[- ]only|private (?:golf|cou
 const clean = (s: string) => s.toLowerCase().replace(/\s+/gu, " ").trim();
 const stem = (s: string) => /^(.+) golf (?:club|course)$/u.exec(clean(s))?.[1];
 const postal = (s: string) => clean(s.replace(/[.,]/gu, " "));
+function showsPostalAddress(text: string, address: string) {
+  const visible = " " + postal(text) + " ";
+  const expected = clean(address.replace(/,\s*(?:USA?|United States(?: of America)?)$/iu, ""));
+  const includes = (value: string) => visible.includes(" " + postal(value) + " ");
+  if (includes(expected)) return true;
+  // Only vary the suffix before the first comma. Road can also be part of a street or city name.
+  const alternate = expected.replace(/^(\d{1,7}[a-z]? [^,]+ )(rd|road)\.?(?= ?,)/u,
+    (_, street: string, suffix: string) => street + (suffix === "rd" ? "road" : "rd"));
+  return alternate !== expected && includes(alternate);
+}
 // An explicit closure can veto this handoff. Empty dates and references
 // to a closed shop or range cannot establish a course closure.
 const closed = /\b(?:(?:golf (?:course|club)|course) (?:is |has )?(?:currently |now )?(?:closed|shut) (?:for (?:the )?(?:winter|season|renovations?)|until)|tee (?:times|time reservations) (?:are )?(?:suspended|paused))\b/iu;
@@ -81,10 +91,9 @@ export function confirmedCpsLink(c: Course, page: {html: string; finalUrl: strin
   // inspectTeeInstructions compares visible, enabled markup with inspectPage's
   // complete destination list. Hidden markup can veto a link but cannot prove it.
   const facts = inspectTeeInstructions(page.html, website, source.heading);
-  const expected = postal(address.replace(/,\s*(?:USA?|United States(?: of America)?)$/iu, ""));
   return !facts.ambiguous && facts.headings.includes(source.heading) &&
     !restricted.test(facts.text) && !closed.test(facts.text) &&
-    (" " + postal(facts.text) + " ").includes(" " + expected + " ") &&
+    showsPostalAddress(facts.text, address) &&
     facts.links.some(l => l.url === source.destination && booking.test(l.label));
 }
 

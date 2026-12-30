@@ -1,7 +1,7 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
 import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
-import {followOutdoorSourceHints,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
+import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
 import {countyCoursePage} from "./outdoor-county-sites";
@@ -137,7 +137,7 @@ export async function readPublicPlayStart(c:Venue,read:NonNullable<SourceReaders
 
 export function nextEvidence(text:string,booking:boolean) {
   if(booking) return "CHECK_NEW_BOOKING_LINK";
-  if(/closed for (?:the |this )?(?:\d{4} )?(season|winter)|online (?:booking|reservations) (?:is |are )?(?:paused|temporarily unavailable)/i.test(text)) return "RECHECK_REOPENING";
+  if(outdoorBookingPaused(text)) return "RECHECK_REOPENING";
   if(/no (?:need for )?tee times? (?:needed|required)|no need for tee times|(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/i.test(text)) return "WALK_IN";
   if(/call.{0,40}tee times?|contact us for tee times/i.test(text)) return "PHONE";
   if(/members only|private golf club|owner\/residents/i.test(text)) return "VERIFY_PUBLIC_ACCESS";

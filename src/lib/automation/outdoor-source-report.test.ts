@@ -5,6 +5,26 @@ import { outdoorSourceHints, followOutdoorSourceHints, outdoorSourceFacts, outdo
 import { outdoorEvidenceObservation,outdoorReviewLeads } from "./outdoor-review-leads";
 
 const base = "https://city.myvscloud.com/webtrac/web/search.html?module=gr";
+it("keeps public calendars through a sitewide restroom closure without hiding a course closure", async () => {
+  const url="https://minneapolishiawatha.cps.golf/onlineresweb/search-teetime";
+  const website="https://www.minneapolisparks.org/golf/courses/hiawatha_golf_club/";
+  const notice="Restrooms at Regional Park facilities are closed for the season";
+  const evidence=(visibleText:string)=>({observedUrls:[],visibleText,finalUrl:website,
+    linkCandidates:[{url,label:"Book a Tee Time"}]});
+  for(const text of ["Tee Times. "+notice+" Explore Our Parks", "Restrooms are closed for winter.",
+    "Hours Open for the season. Restrooms at Regional Park facilities are\nclosed for the season."]) {
+    const page=evidence(text);
+    expect(outdoorSourceFacts(page).paused).toBe(false);
+    expect(await followOutdoorSourceHints(website,"Hiawatha Golf Course",page)).toEqual({
+      reason:"CHECK_COURSE_IDENTITY",urls:[url]});
+  }
+  for (const text of ["Hours Closed for the season. "+notice, notice+". Golf course closed for winter.",
+    "Course and restrooms are closed for the season.", "Online reservations are paused. "+notice,
+    "Closed for the 2026 season.", "Tee times temporarily suspended. "+notice]) {
+    expect(outdoorSourceFacts(evidence(text)).paused).toBe(true);
+    expect(outdoorSourceHints(evidence(text)).reason).toBe("RESERVATIONS_PAUSED");
+  }
+});
 it("keeps exact linked all-day public searches through the next scheduled review", () => {
   const home="https://example.org/golf/", path="https://town.cps.golf/onlineresweb/search-teetime";
   const hint=(url:string,label="Book a Tee Time")=>outdoorSourceHints({observedUrls:[url],

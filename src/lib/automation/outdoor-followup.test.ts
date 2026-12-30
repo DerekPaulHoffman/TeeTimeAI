@@ -2,6 +2,21 @@ import {expect,it,vi} from "vitest";
 import {balloonFiestaReview,balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget,publicPlayGuide,publicPlayGuideStrategy} from "./outdoor-followup";
 import {chooseOutdoorWork,recordOutdoorAttempt} from "./outdoor-recovery";
 
+it("changes a municipal closure watch to walk-in play when only the restrooms remain closed",async()=>{
+  const c={name:"Fort Snelling Golf Course",website:"https://www.minneapolisparks.org/golf/courses/fort_snelling_golf_club/",
+    address:"5701 Leavenworth Ave, Fort Snelling, MN 55111, USA"};
+  const check=async(hours:string,reason:string)=>{
+    const html="<h1>Fort Snelling Golf Club</h1><p>Tee times are on a first come, first served basis.</p>"+
+      "<h2>Hours</h2><p>"+hours+"</p><aside>Building repairs. Restrooms at Regional Park facilities are closed for the season</aside>";
+    const observe=vi.fn(),read=vi.fn(async()=>({html,finalUrl:c.website}));
+    expect(await checkOutdoorSource(c,async()=>false,{read,observe})).toBe(reason);
+    expect(observe).toHaveBeenCalledExactlyOnceWith({kind:"official",reason,url:c.website});
+    expect(read).toHaveBeenCalledOnce();
+  };
+  await check("Closed for the season.","RECHECK_REOPENING");
+  await check("Open for the season.","WALK_IN");
+});
+
 it("follows the exact course's play guide and rechecks for a new public tee sheet",async()=>{
   const c={name:"Pierce Park Greens",address:"5812 N Pierce Park Ln, Boise, ID 83714, USA",
     website:"https://www.pierceparkgreens.com/"};
