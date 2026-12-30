@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
-import { confirmMunicipalCalendar, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
+import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
 import { stopOwnedTeeSearchFromEmail } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
 import { setTimeout as wait } from "node:timers/promises";
@@ -467,8 +467,13 @@ export async function verifyOutdoor() {
         const url = getLocalReaderJobUrl(key,targetDate,2,bookingUrl);
         if(key.startsWith("cps:")) cpsReaders.add(c.id);
         updates.set(c.id, async () => {
-          if (c.family==="WEBTRAC" && !await confirmMunicipalCalendar(c))
-            throw Error("Unconfirmed public calendar");
+          if (c.family==="WEBTRAC") {
+            const deferred = await municipalPreflight(c);
+            if (deferred) {
+              process.send?.(deferred);
+              throw Error("Unconfirmed public calendar");
+            }
+          }
           if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
             const home=new URL(officialSite!);
             home.protocol="https:";

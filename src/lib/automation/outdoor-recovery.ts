@@ -164,6 +164,12 @@ const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK"
   "NO_DIRECTORY_MATCH","CHECK_CITY_REOPENING","COURSE_WITHOUT_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS","VERIFY_PLAYABLE_COURSE"]);
 
 export function outdoorRetryDelay(previous:Attempt|undefined) {
+  // No request was possible. Give the next tick a chance without spinning
+  // inside the current sweep. Sustained contention backs off to an hour.
+  if(previous?.outcome==="MUNICIPAL_CAPACITY_BUSY")
+    return Math.min(60,5*2**Math.min(4,Math.max(0,(previous.unchangedAttempts??1)-1)))*60000;
+  if(previous?.outcome==="MUNICIPAL_SITE_UNAVAILABLE")
+    return Math.min(24,2**Math.min(5,Math.max(0,(previous.unchangedAttempts??1)-1)))*3600000;
   if(previous?.outcome==="WORKER_FAILED") return 3600000;
   // A dropped directory job says nothing about a venue. Back off per
   // directory read, without imposing the week-long course review interval.

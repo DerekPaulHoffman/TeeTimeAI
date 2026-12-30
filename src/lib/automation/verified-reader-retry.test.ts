@@ -122,6 +122,33 @@ describe("signed calendar verification for a new alert check", () => {
     expect(await check()).toBeNull();
   });
 
+  it("uses an exact signed town search only to start an independent read for that day and party", async () => {
+    const source = "https://ctgreenwichweb.myvscloud.com/webtrac/web/search.html?module=GR&interfaceparameter=WebTrac_2&webscreendesign=webtrac%20golf%20design%202&";
+    const metadata = { provider:"WEBTRAC", bookingBaseUrl:source };
+    const current = { monitoringMode:"LOCAL_READER_ONLY", providerFamilyKey:"WEBTRAC", automationReason:"OTHER",
+      automationEligibility:"NEEDS_REVIEW", activeAccessRecipeId:null, detectedBookingUrl:source, bookingMetadata:metadata };
+    mock.family.mockReturnValue({ conclusion:"INCOMPLETE", nextStage:"OFFICIAL_IDENTITY" });
+    const proof = { status:"COMPLETED", readerVersion:"webtrac-rendered-v2", observedAt, slots:[] };
+    mock.verification.mockResolvedValue(proof);
+    for (const change of [
+      { supportIncident:{...incident, engineeringOnly:false} }, { supportIncident:{...incident, activeBatchId:"owned"} },
+      { bookingMetadata:{...metadata, courseCode:"3"} }, { bookingMetadata:{...metadata, roundHoles:9} },
+      { bookingMetadata:{...metadata, bookingBaseUrl:source.slice(0,-1)} }, { bookingAccessMode:"CAPTCHA_OR_QUEUE" },
+      ...[source+"date=12/16/2026",source.replace("WebTrac_2","WebTrac_1"),source.replace("design%202","design")].map(
+        url=>({detectedBookingUrl:url,bookingMetadata:{...metadata, bookingBaseUrl:url}})),
+    ]) expect(await run({...current,...change})).toBeNull();
+    expect(mock.verification).not.toHaveBeenCalled();
+    expect(await run(current)).toBe(source);
+    expect(mock.verification).toHaveBeenCalledWith({courseId:course.id,bookingUrl:source,
+      players:2,targetDate:"2026-12-17",notBefore:new Date(+due+1)});
+    for(const invalid of [null,{...proof,readerVersion:"webtrac-rendered-v1"},{...proof,observedAt:due}]) {
+      mock.verification.mockResolvedValueOnce(invalid);
+      expect(await run(current)).toBeNull();
+    }
+    mock.family.mockReturnValue({conclusion:"INCOMPLETE",nextStage:"INDEPENDENT_CONFIRMATION"});
+    expect(await run(current)).toBeNull();
+  });
+
   it("only retries an outdoor TenFore tenant with newer independent proof for the requested day and party", async () => {
     const detectedBookingUrl = "https://fox.tenfore.golf/raceway";
     const tenant = { ...cps, detectedBookingUrl, monitoringMode: "LOCAL_READER_ONLY",

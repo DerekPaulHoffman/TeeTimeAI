@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { checkParkedSources, reserveParkedSourceSlot } from "@/lib/automation/outdoor-parked-source";
 import { checkOutdoorSeasons } from "@/lib/automation/outdoor-season-review";
-import { municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
+import { municipalCalendarReview, municipalDeferralReason } from "@/lib/automation/outdoor-municipal-calendar";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { tenForeReopening } from "@/lib/automation/outdoor-tenfore-reopening";
 import { scheduledTenForeNotices } from "@/lib/automation/outdoor-tenfore-notice";
@@ -128,7 +128,7 @@ async function main() {
   const calendarBuild=calendarVersion+"-calendar-v3";
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id)).map(c=>({...c,
     strategyVersion:c.outdoor ? "tenfore-outdoor-reopening-v1" :
-      c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v1" :
+      c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v2" :
       publicPlayGuide(c) ? publicPlayGuideStrategy :
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
@@ -226,6 +226,7 @@ async function main() {
   const before=new Date();
   const accessChecks=new Map<string,CpsCheck|CpsTimeout|null>();
   const blockedSheets=new Set<string>();
+  const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
   const run = (batch:{id:string;name:string}[]) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
     const verificationEnv={...process.env};
@@ -235,6 +236,14 @@ async function main() {
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(",")}});
     child.once("error",reject);
     child.on("message",message=>{
+      if(message && typeof message==="object" && "type" in message && message.type==="municipal-calendar-deferred") {
+        for(const {id} of batch) {
+          const venue=courses.find(v=>v.id===id);
+          const reason=venue && municipalDeferralReason(message,venue);
+          if(reason) municipalDeferrals.set(id,municipalDeferrals.has(id)?null:reason);
+        }
+        return;
+      }
       if(message && typeof message==="object" && "type" in message && message.type==="public-sheet-blocked" &&
           "courseId" in message && typeof message.courseId==="string" && batch.some(v=>v.id===message.courseId) &&
           follow.some(v=>v.id===message.courseId && v.family==="PUBLIC_SHEET")) {
@@ -400,6 +409,9 @@ async function main() {
         const proof={url:job.bookingUrl,job:job.id,observed:check.observed};
         evidence.set(c.id,barrier.reason==="READER_ACCESS_CHALLENGE"
           ? {kind:"challenge",reason:barrier.reason,...proof} : {kind:"redirect",reason:barrier.reason,...proof});
+      }
+      else if(!job && venue.family==="WEBTRAC" && readerCandidate(venue)) {
+        outcome=municipalDeferrals.get(c.id) ?? "READER_UNCONFIRMED";
       }
       else if(!job && !venue.outdoor) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";

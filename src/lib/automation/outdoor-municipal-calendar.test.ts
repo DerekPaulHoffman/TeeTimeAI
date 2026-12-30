@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { getRequiredLocalReaderCapability, readerSupportsCapability } from "@/lib/local-reader/capabilities";
 import { validateLocalReaderResultForJob } from "@/lib/local-reader/contracts";
-import { confirmMunicipalCalendar } from "./outdoor-municipal-calendar";
-import { readerCandidate, verifiedSheetIdentity } from "./outdoor-recovery";
+import { confirmMunicipalCalendar, municipalDeferralReason, municipalPreflight, readMunicipalSite } from "./outdoor-municipal-calendar";
+import { chooseOutdoorWork, outdoorRetryDelay, readerCandidate, recordSourceReview, verifiedSheetIdentity } from "./outdoor-recovery";
 
 const website = "https://www.example.org/";
 const instructions = website+"227/Reserve-a-Tee-Time";
@@ -24,6 +24,46 @@ const read = (html = page, start = home, finalUrl = instructions) => vi.fn(async
   url === website ? {html:start, finalUrl:url} : {html, finalUrl});
 
 describe("A town with separate public and member searches", () => {
+  const venue = {...course, id:"course", incidentId:"town", cycle:8, revision:261, updatedAt:new Date(100)};
+  it("waits for the shared slot independently on each page and never repeats a failed request", async () => {
+    const pause = vi.fn(async () => {});
+    const claim = vi.fn().mockResolvedValueOnce({acquired:false})
+      .mockResolvedValueOnce({acquired:true,value:{html:home,finalUrl:website}})
+      .mockResolvedValueOnce({acquired:false})
+      .mockResolvedValueOnce({acquired:true,value:{html:page,finalUrl:instructions}});
+    expect(await municipalPreflight(venue,url=>readMunicipalSite(url,claim,pause))).toBeNull();
+    expect(claim.mock.calls.map(([family])=>family)).toEqual(Array(4).fill("example.org"));
+    expect(pause.mock.calls).toEqual([[500],[500]]);
+    const denied=vi.fn().mockRejectedValue(new Error("Unavailable"));
+    const unavailable=await municipalPreflight(venue,url=>readMunicipalSite(url,denied,pause));
+    expect(municipalDeferralReason(unavailable,venue)).toBe("MUNICIPAL_SITE_UNAVAILABLE");
+    expect(denied).toHaveBeenCalledTimes(1);
+    const changed=await municipalPreflight(venue,read(page.replace(source,member)));
+    expect(municipalDeferralReason(changed,venue)).toBe("MUNICIPAL_LINK_UNCONFIRMED");
+  });
+
+  it("revisits lost capacity on a later tick without reporting a changed link or trusting stale messages", async () => {
+    const claim=vi.fn().mockResolvedValue({acquired:false});
+    const pause=vi.fn(async () => {});
+    const busy=await municipalPreflight(venue,url=>readMunicipalSite(url,claim,pause));
+    expect(claim).toHaveBeenCalledTimes(5);
+    expect(pause.mock.calls).toEqual([[500],[1000],[2000],[3000]]);
+    expect(municipalDeferralReason(busy,venue)).toBe("MUNICIPAL_CAPACITY_BUSY");
+    for(const change of [{courseId:"unrelated"},{incidentId:"old"},{cycle:7},{revision:260},{updated:99},
+      {reason:"verified"},{type:"outdoor-check-stopped"},{searchId:"other"}])
+      expect(municipalDeferralReason({...busy,...change},venue)).toBeNull();
+    expect(municipalDeferralReason(busy,{...venue,family:"CPS"})).toBeNull();
+    const reports=[{id:venue.id,cycle:8,checked:new Date(1000).toISOString(),reason:"NEEDS_RENDERED_REVIEW",version:4,urls:[source]}];
+    const first=chooseOutdoorWork([venue],reports,{},"town",1000)[0];
+    const attempt=recordSourceReview(undefined,first.fingerprint,busy!.reason,1000,false);
+    const pick=(elapsed:number)=>chooseOutdoorWork([venue],reports,{course:attempt},"town",1000+elapsed);
+    expect(pick(230000)).toHaveLength(0);
+    expect(pick(600000)).toHaveLength(1);
+    expect(outdoorRetryDelay({...attempt,unchangedAttempts:31})).toBe(3600000);
+    expect(outdoorRetryDelay({...attempt,outcome:"MUNICIPAL_SITE_UNAVAILABLE"})).toBe(3600000);
+    expect(outdoorRetryDelay({...attempt,outcome:"MUNICIPAL_LINK_UNCONFIRMED"})).toBeGreaterThanOrEqual(86400000);
+  });
+
   it("requires the public link on the identified course's official instructions", async () => {
     const load = read();
     expect(await confirmMunicipalCalendar(course, load)).toBe(true);

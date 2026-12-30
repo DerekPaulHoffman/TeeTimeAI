@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { setTimeout as wait } from "node:timers/promises";
+import { z } from "zod";
 import { getLocalReaderCourseKey, nonMemberWebTrac } from "@/lib/local-reader/course-key";
 import { inspectPage, inspectTeeInstructions } from "./outdoor-calendar-verification";
 import { noOutdoorBatch } from "./outdoor-parked-source";
@@ -42,18 +44,57 @@ export function municipalCalendarReview(scheduled: boolean) {
 type MunicipalCourse = { name: string; address: string | null; website: string | null; detectedBookingUrl: string | null };
 type Page = { html: string; finalUrl: string };
 type Read = (url: string) => Promise<Page>;
-async function readSite(url: string) {
-  const result = await tryBackgroundProviderRead(new URL(url).hostname.replace(/^www\./, ""),
-    () => readOfficialOutdoorPage(url, url));
-  if (!result.acquired) throw new Error("Official site busy");
-  return result.value;
+class MunicipalCapacityBusy extends Error {}
+
+// Wait outside the transaction. Only a lost slot can retry here. Once a
+// worker has made the request, never repeat it on an error or a denial.
+type Claim = (family: string, run: () => Promise<Page>) => Promise<{acquired:true; value:Page} | {acquired:false}>;
+export async function readMunicipalSite(url: string, claim: Claim = tryBackgroundProviderRead,
+  pause: (ms: number) => Promise<void> = wait) {
+  const family = new URL(url).hostname.replace(/^www\./, "");
+  for (const delay of [0, 500, 1000, 2000, 3000]) {
+    if (delay) await pause(delay);
+    const result = await claim(family, () => readOfficialOutdoorPage(url, url));
+    if (result.acquired) return result.value;
+  }
+  throw new MunicipalCapacityBusy();
+}
+
+const municipalDeferral = z.object({
+  type: z.literal("municipal-calendar-deferred"),
+  courseId: z.string(), incidentId: z.string(), cycle: z.number().int(), revision: z.number().int(),
+  updated: z.number().int(),
+  reason: z.enum(["MUNICIPAL_CAPACITY_BUSY","MUNICIPAL_SITE_UNAVAILABLE","MUNICIPAL_LINK_UNCONFIRMED"]),
+}).strict();
+type Binding = {id:string; incidentId:string; cycle:number; revision:number; updatedAt:Date; family:string};
+
+// This only explains a deferral to the scheduling process. It can never
+// certify a source or authorize a monitoring or incident update.
+export function municipalDeferralReason(message: unknown, venue: Binding) {
+  const result = municipalDeferral.safeParse(message);
+  if (!result.success || venue.family !== "WEBTRAC") return null;
+  const m = result.data;
+  return m.courseId === venue.id && m.incidentId === venue.incidentId && m.cycle === venue.cycle &&
+    m.revision === venue.revision && m.updated === +venue.updatedAt ? m.reason : null;
+}
+
+export async function municipalPreflight(c: MunicipalCourse & Binding, read: Read = readMunicipalSite) {
+  let reason: z.infer<typeof municipalDeferral>["reason"];
+  try {
+    if (await confirmMunicipalCalendar(c, read)) return null;
+    reason = "MUNICIPAL_LINK_UNCONFIRMED";
+  } catch (error) {
+    reason = error instanceof MunicipalCapacityBusy ? "MUNICIPAL_CAPACITY_BUSY" : "MUNICIPAL_SITE_UNAVAILABLE";
+  }
+  return {type:"municipal-calendar-deferred" as const, courseId:c.id, incidentId:c.incidentId,
+    cycle:c.cycle, revision:c.revision, updated:+c.updatedAt, reason};
 }
 const words = (s: string) => s.toLowerCase().replace(/\bstreet\b/g,"st").replace(/[^a-z0-9]+/g," ").trim();
 
 // Only the town's official instructions can associate a city-wide tenant
 // without a course selector with one physical golf course. Never substitute
 // a member URL or generate a destination from the town name.
-export async function confirmMunicipalCalendar(c: MunicipalCourse, read: Read = readSite) {
+export async function confirmMunicipalCalendar(c: MunicipalCourse, read: Read = readMunicipalSite) {
   const target = c.detectedBookingUrl;
   if (!target || !c.website || !c.address || !getLocalReaderCourseKey(target) || !URL.canParse(c.website)) return false;
   const provider = new URL(target), root = new URL(c.website);

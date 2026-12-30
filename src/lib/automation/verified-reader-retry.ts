@@ -2,6 +2,7 @@ import { isChronogolfMetadata } from "@/lib/adapters/chronogolf";
 import { getActiveAccessRecipe, matchesSavedCpsCalendar } from "@/lib/course-discovery/service";
 import { chronogolfRecipeBookingUrl } from "@/lib/course-discovery/chronogolf-source";
 import { getLocalReaderCourseKey, getLocalReaderCourseVerification } from "@/lib/local-reader/service";
+import { nonMemberWebTrac } from "@/lib/local-reader/course-key";
 import { isCanonicalLegacyOutdoorOffering } from "@/lib/searches/course-monitoring-target";
 import { assessAutomationPlaybook } from "./course-monitoring-playbook";
 import { lastSuccessUsedReader, type ActiveAutomationSearch } from "./db-service";
@@ -36,13 +37,18 @@ export async function verifiedReaderRetry(
   const tenFore = /^https:\/\/fox\.tenfore\.golf\/([a-z0-9][a-z0-9-]{0,127})\/?$/u.exec(source);
   const webTrac = /^https:\/\/([a-z0-9-]+\.myvscloud\.com)\/webtrac\/web\/search\.html(?:\?module=GR&secondarycode=([1-9]\d{0,8})&numberofholes=(9|18))?$/u.exec(source);
   const scoped = Boolean(webTrac?.[2]);
-  if (webTrac) {
+  const town = course.providerFamilyKey === "WEBTRAC" && URL.canParse(source) ? new URL(source) : null;
+  const nonMember = town && town.searchParams.size === 3 && nonMemberWebTrac(town);
+  const webTracHost = nonMember ? town.hostname : webTrac?.[1];
+  if (webTracHost) {
     // A multi-course tenant requires the same reviewed course and round on
     // the saved link, signed verification and every independent alert job.
     const metadata = course.bookingMetadata;
     if (!metadata || typeof metadata !== "object" || !("provider" in metadata) ||
         metadata.provider !== "WEBTRAC" || !("bookingBaseUrl" in metadata)) return null;
-    if (scoped) {
+    if (nonMember) {
+      if (metadata.bookingBaseUrl !== source || "courseCode" in metadata || "roundHoles" in metadata) return null;
+    } else if (scoped && webTrac) {
       if (metadata.bookingBaseUrl !== source || !("courseCode" in metadata) ||
           metadata.courseCode !== webTrac[2] || !("roundHoles" in metadata) ||
           metadata.roundHoles !== Number(webTrac[3])) return null;
@@ -69,13 +75,13 @@ export async function verifiedReaderRetry(
         !("bookingBaseUrl" in metadata) || metadata.bookingBaseUrl !== source ||
         !("facilityIds" in metadata) || !Array.isArray(metadata.facilityIds) ||
         metadata.facilityIds.length !== 1 || metadata.facilityIds[0] !== Number(teeItUp[1])) return null;
-  } else if (tenFore || webTrac) {
+  } else if (tenFore || webTracHost) {
     if(tenFore && course.providerFamilyKey==="TENFORE" && course.monitoringMode==="LOCAL_READER_ONLY" &&
         course.automationReason==="CAPTCHA_OR_QUEUE" && course.bookingAccessMode==="CAPTCHA_OR_QUEUE" &&
         !course.activeAccessRecipeId && course.automationEligibility==="NEEDS_REVIEW" &&
         search.trafficClass==="TEST" && await reopenedOutdoorCheck(prisma,search,preference,source,now)) return source;
     if (course.monitoringMode !== "LOCAL_READER_ONLY" || course.providerFamilyKey !== (tenFore ? "TENFORE" : "WEBTRAC") ||
-        course.activeAccessRecipeId || course.bookingAccessMode !== (scoped ? "PUBLIC_SIGNED_OUT" : "CAPTCHA_OR_QUEUE") ||
+        course.activeAccessRecipeId || course.bookingAccessMode !== (scoped || nonMember ? "PUBLIC_SIGNED_OUT" : "CAPTCHA_OR_QUEUE") ||
         course.automationEligibility !== "NEEDS_REVIEW" || course.automationReason !== "OTHER" ||
         (offering && (!offering.active || offering.publicAccessStatus !== "PUBLIC" ||
           (offering.bookingUrl && offering.bookingUrl !== source)))) return null;
@@ -86,8 +92,8 @@ export async function verifiedReaderRetry(
   // server request hit a challenge. Never change the server access policy.
   const browserOnly = cps && course.bookingAccessMode === "CAPTCHA_OR_QUEUE" &&
     course.automationEligibility === "NEEDS_REVIEW" && course.automationReason === "CAPTCHA_OR_QUEUE";
-  if (!publicRead && !browserOnly && !tenFore && !webTrac && !localChronogolf) return null;
-  if (!teeItUp && !cps && !tenFore && !webTrac && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
+  if (!publicRead && !browserOnly && !tenFore && !webTracHost && !localChronogolf) return null;
+  if (!teeItUp && !cps && !tenFore && !webTracHost && !/^https:\/\/(?:www\.)?chronogolf\.com\/club\/[a-z0-9-]+\/?$/u.test(source)) return null;
   const date = search.date.toISOString().slice(0, 10);
   let url = source;
   if (course.activeAccessRecipeId && !cps) {
@@ -102,7 +108,7 @@ export async function verifiedReaderRetry(
   }
   const key = getLocalReaderCourseKey(url);
   if (tenFore ? key !== "tenfore:" + tenFore[1] :
-      webTrac ? key !== "webtrac:" + webTrac[1] :
+      webTracHost ? key !== "webtrac:" + webTracHost :
       !key?.startsWith(teeItUp ? "teeitup:" : cps ? "cps:" : "chronogolf:")) return null;
   if (status.state === "HEALTHY" && incident.status === "RESOLVED") {
     const at = status.lastSuccessfulAt;
@@ -129,7 +135,7 @@ export async function verifiedReaderRetry(
       !status.nextAutomaticAttemptAt || status.nextAutomaticAttemptAt > now) return null;
   const playbook = assessAutomationPlaybook(incident.attemptLedger, incident.cycle);
   if (playbook.conclusion !== "INCOMPLETE" ||
-      (scoped ? playbook.nextStage !== "OFFICIAL_IDENTITY" :
+      (scoped || nonMember ? playbook.nextStage !== "OFFICIAL_IDENTITY" :
         (teeItUp || tenFore || webTrac || localChronogolf) && playbook.nextStage !== "INDEPENDENT_CONFIRMATION")) return null;
 
   const fence = Math.max(...[status.lastFailureAt, status.lastSuccessfulAt, status.revalidationRequestedAt,
@@ -139,7 +145,7 @@ export async function verifiedReaderRetry(
   const verification = await getLocalReaderCourseVerification({
     courseId, bookingUrl: url, targetDate: date, players: search.players, notBefore: new Date(fence + 1),
   });
-  if (verification?.status !== "COMPLETED" || (webTrac && verification.readerVersion !== "webtrac-rendered-v2") ||
+  if (verification?.status !== "COMPLETED" || (webTracHost && verification.readerVersion !== "webtrac-rendered-v2") ||
       !(verification.observedAt <= now) ||
       !(verification.observedAt.getTime() > fence)) return null;
   return url;
