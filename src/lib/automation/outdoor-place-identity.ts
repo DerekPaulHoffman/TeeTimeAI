@@ -10,7 +10,7 @@ export type OutdoorPlaceIdentity={name:string;address:string|null;googlePlaceId:
 export type OutdoorPlaceIdentityResult={kind:"NO_CORROBORATED_VENUE"|"PLACE_WITHOUT_WEBSITE"|"SOURCE_UNAVAILABLE"|"PLACE_IDENTITY_CHANGED"|"PLACE_TEMPORARILY_CLOSED"}|
   {kind:"MATCHING_OFFICIAL_WEBSITE";website:string};
 export type OutdoorPlaceIdentityDependencies={googleFetch?:typeof fetch;publicFetch?:typeof fetch;signal?:AbortSignal;deadlineAt?:Date;
-  independentOmahaSite?:boolean};
+  independentOmahaSite?:boolean; onCityWebsite?:()=>void};
 
 const placeId=(value:string|null)=>value?.trim().replace(/^places\//u,"")??null;
 
@@ -153,6 +153,14 @@ export async function inspectOutdoorPlaceIdentity(input:OutdoorPlaceIdentity,dep
       return {kind:"NO_CORROBORATED_VENUE"};
     if(place.businessStatus==="CLOSED_TEMPORARILY")return {kind:"PLACE_TEMPORARILY_CLOSED"};
     if(!place.websiteUri)return {kind:"PLACE_WITHOUT_WEBSITE"};
+    // A city website is not a replacement. A confirmed, operating public
+    // venue can still be checked in the independent municipal tee sheet.
+    if(deps.independentOmahaSite && address && place.businessStatus==="OPERATIONAL" &&
+        /, Omaha, NE 68\d{3}, USA$/.test(identity.address??"") &&
+        /^https?:\/\/parks\.(?:omaha\.gov|cityofomaha\.org)\/[a-z0-9/_-]*$/iu.test(place.websiteUri)) {
+      deps.onCityWebsite?.();
+      return {kind:"NO_CORROBORATED_VENUE"};
+    }
     // A literal map-area address can establish an exact no-site observation.
     // It never supplies the independent physical-street proof for a website.
     if(!address)return {kind:"NO_CORROBORATED_VENUE"};

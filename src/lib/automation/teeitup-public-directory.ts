@@ -76,6 +76,11 @@ export async function publicFacilityIdentity(
   course:Pick<TeeItUpPublicSourceContext["course"],"name"|"address"|"timeZone">,
   bookingOrigin:string, fetchImpl:typeof fetch=fetch,
 ) {
+  const directory=await publicFacilities(bookingOrigin,fetchImpl);
+  return directory===null ? null : resolveTeeItUpFacilityIdentity(course,directory);
+}
+
+export async function publicFacilities(bookingOrigin:string, fetchImpl:typeof fetch=fetch):Promise<unknown> {
   const alias=/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.book\.teeitup\.(?:com|golf)$/.exec(bookingOrigin)?.[1];
   if (!alias) return null;
   const endpoint = `https://phx-api-be-east-1b.kenna.io/alias/${alias}/facilities`;
@@ -84,7 +89,7 @@ export async function publicFacilityIdentity(
     redirect: "error",
   }, fetchImpl);
   if (!response.ok) throw providerHttpError("TeeItUp public directory", response);
-  return resolveTeeItUpFacilityIdentity(course, await response.json());
+  return response.json();
 }
 
 function safeUrl(value: string) {

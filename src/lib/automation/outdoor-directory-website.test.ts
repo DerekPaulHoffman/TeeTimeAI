@@ -54,6 +54,24 @@ function setup(){
   return {...tx,db,transaction,run};
 }
 
+it("can pass a matching city listing to a calendar review without changing a website",async()=>{
+  const x=setup(),check=vi.fn(async()=>{});
+  x.course.findFirst.mockReset().mockResolvedValue({id:venue.id,timeZone:"America/Chicago"});
+  lookup.mockImplementation(async(_,deps)=>{
+    deps?.onCityWebsite?.();
+    return {kind:"NO_CORROBORATED_VENUE"};
+  });
+  expect(await recoverDirectoryWebsite(x.db,venue,notice,previous,()=>true,check)).toBe(false);
+  expect(check).toHaveBeenCalledExactlyOnceWith({checked,next,job:"current",priorJob:"prior",observed:next});
+  x.googlePlaceReview.findFirst.mockResolvedValueOnce({id:"active"});
+  await recoverDirectoryWebsite(x.db,venue,notice,previous,()=>true,check);
+  x.course.findFirst.mockResolvedValueOnce({id:venue.id,timeZone:"America/New_York"});
+  await recoverDirectoryWebsite(x.db,venue,notice,previous,()=>true,check);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(x.transaction).not.toHaveBeenCalled();
+  expect(x.course.updateManyAndReturn).not.toHaveBeenCalled();
+});
+
 it("requires two signed directory notices and an independent site for a website-only update",async()=>{
   const db=setup();
   expect(await db.run()).toBe(true);

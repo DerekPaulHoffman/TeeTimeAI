@@ -15,12 +15,16 @@ export type TeeItUpMetadata = {
   aliases: string[];
   bookingBaseUrl: string;
   facilityIds?: number[];
-  // Only persisted for a directory observed on the public booking page.
+  // Preserve a verified public directory mapping across later checks.
   // Never derive an alternate tenant by stripping a suffix from a URL.
   publicDirectory?: { alias: string; courseId: string };
 };
 
 type TeeItUpFacility = {
+  isSimulator?: boolean;
+  locality?: string;
+  region?: string;
+  country?: string;
   id?: number;
   courseId?: string;
   name?: string;
@@ -94,7 +98,9 @@ export function isTeeItUpMetadata(value: unknown): value is TeeItUpMetadata {
     if (!directory || typeof directory.alias !== "string" ||
         !/^[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?$/u.test(directory.alias) ||
         typeof directory.courseId !== "string" || !/^[a-f0-9]{24}$/u.test(directory.courseId) ||
-        aliases.length !== 1 || aliases[0] !== directory.alias + "-public" ||
+        aliases.length !== 1 || (aliases[0] !== directory.alias + "-public" &&
+          !(aliases[0]==="city-of-omaha" && directory.alias===aliases[0] &&
+            metadata.bookingBaseUrl==="https://city-of-omaha.book.teeitup.com/?course="+bookingUrl.facilityId)) ||
         !bookingUrl.facilityId || parseTeeItUpV2PublicSource(metadata.bookingBaseUrl)) return false;
   }
 
@@ -158,6 +164,10 @@ export async function fetchTeeItUpTeeSheet(input: {
   let bookingWindowEvidence: BookingWindowEvidence | null = null;
   const targetDate = formatDate(input.date);
   const directory = input.metadata.publicDirectory;
+  const municipal = directory?.alias==="city-of-omaha" && input.metadata.aliases[0]===directory.alias;
+  const read:typeof fetch=municipal
+    ? (url,init)=>fetchImpl(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"})
+    : fetchImpl;
   if (directory && resolvedPublicApiAlias !== undefined && resolvedPublicApiAlias !== directory.alias) {
     throw new Error("TeeItUp public directory conflicts with the verified source");
   }
@@ -167,7 +177,7 @@ export async function fetchTeeItUpTeeSheet(input: {
     const facilityResolution = await fetchFacilities(
       alias,
       aliasBookingBaseUrl,
-      input.timeZone ?? "America/New_York", fetchImpl, resolvedPublicApiAlias ?? directory?.alias
+      input.timeZone ?? "America/New_York", read, resolvedPublicApiAlias ?? directory?.alias
     );
     const discoveredFacilities = facilityResolution.facilities;
     const facilities = input.metadata.facilityIds
@@ -194,6 +204,8 @@ export async function fetchTeeItUpTeeSheet(input: {
       throw new Error("TeeItUp returned an invalid facility identifier");
     }
     if (directory && (!input.timeZone || facilities.length !== 1 || facilities[0].courseId !== directory.courseId ||
+        (municipal && (input.timeZone!=="America/Chicago" || facilities[0].isSimulator!==false ||
+          facilities[0].locality!=="Omaha" || facilities[0].region!=="NE" || facilities[0].country!=="US")) ||
         facilities[0].timeZone !== input.timeZone ||
         discoveredFacilities.filter(facility => facility.courseId === directory.courseId).length !== 1)) {
       throw new Error("TeeItUp public directory no longer matches the selected course");
@@ -207,8 +219,11 @@ export async function fetchTeeItUpTeeSheet(input: {
       facilityResolution.apiAlias,
       input.date,
       facilityIds,
-      aliasBookingBaseUrl, fetchImpl, alias
+      aliasBookingBaseUrl, read, alias
     );
+    if(municipal && (daySlots.length!==1 || daySlots[0]?.courseId!==directory.courseId ||
+        !Array.isArray(daySlots[0].teetimes) || daySlots[0].teetimes.some(slot=>slot?.courseId!==directory.courseId)))
+      throw Error("TeeItUp municipal inventory does not match the verified course");
     const facilityByCourseId = new Map(
       facilities
         .filter((facility) => facility.courseId)
@@ -305,10 +320,13 @@ export async function fetchTeeItUpTeeSheet(input: {
     }
   }
 
+  const targetDateStatus=bookingWindowEvidence ? "NOT_OPEN" :
+    !incompleteAvailability && observedPublicTargetDate ? "OPEN" : "UNKNOWN";
   return {
-    slots,
-    targetDateStatus:
-      bookingWindowEvidence ? "NOT_OPEN" : !incompleteAvailability && observedPublicTargetDate ? "OPEN" : "UNKNOWN",
+    // A city pause can accompany stale slot rows. Slot-only consumers
+    // must not be able to use those rows after an initial verification.
+    slots:municipal && targetDateStatus!=="OPEN" ? [] : slots,
+    targetDateStatus,
     bookingWindowEvidence
   };
 }

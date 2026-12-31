@@ -432,6 +432,15 @@ it("binds an observed access challenge to the verifier's own signed course, date
   expect(await lookup({...waiting,resultExpiresAt:lateJob.resultExpiresAt},now-1)).toBeUndefined();
   expect(await lookup()).toEqual({state:"observed",job:job.id,url:bookingUrl,observed:now,
     reason:"READER_ACCESS_CHALLENGE",checked:now+520000});
+  for(const hours of ["23","23.999722222222225"]) {
+    const pageUrl=bookingUrl+"?TeeOffTimeMin=0&TeeOffTimeMax="+hours;
+    const filtered={...result,pageUrl};
+    expect(signedCpsBarrier(venue,{...job,result:filtered},check,before,after)).toBe("READER_ACCESS_CHALLENGE");
+    expect(await lookup({result:filtered})).toMatchObject({state:"observed",url:bookingUrl,reason:"READER_ACCESS_CHALLENGE"});
+    for(const bad of [pageUrl+"&other=1",pageUrl.replace("town.","elsewhere."),pageUrl.replace("town.","user@town."),
+        pageUrl.replace("Min=0","Min=1")])
+      expect(await lookup({result:{...result,pageUrl:bad}})).toBeUndefined();
+  }
   expect(await lookup({},now+600000)).toBeUndefined();
   expect(await lookup({},now+1000,{...timeout,revision:8})).toBeUndefined();
   for(const change of [{createdAt:new Date(created+1)},{targetDate:"2026-12-24"},{id:"new"},

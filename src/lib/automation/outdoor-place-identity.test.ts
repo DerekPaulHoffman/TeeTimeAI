@@ -15,6 +15,19 @@ function readers(value:unknown=place(),official=html()){
   return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
 }
 describe("bounded exact outdoor place identity inspection",()=>{
+  it("recognizes only a matching operating city listing and never loads the city site again",async()=>{
+    const c={...identity,name:"Steve Hogan Golf Course",address:"6315 N 30th St, Omaha, NE 68111, USA"};
+    const row={...place(),displayName:{text:c.name},formattedAddress:c.address,
+      websiteUri:"https://parks.omaha.gov/golf-course/"};
+    const check=vi.fn();
+    for(const item of [row,{...row,businessStatus:"CLOSED_TEMPORARILY"},{...row,id:"another-place"},
+        {...row,formattedAddress:identity.address},{...row,websiteUri:"https://parks.omaha.gov/golf?token=no"}]){
+      const deps=readers(item);
+      await inspectOutdoorPlaceIdentity(c,{...deps,independentOmahaSite:true,onCityWebsite:check});
+      expect(deps.publicFetch).not.toHaveBeenCalled();
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+  });
   it("accepts a neutral home title or welcome heading only with an exact venue title or H1",async()=>{
     const welcome=html().replace("<h1>","<h1>Welcome to ");
     const home=welcome.replace(/<title>.*?<\/title>/u,"<title>Home</title>");

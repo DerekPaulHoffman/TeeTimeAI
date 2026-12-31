@@ -24,6 +24,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
+import {cityCalendarSweep,cityContact,retryCityHandoff,saveCityObservation,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
@@ -256,6 +257,8 @@ async function main() {
   const before=new Date();
   const accessChecks=new Map<string,CpsCheck|CpsTimeout|MunicipalCheck|null>();
   const blockedSheets=new Set<string>();
+  const cityTickets:CityTicket[]=[];
+  const cityWaiting=new Set<string>();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
   const clubDeferrals=new Map<string,ReturnType<typeof clubDeferralReason>>();
   const run = (batch:{id:string;name:string}[],reconfirm=false) => new Promise<string|null>((resolve,reject)=>{
@@ -265,6 +268,8 @@ async function main() {
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
+        OUTDOOR_CITY_REVIEWS:!reconfirm && scheduled ?
+          JSON.stringify(cityTickets.filter(row=>batch.some(c=>c.id===row.id))) : "",
         OUTDOOR_OPENING_RELEASE:!reconfirm && scheduled ? runtime : "",
         OUTDOOR_ALTERNATE_OPENING:!reconfirm && scheduled && !confirming && batch.length===1
           ? alternate.get(batch[0].id)??"" : "",
@@ -355,11 +360,14 @@ async function main() {
   };
   const runnable=[...direct];
   const countyRead=countyPortalSweep();
+  const citySweep=cityCalendarSweep();
+  const cityDate=new Date(plannedAt.toISOString().slice(0,10)+"T00:00:00Z");
+  cityDate.setUTCDate(cityDate.getUTCDate()+1);
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
     {countyRead,observe:source=>evidence.set(venue.id,source),
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
   for(const c of actionable) {
-    const previous=prior[c.id], venue=courses.find(v=>v.id===c.id);
+    const previous=review?.attempts[c.id]??prior[c.id], venue=courses.find(v=>v.id===c.id);
     if(confirming && arrived.has(c.id))continue;
     if(venue?.outdoor) {
       if(!confirming) runnable.push(c);
@@ -373,7 +381,24 @@ async function main() {
     const notice=evidence.get(c.id);
     if(scheduled && venue && notice?.kind==="directoryAccessNotice" &&
         await recoverDirectoryWebsite(prisma,venue,notice,previous,
-          ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain")).catch(()=>{
+          ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),async proof=>{
+            const contact=await cityContact(prisma,venue);
+            if(!contact)return;
+            const found=await citySweep({...venue,...contact},cityDate);
+            evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status}});
+            if(found.status!=="OPENINGS")return;
+            // Up to eight reviews can share the directory, but only five
+            // can start tests. Leave the others due for the next rotation.
+            cityWaiting.add(c.id);
+            if(runnable.length>=5 || runnable.some(pick=>pick.name===c.name) || !enabled() ||
+                git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
+            const ticket={...proof,id:c.id,incidentId:venue.incidentId,cycle:venue.cycle,revision:venue.revision,
+              day:found.day,readAt:Date.now(),facility:found.facility,providerCourse:found.providerCourse};
+            if(!await saveCityObservation(prisma,ticket,venue.updatedAt,runtime,new Date()))return;
+            cityWaiting.delete(c.id);
+            cityTickets.push(ticket);
+            runnable.push(c);
+          }).catch(()=>{
             console.warn("Alternate course website unconfirmed",venue.name);
             return false;
           })) {
@@ -448,6 +473,7 @@ async function main() {
       .catch(()=>console.warn("Opening confirmation deferred to the next rotation."));
   }
   for(const c of picks) {
+    if(cityWaiting.has(c.id))continue;
     const candidateFailed=failed && runnable.some(v=>v.id===c.id);
     const probes=verifiedSearch && runnable.some(v=>v.id===c.id) ?
       await prisma.courseProbe.findMany({where:{teeSearchId:verifiedSearch,courseId:c.id,observedAt:{gte:before,lte:new Date()},
@@ -456,6 +482,13 @@ async function main() {
       orderBy:[{observedAt:"desc"},{id:"desc"}],take:3,
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
+    const previous=review?.attempts[c.id]??prior[c.id];
+    const retry=retryCityHandoff(previous,cityTickets.find(row=>row.id===c.id),probes.length,status?.state,Date.now());
+    if(retry) {
+      prior[c.id]=retry;
+      console.log(c.name,"Calendar verification did not start. Retrying on the next rotation.");
+      continue;
+    }
     const venue=courses.find(v=>v.id===c.id);
     const browser=follow.find(v=>v.id===c.id && v.family==="GOLFNOW");
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
@@ -487,7 +520,6 @@ async function main() {
     }
     let barrierChecked:number|undefined;
     const check=accessChecks.get(c.id);
-    const previous=review?.attempts[c.id]??prior[c.id];
     const delayed=confirming ? arrived.get(c.id) :
       !probes.length && !candidateFailed && venue && check?.type==="cps-access-timeout"
         ? await reconcileCpsTimeout(prisma,venue,check,before).catch(()=>undefined) : undefined;
@@ -503,7 +535,7 @@ async function main() {
       evidence.set(c.id,reason==="READER_ACCESS_CHALLENGE" ? {kind:"challenge",reason,observed,url,job}
         : {kind:"redirect",reason,observed,url,job});
     }
-    else if(confirming && sources.has(c.id)) outcome=sources.get(c.id)!;
+    else if(confirming && sources.has(c.id) && !probes.length && !candidateFailed) outcome=sources.get(c.id)!;
     else if(!probes.length && venue && !candidateFailed) {
       const job=await prisma.localReaderJob.findFirst({where:{courseId:c.id,purpose:"COURSE_VERIFICATION",teeSearchId:null,players:2,
         claimedAt:{gte:before}},select:{id:true,courseKey:true,status:true,deviceId:true,bookingUrl:true,

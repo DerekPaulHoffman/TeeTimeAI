@@ -33,16 +33,17 @@ export async function loadOperatorSourceWatches(
     denied.length ? omahaReaderHistory(database, now).catch(() => undefined) : undefined,
   ]);
   const display = new Map<string, DisplayWatch>(verified);
-  if (history) for (const course of denied) {
+  for (const course of denied) {
     const watch = verified.get(course.id);
     if (!watch) continue;
-    const { previous, failures } = history;
+    const { previous, failures } = history??{};
     const row: DisplayWatch = { ...watch };
     if (previous && previous >= +course.updatedAt && previous < watch.checked) row.previousPauseAt = previous;
     // A different attempt (even on the same directory) cannot explain this check.
     const source = evidence.get(course.id);
+    if (source?.kind==="directoryAccessNotice" && source.calendar) row.calendar=source.calendar;
     if (source?.kind === "directoryProbe") {
-      const failure = failures.get(source.job);
+      const failure = failures?.get(source.job);
       if (failure && failure.observed === source.observed && failure.observed >= +course.updatedAt)
         row.readDiagnostic = failure.diagnostic;
     }

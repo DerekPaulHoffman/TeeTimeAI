@@ -35,6 +35,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
   return reason === "DIRECTORY_ACCESS_NOTICE" || reason === "DIRECTORY_READ_DENIED" || reason === "DIRECTORY_SERVER_DENIED";
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
+  calendar?: {day:string;status:"IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS"|"OPENINGS"};
   seasonRetry?: "CAPACITY_BUSY" | "UNREAD";
   seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number; springYear?:number };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
@@ -146,6 +147,15 @@ export function currentSourceWatch(
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
   let message = messages[row.reason];
+  if(row.reason==="DIRECTORY_ACCESS_NOTICE" && row.calendar) {
+    const {day,status}=row.calendar;
+    message="The city directory requested verification. "+({
+      IDENTITY_UNCONFIRMED:"The provider listing could not be matched to this course.",
+      UNCONFIRMED:"The provider could not confirm a calendar for "+day+".",
+      NO_OPENINGS:"No two-player openings appeared on the provider calendar for "+day+".",
+      OPENINGS:"The provider listed openings for "+day+". Monitoring still needs verification.",
+    })[status];
+  }
   if(row.providerPause && row.springYear)
     message="Closed for the season. The booking page says the course expects to reopen in spring "+row.springYear+".";
   else if(row.providerPause && row.ratesDay)message+=" The course lists December "+row.ratesDay+" as its usual closing date.";

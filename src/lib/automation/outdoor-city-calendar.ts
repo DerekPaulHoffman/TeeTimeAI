@@ -1,0 +1,173 @@
+import {z} from "zod";
+import type {Prisma} from "@prisma/client";
+import {fetchTeeItUpTeeSheet} from "../adapters/teeitup";
+import {haveCompatibleTeeItUpCourseNames,resolveTeeItUpFacilityIdentity} from "../adapters/teeitup-facility-identity";
+import {completeUSAddress} from "../course-discovery/teeitup-official-identity";
+import {directoryFor} from "../local-reader/outdoor-directory";
+import {publicFacilities} from "./teeitup-public-directory";
+import type {Attempt} from "./outdoor-recovery";
+
+// This is the municipal booking tenant. Never construct a hostname from a
+// course, a search hit or a directory error. Resolve facility IDs afresh.
+const alias="city-of-omaha";
+const origin="https://city-of-omaha.book.teeitup.com";
+const zone="America/Chicago";
+const id=z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const stamp=z.number().int().positive();
+const ticket=z.object({id,incidentId:id,cycle:stamp,revision:z.number().int().nonnegative(),
+  checked:stamp,next:stamp,job:id,priorJob:id,observed:stamp,readAt:stamp,day:z.iso.date(),
+  facility:z.number().int().positive(),providerCourse:z.string().regex(/^[a-f0-9]{24}$/)}).strict()
+  .refine(t=>t.job!==t.priorJob && t.checked<t.next && t.checked<t.observed && t.observed<=t.readAt);
+export type CityTicket=z.infer<typeof ticket>;
+
+// A child can finish without accepting a particular course (even if it
+// produced a search for a sibling). Allow one new read on the next tick.
+// Preserve the old watch's check time and deadline, never extend them.
+export function retryCityHandoff(previous:Attempt|undefined,proof:CityTicket|undefined,
+    probeCount:number,state:string|undefined,now:number):Attempt|undefined {
+  if(!proof || probeCount || state!=="ENGINEERING_VERIFICATION_NEEDED" ||
+      previous?.sourceReview!==1 || previous.outcome!=="DIRECTORY_ACCESS_NOTICE" ||
+      previous.checked!==proof.checked || previous.cityRetry)return;
+  return {...previous,cityRetry:1,reviewRetryAt:now+300000};
+}
+
+const observationVersion="outdoor-city-calendar-v1";
+// A fresh inventory read can share the hour's signed directory after a
+// crash. Replaying a ticket must never refresh its five-minute deadline.
+const receiptId=(t:CityTicket)=>observationVersion+"-"+t.id+"-"+t.job+"-"+t.readAt;
+const evidence=(t:CityTicket,updatedAt:Date)=>({review:t,updatedAt:updatedAt.toISOString(),origin,
+  source:"MATCHING_CITY_PLACE",outcome:"DATED_PUBLIC_OPENINGS"});
+
+// Keep only a bounded discovery receipt. A handoff can select evidence but
+// cannot attest to an observed directory, venue or inventory on its own.
+export async function saveCityObservation(db:Pick<Prisma.TransactionClient,"automationRun">,review:CityTicket,
+    updatedAt:Date,runtime:string,at:Date) {
+  const t=ticket.parse(review);
+  if(!/^[a-f0-9]{40}$/.test(runtime) || +updatedAt>t.checked || t.readAt>+at ||
+      +at-t.readAt>300000 || +at-t.observed>3600000)return false;
+  await db.automationRun.createMany({skipDuplicates:true,data:[{id:receiptId(t),promptVersion:observationVersion,
+    status:"COMPLETED",outcome:"public_openings",runtimeVersion:runtime,startedAt:at,completedAt:at,audit:evidence(t,updatedAt)}]});
+  return hasCityObservation(db,t,updatedAt,runtime,at);
+}
+
+export async function hasCityObservation(db:Pick<Prisma.TransactionClient,"automationRun">,review:CityTicket,
+    updatedAt:Date,runtime:string|undefined,at:Date) {
+  if(!runtime || !/^[a-f0-9]{40}$/.test(runtime) || review.readAt>+at || +at-review.readAt>300000)return false;
+  return !!await db.automationRun.findFirst({where:{id:receiptId(review),promptVersion:observationVersion,
+    status:"COMPLETED",outcome:"public_openings",runtimeVersion:runtime,
+    completedAt:{gte:new Date(review.readAt),lte:at},
+    audit:{equals:evidence(review,updatedAt)}},select:{id:true}});
+}
+
+export function cityTickets(value:string|undefined,selected:string[]) {
+  if(!value)return new Map<string,CityTicket>();
+  if(value.length>6000)throw Error("Invalid city review");
+  const rows=z.array(ticket).max(5).parse(JSON.parse(value));
+  if(rows.some(row=>!selected.includes(row.id)) || new Set(rows.map(r=>r.id)).size!==rows.length)
+    throw Error("City review selection changed");
+  return new Map(rows.map(row=>[row.id,row]));
+}
+
+type Venue={id:string;name:string;website:string|null;address:string|null;
+  latitude?:number;longitude?:number;phone?:string|null};
+export async function cityContact(db:Pick<Prisma.TransactionClient,"course">,c:Venue & {updatedAt:Date}) {
+  return db.course.findFirst({where:{id:c.id,updatedAt:c.updatedAt,timeZone:zone},
+    select:{latitude:true,longitude:true,phone:true}});
+}
+
+function telephone(value:unknown) {
+  if(typeof value!=="string" || !/^\+?[\d ().-]{10,28}$/.test(value))return;
+  const digits=value.replace(/\D/g,"").replace(/^1(?=\d{10}$)/,"");
+  if(/^[2-9]\d{2}[2-9]\d{6}$/.test(digits))return digits;
+}
+
+// The provider sometimes prints a six-digit US postal code. A real five-
+// digit conflict is never tolerated. Verify the separate, unique public
+// phone and point within the same 175 m limit as the exact place lookup.
+// Neither address is edited or persisted here.
+function corroboratedStreet(c:Venue,directory:unknown[]) {
+  const expected=c.address && completeUSAddress(c.address),number=telephone(c.phone);
+  const {latitude,longitude}=c;
+  if(!expected || !number || typeof latitude!=="number" || typeof longitude!=="number" ||
+      Math.abs(latitude)>90 || Math.abs(longitude)>180)return;
+  const rows=z.array(z.object({id:z.number(),name:z.string(),address:z.string(),phone:z.unknown(),
+    location:z.unknown(),timeZone:z.string()})).safeParse(directory);
+  if(!rows.success)return;
+  const names=rows.data.filter(r=>haveCompatibleTeeItUpCourseNames(c.name,r.name));
+  const row=names[0];
+  if(names.length!==1 || !row || row.name!==c.name || row.timeZone!==zone || telephone(row.phone)!==number ||
+      rows.data.filter(r=>telephone(r.phone)===number).length!==1)return;
+  const zip=/, Omaha, NE (68\d{4}), US$/.exec(row.address)?.[1];
+  if(!zip || ![...zip].some((_,i)=>zip.slice(0,i)+zip.slice(i+1)===expected.postalCode))return;
+  const address=completeUSAddress(row.address.replace("NE "+zip+", US","NE "+expected.postalCode+", US"));
+  if(!address || address.street!==expected.street || address.locality!==expected.locality || address.region!==expected.region)return;
+  const coordinates=z.tuple([z.number().min(-180).max(180),z.number().min(-90).max(90)]).safeParse(row.location);
+  if(!coordinates.success)return;
+  const [lng,lat]=coordinates.data;
+  const radians=Math.PI/180;
+  const a=Math.sin((lat-latitude)*radians/2)**2+
+    Math.cos(lat*radians)*Math.cos(latitude*radians)*Math.sin((lng-longitude)*radians/2)**2;
+  return 12742000*Math.asin(Math.sqrt(a))<=175 ? row : undefined;
+}
+type Facility={id:number;name:string;address:string;timeZone:string;courseId:string};
+function identify(c:Venue,raw:unknown):Facility|undefined {
+  if(!c.address || directoryFor(c)!=="omaha" || !Array.isArray(raw) || raw.length>100)return;
+  // The municipal park and championship names refer to a single venue.
+  // Require the full street, city, website path and a unique facility even
+  // when the operator's alternate name appears in the provider directory.
+  const names=[c.name];
+  if(c.name==="Benson Championship Golf Course" && c.address==="5333 N 72nd St, Omaha, NE 68134, USA" &&
+      c.website==="https://parks.cityofomaha.org/golf/18-hole-golf-courses/benson")names.push("Benson Park Golf Course");
+  let found:{id:number}|undefined;
+  for(const name of names) {
+    const result=resolveTeeItUpFacilityIdentity({name,address:c.address,timeZone:zone},raw);
+    if(result.status!=="MATCHED") {
+      if(result.reason!=="NO_MATCH")return;
+      continue;
+    }
+    if(found)return;
+    found=result.facility;
+  }
+  const match=found??corroboratedStreet(c,raw);
+  if(!match)return;
+  const row=raw.find(x=>x.id===match.id);
+  if(row?.isSimulator!==false || row.locality!=="Omaha" || row.region!=="NE" || row.country!=="US" ||
+      typeof row.courseId!=="string" || !/^[a-f0-9]{24}$/.test(row.courseId) ||
+      raw.filter(x=>x.courseId===row.courseId).length!==1)return;
+  return {id:row.id,courseId:row.courseId,name:row.name,address:row.address,timeZone:row.timeZone};
+}
+
+// Share only the directory request within a single sweep. Each venue gets
+// its own provider inventory, and the verifier starts a new sweep. A prior
+// pause plus an empty sheet is not evidence that booking has resumed.
+export function cityCalendarSweep(request:typeof fetch=fetch) {
+  let directory:Promise<unknown>|undefined;
+  const read:typeof fetch=(url,init)=>request(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"});
+  return async (c:Venue,date:Date)=>{
+    const day=date.toISOString().slice(0,10);
+    const fail=<T extends "IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS">(status:T)=>({status,day});
+    if(directoryFor(c)!=="omaha")return fail("IDENTITY_UNCONFIRMED");
+    try {
+      const raw=await (directory??=publicFacilities(origin,read));
+      const facility=identify(c,raw);
+      if(!facility)return fail("IDENTITY_UNCONFIRMED");
+      const metadata={aliases:[alias],facilityIds:[facility.id],bookingBaseUrl:origin+"/?course="+facility.id,
+        publicDirectory:{alias,courseId:facility.courseId}};
+      const result=await fetchTeeItUpTeeSheet({courseId:c.id,date,timeZone:zone,players:2,metadata},
+        async (url,init)=>{
+          const target=new URL(String(url));
+          if(target.origin!=="https://phx-api-be-east-1b.kenna.io")throw Error("Unexpected provider");
+          if(target.pathname==="/alias/"+alias+"/facilities")return Response.json(raw);
+          if(target.pathname!=="/v2/tee-times" || target.searchParams.get("facilityIds")!==String(facility.id) ||
+              target.searchParams.get("date")!==day)throw Error("Unexpected facility or date");
+          return read(url,init);
+        },alias);
+      if(result.targetDateStatus!=="OPEN")return fail("UNCONFIRMED");
+      if(!result.slots.some(slot=>slot.courseId===c.id && slot.availableSpots>=2 && slot.startsAt.startsWith(day+"T") &&
+          slot.startsAt.slice(11,16)>="06:00" && slot.startsAt.slice(11,16)<"17:00"))
+        return fail("NO_OPENINGS");
+      return {status:"OPENINGS" as const,day,facility:facility.id,providerCourse:facility.courseId,
+        sheet:{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}};
+    } catch {return fail("UNCONFIRMED");}
+  };
+}

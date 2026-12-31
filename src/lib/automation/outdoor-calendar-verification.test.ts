@@ -207,6 +207,19 @@ describe("county TeeQuest calendars", () => {
   }
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it.each(["Reserve a Tee Time","Reserve Tee Times","Tee Times"])("requires fresh named evidence behind %s",async label=>{
+    const link=direct.replace("Book Tee Times",label);
+    for(const first of [heading+link,heading+button.replace("Book Tee Times",label)]) {
+      const providerPage=provider.replace("2210 E Hangman","2210 East Hangman");
+      const transport=stub(first,heading+link,course.website,child,providerPage,dated.replace(provider,providerPage));
+      expect(await proveOutdoorCalendar(course,date)).toMatchObject({apiMetadata:{sheet:"42-1"}});
+      expect(transport.mock.calls.map(([request])=>request)).toEqual([url,search]);
+    }
+    const conflict=stub(heading+link+direct.replace("/42","/43"));
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    expect(conflict).not.toHaveBeenCalled();
+  });
+
   it.each([[false,page],[true,page],[false,heading+direct],[true,heading+direct]] as const)(
     "proves the exact named, signed-out sheet on the current or linked page %#", async (linked,landing) => {
     const transport = stub(linked ? heading + button : landing,landing);

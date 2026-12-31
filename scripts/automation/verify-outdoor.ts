@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
+import {cityCalendarSweep,cityContact,cityTickets,hasCityObservation,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {currentCityReview} from "@/lib/automation/outdoor-directory-website";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
 import { detachedCpsReview, missingCpsReview } from "@/lib/automation/outdoor-cps-calendar";
@@ -266,7 +268,13 @@ type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 export async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & Partial<Pick<CalendarCandidate,"updatedAt"|"cpsReview"|"missingCps"|"detectedBookingUrl"|"club">>,
-  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cpsUrl?:string;signIn?:{prior:string|null};noteefy?:NoteefyReview}) {
+  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cityReview?:CityTicket;cpsUrl?:string;signIn?:{prior:string|null};noteefy?:NoteefyReview}) {
+  if(source.cityReview && (source.family!=="TEEITUP" || !source.municipal ||
+      candidate.incidentStatus!=="NEEDS_HUMAN" || !candidate.updatedAt ||
+      source.url!=="https://city-of-omaha.book.teeitup.com/?course="+source.cityReview.facility ||
+      candidate.id!==source.cityReview.id || candidate.incidentId!==source.cityReview.incidentId ||
+      candidate.cycle!==source.cityReview.cycle || candidate.revision!==source.cityReview.revision ||
+      !await hasCityObservation(tx,source.cityReview,candidate.updatedAt,process.env.OUTDOOR_OPENING_RELEASE,createdAt)))return false;
   if(source.cpsUrl!==undefined && (!candidate.missingCps || candidate.incidentStatus!=="AUTO_INVESTIGATING" ||
     source.family!=="CPS" || !source.jobId || cpsSearchRoot(source.cpsUrl)!==source.url))return false;
   const repair=source.repair && (candidate.incidentStatus==="AUTO_INVESTIGATING" || candidate.incidentStatus==="NEEDS_HUMAN") && source.family==="PUBLIC_SHEET" && !!source.jobId;
@@ -348,7 +356,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !((source.family==="QUICK18" || source.signIn || candidate.cpsReview || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
+          !((source.family==="QUICK18" || source.signIn || candidate.cpsReview || source.cityReview || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
             incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
@@ -382,6 +390,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
     audit:{...(source.family==="QUICK18" || source.family==="TEEITUP" || cityClub?
         {action:"verified_public_calendar",cycle:incident.cycle+1}:{}),priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
       ...(source.signIn?{priorBookingUrl:source.signIn.prior,officialReadAt:source.observedAt.toISOString()}:{}),
+      ...(source.cityReview?{cityDirectoryJob:source.cityReview.job,providerDay:source.cityReview.day}:{}),
       monitoringProofRecorded:false}}});
   return true;
 }
@@ -405,9 +414,12 @@ export async function verifyOutdoor() {
     return;
   }
   const approved = new Set<string>();
+  const reviews=cityTickets(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1"
+    ? process.env.OUTDOOR_CITY_REVIEWS : undefined,selected);
+  const citySweep=cityCalendarSweep();
   const publicReads=new Map<string,{candidate:CalendarCandidate;
     sheet:NonNullable<Awaited<ReturnType<typeof readCandidateCalendar>>>["sheet"]|NonNullable<ReturnType<typeof countyTeeQuestRead>>;
-    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date}>();
+    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date;cityReview?:CityTicket}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus!=="RESOLVED" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const interruptedRelease=process.env.OUTDOOR_INTERRUPTED_RELEASE;
@@ -496,6 +508,24 @@ export async function verifyOutdoor() {
       if (approved.size >= 5) break;
       if(openingChecks.some(check=>check.id===c.id))continue;
       if (names.length && !names.includes(c.name)) continue;
+      const ticket=reviews.get(c.id);
+      if(ticket) {
+        // A city outage is never permission to attach a saved booking URL.
+        // Re-read both the public facility and dated openings independently.
+        if(c.incidentId===ticket.incidentId && c.cycle===ticket.cycle && c.revision===ticket.revision &&
+            ticket.day===date.toISOString().slice(0,10) && c.timeZone==="America/Chicago" &&
+            await hasCityObservation(prisma,ticket,c.updatedAt,process.env.OUTDOOR_OPENING_RELEASE,now).catch(()=>false) &&
+            await currentCityReview(prisma,c,ticket).catch(()=>false)) {
+          const contact=await cityContact(prisma,c);
+          if(!contact)continue;
+          const found=await citySweep({...c,...contact},date);
+          if(found.status==="OPENINGS" && found.facility===ticket.facility && found.providerCourse===ticket.providerCourse) {
+            publicReads.set(c.id,{candidate:c,sheet:found.sheet,city:null,cityReview:ticket,day:date.toISOString()});
+            approved.add(c.id);
+          }
+        }
+        continue;
+      }
       const m = c.bookingMetadata;
       const readTarget=outdoorReadTarget(c);
       const officialSite=readTarget.website;
@@ -1088,12 +1118,12 @@ export async function verifyOutdoor() {
           const candidate = ready.get(courses[i].courseId);
           const read=publicReads.get(courses[i].courseId);
           if(read) {
-            const {candidate:original,sheet,city,signInReviewAt}=read;
+            const {candidate:original,sheet,city,signInReviewAt,cityReview}=read;
             const url=sheet.metadata.bookingBaseUrl;
             const freshCity=candidate && city ? await currentCityEntry(tx,candidate,createdAt) : null;
             const cityClub=sheet.family==="CHRONOGOLF" && !!city && !!cityClubName(url);
             const municipal=cityClub || (!!candidate && (sheet.family==="TEEITUP" || sheet.family==="TEEQUEST") &&
-              (!!countyCoursePage(candidate) || !!city));
+              (!!countyCoursePage(candidate) || !!city || !!cityReview));
             if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
                 candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
                 candidate.incidentStatus!==original.incidentStatus || date.toISOString()!==read.day ||
@@ -1102,9 +1132,11 @@ export async function verifyOutdoor() {
                 (sheet.family==="CHRONOGOLF" && !cityClub) ||
                 (candidate.incidentStatus!=="NEEDS_HUMAN" && !cityClub && sheet.family!=="TEEITUP" && sheet.family!=="TEEQUEST") ||
                 (city && (!freshCity || freshCity.jobId!==city.jobId || freshCity.url!==url || +freshCity.observedAt!==+city.observedAt)) ||
+                (cityReview && (sheet.family!=="TEEITUP" || +createdAt-+now>300000 ||
+                  !await currentCityReview(tx,candidate,cityReview))) ||
                 !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,
                   observedAt:sheet.family==="TEEQUEST"?sheet.observedAt:city?.observedAt??signInReviewAt??now,
-                  jobId:city?.jobId??null,municipal,
+                  jobId:city?.jobId??null,municipal,cityReview,
                   signIn:signInReviewAt?{prior:original.detectedBookingUrl}:undefined})) {
               courses.splice(i,1);
               continue;

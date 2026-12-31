@@ -5,6 +5,7 @@ import { completeUSAddress } from "../course-discovery/teeitup-official-identity
 import { localReaderResultSchema } from "../local-reader/contracts";
 import { getLocalReaderCourseKey, isDynamicCpsCourseKey } from "../local-reader/course-key";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
+import { cpsSearchRoot } from "./outdoor-cps-link";
 import { z } from "zod";
 
 type Candidate = OutdoorPlaceIdentity & {
@@ -171,7 +172,7 @@ export function signedCpsBarrier(venue:{id:string;family:string;detectedBookingU
       r.data.jobId!==job.id || r.data.courseKey!==key || r.data.evidenceAnchor!=="SERVER_CLAIM" ||
       Date.parse(r.data.observedAt)!==receipt.observed) return;
   if(isEmailGateReceipt(venue,job,before)) return "EMAIL_VERIFICATION_REQUIRED";
-  if(r.data.readerVersion==="cps-rendered-v2" && r.data.pageUrl===job.bookingUrl &&
+  if(r.data.readerVersion==="cps-rendered-v2" && cpsSearchRoot(r.data.pageUrl)===venue.detectedBookingUrl &&
       r.data.status==="ACCESS_CHALLENGE") return "READER_ACCESS_CHALLENGE";
 }
 

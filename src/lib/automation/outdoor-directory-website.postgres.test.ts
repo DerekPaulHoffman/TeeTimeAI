@@ -4,7 +4,8 @@ import { PrismaClient, type Prisma } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { expect, it, vi } from "vitest";
 import { directories } from "../local-reader/outdoor-directory";
-import { recoverDirectoryWebsite } from "./outdoor-directory-website";
+import { currentCityReview, recoverDirectoryWebsite } from "./outdoor-directory-website";
+import { saveCityObservation,hasCityObservation } from "./outdoor-city-calendar";
 import { inspectOutdoorPlaceIdentity } from "./outdoor-place-identity";
 import { sourceObservation } from "./outdoor-source-evidence";
 import { recentlyRestoredWebsite } from "./outdoor-source-repair";
@@ -12,7 +13,7 @@ import { recentlyRestoredWebsite } from "./outdoor-source-repair";
 vi.mock("./outdoor-place-identity",()=>({inspectOutdoorPlaceIdentity:vi.fn()}));
 
 const database=process.env.OUTDOOR_TEST_DATABASE_URL;
-it.skipIf(!database)("rechecks directory authority after research and commits only a corroborated website with its history",async()=>{
+it.skipIf(!database).each(["website","calendar"])("rechecks authority and records the corroborated %s without monitoring credit",async mode=>{
   const target=new URL(database!);
   if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
   const client=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
@@ -26,7 +27,7 @@ it.skipIf(!database)("rechecks directory authority after research and commits on
       const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
       const next=+clock.now-120000,checked=next-6*3600000,updatedAt=new Date(checked-10000);
       const name="Test Golf Course",website="https://parks.cityofomaha.org/golf/test";
-      const row=await tx.course.create({data:{name,website,googlePlaceId:randomUUID(),updatedAt,
+      const row=await tx.course.create({data:{name,website,googlePlaceId:randomUUID(),updatedAt,timeZone:"America/Chicago",
         address:"104 Golf Rd, Omaha, NE 68101, USA",latitude:41.2,longitude:-96.1,
         offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC",providerFamilyKey:"SOURCE_MISSING"}},
         monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
@@ -53,7 +54,7 @@ it.skipIf(!database)("rechecks directory authority after research and commits on
       const first=await signed(checked),notice=await signed(next);
       const previous={checked,outcome:first.reason,fingerprint:"fixture",sourceReview:1 as const};
       const site="https://test-course.example.org/";
-      const lookup=vi.mocked(inspectOutdoorPlaceIdentity);
+      const lookup=vi.mocked(inspectOutdoorPlaceIdentity).mockReset();
       lookup.mockResolvedValue({kind:"MATCHING_OFFICIAL_WEBSITE",website:site});
       const recover=()=>recoverDirectoryWebsite(db,c,notice,previous,()=>true);
       expect(await recover()).toBe(false);
@@ -73,7 +74,46 @@ it.skipIf(!database)("rechecks directory authority after research and commits on
       expect(lookup).toHaveBeenCalledOnce();
       expect(await tx.courseAutomationDiscovery.count({where:{courseId}})).toBe(0);
       await tx.googlePlaceReview.update({where:{googlePlaceId:row.googlePlaceId!},data:{active:false}});
+      const review={checked,next,job:notice.job,priorJob:first.job,observed:next};
+      const observed={...review,id:c.id,incidentId:i.id,revision:i.revision,cycle:i.cycle,day:"2027-01-02",
+        readAt:+clock.now,facility:180,providerCourse:"b".repeat(24)};
+      const runtime="e".repeat(40);
+      expect(await currentCityReview(tx,c,review)).toBe(true);
+      expect(await currentCityReview(tx,c,{...review,priorJob:notice.job})).toBe(false);
+      expect(await currentCityReview(tx,{...c,revision:c.revision+1},review)).toBe(false);
+      expect(await hasCityObservation(tx,observed,updatedAt,runtime,clock.now)).toBe(false);
+      expect(await saveCityObservation(tx,observed,updatedAt,runtime,clock.now)).toBe(true);
+      expect(await hasCityObservation(tx,observed,updatedAt,runtime,new Date(+clock.now+301000))).toBe(false);
+      expect(await hasCityObservation(tx,observed,updatedAt,"f".repeat(40),clock.now)).toBe(false);
+      expect(await hasCityObservation(tx,{...observed,facility:202},updatedAt,runtime,clock.now)).toBe(false);
+      expect(await hasCityObservation(tx,observed,new Date(+updatedAt+1),runtime,clock.now)).toBe(false);
+      // Another real calendar read can use a still-current signed directory
+      // after the first process died. It cannot extend the earlier receipt.
+      const later=new Date(+clock.now+600000);
+      expect(await saveCityObservation(tx,observed,updatedAt,runtime,later)).toBe(false);
+      expect(await saveCityObservation(tx,{...observed,readAt:+later},updatedAt,runtime,later)).toBe(true);
+      expect(await hasCityObservation(tx,observed,updatedAt,runtime,later)).toBe(false);
+      if(mode==="calendar") {
+        const {requestCalendarCheck}=await import("../../../scripts/automation/verify-outdoor");
+        const url="https://city-of-omaha.book.teeitup.com/?course=180";
+        const candidate={...c,incidentStatus:"NEEDS_HUMAN" as const};
+        const source={family:"TEEITUP" as const,url,observedAt:clock.now,jobId:null,municipal:true,cityReview:observed};
+        vi.stubEnv("OUTDOOR_OPENING_RELEASE",runtime);
+        expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,url:url+"1"})).toBe(false);
+        expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,cityReview:{...observed,readAt:+later}})).toBe(false);
+        expect(await requestCalendarCheck(tx,candidate,clock.now,source)).toBe(true);
+        expect(await currentCityReview(tx,c,review)).toBe(false);
+        expect(await tx.course.findUniqueOrThrow({where:{id:c.id},include:{supportIncident:true,
+          monitoringStatus:true,monitoringEvents:true}})).toMatchObject({
+          website,detectedBookingUrl:null,supportIncident:{status:"AUTO_INVESTIGATING",engineeringOnly:true,
+            cycle:i.cycle+1,bookingUrlSnapshot:url,providerFamilyKey:"TEEITUP"},
+          monitoringStatus:{state:"AUTO_INVESTIGATING",lastSuccessfulAt:null},
+          monitoringEvents:[{eventType:"REVALIDATION_REQUESTED",audit:{monitoringProofRecorded:false,
+            cityDirectoryJob:notice.job,providerDay:observed.day}}]});
+        throw rollback;
+      }
       expect(await recover()).toBe(true);
+      expect(await currentCityReview(tx,c,review)).toBe(false);
       expect(await recover()).toBe(false);
       expect(lookup).toHaveBeenCalledTimes(2);
       const after=await tx.course.findUniqueOrThrow({where:{id:courseId},
@@ -89,5 +129,5 @@ it.skipIf(!database)("rechecks directory authority after research and commits on
     },{isolationLevel:"Serializable",timeout:30000});
     throw Error("Expected rollback");
   }catch(error){if(error!==rollback)throw error;}
-  finally{await client.$disconnect();}
+  finally{vi.unstubAllEnvs();await client.$disconnect();}
 },45000);

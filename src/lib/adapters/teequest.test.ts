@@ -55,9 +55,17 @@ it.each([
   ["123 Main Drive, Kansas City, MO 64132", "123 Main Dr., Kansas City, MO 64132-1234"],
   ["123 Main St, Kansas City, MO 64132", "<span>123 Main Street</span>, Kansas City, MO&nbsp;64132"],
   ["24403 E Sprague Ave, Liberty Lake, WA 99019, USA", "<p>24403 E. Sprague Avenue, Liberty Lake, WA 99019</p>"],
+  ["24403 E Sprague Ave, Liberty Lake, WA 99019, USA", "<p>24403 East Sprague Avenue, Liberty Lake, WA 99019</p>"],
+  ["2210 E Hangman Valley Rd, Spokane, WA 99223, USA", "2210 East Hangman Valley Road, Spokane, WA 99223, USA"],
   ["2210 E Hangman Valley Rd, Spokane, WA 99223, USA", "2210 E Hangman Valley Road, Spokane, WA 99223, USA"],
 ])("accepts a complete visible postal address for %s", async (target, shown) => {
   expect(await identify(target, html.replace(street, shown))).toEqual(metadata);
+});
+
+it.each(["West ","","Northeast ","East East "])("retains the direction of the numbered street against %s",async dir=>{
+  const target="24403 E Sprague Ave, Liberty Lake, WA 99019, USA";
+  const shown="24403 "+dir+"Sprague Avenue, Liberty Lake, WA 99019";
+  expect(await identify(target,html.replace(street,shown))).toBeUndefined();
 });
 
 it.each([

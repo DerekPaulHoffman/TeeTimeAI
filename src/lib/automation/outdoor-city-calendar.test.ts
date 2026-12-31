@@ -1,0 +1,161 @@
+// @vitest-environment node
+import {expect,it,vi} from "vitest";
+import {cityCalendarSweep,cityTickets,retryCityHandoff} from "./outdoor-city-calendar";
+import {sourceReviewDue} from "./outdoor-recovery";
+import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
+
+const venue={id:"course",name:"Steve Hogan Golf Course",website:"https://parks.cityofomaha.org/steve-hogan-golf-course/",
+  address:"6315 N 30th St, Omaha, NE 68111, USA"};
+const day=new Date("2027-01-02T00:00:00Z");
+const facility={id:13485,courseId:"a".repeat(24),name:"Steve Hogan GC",isSimulator:false,
+  address:"6315 N 30th St., Omaha, NE 68111, US",locality:"Omaha",region:"NE",timeZone:"America/Chicago",country:"US"};
+const slot={courseId:facility.courseId,teetime:"2027-01-02T16:00:00.000Z",rates:[{allowedPlayers:[1,2,3,4],holes:9}]};
+const inventory={courseId:facility.courseId,teetimes:[slot]};
+
+function reader(rows:unknown=[facility],days:unknown=[inventory]) {
+  const request=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    expect(init).toMatchObject({redirect:"error",credentials:"omit",cache:"no-store"});
+    const url=new URL(String(input));
+    expect(url.origin).toBe("https://phx-api-be-east-1b.kenna.io");
+    if(url.pathname==="/alias/city-of-omaha/facilities")return Response.json(rows);
+    expect(url.pathname).toBe("/v2/tee-times");
+    expect(url.searchParams.get("date")).toBe("2027-01-02");
+    return Response.json(days);
+  });
+  return {sweep:cityCalendarSweep(request),request};
+}
+
+it("looks up one municipal tenant per sweep and binds every opening to the selected course",async()=>{
+  const r=reader();
+  for(let i=0;i<2;i++)expect(await r.sweep(venue,day)).toEqual({status:"OPENINGS",facility:13485,
+    providerCourse:facility.courseId,day:"2027-01-02",sheet:{family:"TEEITUP",platform:"TEEITUP",
+      metadata:{aliases:["city-of-omaha"],facilityIds:[13485],publicDirectory:{alias:"city-of-omaha",courseId:facility.courseId},
+        bookingBaseUrl:"https://city-of-omaha.book.teeitup.com/?course=13485"}}});
+  expect(r.request).toHaveBeenCalledTimes(3);
+  expect(String(r.request.mock.calls[1][0])).toContain("facilityIds=13485");
+  const sibling={...venue,name:"A Different Course"};
+  expect(await r.sweep(sibling,day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+  expect(r.request).toHaveBeenCalledTimes(3);
+});
+
+it("requires a new exact municipal roster and one unambiguous match even for a reviewed park name",async()=>{
+  const benson={...venue,name:"Benson Championship Golf Course",address:"5333 N 72nd St, Omaha, NE 68134, USA",
+    website:"https://parks.cityofomaha.org/golf/18-hole-golf-courses/benson"};
+  const park={...facility,name:"Benson Park Golf Course",id:13479,address:"5333 N 72nd St. , Omaha, NE 68134, US"};
+  expect(await reader([park]).sweep(benson,day)).toMatchObject({status:"OPENINGS",facility:13479});
+  expect(await reader([park]).sweep({...benson,website:venue.website},day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+  expect(await reader([park,{...park,id:123,courseId:"b".repeat(24),name:benson.name}]).sweep(benson,day))
+    .toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+});
+
+it("does not silently correct the provider's six-digit Knolls ZIP or fetch a nearby tee sheet",async()=>{
+  const r=reader([{...facility,name:"Knolls Golf Course",address:"11630 Sahler St. , Omaha, NE 681634, US"}]);
+  expect(await r.sweep({...venue,name:"Knolls Golf Course",address:"11630 Sahler St, Omaha, NE 68164, USA"},day))
+    .toEqual({day:"2027-01-02",status:"IDENTITY_UNCONFIRMED"});
+  expect(r.request).toHaveBeenCalledTimes(1);
+});
+
+it("requires a unique phone, exact name and street and nearby point for a single extra ZIP digit",async()=>{
+  const contact={phone:"(402) 555-0101",latitude:41.3,longitude:-96.1};
+  const c={...venue,...contact,name:"Knolls Golf Course",address:"11630 Sahler St, Omaha, NE 68164, USA"};
+  const row={...facility,name:c.name,address:"11630 Sahler St. , Omaha, NE 681634, US",
+    location:[-96.1002,41.301],phone:"+14025550101"};
+  expect(await reader([row]).sweep(c,day)).toMatchObject({status:"OPENINGS"});
+  for(const change of [{address:row.address.replace("681634","68163")},{address:row.address.replace("681634","681333")},
+      {address:row.address.replace("11630","11631")},{location:[-96.1,41.304]},{phone:"402-555-0100"},
+      {name:"Knolls GC"},{isSimulator:true},{timeZone:"America/Denver"}])
+    expect(await reader([{...row,...change}]).sweep(c,day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+  for(const change of [{phone:row.phone,name:"Nearby course"},{name:row.name,phone:"+14025550102"}])
+    expect(await reader([row,{...row,...change,id:422,courseId:"b".repeat(24)}]).sweep(c,day))
+      .toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+});
+
+it.each([
+  [facility,facility],[{...facility,timeZone:"America/New_York"}],[{...facility,isSimulator:true}],
+  [{...facility,country:"CA"}],[{...facility,courseId:""}],[{...facility,region:"IA"}],
+  [facility,{...facility,id:311,name:"Another course"}],
+].map(rows=>({rows})))("rejects ambiguous, conflicting or missing venue data %#",async({rows})=>{
+  const r=reader(rows);
+  expect(await r.sweep(venue,day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+  expect(r.request).toHaveBeenCalledTimes(1);
+});
+
+it("does not contact other directories or accept an empty day as a reopening",async()=>{
+  const r=reader(undefined,[{...inventory,teetimes:[]}]);
+  expect(await r.sweep({...venue,website:"https://parks.omaha.gov.example/"},day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
+  expect(r.request).not.toHaveBeenCalled();
+  expect(await r.sweep(venue,day)).toEqual({day:"2027-01-02",status:"NO_OPENINGS"});
+});
+
+it("only promotes openings that can pass the responder test window and party size",async()=>{
+  for(const change of [{teetime:"2027-01-02T23:00:00Z"},{teetime:"2027-01-02T11:59:00Z"},
+      {rates:[{allowedPlayers:[1,3,4],holes:9}]}]) {
+    expect(await reader(undefined,[{...inventory,teetimes:[{...slot,...change}]}]).sweep(venue,day))
+      .toEqual({status:"NO_OPENINGS",day:"2027-01-02"});
+  }
+});
+
+it("pins the exact course and tenant on later production checks, including empty calendars",async()=>{
+  const proof=await reader().sweep(venue,day);
+  if(proof.status!=="OPENINGS")throw Error("Missing fixture calendar");
+  const {metadata}=proof.sheet;
+  expect(isTeeItUpMetadata({...metadata,publicDirectory:{alias:"some-other-city",courseId:facility.courseId}})).toBe(false);
+  expect(isTeeItUpMetadata({...metadata,bookingBaseUrl:metadata.bookingBaseUrl.replace(".com/",".golf/")})).toBe(false);
+  const check=(row:unknown,days:unknown)=>fetchTeeItUpTeeSheet({metadata,courseId:venue.id,date:day,
+    timeZone:"America/Chicago",players:2},reader([row],days).request);
+  const empty=[{...inventory,teetimes:[]}];
+  expect(await check(facility,empty)).toMatchObject({targetDateStatus:"OPEN",slots:[]});
+  for(const change of [{courseId:"b".repeat(24)},{timeZone:"America/New_York"},{isSimulator:true},
+      {locality:"Bellevue"},{region:"IA"},{country:"CA"}])
+    await expect(check({...facility,...change},empty)).rejects.toThrow();
+  expect(await check(facility,[{...inventory,message:"Online reservations are paused."}]))
+    .toMatchObject({targetDateStatus:"UNKNOWN",slots:[]});
+  await expect(check(facility,[{...inventory,courseId:"b".repeat(24),teetimes:[]}])).rejects.toThrow();
+});
+
+it.each([
+  [],[inventory,inventory],[{...inventory,courseId:"b".repeat(24)}],
+  [{...inventory,teetimes:[{...slot,courseId:"b".repeat(24)}]}],
+  [{...inventory,teetimes:[{...slot,courseId:undefined}]}],
+  [{...inventory,teetimes:[{...slot,teetime:"2027-01-03T16:00:00Z"}]}],
+  [{...inventory,message:"Online reservations are paused."}],
+].map(days=>({days})))("rejects missing, foreign, stale or paused inventory %#",async({days})=>{
+  expect(await reader(undefined,days).sweep(venue,day)).toEqual({day:"2027-01-02",status:"UNCONFIRMED"});
+});
+
+it("has no website fallback after an unavailable provider response",async()=>{
+  const request=vi.fn(async()=>new Response(null,{status:403}));
+  expect(await cityCalendarSweep(request)(venue,day)).toMatchObject({status:"UNCONFIRMED"});
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("hands off only the selected course and the two receipt identities, never arbitrary destinations",()=>{
+  const review={id:venue.id,incidentId:"incident",cycle:2,revision:4,job:"job1",priorJob:"job0",observed:100,
+    checked:50,next:101,readAt:103,facility:13485,day:"2027-01-02",providerCourse:facility.courseId};
+  const read=(...rows:unknown[])=>cityTickets(JSON.stringify(rows),[venue.id]);
+  expect(read(review).get(venue.id)).toEqual(review);
+  expect(()=>read({...review,id:"other"})).toThrow();
+  expect(()=>read(review,review)).toThrow();
+  expect(()=>read({...review,url:venue.website})).toThrow();
+  expect(()=>read({...review,providerCourse:null})).toThrow();
+  expect(()=>read({...review,priorJob:review.job})).toThrow();
+  expect(()=>read({...review,readAt:review.observed-1})).toThrow();
+  expect(()=>read({...review,next:review.checked})).toThrow();
+});
+
+it("rechecks a missed handoff once without waiting for the next day's directory cycle",()=>{
+  const checked=100, now=checked+23.5*3600000,next=checked+24*3600000;
+  const proof={id:venue.id,incidentId:"incident",cycle:2,revision:4,job:"job1",priorJob:"job0",
+    observed:now-100,checked,next,readAt:now,facility:13485,day:"2027-01-02",providerCourse:facility.courseId};
+  const state="ENGINEERING_VERIFICATION_NEEDED";
+  const prior={fingerprint:"same",sourceReview:1 as const,checked,outcome:"DIRECTORY_ACCESS_NOTICE"};
+  const retry=retryCityHandoff(prior,proof,0,state,now);
+  expect(retry).toMatchObject({...prior,cityRetry:1});
+  expect(sourceReviewDue(retry!,next,now)).toBe(false);
+  expect(sourceReviewDue(retry!,next,now+600000)).toBe(true);
+  expect(retryCityHandoff(retry,proof,0,state,now+600000)).toBeUndefined();
+  expect(retryCityHandoff(prior,undefined,0,state,now)).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,1,state,now)).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,0,"AUTO_INVESTIGATING",now)).toBeUndefined();
+  expect(retryCityHandoff({...prior,checked:checked-1},proof,0,state,now)).toBeUndefined();
+});

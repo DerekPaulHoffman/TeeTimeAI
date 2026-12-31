@@ -104,8 +104,13 @@ function matchesPublicAddress(text: string, address: string) {
     .replace(/\bdrive\b/g, "dr").replace(/\broad\b/g, "rd")
     .replace(/\bavenue\b/g, "ave").replace(/\bstreet\b/g, "st")
     .replace(/[.,\s]+/g, " ").trim();
+  // A street direction follows the house number. Leave the rest of the
+  // street, town and any other addresses untouched.
   const target = " " + normalize(address.replace(/, USA$/i, "")) + " ";
-  const visible = " " + normalize(text).replace(/\b([a-z]{2} \d{5})-\d{4}(?= |$)/g, "$1") + " ";
+  const spelled = target.replace(/^ (\d{1,7}[a-z]?) ([nesw]) (?=\S+ )/,
+    (_,number:string,dir:string)=>" "+number+" "+({n:"north",e:"east",s:"south",w:"west"}[dir])+" ");
+  const visible = (" " + normalize(text).replace(/\b([a-z]{2} \d{5})-\d{4}(?= |$)/g, "$1") + " ")
+    .replaceAll(spelled,target);
   return visible.includes(target) && !/ [a-z]{2} \d{5}\b/.test(visible.replaceAll(target, " "));
 }
 

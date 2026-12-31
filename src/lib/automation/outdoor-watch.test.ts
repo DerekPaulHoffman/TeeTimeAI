@@ -11,6 +11,15 @@ const course = { id: "course", isPublic: true, supportIncident: incident,
   monitoringStatus: { state: "ENGINEERING_VERIFICATION_NEEDED" } };
 
 describe("scheduled source rechecks", () => {
+  it("keeps provider rechecks separate from active monitoring and unrelated source notices",()=>{
+    const calendar={day:"2027-01-01",status:"NO_OPENINGS" as const};
+    const w={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const,calendar};
+    expect(currentSourceWatch(w,course,0)?.message).toContain("No two-player openings appeared on the provider calendar for 2027-01-01");
+    expect(currentSourceWatch({...w,calendar:{...calendar,status:"OPENINGS"}},course,0)?.message)
+      .toContain("Monitoring still needs verification");
+    expect(currentSourceWatch({...w,reason:"PHONE"},course,0)?.message).not.toContain("provider calendar");
+    expect(currentSourceWatch(w,course,1)).toBeUndefined();
+  });
   it("shows current provider pauses for detached reviews only and never converts a generic failure into a pause",()=>{
     const held={...incident,humanReviewReason:"AUTOMATION_STALLED",failureClass:"UNKNOWN"};
     const source={...course,supportIncident:held};

@@ -35,6 +35,7 @@ const source = z.discriminatedUnion("kind", [
     url:z.literal("https://parks.omaha.gov/golf-course/"), httpStatus:z.literal(403), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("directoryAccessNotice"), reason:z.literal("DIRECTORY_ACCESS_NOTICE"),
     url:z.literal("https://parks.omaha.gov/golf-course/"), readerResult:z.literal("NO_RESULT"),
+    calendar:z.object({day:z.iso.date(),status:z.enum(["IDENTITY_UNCONFIRMED","UNCONFIRMED","NO_OPENINGS","OPENINGS"])}).strict().optional(),
     readDiagnostic:z.literal("ACCESS_NOTICE"), job, observed:timestamp }).strict(),
   z.object({ kind:z.literal("directoryProbe"), reason:z.literal("DIRECTORY_SERVER_DENIED"),
     url:z.literal("https://parks.omaha.gov/golf-course/"), httpStatus:z.literal(403),

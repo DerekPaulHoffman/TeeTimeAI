@@ -560,7 +560,7 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
 }
 
 const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
-const countyBookingButton = /^book (?:a )?tee times?$/i;
+const countyBookingButton = /^(?:(?:book|reserve) (?:a )?tee times?|tee times)$/i;
 type OfficialPage = { html: string; finalUrl: string };
 
 function reviewedCountyPath(value: string) {

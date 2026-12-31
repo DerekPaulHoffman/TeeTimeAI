@@ -182,7 +182,7 @@ export type Review = {id:string; reason:string; cycle:number; checked:string; ve
 type Item = Course & {id:string; cycle:number; website:string|null;ct?:boolean;lateRead?:boolean;priority?:number;strategyVersion?:string};
 export type Attempt = { fingerprint:string; checked:number; outcome:string; unchangedAttempts?:number;
   pendingCps?:import("./outdoor-source-repair").CpsTimeout;
-  sourceReview?:1; recheckAt?:number; reviewRetryAt?:number; awaitingDirectoryAt?:number };
+  sourceReview?:1; recheckAt?:number; reviewRetryAt?:number; awaitingDirectoryAt?:number; cityRetry?:1 };
 
 const deferredSources = new Set([...Object.keys(identityMessages),"SIGN_IN_LINK","CITY_BOOKING_PAUSED","RESERVATIONS_PAUSED",
   "RECHECK_REOPENING","COUNTY_BOOKING_404","COUNTY_PORTAL_UNAVAILABLE","SOURCE_UNAVAILABLE",

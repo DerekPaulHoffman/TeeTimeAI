@@ -142,6 +142,14 @@ After two signed Omaha directory access notices, a changed website on the
 same Google Place can trigger a source review. The new site must independently
 confirm the public course and full address. Keep the prior URL as evidence.
 Neither a website change nor a directory read counts as monitoring.
+If the same public Place still lists the city site after two signed access
+notices, check the public Omaha provider directory once per sweep. Match
+each course independently and record the date and result on its watch.
+An empty calendar cannot establish that the city has resumed reservations.
+Only dated two-player openings can start verification. The verifier checks
+identity, ownership and availability again before accepting up to five
+courses. Leave excess courses due and retry a missed handoff once on the
+next rotation. Credit still requires two independent production checks.
 
 Noteefy can show a partially loaded account header. A missing public login
 label leaves the read unconfirmed. An explicit verification prompt stops it.
