@@ -29,6 +29,7 @@ function fixture() {
     localReaderJobs: [check], probes};
   const row = {id:course.id, name, url, cycle:1, incidentStatus:"RESOLVED", family:"PUBLIC_SHEET"};
   const db = {$queryRaw:vi.fn(async()=>[row]), course: {findMany: vi.fn(async () => [course])}, localReaderJob: {findMany: vi.fn(async () => jobs)},
+    automationRun: {findMany: vi.fn(async () => [])},
     courseSupportVerificationRequest: {findMany: vi.fn(async () => [])}};
   const pending = (sheets=["course"]) =>
     currentReaderRechecks(db as unknown as Parameters<typeof currentReaderRechecks>[0], ["course"], sheets, date(12));
@@ -53,6 +54,9 @@ it("reopens scheduled checks after a later block and retires them only on two fr
   const f=fixture();
   addOpenings(f);
   expect(await f.retry()).toEqual([]);
+  expect(f.db.automationRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: {id:{in:["outdoor-opening-search-course","outdoor-openings-confirmed-search-course"]}},
+  }));
   f.check.createdAt=f.date(10);
   f.check.completedAt=f.date(11);
   f.check.result.status="ACCESS_CHALLENGE";

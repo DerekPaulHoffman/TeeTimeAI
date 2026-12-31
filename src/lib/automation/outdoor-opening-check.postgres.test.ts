@@ -173,7 +173,8 @@ it.skipIf(!database)("reopens a retired calendar on the next eligible rotation w
   }
 },30000);
 
-it.skipIf(!database)("recovers a stopped follow-up after the parent exits and credits the later openings only once",async()=>{
+it.skipIf(!database).each(["empty","open"] as const)(
+  "rechecks a stranded schedule and credits the fresh pair once after an initially %s recovery",async initialDay=>{
   const target=new URL(database!);
   if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
   const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
@@ -214,22 +215,58 @@ it.skipIf(!database)("recovers a stopped follow-up after the parent exits and cr
             publicAvailability:{confirmedAt:time,date:day,times:open?[{startsAt:day+"T14:00:00.000Z"}]:[]}}}});
       }
       const initial=await search(-3001.5);
-      await add(initial.id,-3001,false);
-      await add(initial.id,-2999,false);
+      const renewal=initialDay==="open";
+      if(renewal)await db.courseMonitoringEvent.updateMany({where:{courseId,eventType:"RECOVERED"},data:{outcome:"MATCH_FOUND"}});
+      await add(initial.id,-3001,renewal);
+      await add(initial.id,-2999,renewal);
       const old=await search(-1500);
       await add(old.id,-1499,true);
       await add(old.id,-1497,true);
+      // A stopped manual check without a scheduled launch remains retired.
       expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+      const client={automationRun:db.automationRun,$transaction:(op:(tx:typeof db)=>unknown)=>op(db)} as unknown as PrismaClient;
+      const recover=()=>confirmScheduledOpenings(client,runtime,[courseId],()=>true);
+      await recordOpeningLaunch(db,old,runtime,[{id:offeringId,courseId}],[{id:courseId,incidentStatus:"RESOLVED",
+        incidentId,cycle:4,revision:course.supportIncident!.revision,url}]);
+      // Once the original runtime or confirmation window is lost, the
+      // scheduler can offer a fresh pair. Never backfill credit from this one.
+      expect(await recover()).toEqual([]);
+      if(renewal) {
+        expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+        const proof=await db.automationRun.create({data:{promptVersion:"responder-outdoor-proof-v1",runtimeVersion:runtime,
+          status:"COMPLETED",outcome:"outdoor_verified",startedAt:at(-2998),completedAt:at(-2998),
+          audit:{courseId,cycle:4,searchId:initial.id,observations:[at(-3000.9).toISOString(),at(-3000.9).toISOString()]}}});
+        expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+        await db.automationRun.update({where:{id:proof.id},data:{audit:{
+          courseId,cycle:4,searchId:initial.id,observations:[at(-3000.9).toISOString(),at(-2998.9).toISOString()]}}});
+        await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:["invalid@example.invalid"]}});
+        expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+        await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:[]}});
+      }
+      expect(await dueOpeningChecks(db,[courseId])).toMatchObject([{id:courseId}]);
+      await db.course.update({where:{id:courseId},data:{website:"https://changed.example.org/"}});
+      expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+      await db.course.update({where:{id:courseId},data:{website:null}});
+      await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:{increment:1}}});
+      expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+      await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:{decrement:1}}});
+      const saved=await db.automationRun.create({data:{id:"outdoor-openings-confirmed-"+old.id+"-"+courseId,
+        promptVersion:"responder-outdoor-proof-v1",runtimeVersion:runtime,status:"COMPLETED",outcome:"outdoor_verified",
+        startedAt:at(-1496),completedAt:at(-1496),audit:{courseId,cycle:4,searchId:old.id,
+          observations:[at(-1498.9).toISOString(),at(-1496.9).toISOString()]}}});
+      expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
+      await db.automationRun.delete({where:{id:saved.id}});
+      expect(await dueOpeningChecks(db,[courseId])).toHaveLength(1);
+      expect(await db.automationRun.count({where:{id:saved.id}})).toBe(0);
       await add(old.id,-1496,false);
       const scheduled=await dueOpeningChecks(db,[courseId]);
       expect(scheduled).toHaveLength(1);
       const later=await search(-10);
       await recordOpeningLaunch(db,later,runtime,[{id:offeringId,courseId}],scheduled);
       await add(later.id,-9,true);
-      const client={automationRun:db.automationRun,$transaction:(op:(tx:typeof db)=>unknown)=>op(db)} as unknown as PrismaClient;
-      const recover=()=>confirmScheduledOpenings(client,runtime,[courseId],()=>true);
       expect(await recover()).toEqual([]);
       await add(later.id,-6,true);
+      expect(await dueOpeningChecks(db,[courseId])).toHaveLength(0);
       await db.course.update({where:{id:courseId},data:{detectedBookingUrl:url+"/changed"}});
       expect(await recover()).toEqual([]);
       await db.course.update({where:{id:courseId},data:{detectedBookingUrl:url}});
@@ -246,8 +283,9 @@ it.skipIf(!database)("recovers a stopped follow-up after the parent exits and cr
       expect(await confirmScheduledOpenings(client,"b".repeat(40),[courseId],()=>true)).toEqual([]);
       expect(await recover()).toEqual([courseId]);
       expect(await recover()).toEqual([]);
-      const proof=await db.automationRun.findMany({where:{outcome:"outdoor_verified",audit:{path:["courseId"],equals:courseId}}});
-      expect(proof).toMatchObject([{runtimeVersion:runtime,audit:{cycle:4,searchId:later.id,emptySearchId:old.id,
+      const proof=await db.automationRun.findMany({where:{outcome:"outdoor_verified",audit:{path:["searchId"],equals:later.id}}});
+      expect(proof).toMatchObject([{runtimeVersion:runtime,audit:{cycle:4,searchId:later.id,
+        ...(renewal?{originalSearchId:initial.id}:{emptySearchId:old.id}),
         observations:[at(-8.9).toISOString(),at(-5.9).toISOString()]}}]);
       expect(await db.searchEmailDelivery.count({where:{teeSearchId:later.id}})).toBe(0);
       throw rollback;

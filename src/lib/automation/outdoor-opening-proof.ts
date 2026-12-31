@@ -81,10 +81,33 @@ export async function originalRecovery(db:DB,a:Pick<Launch,"courseId"|"resolved"
     select:{id:true,eventType:true,runtimeVersion:true,occurredAt:true,outcome:true,audit:true},orderBy:{occurredAt:"asc"},take:3});
   const [change,recovery]=events;
   if(events.length!==2 || change.eventType!=="REVALIDATION_REQUESTED" || recovery.eventType!=="RECOVERED" ||
-      recovery.outcome!=="NO_MATCH" || !release.test(recovery.runtimeVersion??"") ||
+      !recovery.runtimeVersion || !release.test(recovery.runtimeVersion) ||
       !z.object({cycle:z.literal(a.cycle),automatedFinal:z.literal(true)}).safeParse(recovery.audit).success ||
       !z.object({priorCycle:z.literal(a.cycle-1),cycle:z.literal(a.cycle).optional(),monitoringProofRecorded:z.literal(false)})
         .safeParse(change.audit).success)return null;
+  // A course that recovered with openings has no empty baseline. Renew only
+  // an existing scheduled repair, anchored to the original automatic recovery
+  // and its two deployed reads. A later manual pair cannot establish credit.
+  if(recovery.outcome==="MATCH_FOUND") {
+    const initial=await db.teeSearch.findMany({where:{...stopped,createdAt:{gte:change.occurredAt,lte:resolved},
+      preferences:{some:{courseId:a.courseId,offeringId:a.offeringId}}},
+      take:2,select:{id:true,createdAt:true,date:true,probes:{where:{courseId:a.courseId},
+        select:fields,orderBy:[{observedAt:"desc"},{id:"desc"}],take:3}}});
+    const row=initial[0];
+    if(initial.length!==1 || row.id===a.searchId)return null;
+    const pair=latestOpeningPair(row.probes,{...a,searchId:row.id,runtime:recovery.runtimeVersion,
+      day:row.date.toISOString().slice(0,10),createdAt:row.createdAt,now:before});
+    if(!pair || !pair.some(p=>confirmedOutdoorReadTime(p)===+recovery.occurredAt))return null;
+    const receipt=await db.automationRun.findFirst({where:{
+      promptVersion:outdoorProofVersion,runtimeVersion:recovery.runtimeVersion,status:"COMPLETED",
+      outcome:"outdoor_verified",completedAt:{gte:pair[1].observedAt,lt:before},
+      startedAt:{gte:row.createdAt,lt:before},
+      audit:{equals:{courseId:a.courseId,cycle:a.cycle,searchId:row.id,
+        observations:pair.map(p=>p.observedAt.toISOString())}},
+    },select:{id:true}});
+    return receipt?{originalSearchId:row.id,originalProofId:receipt.id,changeId:change.id,recoveryId:recovery.id}:null;
+  }
+  if(recovery.outcome!=="NO_MATCH")return null;
   // Older workflows created suppressed delivery rows. They cannot supply
   // evidence. The next clean empty pair can establish the baseline instead.
   const prior=await db.teeSearch.findMany({where:{...stopped,createdAt:{gte:change.occurredAt,lt:before},
@@ -105,7 +128,7 @@ export async function originalRecovery(db:DB,a:Pick<Launch,"courseId"|"resolved"
   return null;
 }
 
-async function confirm(db:DB,a:Launch,createdAt:Date,runtime:string,now:Date) {
+async function openingEvidence(db:DB,a:Launch,createdAt:Date,runtime:string,now:Date) {
   const resolvedAt=new Date(a.resolved);
   const source=await db.course.findFirst({where:{...publicCourse,id:a.courseId,
     supportIncident:{...restored,id:a.incidentId,cycle:a.cycle,revision:a.revision,resolvedAt},
@@ -134,13 +157,49 @@ async function confirm(db:DB,a:Launch,createdAt:Date,runtime:string,now:Date) {
       pair.some(p=>(p.rawSummary as {providerExecution:string}).providerExecution!=="RUNNABLE_PROVIDER_CHECK"))return false;
   const original=await originalRecovery(db,a,source.detectedBookingUrl,createdAt);
   if(!original)return false;
+  return {...a,...original,observations:pair.map(p=>p.observedAt.toISOString())};
+}
+
+async function confirm(db:DB,a:Launch,createdAt:Date,runtime:string,now:Date) {
+  const audit=await openingEvidence(db,a,createdAt,runtime,now);
+  if(!audit)return false;
   // Reconfirmation can supersede stale proof in the same cycle. Reporting
   // credits the earliest repair once, independent of the number of renewals.
   const result=await db.automationRun.createMany({skipDuplicates:true,data:[{
     id:"outdoor-openings-confirmed-"+a.searchId+"-"+a.courseId,promptVersion:outdoorProofVersion,
     runtimeVersion:runtime,status:"COMPLETED",completedAt:now,outcome:"outdoor_verified",
-    audit:{...a,...original,observations:pair.map(p=>p.observedAt.toISOString())}}]});
+    audit}]});
   return result.count===1;
+}
+
+// The same-release writer has only 45 minutes to finish. After the normal
+// 24-hour cooldown, a lost receipt should allow a new scheduled verification,
+// never a late write or credit for the previous release. Check only the
+// latest qualifying pair per course and only its exact launch and proof IDs.
+export async function lostOpeningConfirmations(db:DB,searches:ReadonlyMap<string,string>,now:Date) {
+  const lost=new Set<string>();
+  if(!searches.size)return lost;
+  const ids=[...searches].flatMap(([course,search])=>[
+    "outdoor-opening-"+search+"-"+course,"outdoor-openings-confirmed-"+search+"-"+course,
+  ]);
+  const rows=await db.automationRun.findMany({where:{id:{in:ids}},select:{
+    id:true,status:true,startedAt:true,completedAt:true,promptVersion:true,outcome:true,runtimeVersion:true,audit:true,
+  }});
+  const present=new Set(rows.map(r=>r.id));
+  for(const r of rows) {
+    if(r.status!=="COMPLETED" || r.promptVersion!==launchVersion || r.outcome!=="opening_scheduled" ||
+        !r.runtimeVersion || !release.test(r.runtimeVersion) || !r.completedAt || +r.startedAt!==+r.completedAt ||
+        +now-+r.startedAt<24*3600000)continue;
+    const a=launch.safeParse(r.audit).data;
+    if(!a || searches.get(a.courseId)!==a.searchId || r.id!=="outdoor-opening-"+a.searchId+"-"+a.courseId ||
+        present.has("outdoor-openings-confirmed-"+a.searchId+"-"+a.courseId))continue;
+    try {
+      if(await openingEvidence(db,a,r.startedAt,r.runtimeVersion,now))lost.add(a.courseId);
+    } catch {
+      console.warn("Deferred interrupted opening review for one course.");
+    }
+  }
+  return lost;
 }
 
 // A parent may exit between cleanup and writing its proof. Look back only

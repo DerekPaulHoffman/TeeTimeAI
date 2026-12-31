@@ -3,7 +3,7 @@ import {publicSheets} from "../local-reader/course-key";
 import {cityClubName} from "../local-reader/omaha-profile";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
 import {outdoorProofFields} from "./outdoor-monitoring-proof";
-import {latestOpeningPair} from "./outdoor-opening-proof";
+import {latestOpeningPair,lostOpeningConfirmations} from "./outdoor-opening-proof";
 import {tenForeOutdoorPair} from "./outdoor-tenfore-proof";
 import {lakesideOutdoorPair} from "./outdoor-lakeside-proof";
 import {outdoorVerificationWhere} from "./outdoor-verification-owner";
@@ -84,10 +84,12 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
   // pre-write eligibility check both require the same two signed reads.
   const idsToCheck=allowed.filter(c=>c.family==="PUBLIC_SHEET" && c.incidentStatus==="RESOLVED").map(c=>c.id);
   const now=new Date();
-  const {openings}=await sheetRechecks(db,idsToCheck,now);
+  const {openingSearches}=await sheetRechecks(db,idsToCheck,now);
   const other=allowed.filter(c=>c.family!=="PUBLIC_SHEET" && c.incidentStatus==="RESOLVED");
   const verified=await currentOpeningSearches(db,other,now);
-  return allowed.filter(c=>!openings.has(c.id) && !verified.has(c.id));
+  const searches=new Map([...openingSearches,...verified]);
+  const lost=await lostOpeningConfirmations(db,searches,now);
+  return allowed.filter(c=>!searches.has(c.id) || lost.has(c.id));
 }
 
 // Select before checking outcomes. Filtering the history to matches first
