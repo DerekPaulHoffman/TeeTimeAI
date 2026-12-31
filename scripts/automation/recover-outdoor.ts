@@ -22,7 +22,7 @@ import {dueCityLayoutReview,inspectDirectories,lateDirectoryNotices,sourceConfir
 import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring-discovery";
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
-import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
@@ -151,7 +151,7 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66","1.13.67"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66","1.13.67","1.13.68"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
@@ -471,9 +471,12 @@ async function main() {
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const venue=courses.find(v=>v.id===c.id);
+    const browser=follow.find(v=>v.id===c.id && v.family==="GOLFNOW");
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id) &&
       (probes.length<3 || +probes[1].observedAt!==+probes[2].observedAt) &&
+      (!browser || (await currentOpeningSearches(prisma,[browser],new Date())
+        .catch(()=>new Map<string,string>())).get(c.id)===verifiedSearch) &&
       (!venue?.outdoor || (venue.detectedBookingUrl && verifiedSearch &&
         await tenForeOutdoorPair(prisma,c.id,venue.outdoor,venue.detectedBookingUrl,verifiedSearch,runtime,before)));
     const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||

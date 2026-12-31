@@ -46,8 +46,10 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
               AND m.state IN ('DEGRADED_RETRYING','AUTO_INVESTIGATING') AND i."humanReviewReason" IS NULL)
             OR (i.status='NEEDS_HUMAN' AND m.state='ENGINEERING_VERIFICATION_NEEDED'
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=(now() AT TIME ZONE 'UTC'))
-              AND c."providerFamilyKey"='PUBLIC_SHEET'
-              AND c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url})))))
+              AND ((c."providerFamilyKey"='PUBLIC_SHEET'
+                AND c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url}))
+                OR (c."providerFamilyKey"='GOLFNOW' AND c."detectedBookingUrl"=${publicSheets.lakeside.url}
+                  AND c."automationEligibility"='ALLOWED' AND i."bookingUrlSnapshot"=c."detectedBookingUrl"))))))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
       AND i."decisionAt" IS NULL AND i."decisionActorId" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
@@ -63,7 +65,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
             (c."monitoringMode"='AUTOMATIC' OR t."createdAt">(now() AT TIME ZONE 'UTC')-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
-                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v5'
+                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v8'
                   WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
     ORDER BY c.id`;
@@ -90,7 +92,8 @@ export async function currentOpeningSearches(db:Prisma.TransactionClient,
   const verified=new Map<string,string>();
   if(other.length) {
     const candidates=await db.course.findMany({where:{id:{in:other.map(c=>c.id)}},select:{
-      id:true,supportIncident:{select:{resolvedAt:true}},monitoringStatus:{select:{lastFailureAt:true}},
+      id:true,name:true,providerFamilyKey:true,detectedBookingUrl:true,monitoringMode:true,
+      supportIncident:{select:{resolvedAt:true}},monitoringStatus:{select:{lastFailureAt:true}},
       probes:{where:{teeSearch:{mode:"OUTDOOR"}},orderBy:[{observedAt:"desc"},{id:"desc"}],take:3,
         select:{...outdoorProofFields,courseId:true,offeringId:true,runtimeVersion:true,observedAt:true,outcome:true,message:true}}}});
     const searches=await db.teeSearch.findMany({where:{...outdoorVerificationWhere,
@@ -101,6 +104,8 @@ export async function currentOpeningSearches(db:Prisma.TransactionClient,
     for(const c of candidates) {
       const latest=c.probes[0],resolved=c.supportIncident?.resolvedAt,source=other.find(row=>row.id===c.id);
       if(!source || !latest?.runtimeVersion || !resolved || latest.observedAt<resolved)continue;
+      if(source.family==="GOLFNOW" && (c.name!==source.name || c.detectedBookingUrl!==source.url ||
+          c.providerFamilyKey!==source.family || c.monitoringMode!=="LOCAL_READER_ONLY"))continue;
       const search=searches.find(s=>s.id===latest.teeSearchId);
       const offeringId=search?.preferences.find(o=>o.courseId===c.id)?.offeringId;
       if(!search || !offeringId || +search.createdAt<+resolved-15*60000)continue;

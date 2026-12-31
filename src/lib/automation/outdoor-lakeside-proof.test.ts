@@ -38,6 +38,18 @@ function fixture(day = "2026-12-24", utc = "15:00") {
 }
 
 describe("Lakeside public opening evidence", () => {
+  it("requires two jobs and their signed results to agree on the reader release",async()=>{
+    const {check,jobs}=fixture("2027-01-01");
+    jobs[0].readerVersion="public-sheet-v8";
+    expect(await check()).toBe(false);
+    jobs[0].result.readerVersion="public-sheet-v8";
+    expect(await check()).toBe(false);
+    jobs[1].readerVersion="public-sheet-v8";
+    expect(await check()).toBe(false);
+    jobs[1].result.readerVersion="public-sheet-v8";
+    expect(await check()).toBe(true);
+  });
+
   it.each([["2026-12-24","15:00"],["2026-07-15","14:00"]])(
     "binds two consumed signed reads and nine-hole local slots on %s",async(day,utc)=>{
       const {check,findMany,input}=fixture(day,utc);

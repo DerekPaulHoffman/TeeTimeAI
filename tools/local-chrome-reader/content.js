@@ -615,7 +615,7 @@
         return;
       }
       if (typeof reader.prepareRenderedResults === "function") {
-        await reader.prepareRenderedResults(document, window);
+        await reader.prepareRenderedResults(document, window, pending.job);
       }
       const snapshot = await readSettledSnapshot(reader, pending.job, snapshotDeadline);
       // Preserve an explicit date rejection instead of replacing it with a generic error.

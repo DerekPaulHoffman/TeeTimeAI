@@ -11,6 +11,41 @@ import {recordOpeningLaunch,confirmScheduledOpenings} from "./outdoor-opening-pr
 import {outdoorVerificationEmail,outdoorVerificationOwner} from "./outdoor-verification-owner";
 
 const database = process.env.OUTDOOR_TEST_DATABASE_URL;
+it.skipIf(!database)("offers a stalled exact GolfNow calendar only to the scheduled reader and respects later holds",async()=>{
+  const target=new URL(database!);
+  if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")
+    throw Error("Isolated outdoor database required");
+  const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
+  const rollback=new Error("roll back GolfNow fixture");
+  try {
+    await prisma.$transaction(async db=>{
+      const {name,url}=publicSheets.lakeside;
+      const {id}=await db.course.create({data:{name,latitude:36,longitude:-94,isPublic:true,
+        providerFamilyKey:"GOLFNOW",monitoringMode:"LOCAL_READER_ONLY",bookingAccessMode:"PUBLIC_SIGNED_OUT",
+        detectedBookingUrl:url,automationEligibility:"ALLOWED",bookingMetadata:{facilityId:"15905",bookingBaseUrl:url},
+        offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+        monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+        supportIncident:{create:{reference:randomUUID(),kind:"READER_CANDIDATE",courseNameSnapshot:name,
+          providerFamilyKey:"GOLFNOW",platformSnapshot:"GOLFNOW",bookingUrlSnapshot:url,status:"NEEDS_HUMAN",
+          failureClass:"READER_PARSER_MISSING",humanReviewReason:"AUTOMATION_STALLED",nextAttemptAt:null,
+          engineeringOnly:true,activeRealSearchCount:0}}}});
+      const where={courseId:id};
+      expect(await dueOpeningChecks(db,[id])).toMatchObject([{id,incidentStatus:"NEEDS_HUMAN"}]);
+      for(const data of [{activeRealSearchCount:1},{decisionAt:new Date()},{failureClass:"CHALLENGE" as const},
+        {nextAttemptAt:new Date(Date.now()+3600000)},{bookingUrlSnapshot:url+"?other"}]) {
+        await db.courseSupportIncident.update({where,data});
+        expect(await dueOpeningChecks(db,[id])).toHaveLength(0);
+        await db.courseSupportIncident.update({where,data:{activeRealSearchCount:0,decisionAt:null,
+          failureClass:"READER_PARSER_MISSING",nextAttemptAt:null,bookingUrlSnapshot:url}});
+      }
+      expect(await dueOpeningChecks(db,[id])).toHaveLength(1);
+      throw rollback;
+    },{timeout:20000});
+    throw Error("Fixture did not roll back");
+  }catch(error){if(error!==rollback)throw error;}
+  finally{await prisma.$disconnect();}
+},30000);
+
 it.skipIf(!database)("reopens a retired calendar on the next eligible rotation without bypassing demand or ownership",async()=>{
   const target = new URL(database!);
   if (target.hostname !== "127.0.0.1" || target.pathname !== "/outdoor_preview")

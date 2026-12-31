@@ -131,6 +131,77 @@ it("requires a refreshed Meadows result when desktop filters remain mounted",asy
   expect(reader.readSnapshot(doc,url,job).status).toBe("PAGE_MISMATCH");
 });
 
+function lakesideJanuary() {
+  const targetDate="2027-01-01",url=getLocalReaderJobUrl("lakeside",targetDate,2);
+  const job={courseKey:"lakeside" as const,targetDate,players:2,bookingUrl:url,courseName:"Lakeside Village Golf & Athltc",
+    id:"january",requestedAt:"2026-12-31T12:00:00.000Z",expiresAt:"2026-12-31T12:05:00.000Z",cardTextIncludes:[],
+    requiredCapability:{key:"PUBLIC_SHEET_RENDERED",parserVersion:1}};
+  const name="Lakeside Village Golf & Athletic Club";
+  const label="Showing Tee Times for: "+name+" on Fri, Jan 1";
+  const headers=[label];
+  const days=["Friday, January 1, 2027"];
+  const scrollIntoView=vi.fn(),hidden=vi.fn(),scrollBy=vi.fn(),click=vi.fn();
+  const card=(innerText:string,visible=true)=>({innerText:"3:12 PM",closest:()=>({innerText,click}),
+    getClientRects:()=>visible?[{}]:[],scrollIntoView:visible?scrollIntoView:hidden});
+  const cards=[...Array.from({length:22},()=>card("DAILY DEAL")),card("DAILY DEAL",false)];
+  const doc={hidden:false,title:name+" Tee Times - Fayetteville, AR | GolfNow",
+    body:{innerText:"200 Village Lake Dr, Fayetteville, Arkansas, 72703"},
+    querySelector:(q:string)=>q==="h1"?{innerText:name}:{value:name},
+    querySelectorAll:(q:string)=>q==="time"?cards:(q==="h2"?headers:days).map(innerText=>({innerText}))};
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotLakesideReader",{document:doc});
+  const win={innerHeight:840,scrollBy,location:{href:url}};
+  return {job,url,label,headers,days,card,cards,click,doc,reader,win,scrollIntoView,hidden,scrollBy};
+}
+
+it("distinguishes a Lakeside carousel without capacity from an unsettled page and waits for the public list",async()=>{
+  const f=lakesideJanuary();
+  const before=f.reader.readSnapshot(f.doc,f.url,f.job);
+  expect(before).toMatchObject({status:"READER_ERROR",readerVersion:"public-sheet-v8",slots:[]});
+  expect(before.renderFlags).toMatch(/^1[01]{6}$/);
+  f.headers[0]=f.label+", 2026";
+  const pending=f.reader.failureSnapshot(f.job,f.url,"READER_ERROR");
+  expect(pending.renderFlags).toMatch(/^0[01]{6}$/);
+  expect(localReaderResultSchema.parse({...pending,jobId:"date"}).slots).toEqual([]);
+  f.headers[0]=f.label+", 2027";
+  f.scrollBy.mockImplementation(()=>f.cards.push(f.card("9 / 1-4 /")));
+  await f.reader.prepareRenderedResults(f.doc,f.win,f.job);
+  expect(f.scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(f.hidden).not.toHaveBeenCalled();
+  expect(f.scrollBy).toHaveBeenCalledTimes(1);
+  expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({status:"AVAILABLE",
+    slots:[{startsAtLocal:"2027-01-01T15:12:00",availableSpots:4,holes:[9]}]});
+  const signed=localReaderResultSchema.parse({...f.reader.readSnapshot(f.doc,f.url,f.job),jobId:f.job.id,
+    observedAt:"2026-12-31T12:00:05.000Z"});
+  expect(()=>validateLocalReaderResultForJob(f.job,signed)).not.toThrow();
+  expect(()=>validateLocalReaderResultForJob(f.job,{...signed,readerVersion:"public-sheet-v5"})).not.toThrow();
+  expect(()=>validateLocalReaderResultForJob(f.job,{...signed,readerVersion:"public-sheet-v7"})).toThrow();
+  expect(f.click).not.toHaveBeenCalled();
+});
+
+it("leaves unconfirmed promotional offers unresolved and never scrolls on a conflicting date or restricted page",async()=>{
+  const f=lakesideJanuary();
+  f.cards.push(f.card("9 / 1-4 /",false));
+  expect(f.reader.countRenderedSlots(f.doc)).toBe(22);
+  await f.reader.prepareRenderedResults(f.doc,f.win,f.job);
+  expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({status:"READER_ERROR",slots:[]});
+  for(const change of ["heading","year","selector","signed in","challenge","other course","url"]){
+    const g=lakesideJanuary();
+    g.cards.push(g.card("9 / 1-4 /"));
+    if(change==="heading")g.headers.push(g.label.replace("Fri, Jan 1","Thu, Dec 31"));
+    if(change==="year")g.headers[0]=g.label+", 2026";
+    if(change==="selector")g.days.push("Thursday, December 31, 2026");
+    if(change==="signed in")g.doc.body.innerText+=" Log Out";
+    if(change==="challenge")g.doc.body.innerText+=" Verify you are human";
+    if(change==="other course")g.headers[0]=g.label.replace("Lakeside","Elsewhere");
+    if(change==="url")g.win.location.href+="-other";
+    await g.reader.prepareRenderedResults(g.doc,g.win,g.job);
+    expect(g.reader.readSnapshot(g.doc,g.win.location.href,g.job).status,change).toBe("PAGE_MISMATCH");
+    expect(g.scrollIntoView).not.toHaveBeenCalled();
+    expect(g.scrollBy).not.toHaveBeenCalled();
+    expect(g.click).not.toHaveBeenCalled();
+  }
+});
+
 it("matches the exact Lakeside facility and dated nine-hole cards without counting promotions twice",()=>{
   const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotLakesideReader");
   const url=getLocalReaderJobUrl("lakeside","2026-12-24",2);
@@ -140,7 +211,7 @@ it("matches the exact Lakeside facility and dated nine-hole cards without counti
   const cards=["9 / 1-4 /","DAILY DEAL","9 / 3-4 /"];
   const doc={body:{innerText:"200 Village Lake Dr, Fayetteville, Arkansas, 72703"},
     querySelector:()=>({innerText:name+" in Fayetteville, Arkansas"}),
-    querySelectorAll:(q:string)=>q==="time"?cards.map(innerText=>({innerText:"3:12PM",closest:()=>({innerText})})):
+    querySelectorAll:(q:string)=>q==="time"?cards.map(innerText=>({innerText:"3:12PM",getClientRects:()=>[{}],closest:()=>({innerText})})):
       [{innerText:q==="h2"?"Showing Tee Times for: "+name+" on Thu, Dec 24":"Thursday, December 24, 2026"}]};
   const result=reader.readSnapshot(doc,url,job);
   expect(localReaderResultSchema.parse({...result,jobId:"trial"}).slots).toMatchObject([
@@ -156,7 +227,7 @@ it("matches the exact Lakeside facility and dated nine-hole cards without counti
   compact.body.innerText="501 Other Rd, Fayetteville, AR 72703";
   expect(reader.readSnapshot(compact,url,job).status).toBe("PAGE_MISMATCH");
   const collapsedCards={...doc,querySelectorAll:(q:string)=>q==="time"?
-    [{innerText:"8:30AM",closest:()=>({innerText:"9 Holes",textContent:"9 / 1-4 /"})}]:doc.querySelectorAll(q)};
+    [{innerText:"8:30AM",getClientRects:()=>[{}],closest:()=>({innerText:"9 Holes",textContent:"9 / 1-4 /"})}]:doc.querySelectorAll(q)};
   expect(reader.readSnapshot(collapsedCards,url,job).slots).toHaveLength(1);
   cards.splice(0,3,"DAILY DEAL");
   expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
@@ -874,7 +945,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.67");
+    expect(manifest.version).toBe("1.13.68");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

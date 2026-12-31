@@ -297,7 +297,9 @@
     const header=clean(doc.querySelector("h1")?.innerText);
     const expected="Showing Tee Times for: "+venue+" on "+dateText(date,{weekday:"short",month:"short",day:"numeric"});
     const headings=[...doc.querySelectorAll("h2")].map(e=>clean(e.innerText)).filter(t=>/^Showing Tee Times for:/i.test(t));
-    if(headings.some(t=>t!==expected)) return false;
+    if(headings.some(t=>t!==expected && t!==expected+", "+date.slice(0,4))) return false;
+    const days=[...doc.querySelectorAll("button.fed-search-input")].flatMap(e=>
+      clean(e.innerText).match(/\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [A-Z][a-z]+ \d{1,2}, \d{4}\b/g)??[]);
     const address="200 Village Lake Dr, Fayetteville, Arkansas, 72703";
     // In the compact layout the facility header and selected date remain,
     // while the address panel and summary heading may be collapsed.
@@ -308,16 +310,21 @@
       (compact && selected===venue && (!header || header.includes(venue)));
     return identified &&
       (body.includes(address) || compact) &&
-      [...doc.querySelectorAll("button.fed-search-input")].some(e=>clean(e.innerText).includes(full(date))) &&
+      days.length>0 && days.every(value=>value===full(date)) &&
       (headings.length>0 || doc.title===title);
   }
+  // Hidden duplicates in a promotion carousel cannot prove player capacity.
+  const lakeTimes=doc=>[...doc.querySelectorAll("time")].filter(t=>t.getClientRects().length>0 &&
+    !t.hidden && !t.parentElement?.closest("[hidden],[aria-hidden=true]") &&
+    (typeof t.checkVisibility!=="function" || t.checkVisibility({visibilityProperty:true,opacityProperty:true})));
   function lakeSnapshot(doc,pageUrl,job) {
     const result=(status,slots=[])=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:"public-sheet-v5",observedAt:new Date().toISOString(),slots});
+      readerVersion:"public-sheet-v8",observedAt:new Date().toISOString(),slots});
     if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     const seen=new Set(),offers=new Map(),promos=[];
-    const times=[...doc.querySelectorAll("time")];
-    const flags=[!!doc.hidden,times.length>4,times.length>20,false,false,false,false];
+    const times=lakeTimes(doc);
+    // The first bit distinguishes a dated list from a page that never settled.
+    const flags=[true,times.length>4,times.length>20,false,false,false,false];
     const error=()=>({...result("READER_ERROR"),renderFlags:flags.map(Number).join("")});
     let incomplete=false;
     for(const time of times) {
@@ -347,18 +354,26 @@
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
     failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
-      renderFlags:[document.hidden,document.querySelector("h1")?.innerText.includes(venue)===true,
+      renderFlags:[false,document.querySelector("h1")?.innerText?.includes(venue)===true,
         document.title===venue+" Tee Times - Fayetteville, AR | GolfNow",
         [...document.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(job.targetDate))),
         document.querySelector("#fed-search-big")?.value===venue,
-        [...document.querySelectorAll("time")].some(e=>/\b9\s*\/\s*[1-4]\s*-\s*[1-4]/.test(e.closest("a")?.innerText??"")),
+        lakeTimes(document).some(e=>/\b9\s*\/\s*[1-4]\s*[-–]\s*[1-4]/.test(e.closest("a")?.innerText??"")),
         lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
-      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v5",slots:[]}),
-    countRenderedSlots:doc=>doc.querySelectorAll("time").length,
-    async prepareRenderedResults(doc) {
-      const times=doc.querySelectorAll("time");
-      // Reveal the main results below the promotional carousel in this worker tab.
-      times[times.length-1]?.scrollIntoView?.({block:"center",behavior:"instant"});
+      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v8",slots:[]}),
+    countRenderedSlots:doc=>lakeTimes(doc).length,
+    async prepareRenderedResults(doc,win,job) {
+      if(!job || !lakeDated(doc,win.location.href,job.targetDate,job)) return;
+      const times=lakeTimes(doc);
+      times.at(-1)?.scrollIntoView?.({block:"center",behavior:"instant"});
+      // A promoted time has no player count. Reveal the public list once
+      // and leave all validation to the ordinary bounded snapshot loop.
+      if(times.length && times.every(t=>{
+        const link=t.closest("a");
+        return /daily deal/i.test(link?.innerText??"") &&
+          !/\b9\s*\/\s*[1-4]\s*[-–]\s*[1-4]\s*\//.test((link.innerText??"")+" "+(link.textContent??""));
+      }) && lakeDated(doc,win.location.href,job.targetDate,job))
+        win.scrollBy({top:Math.min(win.innerHeight,1000),behavior:"instant"});
     }};
   root.TeeTimeSpotPublicSheetReader={failureSnapshot,isAccessChallenge,SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,WAIT_FOR_EXPLICIT_EMPTY_STATE:true,
     selectCalendarDate,readSnapshot,isAllowedPageUrl:allowed,isTargetDateVisible:dated,

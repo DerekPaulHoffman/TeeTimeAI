@@ -1,5 +1,6 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
+import {publicSheets} from "../local-reader/course-key";
 import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
@@ -104,6 +105,14 @@ it("revisits a missing course link once when signed evidence arrives after timeo
   expect(retry.rank).toBe(-9);
   expect(work(true,retry.fingerprint)).toEqual([]);
   expect(work(false,retry.fingerprint)).toEqual([]);
+});
+
+it("applies the new GolfNow rendering retry only to the reviewed public facility",()=>{
+  const {url}=publicSheets.lakeside;
+  const row={cycle:8,url,incidentStatus:"AUTO_INVESTIGATING"};
+  expect(JSON.parse(openingCheckFingerprint(row,"1.13.48"))).toEqual(["openings",8,url,"1.13.48","public-sheet-v8"]);
+  expect(JSON.parse(openingCheckFingerprint({...row,url:url+"?other"},"1.13.48")))
+    .toEqual(["openings",8,url+"?other","1.13.48"]);
 });
 
 it("only rechecks the updated ActivityReg calendar without resetting other cooldowns",()=>{

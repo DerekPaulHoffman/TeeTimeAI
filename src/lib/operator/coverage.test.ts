@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as pairs from "@/lib/automation/monitoring-pairs";
 import * as rechecks from "./outdoor-sheet-recheck";
+import * as openings from "@/lib/automation/outdoor-opening-check";
+import { publicSheets } from "@/lib/local-reader/course-key";
 import { applySignedConfirmation, applySimulatorConfirmation, applySourceSchedule, loadCoverage, lookupFields, verdict, type Evidence } from "./coverage";
 
 const queries = vi.hoisted(() => [] as string[]);
@@ -25,6 +27,25 @@ const now = new Date("2026-12-16T15:00Z");
 const row = { last: now, access: "PUBLIC", outcome: "NO_MATCH", monitoringPair: {first:new Date(+now-60000),last:now} } as Evidence;
 describe("operator verification", () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it("keeps a synthetic Lakeside repair unverified until the displayed search has two matching reader jobs",async()=>{
+    const pair={first:new Date(+now-60000),last:now};
+    const current={id:"golf",mode:"OUTDOOR",access:"PUBLIC",provider:"GOLFNOW",support:"RESOLVED",
+      name:publicSheets.lakeside.name,source:"TEST",verificationSearch:"current",repair:"Restored",
+      incidentStart:new Date(+now-120000),repairedAt:now,last:now,success:now,active:0,outcome:"MATCH_FOUND"};
+    const verify=vi.spyOn(openings,"currentOpeningSearches");
+    for(const [source,id,expected] of [["TEST","other","Awaiting reconfirmation"],["TEST","current","Verified"],
+      ["PUBLIC","other","Verified"]]){
+      vi.spyOn(pairs,"monitoringHistory").mockResolvedValueOnce({outdoor:new Map([["golf",pair]]),indoor:new Map(),trend:[]});
+      vi.spyOn(rechecks,"currentReaderRechecks").mockResolvedValueOnce(new Set());
+      verify.mockResolvedValueOnce(new Map([["golf",id]]));
+      venueRows.mockReturnValueOnce([{...current,source,active:id==="other"?1:0}]);
+      const {rows}=await loadCoverage(now);
+      expect(verdict(rows[0],now)).toBe(expected);
+      expect(rows[0]).not.toHaveProperty("verificationSearch");
+    }
+    expect(verify).toHaveBeenCalledTimes(2);
+  });
 
   it("dates outdoor activity by a completed claim, excluding reservations and simulator dispatch",async()=>{
     queries.length=0;

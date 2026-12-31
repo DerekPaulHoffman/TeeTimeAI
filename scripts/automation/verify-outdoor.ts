@@ -340,7 +340,9 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
       !incident.engineeringOnly || incident.failureClass!=="READER_PARSER_MISSING" ||
         incident.status!==candidate.incidentStatus || (incident.status==="NEEDS_HUMAN" ?
           state.state!=="ENGINEERING_VERIFICATION_NEEDED" || incident.humanReviewReason!=="AUTOMATION_STALLED" ||
-          !["trailhead","meadows"].includes(getLocalReaderCourseKey(source.url)??"") :
+          (!["trailhead","meadows"].includes(getLocalReaderCourseKey(source.url)??"") &&
+            !(incident.providerFamilyKey==="GOLFNOW" && getLocalReaderCourseKey(source.url)==="lakeside" &&
+              incident.bookingUrlSnapshot===source.url)) :
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
@@ -404,7 +406,7 @@ export async function verifyOutdoor() {
   const publicReads=new Map<string,{candidate:CalendarCandidate;
     sheet:NonNullable<Awaited<ReturnType<typeof readCandidateCalendar>>>["sheet"]|NonNullable<ReturnType<typeof countyTeeQuestRead>>;
     city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date}>();
-  const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus==="AUTO_INVESTIGATING" ||
+  const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus!=="RESOLVED" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const interruptedRelease=process.env.OUTDOOR_INTERRUPTED_RELEASE;
   if(interruptedRelease && (!rotation || !apply || !process.send || process.env.SCHEDULED_VERIFICATION!=="1" ||
@@ -1037,7 +1039,10 @@ export async function verifyOutdoor() {
                 id:receipt.id,courseId:check.id,bookingUrl:receipt.url,purpose:"COURSE_VERIFICATION",
                 status:"COMPLETED",deviceId:{not:null},teeSearchId:null,players:2,
                 claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
-              if(!receipt || !job || !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
+              if(!receipt || !job ||
+                (check.family==="GOLFNOW" && (job.readerVersion!=="public-sheet-v8" ||
+                  (job.result as {readerVersion?:string}|null)?.readerVersion!==job.readerVersion)) ||
+                !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
                 detectedBookingUrl:check.url},receipt.url,job.result) ||
                 (check.incidentStatus!=="RESOLVED" && !await requestCalendarCheck(tx,{...check,incidentStatus:check.incidentStatus},createdAt,
                   {family:"PUBLIC_SHEET",url:check.url,jobId:job.id,observedAt:receipt.since,repair:true}))) courses.splice(i,1);

@@ -7,6 +7,7 @@ import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-moni
 export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatus:string},calendarVersion:string) {
   return JSON.stringify(["openings",c.cycle,c.url,calendarVersion,
     ...(c.url===publicSheets.meadows.url?["activityreg-date-v2"]:[]),
+    ...(c.url===publicSheets.lakeside.url?["public-sheet-v8"]:[]),
     ...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])]);
 }
 
@@ -118,7 +119,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
     (result.pageUrl===url || result.pageUrl===url.replace("&step=teetimes",""));
   if(c.family==="PUBLIC_SHEET" && c.detectedBookingUrl===publicSheets.lakeside.url)
     return openings && getLocalReaderCourseKey(url)==="lakeside" && url.includes("#date=") &&
-      result.pageUrl===url && result.pageTitle===c.name && result.readerVersion==="public-sheet-v5";
+      result.pageUrl===url && result.pageTitle===c.name &&
+      (result.readerVersion==="public-sheet-v5" || result.readerVersion==="public-sheet-v8");
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
     result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":

@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmation";
 import { currentReaderRechecks } from "./outdoor-sheet-recheck";
+import { currentOpeningSearches } from "@/lib/automation/outdoor-opening-check";
+import { publicSheets } from "@/lib/local-reader/course-key";
 import { loadOutdoorQueue, type QueueDisposition } from "./outdoor-queue";
 import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
 import type { ProgressReports } from "./progress-reports";
@@ -30,6 +32,7 @@ export type Evidence = {
   repair?: string | null;
   repairedAt?: Date | null;
   readerReconfirmationPending?: boolean;
+  verificationSearch?: string | null;
   monitoringPair?: MonitoringPair;
   incidentStart?: Date | null;
   failedAt?: Date | null;
@@ -111,7 +114,8 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
             THEN t.last ELSE prior.success END AS success
         FROM times t
         CROSS JOIN LATERAL (
-          SELECT s."trafficClass"::text AS source, ${pausedObservation} AS paused, ${displayedOutcome} AS outcome
+          SELECT s."trafficClass"::text AS source, ${pausedObservation} AS paused, ${displayedOutcome} AS outcome,
+            CASE WHEN s.mode='OUTDOOR' AND s."trafficClass"='TEST' AND s."syntheticMultiCycle" THEN s.id END AS "verificationSearch"
           FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
           WHERE p."courseId"=t."courseId" AND s.mode=t.mode AND p."observedAt"=t.last
           ORDER BY p.id DESC LIMIT 1
@@ -127,7 +131,7 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
           ORDER BY p."observedAt" DESC LIMIT 1
         ) prior ON true
       )
-      SELECT v.*,e.last,e.success,e.customer,e.testing,e.outcome,e.source,
+      SELECT v.*,e.last,e.success,e.customer,e.testing,e.outcome,e.source,e."verificationSearch",
         coalesce(e.paused,false) AS "reservationsPaused",
         coalesce(d.demand,0) AS demand,coalesce(d.active,0) AS active
       FROM venues v LEFT JOIN observations e ON e."courseId"=v.id AND e.mode=v.mode
@@ -145,11 +149,22 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
   ]);
   const confirmed = new Map<string,MonitoringPair>();
   const outdoor = rows.filter(row => row.mode === "OUTDOOR" && !restricted(row));
-  const pending = await currentReaderRechecks(prisma, outdoor.filter(row =>
+  // Check the same signed pair used by the scheduled repair. A replacement
+  // search cannot supply a missing job for the observation shown here.
+  const checks = outdoor.filter(row => row.provider === "GOLFNOW" && row.name === publicSheets.lakeside.name &&
+    row.repair === "Restored" && row.source === "TEST" && row.verificationSearch &&
+    (row.outcome === "MATCH_FOUND" || row.outcome === "NO_MATCH"));
+  const [pending, openings] = await Promise.all([currentReaderRechecks(prisma, outdoor.filter(row =>
     row.repair === "Restored" && row.repairedAt && row.repairedAt <= now &&
     (row.provider === "PUBLIC_SHEET" || +row.repairedAt >= Date.parse(outdoorReaderReconfirmationCampaignStart))).map(row => row.id),
-    outdoor.filter(row => row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed);
+    outdoor.filter(row => row.provider === "PUBLIC_SHEET").map(row => row.id), now, confirmed),
+    checks.length ? currentOpeningSearches(prisma, checks.map(row => ({
+      id: row.id, family: row.provider, name: row.name, url: publicSheets.lakeside.url,
+    })), now).catch(() => new Map<string,string>()) : new Map<string,string>(),
+  ]);
+  for (const row of checks) if (openings.get(row.id) !== row.verificationSearch) pending.add(row.id);
   for (const row of rows) {
+    delete row.verificationSearch;
     applySourceSchedule(row, queue.dispositions.get(row.id), now);
     if (row.mode === "OUTDOOR" && restricted(row)) {
       if (row.repair === "Restored") row.repair = null;

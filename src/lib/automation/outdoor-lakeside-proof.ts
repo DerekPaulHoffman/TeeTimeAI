@@ -33,7 +33,8 @@ function matches(job: LocalReaderJob, input: Search, probe: OutdoorProofProbe) {
       job.targetDate !== input.day || job.players !== 2 || job.status !== "COMPLETED" ||
       job.bookingUrl !== getLocalReaderJobUrl("lakeside", input.day, 2) ||
       job.requiredCapabilityKey !== "PUBLIC_SHEET_RENDERED" || job.requiredParserVersion !== 1 ||
-      job.readerVersion !== "public-sheet-v5" || !job.deviceId || job.leaseToken !== null ||
+      (job.readerVersion !== "public-sheet-v5" && job.readerVersion !== "public-sheet-v8") ||
+      !job.deviceId || job.leaseToken !== null ||
       job.leaseExpiresAt !== null || !job.claimedAt || !job.completedAt || !job.resultExpiresAt ||
       !(input.createdAt <= job.createdAt && job.createdAt <= job.claimedAt &&
         job.claimedAt <= job.completedAt && job.completedAt < job.jobExpiresAt &&
@@ -41,7 +42,7 @@ function matches(job: LocalReaderJob, input: Search, probe: OutdoorProofProbe) {
 
   const result = localReaderResultSchema.safeParse(job.result).data;
   const read = browserRead.safeParse(probe.rawSummary).data;
-  if (!result || !read || read.publicAvailability.date !== input.day ||
+  if (!result || !read || result.readerVersion !== job.readerVersion || read.publicAvailability.date !== input.day ||
       result.jobId !== job.id || result.courseKey !== job.courseKey || result.evidenceAnchor !== "SERVER_CLAIM" ||
       result.observedAt !== job.claimedAt.toISOString() || read.providerObservedAt !== result.observedAt ||
       !verifiedSheetIdentity({family: "PUBLIC_SHEET", name: input.name, detectedBookingUrl: input.url}, job.bookingUrl, result) ||
@@ -77,7 +78,7 @@ export async function lakesideOutdoorPair(
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 3,
   });
   return !!older && (!third || third.createdAt < older.createdAt) &&
-    older.id !== latest.id && older.scheduleVersion !== latest.scheduleVersion &&
+    older.id !== latest.id && older.scheduleVersion !== latest.scheduleVersion && older.readerVersion === latest.readerVersion &&
     latest.createdAt >= pair[0].observedAt && !!latest.claimedAt && latest.claimedAt > pair[0].observedAt &&
     matches(older, input, pair[0]) && matches(latest, input, pair[1]);
 }
