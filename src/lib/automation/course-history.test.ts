@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  simulatorCalendar: { findMany: vi.fn() }, claim: vi.fn(),
   course: { findMany: vi.fn(), findFirst: vi.fn() },
   courseAvailabilityDay: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
   localReaderJob: { findMany: vi.fn(), findFirst: vi.fn() }, queue: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: { ...mocks, $transaction: async (run: (tx: unknown) => unknown) => run(mocks) } }));
-vi.mock("./provider-request-lease", () => ({ tryBackgroundProviderRead: async (_: string, run: () => unknown) =>
-  ({ acquired: true, value: await run() }), claimProviderSlot: vi.fn() }));
+vi.mock("./provider-request-lease", () => ({ tryBackgroundProviderRead: mocks.claim, claimProviderSlot: vi.fn() }));
 vi.mock("./course-history-reader", async importOriginal => ({
   ...await importOriginal<typeof import("./course-history-reader")>(), queueHistoryRead: mocks.queue,
 }));
@@ -41,6 +41,8 @@ const job = { courseId: "a", targetDate: "2030-01-02", purpose: "COURSE_HISTORY"
 beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
+  mocks.claim.mockImplementation(async (_: string, run: () => unknown) => ({ acquired: true, value: await run() }));
+  mocks.simulatorCalendar.findMany.mockResolvedValue([]);
   mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [row] }]);
   mocks.course.findFirst.mockResolvedValue({ id: "a" });
   mocks.courseAvailabilityDay.findMany.mockResolvedValue([]);
@@ -54,8 +56,46 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
-it.each(["fresh", "earlier tick", "cleared"] as const)(
+const refreshing = { leaseStartedAt: new Date(+now - 5_000), leaseExpiresAt: new Date(+now + 75_000) };
+
+it.each([true, false])("gives the final calendar one chance to finish before a normal claim (free: %s)", async free => {
+  vi.useRealTimers();
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+  mocks.simulatorCalendar.findMany.mockResolvedValue([refreshing]);
+  mocks.claim.mockImplementation(async (_: string, run: () => unknown) =>
+    free && Date.now() >= +now + 8_000 ? { acquired: true, value: await run() } : { acquired: false });
+  const tick = collectCourseHistory();
+  await vi.advanceTimersByTimeAsync(7_999);
+  expect(mocks.claim).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await tick).toMatchObject({ queued: free ? 1 : 0 });
+  expect(mocks.claim).toHaveBeenCalledOnce();
+  expect(mocks.queue).toHaveBeenCalledTimes(free ? 1 : 0);
+  if (free) expect(mocks.queue.mock.calls[0][6]).toEqual(new Date(+now + 8_000));
+});
+
+it.each([
+  { mode: "false", calendars: [refreshing] },
+  { mode: "true", calendars: [] },
+  { mode: "true", calendars: [{ leaseStartedAt: null, leaseExpiresAt: null }] },
+  { mode: "true", calendars: [refreshing, { leaseStartedAt: null, leaseExpiresAt: null }] },
+])("skips the pause without an isolated refresh ($mode, $calendars)", async ({ mode, calendars }) => {
+  vi.stubEnv("SIMULATOR_MODE_ENABLED", mode);
+  mocks.simulatorCalendar.findMany.mockResolvedValue(calendars);
+  expect(await collectCourseHistory()).toMatchObject({ queued: 1 });
+  expect(mocks.simulatorCalendar.findMany).toHaveBeenCalledTimes(mode === "true" ? 1 : 0);
+  expect(mocks.queue.mock.calls[0][6]).toEqual(now);
+});
+
+it.each(["fresh", "earlier tick", "cleared", "slow planning"] as const)(
   "leaves a Chrome poll free only while a history job is still claimable (%s)", async state => {
+    vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    if (state === "slow planning") mocks.simulatorCalendar.findMany.mockImplementationOnce(async () => {
+      vi.setSystemTime(+now + 12_000);
+      return [refreshing];
+    });
     const direct = Array.from({ length: 5 }, (_, i) => ({
       ...course, id: "direct-" + i, monitoringMode: "SERVER_ONLY", availabilityDays: [],
     }));
@@ -68,13 +108,13 @@ it.each(["fresh", "earlier tick", "cleared"] as const)(
       vi.setSystemTime(Date.now() + 10_000);
       return { targetDateStatus: "OPEN" as const, slots: [], bookingWindowEvidence: null };
     });
-    const count = state === "cleared" ? 5 : 2;
+    const count = state === "cleared" ? 5 : state === "slow planning" ? 1 : 2;
     expect(await collectCourseHistory()).toMatchObject({ queued: state === "earlier tick" ? 0 : 1, checked: count });
     expect(fetchCourseTeeSheet).toHaveBeenCalledTimes(count);
     expect(mocks.localReaderJob.findFirst).toHaveBeenCalledOnce();
     expect(mocks.localReaderJob.findFirst).toHaveBeenCalledWith({
       where: { purpose: "COURSE_HISTORY", status: "PENDING", teeSearchId: null,
-        jobExpiresAt: { gt: new Date(+now + 20_000 + 65_000) } },
+        jobExpiresAt: { gt: new Date(+now + (state === "slow planning" ? 22_000 : 20_000) + 65_000) } },
       select: { id: true },
     });
   });

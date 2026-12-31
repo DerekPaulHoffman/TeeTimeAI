@@ -3,6 +3,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSafeCustomerBookingUrl } from "@/lib/email/customer-booking-url";
 import { isValidTimeZone } from "@/lib/timezones";
+import { isSimulatorModeEnabled } from "@/lib/simulators/config";
+import { calendarMaxAge } from "@/lib/simulators/browser-calendar";
 import { minute, observations, samplingDates, updateOpenings } from "@/lib/course-profiles/sampling";
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { classifyProviderFailure, resolveProviderCapability } from "./provider-capabilities";
@@ -194,6 +196,29 @@ async function sample(task: Task, now: Date) {
   return state.outcome === "CHECKED" ? "checked" : "closed";
 }
 
+// A tick that starts during the last refresh in a group can miss the
+// whole idle gap. Offset its first attempt once, without taking a lease.
+// The wait counts against both the 20s handoff and the 45s total budget.
+async function allowCalendarToFinish(started: number) {
+  const latestStart = started + 8_000;
+  const now = new Date();
+  if (!isSimulatorModeEnabled() || +now >= latestStart) return;
+  const upcoming = await prisma.simulatorCalendar.findMany({
+    where: {
+      failure: null, observedAt: { gt: new Date(+now - calendarMaxAge), lte: now },
+      OR: [
+        { leaseStartedAt: { gt: new Date(+now - 12_000), lte: now }, leaseExpiresAt: { gt: now } },
+        { nextCheckAt: { lte: new Date(started + 30_000) } },
+      ],
+    },
+    select: { leaseStartedAt: true, leaseExpiresAt: true }, take: 2,
+  });
+  const active = upcoming[0];
+  if (upcoming.length !== 1 || !active.leaseStartedAt || !active.leaseExpiresAt) return;
+  const pause = Math.min(latestStart, +active.leaseExpiresAt) - Date.now();
+  if (pause > 0) await new Promise(resolve => setTimeout(resolve, pause));
+}
+
 export async function collectCourseHistory() {
   const started = Date.now();
   const now = new Date(started);
@@ -222,6 +247,7 @@ export async function collectCourseHistory() {
     });
   }
   const tasks = await plan(now);
+  if (tasks.length) await allowCalendarToFinish(started);
   const stats = { due: tasks.length, checked: 0, closed: 0, skipped: 0, failed: 0, cooling: 0, queued: 0 };
   const busy = new Set<string>();
   const readerFamilies = new Set<string>();
