@@ -7,6 +7,7 @@ import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-moni
 export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatus:string},calendarVersion:string) {
   return JSON.stringify(["openings",c.cycle,c.url,calendarVersion,
     ...(c.url===publicSheets.meadows.url?["activityreg-date-v2"]:[]),
+    ...(c.url===publicSheets.papillion.url?["public-sheet-v10"]:[]),
     ...(c.url===publicSheets.lakeside.url?["public-sheet-v9"]:[]),
     ...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])]);
 }
@@ -146,7 +147,8 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
     result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":
       getLocalReaderCourseKey(url)==="trailhead"?"public-sheet-v7":
-      getLocalReaderCourseKey(url)==="meadows"?"public-sheet-v6":"public-sheet-v2") &&
+      getLocalReaderCourseKey(url)==="meadows"?"public-sheet-v6":
+      getLocalReaderCourseKey(url)==="papillion"?"public-sheet-v10":"public-sheet-v2") &&
     (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length));
   if (c.family==="NOTEEFY") return (openings || (result.status==="NO_AVAILABILITY" && !result.slots.length)) &&
     result.pageTitle===c.name &&

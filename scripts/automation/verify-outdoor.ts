@@ -342,6 +342,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
         incident.status!==candidate.incidentStatus || (incident.status==="NEEDS_HUMAN" ?
           state.state!=="ENGINEERING_VERIFICATION_NEEDED" || incident.humanReviewReason!=="AUTOMATION_STALLED" ||
           (!["trailhead","meadows"].includes(getLocalReaderCourseKey(source.url)??"") &&
+            !(getLocalReaderCourseKey(source.url)==="papillion" && incident.bookingUrlSnapshot===source.url) &&
             !(incident.providerFamilyKey==="GOLFNOW" && getLocalReaderCourseKey(source.url)==="lakeside" &&
               incident.bookingUrlSnapshot===source.url)) :
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :

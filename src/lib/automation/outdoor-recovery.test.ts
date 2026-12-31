@@ -174,6 +174,14 @@ describe("outdoor recovery",()=>{
       address:"501 Eagle Hills Dr, Papillion, NE 68133, USA"};
     const url="https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes";
     expect(reviewedSheet(ne,[])).toBe(url);
+    const candidate={...ne,detectedBookingUrl:url,family:"PUBLIC_SHEET"};
+    const current={pageUrl:url,pageTitle:ne.name,readerVersion:"public-sheet-v10",status:"NO_AVAILABILITY",slots:[]};
+    expect(verifiedSheetIdentity(candidate,url,current)).toBe(true);
+    for(const change of [{readerVersion:"public-sheet-v2"},{readerVersion:"public-sheet-v7"},
+      {pageTitle:"Tara Hills Golf Course"},{status:"READER_ERROR"},{pageUrl:url+"&r=1"}])
+      expect(verifiedSheetIdentity(candidate,url,{...current,...change})).toBe(false);
+    expect(JSON.parse(openingCheckFingerprint({url,cycle:18,incidentStatus:"AUTO_INVESTIGATING"},"1.13.48")))
+      .toEqual(["openings",18,url,"1.13.48","public-sheet-v10"]);
     expect(reviewedSheet({...ne,address:"605 N Edgewood Ln, Eagle, ID 83616, USA"},[url])).toBeNull();
     expect(reviewedSheet({...ne,name:"Tara Hills Golf Course"},[url])).toBeNull();
   });

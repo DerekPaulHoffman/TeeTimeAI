@@ -11,6 +11,50 @@ import {recordOpeningLaunch,confirmScheduledOpenings} from "./outdoor-opening-pr
 import {outdoorVerificationEmail,outdoorVerificationOwner} from "./outdoor-verification-owner";
 
 const database = process.env.OUTDOOR_TEST_DATABASE_URL;
+it.skipIf(!database)("offers the Papillion calendar only for the same unowned public course and parser incident",async()=>{
+  const target=new URL(database!);
+  if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")
+    throw Error("Isolated outdoor database required");
+  const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
+  const rollback=new Error("roll back Papillion fixture");
+  try {
+    await prisma.$transaction(async db=>{
+      const {name,url}=publicSheets.papillion;
+      const identity={website:"https://www.papillion.org/1088/Eagle-Tara-Golf-Courses",
+        address:"501 Eagle Hills Dr, Papillion, NE 68133, USA"};
+      const {id}=await db.course.create({data:{...identity,name,latitude:41,longitude:-96,isPublic:true,
+        providerFamilyKey:"PUBLIC_SHEET",monitoringMode:"LOCAL_READER_ONLY",bookingAccessMode:"PUBLIC_SIGNED_OUT",
+        detectedBookingUrl:url,offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+        monitoringStatus:{create:{reference:randomUUID(),state:"ENGINEERING_VERIFICATION_NEEDED"}},
+        supportIncident:{create:{reference:randomUUID(),kind:"READER_CANDIDATE",courseNameSnapshot:name,
+          platformSnapshot:"UNKNOWN",bookingUrlSnapshot:url,status:"NEEDS_HUMAN",failureClass:"READER_PARSER_MISSING",
+          humanReviewReason:"AUTOMATION_STALLED",engineeringOnly:true,activeRealSearchCount:0}}}});
+      const due=()=>dueOpeningChecks(db,[id]);
+      expect(await due()).toMatchObject([{id,incidentStatus:"NEEDS_HUMAN"}]);
+      for(const data of [{address:"605 N Edgewood Ln, Eagle, ID 83616, USA"},{website:"https://other.example/"},
+        {name:"Tara Hills Golf Course"}]) {
+        await db.course.update({where:{id},data});
+        expect(await due()).toHaveLength(0);
+        await db.course.update({where:{id},data:{...identity,name}});
+      }
+      const where={courseId:id};
+      for(const data of [{activeRealSearchCount:1},{failureClass:"CHALLENGE" as const},{decisionAt:new Date()},
+        {bookingUrlSnapshot:url+"&other"},{nextAttemptAt:new Date(Date.now()+3600000)}]) {
+        await db.courseSupportIncident.update({where,data});
+        expect(await due()).toHaveLength(0);
+        await db.courseSupportIncident.update({where,data:{activeRealSearchCount:0,decisionAt:null,nextAttemptAt:null,
+          failureClass:"READER_PARSER_MISSING",bookingUrlSnapshot:url}});
+      }
+      await db.automationRun.create({data:{id:randomUUID(),promptVersion:"course-support-course-dispatch-v1",
+        status:"RUNNING",startedAt:new Date(),audit:{target:{courseId:id}}}});
+      expect(await due()).toHaveLength(0);
+      throw rollback;
+    },{timeout:20000});
+    throw Error("Fixture did not roll back");
+  }catch(error){if(error!==rollback)throw error;}
+  finally{await prisma.$disconnect();}
+},30000);
+
 it.skipIf(!database)("offers a stalled exact GolfNow calendar only to the scheduled reader and respects later holds",async()=>{
   const target=new URL(database!);
   if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")

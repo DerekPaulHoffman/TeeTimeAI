@@ -323,6 +323,56 @@ it("waits for the new GolfRev heading and explicit empty notice",async()=>{
   expect(reader.readSnapshot(doc,url,job).status).toBe("READER_ERROR");
 });
 
+function yearEndGolfRev(){
+  const url="https://www.golfrev.com/go/tee_times/?htc=73&courseid=2054&fromiframe=yes";
+  const job={courseKey:"papillion" as const,courseName:"Eagle Hills Golf Course",targetDate:"2027-01-01",players:2,bookingUrl:url,
+    id:"papillion-test",requestedAt:"2026-12-31T12:00:00.000Z",expiresAt:"2026-12-31T12:05:00.000Z",cardTextIncludes:[],
+    requiredCapability:{key:"PUBLIC_SHEET_RENDERED",parserVersion:1} as const};
+  const field={value:"12/31/2026"},body={innerText:"Thursday, December 31, 2026"};
+  const board={innerText:"No times available.",firstElementChild:{}};
+  const state={title:"Friday, January 1, 2027",field:"01/01/2027",replace:true,hide:false};
+  const next={getBoundingClientRect:()=>({width:32}),getAttribute:()=>null,disabled:false,click:vi.fn(()=>{
+    body.innerText=state.title+"\n"+board.innerText;
+    field.value=state.field;
+    if(state.replace)board.firstElementChild={};
+    next.disabled=true;
+  })};
+  const doc={body,querySelector:(s:string)=>s==="#tee_time_table_container"?board:s==="#date"?field:
+    s==="#nextday"?(state.hide&&next.disabled?null:next):s==="#player"||s==="#course"?
+      {selectedOptions:[{textContent:s==="#player"?"All":job.courseName}]}:null};
+  const reader=runInNewContext(readFileSync("tools/local-chrome-reader/public-sheet-reader.js","utf8")+"\nTeeTimeSpotPublicSheetReader",{URL,document:doc});
+  const select=()=>reader.selectCalendarDate(doc,job,()=>url,Date.now()+1000,async()=>{throw Error("still waiting");});
+  return {job,reader,doc,board,next,state,url,select};
+}
+
+it.each([true,false])("accepts a refreshed final GolfRev date after New Year when the next button is unavailable (hidden %s)",async hidden=>{
+  const {job,reader,doc,board,next,state,url,select}=yearEndGolfRev();
+  if(hidden)Object.assign(state,{hide:true,title:"Friday, January 01, 2027",field:"1/1/2027"});
+  await select();
+  expect(next.click).toHaveBeenCalledOnce();
+  expect(reader.readSnapshot(doc,url,job)).toMatchObject({readerVersion:"public-sheet-v10",status:"NO_AVAILABILITY",slots:[]});
+  const signed=localReaderResultSchema.parse({...reader.readSnapshot(doc,url,job),jobId:job.id,observedAt:"2026-12-31T12:00:05.000Z"});
+  expect(()=>validateLocalReaderResultForJob(job,signed)).not.toThrow();
+  expect(()=>validateLocalReaderResultForJob(job,{...signed,readerVersion:"public-sheet-v7"})).toThrow();
+  board.innerText="Calendar unavailable";
+  const failed=reader.readSnapshot(doc,url,job);
+  expect(failed).toMatchObject({status:"READER_ERROR",slots:[],renderFlags:"1101101"});
+  expect(localReaderResultSchema.parse({...failed,jobId:"trial"}).renderFlags).toBe("1101101");
+  expect(()=>validateLocalReaderResultForJob(job,{...failed,jobId:job.id,observedAt:signed.observedAt})).not.toThrow();
+  expect(localReaderResultSchema.safeParse({...failed,jobId:"trial",status:"NO_AVAILABILITY"}).success).toBe(false);
+});
+it("requires a refreshed table, the correct year and an enabled button at intermediate GolfRev dates",async()=>{
+  for(const patch of [{replace:false},{title:"Friday, January 1, 2026"},{field:"01/01/2026"},{field:"01/02/2027"}]) {
+    const {state,select}=yearEndGolfRev();
+    Object.assign(state,patch);
+    await expect(select()).rejects.toThrow("still waiting");
+  }
+  const {job,next,select}=yearEndGolfRev();
+  job.targetDate="2027-01-02";
+  await expect(select()).rejects.toThrow("still waiting");
+  expect(next.click).toHaveBeenCalledOnce();
+});
+
 it("checks the Falcon layout, exact date and party before returning times",()=>{
   const url="https://valorclubs.com/A_master/ui/publicteetime/dashboard.aspx";
   const key=getLocalReaderCourseKey(url)!;
@@ -989,7 +1039,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.69");
+    expect(manifest.version).toBe("1.13.70");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

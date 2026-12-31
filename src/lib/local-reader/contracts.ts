@@ -259,7 +259,8 @@ export const localReaderResultSchema = z
         (historyWindow && (result.status !== "READER_ERROR" || !result.courseKey.startsWith("chronogolf:")))) {
       context.addIssue({code:"custom", path:["historyWindowDaysAhead"], message:"Unexpected history window diagnostic"});
     }
-    if (result.renderFlags!==undefined && (!["lakeside","trailhead","meadows"].includes(result.courseKey) ||
+    if (result.renderFlags!==undefined && (!["lakeside","trailhead","meadows","papillion"].includes(result.courseKey) ||
+        (result.courseKey==="papillion" && result.readerVersion!=="public-sheet-v10") ||
         !["ACCESS_CHALLENGE","READER_ERROR","PAGE_MISMATCH"].includes(result.status)))
       context.addIssue({code:"custom",path:["renderFlags"],message:"Unexpected calendar diagnostics"});
     if (result.courseKey!=="trailhead" && result.courseKey!=="papillion" && result.courseKey!=="meadows" &&
@@ -325,6 +326,7 @@ export function validateLocalReaderResultForJob(
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
       !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && ["public-sheet-v4","public-sheet-v5","public-sheet-v8","public-sheet-v9"].includes(result.readerVersion)) ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
+        (job.courseKey==="papillion" && result.readerVersion==="public-sheet-v10") ||
         (job.courseKey==="trailhead" && result.readerVersion==="public-sheet-v7") ||
         (["trailhead","meadows"].includes(job.courseKey) && result.readerVersion==="public-sheet-v6") ||
         (job.courseKey==="meadows" && result.readerVersion==="public-sheet-v3")) ||

@@ -47,10 +47,15 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
             OR (i.status='NEEDS_HUMAN' AND m.state='ENGINEERING_VERIFICATION_NEEDED'
               AND i."humanReviewReason"='AUTOMATION_STALLED' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=(now() AT TIME ZONE 'UTC'))
               AND ((c."providerFamilyKey"='PUBLIC_SHEET'
-                AND c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url}))
+                AND (c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url}) OR
+                  (c."detectedBookingUrl"=${publicSheets.papillion.url} AND i."bookingUrlSnapshot"=c."detectedBookingUrl")))
                 OR (c."providerFamilyKey"='GOLFNOW' AND c."detectedBookingUrl"=${publicSheets.lakeside.url}
                   AND c."automationEligibility"='ALLOWED' AND i."bookingUrlSnapshot"=c."detectedBookingUrl"))))))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
+      AND (c."detectedBookingUrl"<>${publicSheets.papillion.url} OR
+        (c.website='https://www.papillion.org/1088/Eagle-Tara-Golf-Courses'
+          AND c.address='501 Eagle Hills Dr, Papillion, NE 68133, USA'
+          AND (i.status='RESOLVED' OR i."bookingUrlSnapshot"=c."detectedBookingUrl")))
       AND i."decisionAt" IS NULL AND i."decisionActorId" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
@@ -66,6 +71,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
                   WHEN j."courseKey"='lakeside' THEN 'public-sheet-v9'
+                  WHEN j."courseKey"='papillion' THEN 'public-sheet-v10'
                   WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
     ORDER BY c.id`;
