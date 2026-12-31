@@ -2,6 +2,11 @@ import type {Prisma} from "@prisma/client";
 import {publicSheets} from "../local-reader/course-key";
 import {cityClubName} from "../local-reader/omaha-profile";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
+import {outdoorProofFields} from "./outdoor-monitoring-proof";
+import {latestOpeningPair} from "./outdoor-opening-proof";
+import {tenForeOutdoorPair} from "./outdoor-tenfore-proof";
+import {lakesideOutdoorPair} from "./outdoor-lakeside-proof";
+import {outdoorVerificationWhere} from "./outdoor-verification-owner";
 
 // These sites first showed only empty calendars. Keep verifying the
 // ordinary production path until two observations confirm open times.
@@ -37,13 +42,14 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
         OR (i."engineeringOnly" AND i.resolution IS NULL
           AND i."decisionAt" IS NULL AND i."failureClass"='READER_PARSER_MISSING'
           AND i."resolvedAt" IS NULL AND (
-            (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=now()
+            (i.status='AUTO_INVESTIGATING' AND i."nextAttemptAt"<=(now() AT TIME ZONE 'UTC')
               AND m.state IN ('DEGRADED_RETRYING','AUTO_INVESTIGATING') AND i."humanReviewReason" IS NULL)
             OR (i.status='NEEDS_HUMAN' AND m.state='ENGINEERING_VERIFICATION_NEEDED'
-              AND i."humanReviewReason"='AUTOMATION_STALLED' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=now())
+              AND i."humanReviewReason"='AUTOMATION_STALLED' AND (i."nextAttemptAt" IS NULL OR i."nextAttemptAt"<=(now() AT TIME ZONE 'UTC'))
               AND c."providerFamilyKey"='PUBLIC_SHEET'
               AND c."detectedBookingUrl" IN (${publicSheets.trailhead.url},${publicSheets.meadows.url})))))
       AND i."activeBatchId" IS NULL AND i."activeRealSearchCount"=0
+      AND i."decisionAt" IS NULL AND i."decisionActorId" IS NULL
       AND EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active
         AND o.kind='OUTDOOR' AND o."publicAccessStatus"='PUBLIC')
       AND NOT EXISTS (SELECT FROM "CourseOffering" o WHERE o."courseId"=c.id AND o.active AND o.kind!='OUTDOOR')
@@ -51,26 +57,15 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
         AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
       AND NOT EXISTS (SELECT FROM "CoursePreference" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND (t.status IN ('ACTIVE','PAUSED') OR
-          (t."trafficClass"='TEST' AND t."createdAt">now()-
+          (t."trafficClass"='TEST' AND t."createdAt">(now() AT TIME ZONE 'UTC')-
             CASE WHEN i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') AND t."syntheticMultiCycle" AND t.status='CANCELLED'
               AND t."checkStatus"='STOPPED' THEN interval '1 hour' ELSE interval '24 hours' END AND
-            (c."monitoringMode"='AUTOMATIC' OR t."createdAt">now()-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
+            (c."monitoringMode"='AUTOMATIC' OR t."createdAt">(now() AT TIME ZONE 'UTC')-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
                   WHEN j."courseKey"='lakeside' THEN 'public-sheet-v5'
                   WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
-      AND (c."providerFamilyKey"='PUBLIC_SHEET' OR NOT EXISTS (SELECT FROM "CourseProbe" p JOIN "TeeSearch" t ON t.id=p."teeSearchId"
-        WHERE p."courseId"=c.id AND t.mode='OUTDOOR' AND t."trafficClass"='TEST'
-          AND t."syntheticMultiCycle" AND p.outcome='MATCH_FOUND' AND p."runtimeVersion" IS NOT NULL
-          AND (c."monitoringMode"='AUTOMATIC' OR EXISTS (SELECT FROM "LocalReaderJob" j WHERE j."teeSearchId"=t.id AND j."courseId"=c.id
-            AND j.status='COMPLETED' AND j."deviceId" IS NOT NULL AND j.result->>'status'='AVAILABLE'
-            AND ((c."providerFamilyKey"='TENFORE' AND j.result->>'readerVersion'='tenfore-rendered-v5'
-              AND j."bookingUrl"=c."detectedBookingUrl"||'?date='||j."targetDate")
-              OR (j."courseKey"='lakeside' AND j.result->>'readerVersion'='public-sheet-v5'
-                AND starts_with(j."bookingUrl",c."detectedBookingUrl"||'#date='))
-              OR (j."bookingUrl"=c."detectedBookingUrl" AND j.result->>'readerVersion' IN ('public-sheet-v2','public-sheet-v3','public-sheet-v6','public-sheet-v7')))))
-        GROUP BY p."teeSearchId",p."runtimeVersion" HAVING count(DISTINCT p."observedAt")>=2))
     ORDER BY c.id`;
   const allowed=rows.filter(c=>["TENFORE","QUICK18","TEEITUP"].includes(c.family) ||
     (c.family==="CHRONOGOLF" && !!cityClubName(c.url)) ||
@@ -80,6 +75,47 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
   // An older pair cannot retire a newer failed check. The planner and the
   // pre-write eligibility check both require the same two signed reads.
   const idsToCheck=allowed.filter(c=>c.family==="PUBLIC_SHEET" && c.incidentStatus==="RESOLVED").map(c=>c.id);
-  const {openings}=await sheetRechecks(db,idsToCheck,new Date());
-  return allowed.filter(c=>!openings.has(c.id));
+  const now=new Date();
+  const {openings}=await sheetRechecks(db,idsToCheck,now);
+  const other=allowed.filter(c=>c.family!=="PUBLIC_SHEET" && c.incidentStatus==="RESOLVED");
+  const verified=await currentOpeningSearches(db,other,now);
+  return allowed.filter(c=>!openings.has(c.id) && !verified.has(c.id));
+}
+
+// Select before checking outcomes. Filtering the history to matches first
+// could silently retire a reopened course on two old successes. The reporter
+// uses the same search binding for dated browser calendars as the planner.
+export async function currentOpeningSearches(db:Prisma.TransactionClient,
+  other:readonly {id:string;name:string;family:string;url:string}[],now:Date) {
+  const verified=new Map<string,string>();
+  if(other.length) {
+    const candidates=await db.course.findMany({where:{id:{in:other.map(c=>c.id)}},select:{
+      id:true,supportIncident:{select:{resolvedAt:true}},monitoringStatus:{select:{lastFailureAt:true}},
+      probes:{where:{teeSearch:{mode:"OUTDOOR"}},orderBy:[{observedAt:"desc"},{id:"desc"}],take:3,
+        select:{...outdoorProofFields,courseId:true,offeringId:true,runtimeVersion:true,observedAt:true,outcome:true,message:true}}}});
+    const searches=await db.teeSearch.findMany({where:{...outdoorVerificationWhere,
+      id:{in:candidates.flatMap(c=>c.probes.length?[c.probes[0].teeSearchId]:[])},
+      status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,emailDeliveries:{none:{}},players:2},
+      select:{id:true,date:true,createdAt:true,preferences:{where:{offering:{active:true,kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+        select:{courseId:true,offeringId:true}}}});
+    for(const c of candidates) {
+      const latest=c.probes[0],resolved=c.supportIncident?.resolvedAt,source=other.find(row=>row.id===c.id);
+      if(!source || !latest?.runtimeVersion || !resolved || latest.observedAt<resolved)continue;
+      const search=searches.find(s=>s.id===latest.teeSearchId);
+      const offeringId=search?.preferences.find(o=>o.courseId===c.id)?.offeringId;
+      if(!search || !offeringId || +search.createdAt<+resolved-15*60000)continue;
+      const target={courseId:c.id,offeringId,searchId:search.id,runtime:latest.runtimeVersion,
+        day:search.date.toISOString().slice(0,10),createdAt:search.createdAt,now};
+      const pair=latestOpeningPair(c.probes,target);
+      if(!pair || pair.some(p=>Date.parse((p.rawSummary as {providerObservedAt:string}).providerObservedAt)
+          <=Math.max(+(c.monitoringStatus?.lastFailureAt??0),+now-30*86400000)))continue;
+      const valid=source.family==="GOLFNOW"
+        ? await lakesideOutdoorPair(db,{...target,name:source.name,url:source.url},pair)
+        : source.family==="TENFORE"
+          ? await tenForeOutdoorPair(db,c.id,offeringId,source.url,search.id,target.runtime,search.createdAt)
+          : pair.every(p=>(p.rawSummary as {providerExecution:string}).providerExecution==="RUNNABLE_PROVIDER_CHECK");
+      if(valid)verified.set(c.id,search.id);
+    }
+  }
+  return verified;
 }

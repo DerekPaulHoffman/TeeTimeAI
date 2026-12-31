@@ -17,7 +17,7 @@ function fixture() {
     targetDate, bookingUrl: url, players: 2, claimedAt: date(n), completedAt: date(n+1), jobExpiresAt: date(n+2),
     result: {status: "NO_AVAILABILITY", evidenceAnchor:"SERVER_CLAIM", courseKey:"meadows",
       jobId: String(n), readerVersion: "public-sheet-v6", observedAt: date(n).toISOString(),
-      pageUrl: url, pageTitle: name as string, slots: []},
+      pageUrl: url as string, pageTitle: name as string, slots: []},
   }));
   const probes = jobs.map(j => ({
     courseId: j.courseId, teeSearchId: j.teeSearchId, outcome: "NO_MATCH", automationRunId: "run"+j.id,
@@ -72,8 +72,10 @@ it("keeps checking for openings after two valid empty calendars without flagging
   const f=fixture();
   expect(await f.retry()).toEqual([f.row]);
   expect(await f.pending()).toEqual(new Set());
-  f.row.incidentStatus="NEEDS_HUMAN";
+  expect((await f.proof()).openingSearches.size).toBe(0);
   addOpenings(f);
+  expect((await f.proof()).openingSearches.get("course")).toBe("search");
+  f.row.incidentStatus="NEEDS_HUMAN";
   expect(await f.retry()).toEqual([f.row]);
 });
 

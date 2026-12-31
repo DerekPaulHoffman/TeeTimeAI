@@ -1,6 +1,6 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
-import {advertisesPublicPlay,readMembershipCalendar,driverSignIn,inspectPage,inspectTeeInstructions,publicCalendarButton,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {advertisesPublicPlay,readMembershipCalendar,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicCalendarButton,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
 import {outdoorSourceFacts} from "./outdoor-source-report";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
@@ -240,13 +240,18 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
     const instructions=teeTimeInstructions(landing)?inspectTeeInstructions(result.html,result.finalUrl,c.name):null;
     if(instructions && (instructions.ambiguous || !instructions.headings.length ||
         outdoorSourceFacts({observedUrls:[],visibleText:instructions.text}).paused))return null;
-    let facts=review?.kind==="review"?review.facts:instructions??inspectPage(result.html,result.finalUrl,c.name);
+    let facts=review?.kind==="review"?review.facts:instructions??
+      inspectPublicCalendarPage(result.html,result.finalUrl,c.name,{linkedFrom:depth===1?home:undefined});
+    if(!facts)return null;
     // The seasonal page and play guide check their own headings. A linked
     // page must still establish its own identity.
     if(!facts.headings.length && !seasonal && !(depth===0 && result===initial)) return null;
     const overview=depth===0 && !instructions && !teeTimeDestinations(facts.links).length
       ? await readMembershipCalendar(landing,facts,c.name,read) : null;
-    if(overview) facts=inspectPage(overview.html,overview.finalUrl,c.name);
+    if(overview) {
+      facts=inspectPublicCalendarPage(overview.html,overview.finalUrl,c.name);
+      if(!facts)return null;
+    }
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
     // every other booking destination in the ambiguity check, even unknown ones.
     const urls=teeTimeDestinations(withoutInstructionTab(facts.links,overview?.finalUrl??result.finalUrl));

@@ -94,6 +94,11 @@ it("corroborates legacy outdoor timestamp receipts with distinct completed produ
       publicAvailability:{date:"2026-12-27",confirmedAt:at,times:[]}},
     outcome:"NO_MATCH",message:null,runtimeVersion:runtime,automationRunId:"check"+i,automationRun:{status:"COMPLETED",runtimeVersion:runtime}}));
   expect(verifyRecoveryReceipt(record,t,probes)).toEqual({courseId:"course",cycle:2,at:t,outdoorReadAt:t-60000});
+  const reader=probes.map(p=>({...p,outcome:"MATCH_FOUND",rawSummary:{providerExecution:"LOCAL_BROWSER_READER",
+    providerObservedAt:p.observedAt.toISOString(),publicAvailability:{date:"2026-12-27",
+      confirmedAt:p.observedAt.toISOString(),times:[{startsAt:"2026-12-27T15:00:00.000Z"}]}}}));
+  expect(verifyRecoveryReceipt(record,t,reader)?.signedOpeningSearch).toBe("search");
+  expect(verifyRecoveryReceipt(record,t,[reader[0],probes[1]])?.signedOpeningSearch).toBeUndefined();
   expect(verifyRecoveryReceipt({...record,startedAt:new Date(t+10)},t,probes)?.courseId).toBe("course");
   expect(verifyRecoveryReceipt(record,t)).toBeNull();
   for(const patch of [{automationRunId:"check0"},{runtimeVersion:"old"},{outcome:"FETCH_FAILED"},
@@ -118,6 +123,19 @@ it("requires the first independent outdoor read to follow the latest failure and
   expect(currentOutdoorPair([prior],row,t)).toBe(false);
   expect(currentOutdoorPair([prior,receipt],row,t)).toBe(true);
   expect(recoveryTimes([prior,receipt],{courseId:row.id,cycle:2}).firstRepair).toBe(prior.at);
+});
+it("matches the current signed sheet to the latest repair proof while preserving the first repair date",()=>{
+  const course={id:"course",isPublic:true,providerFamilyKey:"PUBLIC_SHEET",bookingAccessMode:"PUBLIC_SIGNED_OUT",automationEligibility:"NEEDS_REVIEW",
+    monitoringMode:"LOCAL_READER_ONLY",monitoringStatus:{lastFailureAt:null},intelligenceVerifiedAt:null,supportIncident:{cycle:3}};
+  const first={courseId:"course",cycle:3,at:t-60000,outdoorReadAt:t-120000,signedOpeningSearch:"old"};
+  const next={...first,at:t,outdoorReadAt:t-1000,signedOpeningSearch:"new"};
+  expect(currentOutdoorPair([first],course,t)).toBe(false);
+  expect(currentOutdoorPair([first],course,t,"new")).toBe(false);
+  expect(currentOutdoorPair([first,next],course,t,"new")).toBe(true);
+  expect(currentOutdoorPair([first,next],{...course,providerFamilyKey:"OTHER"},t,"new")).toBe(false);
+  for(const patch of [{monitoringMode:"AUTOMATIC"},{automationEligibility:"BLOCKED"},{bookingAccessMode:"ACCOUNT_REQUIRED"}])
+    expect(currentOutdoorPair([first,next],{...course,...patch},t,"new")).toBe(false);
+  expect(recoveryTimes([first,next],{courseId:course.id,cycle:3})).toEqual({proof:first.at,firstRepair:first.at});
 });
 it("keeps the first repair time while requiring proof of the current cycle or revision",()=>{
   const receipts=[{offeringId:"a",revision:1,at:t-86400000},{offeringId:"a",revision:2,at:t},

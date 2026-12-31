@@ -1,0 +1,173 @@
+import {createHash} from "node:crypto";
+import type {Prisma,PrismaClient} from "@prisma/client";
+import {z} from "zod";
+import {confirmedOutdoorReadTime, independentOutdoorChecks, outdoorProofFields, type OutdoorProofProbe} from "./outdoor-monitoring-proof";
+import {outdoorVerificationWhere} from "./outdoor-verification-owner";
+import {sheetRechecks} from "./outdoor-sheet-recheck";
+import {tenForeOutdoorPair} from "./outdoor-tenfore-proof";
+import {lakesideOutdoorPair} from "./outdoor-lakeside-proof";
+import {outdoorProofVersion} from "./responder-progress";
+
+type Probe=OutdoorProofProbe & {offeringId:string|null};
+const fields={...outdoorProofFields,courseId:true,offeringId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true} as const;
+const release=/^[a-f0-9]{40}$/;
+const launchVersion="responder-opening-check-v1";
+const launch=z.object({courseId:z.string(),offeringId:z.string(),incidentId:z.string(),cycle:z.number().int().positive(),
+  revision:z.number().int(),resolved:z.iso.datetime(),searchId:z.string(),source:z.string().regex(/^[a-f0-9]{64}$/)});
+type Launch=z.infer<typeof launch>;
+type DB=Prisma.TransactionClient;
+
+export function latestOpeningPair(probes:readonly Probe[],target:{
+  courseId:string;offeringId:string;searchId:string;runtime:string;day:string;createdAt:Date;now:Date;
+}) {
+  const [second,first,third]=[...probes].sort((a,b)=>+b.observedAt-+a.observedAt);
+  if(!first || !second || third && +first.observedAt===+third.observedAt ||
+      !release.test(target.runtime) || !independentOutdoorChecks(first,second))return null;
+  for(const p of [first,second]) {
+    const raw=p.rawSummary as {publicAvailability:{date:string;times:{startsAt:string}[]}};
+    if(p.outcome!=="MATCH_FOUND" || p.courseId!==target.courseId || p.teeSearchId!==target.searchId ||
+        p.runtimeVersion!==target.runtime || p.observedAt>target.now || raw.publicAvailability.date!==target.day ||
+        !raw.publicAvailability.times.some(t=>Date.parse(t.startsAt)>+p.observedAt) ||
+        +p.observedAt>+target.createdAt+15*60000 ||
+        (p.offeringId!==null && p.offeringId!==target.offeringId) ||
+        confirmedOutdoorReadTime(p)!<=+target.createdAt)return null;
+  }
+  return [first,second] as const;
+}
+
+const sourceFields={name:true,address:true,website:true,detectedBookingUrl:true,providerFamilyKey:true,
+  bookingMetadata:true,monitoringMode:true,bookingAccessMode:true,automationEligibility:true} as const;
+const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const restored={engineeringOnly:true,status:"RESOLVED",resolution:"MONITORING_RESTORED",decisionActorId:null,
+  decisionAt:null,activeBatchId:null,activeRealSearchCount:0} as const;
+const publicCourse={isPublic:true,activeAccessRecipeId:null,bookingAccessMode:"PUBLIC_SIGNED_OUT",
+  OR:[{automationEligibility:"ALLOWED"},{monitoringMode:"LOCAL_READER_ONLY",
+    providerFamilyKey:{in:["PUBLIC_SHEET","TENFORE"]},automationEligibility:"NEEDS_REVIEW"}],
+  monitoringStatus:{state:"HEALTHY"}} satisfies Prisma.CourseWhereInput;
+const stopped={...outdoorVerificationWhere,status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,
+  emailDeliveries:{none:{}},players:2} as const;
+
+// Capture the scheduled recheck in the transaction that creates its search.
+// A cancellation, a manual test or a later search cannot stand in for it.
+export async function recordOpeningLaunch(db:DB,search:{id:string;createdAt:Date},runtime:string,
+  courses:{courseId:string;id:string}[],checks:readonly {id:string;incidentStatus:string;cycle:number;revision:number;incidentId:string;url:string}[]) {
+  const resolved=checks.filter(c=>c.incidentStatus==="RESOLVED" && courses.some(o=>o.courseId===c.id));
+  if(!resolved.length || !release.test(runtime))return;
+  const records=await db.course.findMany({where:{...publicCourse,id:{in:resolved.map(c=>c.id)},supportIncident:restored},
+    select:{...sourceFields,id:true,supportIncident:{select:{id:true,cycle:true,revision:true,resolvedAt:true,bookingUrlSnapshot:true}}}});
+  const data=records.flatMap(({supportIncident:i,id,...source})=>{
+    const c=resolved.find(c=>c.id===id);
+    if(!c || !i?.resolvedAt || i.resolvedAt>=search.createdAt || i.id!==c.incidentId || i.cycle!==c.cycle ||
+        i.revision!==c.revision || c.url!==source.detectedBookingUrl || c.url!==i.bookingUrlSnapshot)return [];
+    const audit:Launch={courseId:id,offeringId:courses.find(o=>o.courseId===id)!.id,incidentId:i.id,
+      cycle:i.cycle,revision:i.revision,resolved:i.resolvedAt.toISOString(),searchId:search.id,source:hash(source)};
+    return [{id:"outdoor-opening-"+search.id+"-"+id,promptVersion:launchVersion,status:"COMPLETED" as const,
+      startedAt:search.createdAt,completedAt:search.createdAt,runtimeVersion:runtime,outcome:"opening_scheduled",audit}];
+  });
+  if(data.length)await db.automationRun.createMany({data,skipDuplicates:true});
+}
+
+// An already resolved case needs proof of what actually restored it. Match
+// the responder's source change and automatic recovery in this cycle. Keep
+// that provenance separate from the clean, stopped empty-calendar evidence.
+export async function originalRecovery(db:DB,a:Pick<Launch,"courseId"|"resolved"|"incidentId"|"cycle"|"searchId"|"offeringId">,
+  url:string,before:Date) {
+  const resolved=new Date(a.resolved);
+  const events=await db.courseMonitoringEvent.findMany({where:{courseId:a.courseId,incidentId:a.incidentId,
+    occurredAt:{gte:new Date(+resolved-15*60000),lte:resolved},operatorActorId:null,OR:[
+      {eventType:"RECOVERED",source:"SEARCH_WORKFLOW",toState:"HEALTHY",audit:{path:["cycle"],equals:a.cycle}},
+      {eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",evidenceUrl:url,toState:"AUTO_INVESTIGATING",
+        audit:{path:["priorCycle"],equals:a.cycle-1}}]},
+    select:{id:true,eventType:true,runtimeVersion:true,occurredAt:true,outcome:true,audit:true},orderBy:{occurredAt:"asc"},take:3});
+  const [change,recovery]=events;
+  if(events.length!==2 || change.eventType!=="REVALIDATION_REQUESTED" || recovery.eventType!=="RECOVERED" ||
+      recovery.outcome!=="NO_MATCH" || !release.test(recovery.runtimeVersion??"") ||
+      !z.object({cycle:z.literal(a.cycle),automatedFinal:z.literal(true)}).safeParse(recovery.audit).success ||
+      !z.object({priorCycle:z.literal(a.cycle-1),cycle:z.literal(a.cycle).optional(),monitoringProofRecorded:z.literal(false)})
+        .safeParse(change.audit).success)return null;
+  // Older workflows created suppressed delivery rows. They cannot supply
+  // evidence. The next clean empty pair can establish the baseline instead.
+  const prior=await db.teeSearch.findMany({where:{...stopped,createdAt:{gte:change.occurredAt,lt:before},
+    preferences:{some:{courseId:a.courseId,offeringId:a.offeringId}},
+    probes:{some:{courseId:a.courseId,outcome:"NO_MATCH"}}},take:5,orderBy:[{createdAt:"desc"},{id:"desc"}],
+    select:{id:true,createdAt:true,date:true,probes:{where:{courseId:a.courseId},
+      select:fields,orderBy:[{observedAt:"desc"},{id:"desc"}],take:2}}});
+  for(const row of prior) {
+    const [second,first]=row.probes;
+    if(!first || row.id===a.searchId || !independentOutdoorChecks(first,second) || !release.test(first.runtimeVersion??"") ||
+        confirmedOutdoorReadTime(first)!<+recovery.occurredAt || confirmedOutdoorReadTime(first)!<=+row.createdAt ||
+        second.observedAt>=before || +second.observedAt>+row.createdAt+15*60000 ||
+        !row.probes.some(p=>p.outcome==="NO_MATCH") || row.probes.some(p=>
+          (p.offeringId!==null && p.offeringId!==a.offeringId) ||
+          (p.rawSummary as {publicAvailability:{date:string}}).publicAvailability.date!==row.date.toISOString().slice(0,10)))continue;
+    return {emptySearchId:row.id,changeId:change.id,recoveryId:recovery.id};
+  }
+  return null;
+}
+
+async function confirm(db:DB,a:Launch,createdAt:Date,runtime:string,now:Date) {
+  const resolvedAt=new Date(a.resolved);
+  const source=await db.course.findFirst({where:{...publicCourse,id:a.courseId,
+    supportIncident:{...restored,id:a.incidentId,cycle:a.cycle,revision:a.revision,resolvedAt},
+    monitoringStatus:{state:"HEALTHY",OR:[{lastFailureAt:null},{lastFailureAt:{lt:resolvedAt}}]},
+    offerings:{some:{id:a.offeringId,kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"}},
+    preferences:{none:{teeSearch:{OR:[{status:{in:["ACTIVE","PAUSED"]}},{createdAt:{gt:createdAt}}]}}}},
+    select:sourceFields});
+  if(!source?.detectedBookingUrl || hash(source)!==a.source || resolvedAt>=createdAt ||
+      await db.automationRun.findFirst({where:{status:"RUNNING",promptVersion:"course-support-course-dispatch-v1",
+        audit:{path:["target","courseId"],equals:a.courseId}},select:{id:true}}))return false;
+  const search=await db.teeSearch.findFirst({where:{...stopped,id:a.searchId,createdAt,
+      preferences:{some:{courseId:a.courseId,offeringId:a.offeringId}}},
+    select:{date:true,probes:{where:{courseId:a.courseId},select:fields,orderBy:[{observedAt:"desc"},{id:"desc"}],take:3}}});
+  if(!search)return false;
+  const pair=latestOpeningPair(search.probes,{...a,runtime,createdAt,day:search.date.toISOString().slice(0,10),now});
+  if(!pair)return false;
+  if(source.monitoringMode==="LOCAL_READER_ONLY") {
+    if(source.providerFamilyKey==="PUBLIC_SHEET") {
+      if((await sheetRechecks(db,[a.courseId],now)).openingSearches.get(a.courseId)!==a.searchId)return false;
+    } else if(source.providerFamilyKey==="GOLFNOW") {
+      if(!await lakesideOutdoorPair(db,{...a,createdAt,day:search.date.toISOString().slice(0,10),now,
+        name:source.name,url:source.detectedBookingUrl},pair))return false;
+    } else if(source.providerFamilyKey!=="TENFORE" ||
+        !await tenForeOutdoorPair(db,a.courseId,a.offeringId,source.detectedBookingUrl,a.searchId,runtime,createdAt))return false;
+  } else if(source.monitoringMode!=="AUTOMATIC" ||
+      pair.some(p=>(p.rawSummary as {providerExecution:string}).providerExecution!=="RUNNABLE_PROVIDER_CHECK"))return false;
+  const original=await originalRecovery(db,a,source.detectedBookingUrl,createdAt);
+  if(!original)return false;
+  // Reconfirmation can supersede stale proof in the same cycle. Reporting
+  // credits the earliest repair once, independent of the number of renewals.
+  const result=await db.automationRun.createMany({skipDuplicates:true,data:[{
+    id:"outdoor-openings-confirmed-"+a.searchId+"-"+a.courseId,promptVersion:outdoorProofVersion,
+    runtimeVersion:runtime,status:"COMPLETED",completedAt:now,outcome:"outdoor_verified",
+    audit:{...a,...original,observations:pair.map(p=>p.observedAt.toISOString())}}]});
+  return result.count===1;
+}
+
+// A parent may exit between cleanup and writing its proof. Look back only
+// over the current release's short verification window, without launching
+// new searches. Each course gets its own transaction and failure boundary.
+export async function confirmScheduledOpenings(db:Pick<PrismaClient,"automationRun"|"$transaction">,
+  runtime:string,allowed:string[],enabled:()=>boolean,searchId?:string) {
+  const now=new Date();
+  if(!release.test(runtime) || !allowed.length || !enabled())return [];
+  const markers=await db.automationRun.findMany({where:{promptVersion:launchVersion,status:"COMPLETED",
+      outcome:"opening_scheduled",runtimeVersion:runtime,startedAt:{gte:new Date(+now-45*60000),lte:now},
+      ...(searchId?{audit:{path:["searchId"],equals:searchId}}:{})},
+    orderBy:[{startedAt:"desc"},{id:"desc"}],take:25,select:{id:true,startedAt:true,audit:true}});
+  const result:string[]=[];
+  if(!markers.length)return result;
+  const ready=await db.automationRun.findMany({where:{id:{in:markers.map(row=>row.id.replace(
+    /^outdoor-opening-/,"outdoor-openings-confirmed-"))}},select:{id:true}});
+  const done=new Set(ready.map(row=>row.id));
+  for(const row of markers) {
+    const a=launch.safeParse(row.audit).data;
+    if(!a || !allowed.includes(a.courseId) || row.id!=="outdoor-opening-"+a.searchId+"-"+a.courseId ||
+        done.has("outdoor-openings-confirmed-"+a.searchId+"-"+a.courseId))continue;
+    if(!enabled())break;
+    try {
+      if(await db.$transaction(tx=>confirm(tx,a,row.startedAt,runtime,now),{isolationLevel:"Serializable",timeout:8000}))
+        result.push(a.courseId);
+    } catch {console.warn("Opening proof deferred for one course.");}
+  }
+  return result;
+}

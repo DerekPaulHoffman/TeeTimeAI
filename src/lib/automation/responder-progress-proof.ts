@@ -18,6 +18,7 @@ export type { OutdoorProofProbe } from "./outdoor-monitoring-proof";
 export type RecoveryReceipt = {
   courseId?: string; offeringId?: string; cycle?: number; revision?: number; source?:string; at: number;
   outdoorReadAt?: number;
+  signedOpeningSearch?: string;
   calendarPair?: {first:number; second:number; date:string; readerVersion:string};
 };
 const outdoorAudit = z.object({courseId:identity,cycle:z.number().int().positive(),searchId:identity,
@@ -61,7 +62,10 @@ export function verifyRecoveryReceipt(run: StoredRecoveryProof, checked: number,
     // independentOutdoorChecks validated the provider timestamps. A delayed
     // probe insert must not move a pre-failure read past the outage.
     const first=pair[0][0].rawSummary as {providerObservedAt:string};
-    return {courseId:a.courseId,cycle:a.cycle,at:completed,outdoorReadAt:Date.parse(first.providerObservedAt)};
+    const signed=pair.every(([p])=>p.outcome==="MATCH_FOUND" &&
+      (p.rawSummary as {providerExecution:string}).providerExecution==="LOCAL_BROWSER_READER");
+    return {courseId:a.courseId,cycle:a.cycle,at:completed,outdoorReadAt:Date.parse(first.providerObservedAt),
+      ...(signed?{signedOpeningSearch:a.searchId}:{})};
   }
   if (run.promptVersion===recoveryProofVersions[1] && run.outcome==="public_calendar_verified") {
     const parsed=calendarAudit.safeParse(run.audit);
@@ -121,16 +125,23 @@ export function recoveryTimes(receipts: readonly RecoveryReceipt[], target:
 // that evidence. A classification, a new source, or a pre-outage pair cannot
 // stand in for the two checks.
 export function currentOutdoorPair(receipts:readonly RecoveryReceipt[],course:{
-  id:string; isPublic:boolean|null; bookingAccessMode:string; automationEligibility:string;
+  id:string; isPublic:boolean|null; bookingAccessMode:string; automationEligibility:string;providerFamilyKey?:string|null;
   monitoringMode:string; intelligenceVerifiedAt:Date|null;
   monitoringStatus:{lastFailureAt:Date|null}|null; supportIncident:{cycle:number}|null;
-},checked:number) {
+},checked:number,signedOpeningSearch?:string) {
+  // These browser calendars can remain NEEDS_REVIEW for server-side checks.
+  // Only the independently validated signed job pair for this search qualifies.
+  const browser=course.monitoringMode==="LOCAL_READER_ONLY" &&
+    ["PUBLIC_SHEET","TENFORE","GOLFNOW"].includes(course.providerFamilyKey??"");
   if(!course.isPublic || course.bookingAccessMode!=="PUBLIC_SIGNED_OUT" ||
-      course.automationEligibility!=="ALLOWED" || course.monitoringMode==="CONTACT_ONLY" ||
+      (browser && !signedOpeningSearch) ||
+      (course.automationEligibility!=="ALLOWED" && !(browser && course.automationEligibility==="NEEDS_REVIEW")) ||
+      course.monitoringMode==="CONTACT_ONLY" ||
       !course.monitoringStatus || !course.supportIncident) return false;
   const failed=+(course.monitoringStatus.lastFailureAt??0);
   const floor=Math.max(checked-30*86400000,+(course.intelligenceVerifiedAt??0));
   return receipts.some(p=>p.courseId===course.id && p.cycle===course.supportIncident?.cycle &&
+    (!browser || p.signedOpeningSearch===signedOpeningSearch) &&
     p.at<=checked && p.outdoorReadAt!==undefined && p.outdoorReadAt>failed &&
     p.outdoorReadAt>=floor && p.outdoorReadAt<p.at);
 }

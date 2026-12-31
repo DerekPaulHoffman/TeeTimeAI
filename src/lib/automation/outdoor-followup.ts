@@ -1,5 +1,5 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
+import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
@@ -255,7 +255,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     const home=new URL(coursePage);
     let denied=false;
     try{
-      const page=await read(home.href,home.href),facts=inspectPage(page.html,page.finalUrl,c.name);
+      const page=await read(home.href,home.href),facts=inspectPublicCalendarPage(page.html,page.finalUrl,c.name);
+      if(!facts)return "NEEDS_RENDERED_REVIEW";
       if(![home.href,home.href+"/"].includes(page.finalUrl) || !facts.headings.length){
         readers.unavailable?.("county-identity");
         return "SOURCE_UNAVAILABLE";
@@ -311,7 +312,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA") {
     const home=await read(url.href,url.href);
     if(home.finalUrl!==url.href)return "SOURCE_UNAVAILABLE";
-    const info=inspectPage(home.html,home.finalUrl,c.name);
+    const info=inspectPublicCalendarPage(home.html,home.finalUrl,c.name);
+    if(!info)return "NEEDS_RENDERED_REVIEW";
     const review=ratesReview(c,url,info,read);
     if(review)return review;
     if(teeTimeDestinations(info.links).length)
@@ -330,11 +332,11 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   const landing=new URL(page.finalUrl);
   const instructions=teeTimeInstructions(landing)?inspectTeeInstructions(page.html,page.finalUrl,c.name):null;
-  const facts=seasonal?.facts??instructions??inspectPage(page.html,page.finalUrl,c.name);
+  const scope=seasonal?.facts??instructions??inspectPage(page.html,page.finalUrl,c.name);
   const sameSite=landing.protocol==="https:" && !landing.port && !landing.username && !landing.password &&
     landing.hostname.replace(/^www\./,"")===url.hostname.replace(/^www\./,"");
   const named=c.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
-  const matches=named.length>=4 && facts.text.toLowerCase().includes(named);
+  const matches=named.length>=4 && scope.text.toLowerCase().includes(named);
   if(guide && !matches) return "NO_CORROBORATED_VENUE";
   const official=(reason:Extract<SourceEvidence,{kind:"official"}>["reason"],evidence=page.finalUrl,identity=matches)=>{
     if (sameSite && identity && new URL(evidence).origin===landing.origin)
@@ -346,14 +348,16 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(instructions.ambiguous)return "NEEDS_RENDERED_REVIEW";
     if(outdoorSourceFacts({observedUrls:[],visibleText:instructions.text}).paused)return official("RECHECK_REOPENING");
   }
-  const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
-  const login=targets.filter(l=>driverSignIn.test(l.url));
-  if(sameSite && (driverSignIn.test(c.detectedBookingUrl??"") || signInNavigation(facts.links,landing.origin))) {
-    const site=await inspectSignInSite(c,page,facts,read);
+  if(sameSite && (driverSignIn.test(c.detectedBookingUrl??"") || signInNavigation(scope.links,landing.origin))) {
+    const site=await inspectSignInSite(c,page,scope,read);
     if(site?.kind==="calendar" || site?.kind==="lead")return "CHECK_NEW_BOOKING_LINK";
     if(site?.kind==="login")return official("SIGN_IN_LINK",page.finalUrl,true);
     if(site?.kind==="review")return "NEEDS_RENDERED_REVIEW";
   }
+  const facts=seasonal?.facts??instructions??inspectPublicCalendarPage(page.html,page.finalUrl,c.name,{raw:scope});
+  if(!facts)return "NEEDS_RENDERED_REVIEW";
+  const targets=facts.links.filter(l=>/^(?:book |reserve |find |view )?(?:a |your |online )?tee times?$/i.test(l.label));
+  const login=targets.filter(l=>driverSignIn.test(l.url));
   if(login.length || driverSignIn.test(c.detectedBookingUrl??"")){
     // A rates page may expose a signed-out calendar beside an unchanged
     // login button. Inspect only the same-site public navigation and never
@@ -451,7 +455,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(overview) {
       const detail=await read(overview,page.finalUrl).catch(()=>null);
       if(detail && detail.finalUrl===overview) {
-        const membership=inspectPage(detail.html,detail.finalUrl,c.name);
+        const membership=inspectPublicCalendarPage(detail.html,detail.finalUrl,c.name);
+        if(!membership)return "NEEDS_RENDERED_REVIEW";
         const hints=outdoorSourceHints({linkCandidates:membership.links,observedUrls:membership.frames,
           visibleText:membership.text,finalUrl:detail.finalUrl});
         if(membership.links.some(l=>/tee times?/iu.test(l.label)) || hints.urls.length) {

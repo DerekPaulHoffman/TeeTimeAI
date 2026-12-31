@@ -34,6 +34,7 @@ import {readMembershipNoteefy,readPlayGuideReader} from "@/lib/automation/outdoo
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
 import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {recordOpeningLaunch} from "@/lib/automation/outdoor-opening-proof";
 import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
@@ -1246,6 +1247,8 @@ export async function verifyOutdoor() {
       if(interruptedRelease) {
         for(const c of interrupted)if(courses.some(o=>o.courseId===c.id))
           await recordInterruptedCheck(tx,c,created,interruptedRelease);
+      } else if(rotation && process.send && process.env.SCHEDULED_VERIFICATION==="1" && process.env.OUTDOOR_OPENING_RELEASE) {
+        await recordOpeningLaunch(tx,created,process.env.OUTDOOR_OPENING_RELEASE,courses,openingChecks);
       }
       return created;
     },

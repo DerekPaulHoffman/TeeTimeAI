@@ -48,11 +48,13 @@ export function publicCalendarButton(link:{url:string;label:string},instructions
 
 // Count unknown destinations as competitors too. Never discard a previously
 // broken portal just because a new booking button appeared alongside it.
-export function teeTimeDestinations(links:{url:string;label:string}[]) {
-  return [...new Set(links.filter(l=>
+function teeTimeDestination(l:{url:string;label:string}) {
+  return !l.url.startsWith("tel:") && !driverSignIn.test(l.url) && (
     /^(?:(?:book|reserve|find|view|available|online) )?(?:a |your |online )?tee times?$|^golf reservations$|^check openings$/i.test(l.label.trim()) ||
-    dailyRatesTeeTimes.test(l.label.trim()) || teeItUpFacilityUrl.test(l.url))
-    .map(l=>l.url).filter(url=>!url.startsWith("tel:") && !driverSignIn.test(url)))];
+    dailyRatesTeeTimes.test(l.label.trim()) || teeItUpFacilityUrl.test(l.url));
+}
+export function teeTimeDestinations(links:{url:string;label:string}[]) {
+  return [...new Set(links.filter(teeTimeDestination).map(l=>l.url))];
 }
 
 // Only the public overview already reviewed by the identity check. Never
@@ -184,6 +186,29 @@ export function inspectSignInPage(html:string,base:string,name:string) {
   const state={ambiguous:false,signIn:true};
   const facts=inspectMarkup(html,base,name,state);
   return {...facts,ambiguous:state.ambiguous};
+}
+
+// A repeated rates tab can sit beside a new public booking button. It is
+// redundant only on the exact linked page. Keep the raw controls as vetoes
+// so removing hidden markup cannot turn competing destinations into one.
+export function inspectPublicCalendarPage(html:string,base:string,name:string,
+    options:{raw?:ReturnType<typeof inspectPage>;linkedFrom?:URL}={}) {
+  const raw=options.raw??inspectPage(html,base,name);
+  const site=new URL(base);
+  const facility=raw.links.some(l=>teeItUpFacilityUrl.test(l.url));
+  if(!facility && !raw.frames.some(url=>teeItUpFacilityUrl.test(url)) &&
+      !teeTimeDestinations(raw.links).some(url=>publicRatesPage(new URL(url),site)))return raw;
+  const visible=inspectSignInPage(html,base,name);
+  const all=raw.links.filter(teeTimeDestination), active=visible.links.filter(teeTimeDestination);
+  if(visible.ambiguous || (raw.headings.length && !visible.headings.length) ||
+      all.length!==active.length || all.some((l,i)=>l.url!==active[i].url || l.label!==active[i].label) ||
+      raw.frames.length!==visible.frames.length)return null;
+  if(!options.linkedFrom || !publicRatesPage(site,options.linkedFrom) || !facility)return visible;
+  const self=active.filter(l=>l.url===base);
+  if(!self.length)return visible;
+  if(!visible.headings.length || raw.frames.length ||
+      self.some(l=>!dailyRatesTeeTimes.test(l.label) && !/^tee times$/iu.test(l.label)))return null;
+  return {...visible,links:visible.links.filter(l=>!self.includes(l))};
 }
 
 // A hidden old calendar cannot grant a new lead. Keep competing destinations

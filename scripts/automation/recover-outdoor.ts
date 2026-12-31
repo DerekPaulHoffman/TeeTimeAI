@@ -23,6 +23,7 @@ import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
 import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
@@ -74,6 +75,8 @@ async function main() {
     }
   }
   if(apply && process.env.SCHEDULED_VERIFICATION==="1") {
+    await confirmScheduledOpenings(prisma,runtime,ids,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+      .catch(()=>console.warn("Scheduled opening proof will be checked on the next rotation."));
     await reconfirmLegacyOutdoorReaders(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
       .catch(()=>console.warn("Detached reader reconfirmation deferred."));
   }
@@ -281,6 +284,7 @@ async function main() {
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
+        OUTDOOR_OPENING_RELEASE:!reconfirm && scheduled ? runtime : "",
         OUTDOOR_NOTEEFY_RECHECK:reconfirm?"":batch.filter(c=>noteefy.has(c.id)).map(c=>c.id).join(","),
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
@@ -452,33 +456,40 @@ async function main() {
       console.warn("Outdoor verification failed. Retaining unresolved courses for retry.");
     }
   }
+  if(scheduled && verifiedSearch && runnable.some(c=>follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED"))) {
+    await confirmScheduledOpenings(prisma,runtime,runnable.map(c=>c.id),
+      ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),verifiedSearch)
+      .catch(()=>console.warn("Opening confirmation deferred to the next rotation."));
+  }
   for(const c of picks) {
     const candidateFailed=failed && runnable.some(v=>v.id===c.id);
     const probes=verifiedSearch && runnable.some(v=>v.id===c.id) ?
       await prisma.courseProbe.findMany({where:{teeSearchId:verifiedSearch,courseId:c.id,observedAt:{gte:before,lte:new Date()},
-      teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,createdAt:{gte:before},
-        status:"CANCELLED",checkStatus:"STOPPED",emailDeliveries:{none:{}},
-        user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},
+      teeSearch:{...outdoorVerificationWhere,createdAt:{gte:before},
+        status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,emailDeliveries:{none:{}}}},
+      orderBy:[{observedAt:"desc"},{id:"desc"}],take:3,
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const venue=courses.find(v=>v.id===c.id);
     const confirmed=status?.state==="HEALTHY" && probes.length>0 &&
       probes.every(p=>p.teeSearchId===probes[0].teeSearchId) && repeatOutdoorProof(probes,c.id) &&
+      (probes.length<3 || +probes[1].observedAt!==+probes[2].observedAt) &&
       (!venue?.outdoor || (venue.detectedBookingUrl && verifiedSearch &&
         await tenForeOutdoorPair(prisma,c.id,venue.outdoor,venue.detectedBookingUrl,verifiedSearch,runtime,before)));
     const stillEmpty=(follow.some(v=>v.id===c.id) || ("website" in c && c.website==="https://www.papillion.org/1088/Eagle-Tara-Golf-Courses") ||
       courses.some(v=>v.id===c.id && (v.family==="TENFORE" || directoryFor(v)==="omaha" || reviewedPublicCalendar(v)))) &&
-      probes.filter(p=>p.outcome==="MATCH_FOUND").length<2;
+      probes.slice(0,2).some(p=>p.outcome!=="MATCH_FOUND");
     // This signal only extends the normal retry interval. It cannot establish
     // monitoring, approve a source, or change the incident.
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
       candidateFailed?"WORKER_FAILED":blockedSheets.has(c.id)?"READER_ACCESS_CHALLENGE":"READER_UNCONFIRMED";
-    if (outcome==="verified" && process.env.SCHEDULED_VERIFICATION==="1") {
+    if (outcome==="verified" && scheduled && !follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED")) {
       const sha=git("rev-parse","HEAD");
       const incident=await prisma.courseSupportIncident.findUnique({where:{courseId:c.id}});
       if (incident?.status==="RESOLVED" && incident.resolution==="MONITORING_RESTORED" &&
-          !incident.decisionActorId && incident.resolvedAt && incident.resolvedAt>=before &&
-          probes.every(p=>p.runtimeVersion===sha) && /^[a-f0-9]{40}$/.test(sha)) {
+          !incident.decisionActorId && !incident.decisionAt && !incident.activeBatchId && !incident.activeRealSearchCount &&
+          incident.resolvedAt && incident.resolvedAt>=before && sha===runtime && enabled() &&
+          probes.slice(0,2).every(p=>p.runtimeVersion===sha) && /^[a-f0-9]{40}$/.test(sha)) {
         await prisma.automationRun.create({data:{promptVersion:outdoorProofVersion,
           runtimeVersion:sha,status:"COMPLETED",completedAt:new Date(),outcome:"outdoor_verified",
           audit:{courseId:c.id,cycle:incident.cycle,searchId:probes[0].teeSearchId,

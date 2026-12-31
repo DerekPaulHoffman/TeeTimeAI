@@ -50,7 +50,8 @@ export async function sheetRechecks(db: Database, ids: string[], now: Date) {
   const pending = new Set<string>();
   const failures = new Set<string>();
   const openings = new Set<string>();
-  const evidence = {pending, failures, openings};
+  const openingSearches = new Map<string,string>();
+  const evidence = {pending, failures, openings, openingSearches};
   if (!ids.length) return evidence;
   if (ids.length > 1024) throw Error("READ_FAILED");
   const where = {
@@ -64,7 +65,7 @@ export async function sheetRechecks(db: Database, ids: string[], now: Date) {
       bookingAccessMode: "PUBLIC_SIGNED_OUT", activeAccessRecipeId: null,
       OR: sheets.map(sheet => ({ name: sheet.name, detectedBookingUrl: sheet.url })),
       supportIncident: { status: "RESOLVED", resolution: "MONITORING_RESTORED", resolvedAt: {lte: now},
-        activeBatchId: null, activeRealSearchCount: 0, decisionAt: null },
+        activeBatchId: null, activeRealSearchCount: 0, decisionAt: null, decisionActorId:null },
     },
     take: ids.length,
     select: { id: true, name: true, detectedBookingUrl: true, supportIncident: {select: {resolvedAt: true}},
@@ -108,6 +109,7 @@ export async function sheetRechecks(db: Database, ids: string[], now: Date) {
   if (!candidates.length) return evidence;
   const jobs = await db.localReaderJob.findMany({
     where: {purpose: "ALERT_CHECK", status: "COMPLETED", deviceId: {not: null}, completedAt: {lte: now},
+      claimedAt: {gte: new Date(+now - 30*86400000)},
       OR: candidates.map(({course, key, url, after, first, second}) => ({courseId: course.id, courseKey: key,
         bookingUrl: url, teeSearchId: first.teeSearchId, claimedAt: {gt: after, in: [first,second].map(probe =>
           new Date((probe.rawSummary as {providerObservedAt: string}).providerObservedAt))}}))},
@@ -134,7 +136,10 @@ export async function sheetRechecks(db: Database, ids: string[], now: Date) {
         a.completedAt && b.claimedAt && a.completedAt <= b.claimedAt) {
       pending.delete(course.id);
       failures.delete(course.id);
-      if (first.outcome === "MATCH_FOUND" && second.outcome === "MATCH_FOUND") openings.add(course.id);
+      if (first.outcome === "MATCH_FOUND" && second.outcome === "MATCH_FOUND") {
+        openings.add(course.id);
+        openingSearches.set(course.id,first.teeSearchId);
+      }
     }
   }
   return evidence;

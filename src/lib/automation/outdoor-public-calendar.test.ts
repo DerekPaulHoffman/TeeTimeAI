@@ -616,6 +616,66 @@ it.each(["com","golf"])("carries a rates-page opening on .%s through the report,
   expect(outdoorSourceHints({observedUrls:[target]}).urls).toEqual([target]);
 });
 
+it.each(["Daily Rates &amp; Online Tee Times","Tee Times"])(
+  "ignores only the current public rates tab (%s) when independently verifying a new facility",async label=>{
+    const course={...scheduled,...venue,address:"1 Main St, Dallas, TX 75001, USA"};
+    const target="https://green-valley.book.teeitup.com/?course=41";
+    const rates=venue.website+"daily-rates-and-tee-times/";
+    const tab='<nav><a href="'+rates+'">'+label+'</a></nav>';
+    const button='<a href="'+target+'">Check openings</a>';
+    const top='<h1>'+course.name+'</h1>'+tab;
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:top+(finalUrl===rates?button:"")}));
+    const report=await followOutdoorSourceHints(course.website,course.name,{observedUrls:[],
+      linkCandidates:[{label:label.replace("&amp;","&"),url:rates}]},read);
+    expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[target]});
+    expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+    const {store}=scheduledReview(course,target);
+    const request=vi.fn(async()=>Response.json([{id:41,name:course.name,address:course.address,timeZone:course.timeZone}]));
+    expect(await readCandidateCalendar(store as unknown as Store,course,now,read,request))
+      .toMatchObject({sheet:{metadata:{bookingBaseUrl:target}}});
+    expect(read.mock.calls.map(([url])=>url)).toEqual([rates,course.website,rates,course.website,rates]);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+it.each(["homepage","rates page"])("requires visible, active and unambiguous public controls on the %s",async mode=>{
+  const course={...scheduled,...venue,address:"1 Main St, Dallas, TX 75001, USA"};
+  const target="https://green-valley.book.teeitup.com/?course=41";
+  const rates=venue.website+"daily-rates-and-tee-times/";
+  const tab='<a href="'+rates+'">Daily Rates and Tee Times</a>';
+  const heading="<h1>"+course.name+"</h1>";
+  const button='<a href="'+target+'">Check openings</a>';
+  const {store}=scheduledReview(course,target);
+  const provider=vi.fn(async()=>{throw Error("Unexpected provider read");});
+  const invalid=[
+    ...["hidden","disabled","inert",'aria-hidden="true"','aria-disabled="true"','class="is-disabled"',
+      'style="display: none"','style="pointer-events:none"'].map(attr=>heading+"<div "+attr+">"+button+"</div>"),
+    ...["download",'onclick="return false"','onmousedown="return false"','title="Members only"']
+      .map(attr=>heading+button.replace("<a ","<a "+attr+" ")),
+    heading.replace("<h1>","<h1 hidden>")+button,
+    heading+button+'<div hidden>'+button.replace("course=41","course=42")+"</div>",
+    heading+button+'<a hidden href="/other">Tee Times</a>',
+    heading+button+'<iframe hidden src="'+target+'"></iframe>',
+    heading+button.replace("Check openings","<span hidden>Members only</span>Check openings"),
+    ...(mode==="homepage"?[heading+tab.replace("<a ","<a hidden "),heading+tab.replace("<a ","<a download ")]:
+      [heading+button+tab.replace(rates,rates+"?other=1"),heading+button+tab.replace(rates,venue.website+"tee-times/"),
+        heading+button+tab.replace("Daily Rates and Tee Times","Book Tee Times"),
+        heading+button+tab.replace("<a ","<a onclick=\"return false\" "),
+        heading+button+tab.replace("<a ","<a hidden ")]),
+  ];
+  for(const html of invalid) {
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:mode==="homepage"?html:finalUrl===course.website?heading+tab:html}));
+    expect(await checkOutdoorSource(course,async()=>false,{read}),html).not.toBe("CHECK_NEW_BOOKING_LINK");
+    if(mode==="rates page") {
+      const report=await followOutdoorSourceHints(course.website,course.name,{observedUrls:[],
+        linkCandidates:[{label:"Daily Rates and Tee Times",url:rates}]},read);
+      expect(report.urls,html).not.toContain(target);
+    }
+    expect(await readCandidateCalendar(store as unknown as Store,course,now,read,provider),html).toBeNull();
+    expect(read.mock.calls.every(([url])=>url===course.website || (mode==="rates page" && url===rates))).toBe(true);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it("never follows arbitrary rates destinations or chooses between competing calendars",async()=>{
   const target="https://green-valley.book.teeitup.com/?course=41";
   const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:""}));

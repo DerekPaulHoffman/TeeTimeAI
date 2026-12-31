@@ -16,6 +16,8 @@ import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} fro
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
 import { deferredSourceSchedule, observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
+import { currentOpeningSearches } from "@/lib/automation/outdoor-opening-check";
+import { outdoorVerificationWhere } from "@/lib/automation/outdoor-verification-owner";
 import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { loadResponderSimulatorSnapshot } from "@/lib/automation/responder-simulator-snapshot";
@@ -65,8 +67,8 @@ async function main(){
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
   const [worker,outdoor,last,proofs,restorations]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
-    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
-      automationEligibility:true,monitoringMode:true,bookingAccessMode:true,intelligenceVerifiedAt:true,
+    prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,name:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
+      automationEligibility:true,monitoringMode:true,bookingAccessMode:true,intelligenceVerifiedAt:true,detectedBookingUrl:true,
       preferences:{where:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}},select:{id:true},take:1},
       monitoringStatus:{select:{state:true,lastFailureAt:true}},
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
@@ -103,9 +105,8 @@ async function main(){
   }))];
   const probes=searchIds.length?await prisma.courseProbe.findMany({where:{courseId:{in:roster.outdoor},
     teeSearchId:{in:searchIds},observedAt:{gte:start,lte:new Date(checked)},
-    teeSearch:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
-      status:"CANCELLED",checkStatus:"STOPPED",emailDeliveries:{none:{}},
-      user:{clerkUserId:"synthetic-outdoor-verification-v1"}}},select:{courseId:true,teeSearchId:true,
+    teeSearch:{...outdoorVerificationWhere,status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,
+      emailDeliveries:{none:{}}}},select:{courseId:true,teeSearchId:true,
       observedAt:true,outcome:true,message:true,runtimeVersion:true,rawSummary:true,automationRunId:true,
       automationRun:{select:{status:true,runtimeVersion:true}}}}):[];
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
@@ -132,7 +133,7 @@ async function main(){
     return evidence ? [[o.id,evidence] as const] : [];
   }));
   const rentalCoverageSince=previous?.checked??checked;
-  const [sheets,workers,confirmations,readerPairs]=await Promise.all([
+  const [sheets,workers,confirmations,readerPairs,dated]=await Promise.all([
     sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
@@ -145,6 +146,9 @@ async function main(){
         covered:!!history && recurringIntervalCovered(history,o,rentalCoverageSince,checked)};
     })),
     previousCalendarReads(prisma,[...calendarEvidence.values()].flatMap(e=>e.transition?[e.transition]:[]),checked),
+    currentOpeningSearches(prisma,verifiedOutdoor.flatMap(o=>o.monitoringMode==="LOCAL_READER_ONLY" &&
+      (o.providerFamilyKey==="TENFORE" || o.providerFamilyKey==="GOLFNOW") && o.detectedBookingUrl
+        ? [{id:o.id,name:o.name,family:o.providerFamilyKey,url:o.detectedBookingUrl}]:[]),new Date(checked)),
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
@@ -152,9 +156,10 @@ async function main(){
   const entries=[
     ...outdoor.map(o=>({id:o.id,kind:"outdoor" as const,
       ...recoveryTimes(receipts,{courseId:o.id,cycle:o.supportIncident?.cycle}),
-      pendingValidation:sheets.pending.has(o.id) || !currentOutdoorPair(receipts,o,checked),
+      pendingValidation:sheets.pending.has(o.id) ||
+        !currentOutdoorPair(receipts,o,checked,sheets.openingSearches.get(o.id)??dated.get(o.id)),
       healthy:!sheets.failures.has(o.id) && o.monitoringStatus?.state==="HEALTHY" && o.supportIncident?.status==="RESOLVED" &&
-        o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId})),
+        o.supportIncident.resolution==="MONITORING_RESTORED" && !o.supportIncident.decisionActorId && !o.supportIncident.decisionAt})),
     ...rentals.map(o=>({id:o.id,kind:"simulator" as const,...recoveryTimes(receipts,{offeringId:o.id,revision:o.monitoringRevision,
       ...(o.providerFamilyKey===browserFamily?{source:o.publicCalendar?.sourceFingerprint??""}:{})}),
       pendingValidation:o.providerFamilyKey===browserFamily ? !calendarEvidence.get(o.id)?.paired && !readerPairs.has(o.id) :

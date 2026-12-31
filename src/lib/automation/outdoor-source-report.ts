@@ -2,7 +2,7 @@ import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPage, inspectTeeInstructions, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
+import { dailyRatesTeeTimes, inspectPublicCalendarPage, inspectTeeInstructions, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -336,7 +336,9 @@ export async function followOutdoorSourceHints(
       ? inspectTeeInstructions(page.html,page.finalUrl,courseName) : null;
     if(instructions && (page.finalUrl!==navigation[0] || instructions.ambiguous))
       return {reason:"NEEDS_RENDERED_REVIEW",urls:[]};
-    const facts = instructions??inspectPage(page.html, page.finalUrl, courseName);
+    const facts = instructions??inspectPublicCalendarPage(page.html,page.finalUrl,courseName,
+      {linkedFrom:page.finalUrl===navigation[0]?root:undefined});
+    if(!facts)return {reason:"NEEDS_RENDERED_REVIEW",urls:[]};
     evidence = { linkCandidates: facts.links, observedUrls: facts.frames, visibleText: facts.text, finalUrl: page.finalUrl };
     observe?.(evidence);
     const next = outdoorSourceHints(evidence);
