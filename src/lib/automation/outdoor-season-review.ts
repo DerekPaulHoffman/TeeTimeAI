@@ -1,5 +1,6 @@
 import {Prisma} from "@prisma/client";
 import {z} from "zod";
+import {linkedMunicipalRates,municipalRatesCandidate,municipalWinter} from "./outdoor-season-rates";
 
 const version="outdoor-season-review-v1";
 const hour=3600000;
@@ -8,7 +9,8 @@ type Venue={id:string;name:string;address:string;website:string;booking:string;t
   incident:string;cycle:number;revision:number;prior:Date|null;outcome:string|null;audit:unknown;runtime:string|null};
 const observation=z.object({courseId:z.string(),incident:z.string(),cycle:z.number().int(),revision:z.number().int(),
   updated:z.string(),checked:z.number().int(),next:z.number().int(),signal:z.enum(["COURSE_CLOSED","WINTER_SCHEDULE","UNCONFIRMED","UNREAD"]),
-  year:z.number().int().nullable(),url:z.string().max(512).nullable()}).strict();
+  year:z.number().int().nullable(),url:z.string().max(512).nullable(),municipalRates:z.literal(true).optional(),
+  ratesDay:z.number().int().min(1).max(31).optional()}).strict();
 const delay=(signal:string)=>signal==="COURSE_CLOSED"?24*hour:signal==="WINTER_SCHEDULE"?4*hour:
   signal==="UNREAD"?20*60000:6*hour;
 
@@ -58,11 +60,19 @@ function current(v:Venue,now:Date) {
   if(r.courseId!==v.id || r.incident!==v.incident || r.cycle!==v.cycle || r.revision!==v.revision ||
      r.updated!==v.updated.toISOString() || r.signal!==v.outcome || r.checked!==+v.prior ||
      r.checked<+v.updated || r.checked>+now || r.next<=+now || r.next-r.checked!==delay(r.signal))return;
+  if(r.ratesDay!==undefined || (r.municipalRates && r.signal==="WINTER_SCHEDULE")) {
+    if(!r.municipalRates || r.signal!=="WINTER_SCHEDULE" || !r.ratesDay || !r.year || !r.url ||
+      !linkedMunicipalRates(v,r.url) || !municipalWinter(v,v.prior,r.year,r.ratesDay) ||
+      !municipalWinter(v,now,r.year,r.ratesDay))return;
+  }
   return r;
 }
 
 export async function deferredOutdoorImplementations(db:Store,ids:string[],now:Date) {
-  return new Set((await currentOutdoorSeasonReviews(db,ids,now)).keys());
+  // An annual rates notice has no publication year. Show it to operators,
+  // but never let it postpone a repair or override a newly available sheet.
+  const current=await currentOutdoorSeasonReviews(db,ids,now);
+  return new Set([...current].filter(([,row])=>!row.ratesDay).map(([id])=>id));
 }
 
 // Use the dispatcher's exact eligibility, source and expiry checks for the
@@ -86,7 +96,12 @@ export async function checkOutdoorSeasons(db:Store,runtime:string,enabled:()=>bo
   const now=new Date();
   if(!inspect && now.getUTCMonth()>2 && now.getUTCMonth()<9)return;
   const read=inspect??(await import("./outdoor-season-notice")).outdoorSeasonNotice;
-  const targets=(await venues(db)).filter(v=>!current(v,now)).slice(0,2);
+  const targets=(await venues(db)).filter(v=>{
+    const previous=current(v,now);
+    // A formerly inconclusive home page can now supply one new rates
+    // review. Preserve active watches, busy-site backoff and other sites.
+    return !previous || (previous.signal==="UNCONFIRMED" && !previous.municipalRates && municipalRatesCandidate(v));
+  }).slice(0,2);
   for(const v of targets){
     if(!enabled())return;
     const startedAt=new Date();
@@ -98,7 +113,9 @@ export async function checkOutdoorSeasons(db:Store,runtime:string,enabled:()=>bo
       const checked=Date.now(),signal=notice===undefined?"UNREAD":notice?.signal??"UNCONFIRMED";
       if(checked<startedAt.getTime() || checked-+startedAt>90000)continue;
       const audit=observation.parse({courseId:v.id,incident:v.incident,cycle:v.cycle,revision:v.revision,
-        updated:v.updated.toISOString(),checked,next:checked+delay(signal),signal,year:notice?.year??null,url:notice?.url??null});
+        updated:v.updated.toISOString(),checked,next:checked+delay(signal),signal,year:notice?.year??null,url:notice?.url??null,
+        ...(notice?.ratesDay ? {municipalRates:true as const,ratesDay:notice.ratesDay} :
+          !notice && municipalRatesCandidate(v) ? {municipalRates:true as const}:{})});
       await db.automationRun.createMany({skipDuplicates:true,data:[{
         id:version+"-"+v.id+"-"+Math.floor(checked/600000),promptVersion:version,status:"COMPLETED",
         startedAt,completedAt:new Date(checked),runtimeVersion:runtime,outcome:signal,audit

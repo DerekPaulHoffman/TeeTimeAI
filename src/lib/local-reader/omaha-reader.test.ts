@@ -50,6 +50,27 @@ async function read(notice:string,links:CityLink[]=[],{
   } finally { vi.useRealTimers(); }
 }
 
+it("passes an unpaused GC label only to its matching Omaha club profile for review",async()=>{
+  const href="https://www.chronogolf.com/club/spring-lake-golf-course-nebraska";
+  const venue={name:"Spring Lake 9 Hole Golf Course",address:"4020 Hoctor Blvd, Omaha, NE 68107, USA",website:directories.omaha};
+  const result=await read("",[{innerText:"Book Tee Times at Spring Lake GC",href}]);
+  const link={name:"Spring Lake GC",url:href};
+  expect(result?.bookingLinks).toEqual([link]);
+  expect(omahaDirectoryHint(venue,result!)).toBe(href);
+  expect(omahaDirectoryHint(venue,{...result!,paused:true})).toBeNull();
+  expect(omahaDirectoryHint({...venue,website:"https://other.example/"},result!)).toBeNull();
+  expect(omahaDirectoryHint({...venue,name:"Spring Lake Executive Golf Course"},result!)).toBeNull();
+  for(const bookingLinks of [
+    [{...link,url:href.replace("spring-lake","elmwood-park")}],
+    [{...link,name:"Spring Lake 18 Hole GC"}],
+    [{...link,name:"Spring Lake GC Golf Course"}],
+    [link,{name:"Spring Lake GC Golf Course",url:href}],
+    [link,{name:"Spring Lake Golf Course",url:href}],
+    [link,{name:"Another GC",url:href}],
+    [link,{name:"Spring Lake Golf Course",url:"https://omaha.book.teeitup.com/?course=13484"}],
+  ]) expect(omahaDirectoryHint(venue,{...result!,bookingLinks})).toBeNull();
+});
+
 it("hands a visible named Chronogolf profile to review without sending filters or accepting a pause",async()=>{
   const href="https://www.chronogolf.com/club/elmwood-park-golf-course";
   const anchor={innerText:"Book Tee Times at Elmwood Park Golf Course",href};

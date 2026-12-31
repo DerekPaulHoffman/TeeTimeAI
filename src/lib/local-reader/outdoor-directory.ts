@@ -151,7 +151,12 @@ export function omahaDirectoryHint(c:{name:string;address:string|null;website:st
   if(club) {
     // A public directory label and the observed profile must name the
     // same course. A pause cannot authorize a provider transition.
-    if(r.paused || normalize(club)!==label)return null;
+    if(r.paused)return null;
+    const profile=normalize(club);
+    // Expand GC only when the profile matches a roster label and every
+    // reference to this exact URL uses the same abbreviation.
+    if(profile!==label && (!labels.has(profile) || r.bookingLinks.some(link=>
+      link.url===first.url && link.name.trim().toLowerCase()!==profile+" gc")))return null;
   } else if(label!==name && !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(first.url))return null;
   return r.bookingLinks.some(link=>link.url===first.url && normalize(link.name)!==label)?null:first.url;
 }

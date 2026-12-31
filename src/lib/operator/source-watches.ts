@@ -66,8 +66,17 @@ export async function loadLiveOperatorSourceWatches(
   for (const [id,row] of seasons ?? []) {
     if (display.has(id) || !courses.some(c => c.id === id && c.updatedAt.toISOString() === row.updated) ||
         (row.signal !== "COURSE_CLOSED" && row.signal !== "WINTER_SCHEDULE")) continue;
+    // A recurring winter schedule is context for the provider's pause,
+    // never a substitute for the independent booking-page observation.
+    const pause=pauses?.get(id);
+    if(row.ratesDay && pause?.providerPause && pause.incidentId===row.incident &&
+        pause.revision===row.revision && pause.cycle===row.cycle) {
+      display.set(id,{...pause,ratesDay:row.ratesDay,next:Math.min(pause.next,row.next)});
+      continue;
+    }
     display.set(id, { courseId:id, incidentId:row.incident, revision:row.revision, cycle:row.cycle,
-      reason:"RECHECK_REOPENING", seasonal:row.signal, checked:row.checked, next:row.next });
+      reason:"RECHECK_REOPENING", seasonal:row.signal, checked:row.checked, next:row.next,
+      ...(row.ratesDay?{ratesDay:row.ratesDay}:{}) });
   }
   for(const [id,row] of pauses??[])if(!display.has(id))display.set(id,row);
   return display;

@@ -1,8 +1,28 @@
 import { expect, it, vi } from "vitest";
-import { loadOperatorSourceWatches } from "./source-watches";
+import { loadLiveOperatorSourceWatches, loadOperatorSourceWatches } from "./source-watches";
 import { outdoorWatchVersion } from "../automation/outdoor-watch";
 import { sourceObservation, sourceEvidenceVersion } from "../automation/outdoor-source-evidence";
 import { directories } from "../local-reader/outdoor-directory";
+
+it("keeps the independently observed pause beside an annual schedule only on the same incident",async()=>{
+  const now=new Date("2026-12-31T12:00:00Z"),updated=new Date(+now-86400000);
+  const prior=new Date(+now-60000),next=+prior+14400000;
+  const website="https://city.example/river-bend/";
+  const audit={courseId:"course",incident:"i",cycle:2,revision:4,updated:updated.toISOString(),
+    checked:+prior,next,signal:"WINTER_SCHEDULE",year:2026,url:website+"rates/",municipalRates:true,ratesDay:15};
+  const season={...audit,id:"course",name:"River Bend Golf Course",website,updated,prior,outcome:audit.signal,
+    booking:"https://foreupsoftware.com/index.php/booking/1111/2222#teetimes",timeZone:"America/New_York",
+    audit,runtime:"a".repeat(40)};
+  const pause={id:"course",updated,incidentId:"i",cycle:2,revision:4,at:new Date(+now-3600000)};
+  const db={automationRun:{findFirst:async()=>null},$queryRaw:async(parts:TemplateStringsArray)=>
+    parts.join(" ").includes("with latest as")?[pause]:[season]} as unknown as Parameters<typeof loadLiveOperatorSourceWatches>[0];
+  const read=async()=>(await loadLiveOperatorSourceWatches(db,now,[{id:"course",updatedAt:updated}])).get("course");
+  expect(await read()).toMatchObject({reason:"RESERVATIONS_PAUSED",ratesDay:15,checked:+pause.at,next});
+  pause.at=new Date(+now-86340000);
+  expect(await read()).toMatchObject({reason:"RESERVATIONS_PAUSED",ratesDay:15,next:+pause.at+86400000});
+  pause.revision++;
+  expect(await read()).toMatchObject({reason:"RECHECK_REOPENING",ratesDay:15,next,checked:+prior});
+});
 
 it("selects the plan visible when the page started even if another sweep commits during the read", async () => {
   const now = new Date("2026-12-29T11:20:00Z");
