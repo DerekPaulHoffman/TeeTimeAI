@@ -1,7 +1,9 @@
 import type { LocalReaderJob } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { getLocalReaderJobUrl, publicSheets } from "../local-reader/course-key";
-import { lakesideOutdoorPair } from "./outdoor-lakeside-proof";
+import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
+import { outdoorFinding } from "./outdoor-recovery";
+import { alternateOpeningDay, lakesideOutdoorPair } from "./outdoor-lakeside-proof";
 
 function fixture(day = "2026-12-24", utc = "15:00") {
   const {name, url} = publicSheets.lakeside;
@@ -36,6 +38,107 @@ function fixture(day = "2026-12-24", utc = "15:00") {
   const check = () => lakesideOutdoorPair(db,input,[probes[0],probes[1]]);
   return {at, input, jobs, probes, findMany, check};
 }
+
+function calendar() {
+  const {at,input,jobs}=fixture("2026-12-31");
+  const course={name:input.name,id:input.courseId,url:input.url,incidentStatus:"NEEDS_HUMAN",family:"GOLFNOW",
+    incidentId:"incident",revision:4,cycle:8};
+  function detached(day:string,n:number) {
+    const bookingUrl=getLocalReaderJobUrl("lakeside",day,2);
+    const id="job-"+day;
+    return {...jobs[0],id,bookingUrl,teeSearchId:null,purpose:"COURSE_VERIFICATION",scheduleVersion:null,
+      verificationKey:createLocalReaderCourseVerificationKey(course.id,day,2),targetDate:day,
+      readerVersion:"public-sheet-v9",createdAt:at(n),claimedAt:at(n+1),completedAt:at(n+2),jobExpiresAt:at(n+90),
+      resultExpiresAt:at(n+602),result:{...jobs[0].result,jobId:id,pageUrl:bookingUrl,observedAt:at(n+1).toISOString(),
+        readerVersion:"public-sheet-v9",slots:[{...jobs[0].result.slots[0],startsAtLocal:day+"T09:00:00"}]}};
+  }
+  const first=detached("2027-01-01",10),second=detached("2027-01-02",810);
+  Object.assign(first.result,{status:"READER_ERROR",renderFlags:"1000000",slots:[]});
+  const record={...course,detectedBookingUrl:input.url,updatedAt:at(1),timeZone:"America/Chicago",
+    offerings:[{kind:"OUTDOOR",bookingWindowDaysAhead:null}],bookingWindowDaysAhead:null,
+    monitoringStatus:{stateChangedAt:at(3),lastFailureAt:at(3)},
+    supportIncident:{id:course.incidentId,cycle:course.cycle,revision:course.revision,status:course.incidentStatus,
+      activeBatchId:null,activeRealSearchCount:0,updatedAt:at(2)},localReaderJobs:[first]};
+  const db={course:{findUnique:vi.fn().mockResolvedValue(record)}} as unknown as Parameters<typeof alternateOpeningDay>[0];
+  const plan={day:"2027-01-02",priorId:first.id,priorKey:first.verificationKey,observedAt:first.result.observedAt};
+  const check=(now=at(800))=>alternateOpeningDay(db,course,now);
+  const confirm=(now=at(840))=>alternateOpeningDay(db,course,now,{plan,since:at(809),id:second.id});
+  return {at,course,record,first,second,plan,check,confirm};
+}
+
+describe("one scheduled alternate date",()=>{
+  it("uses the no-row diagnostic only to pick the next date and requires a fresh independent preflight",async()=>{
+    const f=calendar();
+    expect(await f.check()).toEqual(f.plan);
+    expect(await f.confirm()).toBeNull();
+    f.record.localReaderJobs.unshift(f.second);
+    expect(await f.check(f.at(860))).toBe("defer");
+    expect(await f.confirm()).toEqual(f.plan);
+    expect(await f.confirm(f.at(1600))).toBe("defer");
+    expect(await f.confirm(f.at(86400))).toBeNull();
+    f.first.result.status="ACCESS_CHALLENGE";
+    expect(await f.confirm()).toBeNull();
+  });
+  it("tolerates only the immediate responder note and leaves a later monitoring failure alone",async()=>{
+    const f=calendar();
+    const incident=f.record.supportIncident;
+    Object.assign(incident,outdoorFinding("READER_UNCONFIRMED"),{updatedAt:f.at(13),lastSeenAt:f.at(1)});
+    expect(await f.check()).toEqual(f.plan);
+    incident.updatedAt=f.at(180);
+    expect(await f.check()).toBeNull();
+    incident.updatedAt=f.at(13);
+    f.record.monitoringStatus.lastFailureAt=f.at(12);
+    expect(await f.check()).toBeNull();
+    f.record.monitoringStatus.lastFailureAt=f.at(3);
+    Object.assign(incident,{latestMessage:"Different incident"});
+    expect(await f.check()).toBeNull();
+  });
+  it("excludes challenges, mixed identity, promotion errors, unrelated days and claimed jobs",async()=>{
+    for(const patch of [{status:"ACCESS_CHALLENGE"},{status:"NO_AVAILABILITY"},{renderFlags:"1001001"},
+      {renderFlags:"0000000"},{evidenceAnchor:null},{jobId:"other"},{pageTitle:"Another club"}]) {
+      const f=calendar();
+      Object.assign(f.first.result,patch);
+      expect(await f.check()).toBeNull();
+    }
+    for(const patch of [{courseId:"wrong"},{targetDate:"2026-12-31"},{teeSearchId:"customer"},
+      {verificationKey:null},{status:"LEASED"},{readerVersion:"public-sheet-v8"},{deviceId:null}]) {
+      const f=calendar();
+      Object.assign(f.first,patch);
+      expect(await f.check()).toBeNull();
+    }
+    const f=calendar();
+    f.course.incidentStatus="RESOLVED";
+    expect(await f.check()).toBeNull();
+  });
+  it("leaves a changed course, assignment, incident or closed window alone",async()=>{
+    for(const patch of [{revision:5},{cycle:9},{activeBatchId:"owner"},{activeRealSearchCount:1}]) {
+      const f=calendar();
+      Object.assign(f.record.supportIncident,patch);
+      expect(await f.check()).toBe("defer");
+    }
+    for(const source of ["course","offering"]) {
+      const f=calendar();
+      Object.assign(source==="course"?f.record:f.record.offerings[0],{bookingWindowDaysAhead:1});
+      expect(await f.check()).toBe("defer");
+    }
+    const f=calendar();
+    f.record.updatedAt=f.at(70);
+    expect(await f.check()).toBeNull();
+  });
+  it("rejects a second diagnostic without real openings on that same date",async()=>{
+    for(const patch of [{status:"NO_AVAILABILITY",slots:[]},{status:"READER_ERROR",renderFlags:"1000000",slots:[]},
+      {status:"ACCESS_CHALLENGE",slots:[]},{jobId:"old"},{pageUrl:"https://example.org"},{readerVersion:"public-sheet-v8"}]) {
+      const f=calendar();
+      f.record.localReaderJobs.unshift(f.second);
+      Object.assign(f.second.result,patch);
+      expect(await f.confirm()).toBe("defer");
+    }
+    const f=calendar();
+    f.record.localReaderJobs.unshift(f.second);
+    f.second.result.slots[0].startsAtLocal="2027-01-01T09:00:00";
+    expect(await f.confirm()).toBe("defer");
+  });
+});
 
 describe("Lakeside public opening evidence", () => {
   it.each(["public-sheet-v8","public-sheet-v9"])("requires two jobs and their signed results to agree on %s",async version=>{

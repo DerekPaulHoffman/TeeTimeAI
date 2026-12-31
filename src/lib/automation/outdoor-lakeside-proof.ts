@@ -5,7 +5,89 @@ import { getLocalReaderJobUrl, publicSheets } from "../local-reader/course-key";
 import { buildLocalReaderSlots } from "../local-reader/reader-slots";
 import { parseCourseLocalDateTime } from "../tee-times/matching";
 import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
-import { verifiedSheetIdentity } from "./outdoor-recovery";
+import { outdoorFinding, verifiedSheetIdentity } from "./outdoor-recovery";
+import { getBookingWindowForTargetDate } from "../courses/booking-window";
+import { addIsoDateDays, getCourseLocalDate } from "../courses/inventory-horizon";
+import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
+
+type Opening = {id:string;name:string;family:string;url:string;incidentStatus:string;incidentId:string;cycle:number;revision:number};
+type Alternate = {day:string;priorKey:string;priorId:string;observedAt:string};
+
+// The first dated page is a scheduling hint only. Zero rendered rows cannot
+// prove availability or a closed day. Let one detached, scheduled repair try
+// the following date. The booking window and both observations are checked
+// again inside the test transaction. No existing search is retargeted.
+export async function alternateOpeningDay(db:Pick<Prisma.TransactionClient,"course">,c:Opening,at:Date,
+  confirming?:{id:string;since:Date;plan:Alternate}):Promise<Alternate|"defer"|null> {
+  if(c.family!=="GOLFNOW" || c.url!==publicSheets.lakeside.url || c.name!==publicSheets.lakeside.name ||
+      c.incidentStatus!=="NEEDS_HUMAN")return null;
+  const course=await db.course.findUnique({where:{id:c.id},select:{
+    name:true,detectedBookingUrl:true,timeZone:true,updatedAt:true,bookingWindowDaysAhead:true,bookingReleaseTimeLocal:true,
+    offerings:{where:{active:true},select:{kind:true,bookingWindowDaysAhead:true,bookingReleaseTimeLocal:true}},
+    supportIncident:{select:{id:true,revision:true,cycle:true,status:true,updatedAt:true,activeBatchId:true,
+      activeRealSearchCount:true,latestMessage:true,nextAction:true,lastSeenAt:true}},
+    monitoringStatus:{select:{stateChangedAt:true,lastFailureAt:true}},
+    localReaderJobs:{orderBy:[{createdAt:"desc"},{id:"desc"}],take:2},
+  }});
+  const i=course?.supportIncident;
+  if(!course || !i || i.activeBatchId || i.activeRealSearchCount || i.status!==c.incidentStatus ||
+      i.id!==c.incidentId || i.revision!==c.revision || i.cycle!==c.cycle || course.name!==c.name ||
+      course.detectedBookingUrl!==c.url || course.timeZone!=="America/Chicago" ||
+      course.offerings.length!==1 || course.offerings[0].kind!=="OUTDOOR")return "defer";
+  const today=at.toISOString().slice(0,10);
+  const first=addIsoDateDays(today,1),day=addIsoDateDays(today,2);
+  const [latest,previous]=course.localReaderJobs;
+  const prior=confirming?previous:latest;
+  if(!confirming && course.localReaderJobs.some(j=>j.purpose==="COURSE_VERIFICATION" && j.targetDate===day))return "defer";
+  // The parent can write this exact explanatory note immediately after the
+  // first read. A changed source, incident or monitoring failure supersedes it.
+  const note=outdoorFinding("READER_UNCONFIRMED");
+  const annotated=prior?.completedAt && note && i.latestMessage===note.latestMessage && i.nextAction===note.nextAction &&
+    i.updatedAt>=prior.completedAt && +i.updatedAt-+prior.completedAt<120000 && i.lastSeenAt<prior.createdAt &&
+    course.monitoringStatus && course.monitoringStatus.stateChangedAt<prior.createdAt &&
+    (!course.monitoringStatus.lastFailureAt || course.monitoringStatus.lastFailureAt<prior.createdAt);
+  if(!prior || !prior.createdAt || prior.createdAt.toISOString().slice(0,10)!==today ||
+      prior.targetDate!==first || prior.purpose!=="COURSE_VERIFICATION" || prior.teeSearchId!==null ||
+      prior.sourceContext!==null || prior.scheduleVersion!==null || prior.courseId!==c.id || prior.courseKey!=="lakeside" ||
+      prior.players!==2 || prior.readerVersion!=="public-sheet-v9" || prior.status!=="COMPLETED" ||
+      prior.requiredCapabilityKey!=="PUBLIC_SHEET_RENDERED" || prior.requiredParserVersion!==1 ||
+      prior.bookingUrl!==getLocalReaderJobUrl("lakeside",first,2) || !prior.deviceId ||
+      !prior.claimedAt || !prior.completedAt || prior.leaseToken!==null || prior.leaseExpiresAt!==null ||
+      !((prior.createdAt>i.updatedAt || annotated) && prior.createdAt>course.updatedAt && prior.createdAt<=prior.claimedAt &&
+        prior.claimedAt<=prior.completedAt && prior.completedAt<prior.jobExpiresAt && prior.completedAt<=at) ||
+      prior.verificationKey!==createLocalReaderCourseVerificationKey(c.id,first,2))return null;
+  const result=localReaderResultSchema.safeParse(prior.result).data;
+  if(!result || result.jobId!==prior.id || result.readerVersion!==prior.readerVersion || result.courseKey!=="lakeside" ||
+      result.pageTitle!==c.name || result.pageUrl!==prior.bookingUrl || result.evidenceAnchor!=="SERVER_CLAIM" ||
+      result.observedAt!==prior.claimedAt.toISOString() || result.status!=="READER_ERROR" ||
+      result.renderFlags!=="1000000" || result.slots.length!==0)return null;
+  if(getCourseLocalDate(at,course.timeZone)!==today || [course,course.offerings[0]].some(source=>
+    source.bookingWindowDaysAhead!==null && (source.bookingWindowDaysAhead<2 ||
+      (getBookingWindowForTargetDate(day,{...source,timeZone:course.timeZone})?.opensAt.getTime()??Infinity)>+at)))return "defer";
+  if(confirming) {
+    const {plan,since,id}=confirming;
+    if(plan.priorId!==prior.id || plan.priorKey!==prior.verificationKey || plan.observedAt!==result.observedAt ||
+        plan.day!==day || latest.id!==id || id===prior.id || since<=prior.completedAt || latest.createdAt<since ||
+        latest.targetDate!==day || latest.courseKey!=="lakeside" || latest.courseId!==c.id ||
+        latest.verificationKey!==createLocalReaderCourseVerificationKey(c.id,day,2) ||
+        latest.bookingUrl!==getLocalReaderJobUrl("lakeside",day,2) || latest.readerVersion!=="public-sheet-v9" ||
+        latest.status!=="COMPLETED" || latest.purpose!=="COURSE_VERIFICATION" || latest.teeSearchId!==null ||
+        latest.scheduleVersion!==null || latest.sourceContext!==null || latest.players!==2 || !latest.deviceId ||
+        latest.requiredCapabilityKey!=="PUBLIC_SHEET_RENDERED" || latest.requiredParserVersion!==1 ||
+        latest.leaseToken!==null || latest.leaseExpiresAt!==null ||
+        !latest.claimedAt || !latest.completedAt || !(latest.createdAt<=latest.claimedAt &&
+          latest.claimedAt<=latest.completedAt && latest.completedAt<=at && latest.completedAt<latest.jobExpiresAt &&
+          latest.resultExpiresAt && latest.resultExpiresAt>at))return "defer";
+    const second=localReaderResultSchema.safeParse(latest.result).data;
+    if(!second || second.jobId!==id || second.evidenceAnchor!=="SERVER_CLAIM" ||
+        second.observedAt!==latest.claimedAt.toISOString() || second.readerVersion!==latest.readerVersion ||
+        second.courseKey!=="lakeside" || second.status!=="AVAILABLE" || !second.slots.length ||
+        !second.slots.every(slot=>slot.startsAtLocal.startsWith(day+"T") && slot.minimumPlayers<=2 &&
+          slot.availableSpots>=2 && slot.holes.length===1 && slot.holes[0]===9) ||
+        !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:c.name,detectedBookingUrl:c.url},latest.bookingUrl,second))return "defer";
+  }
+  return {day,priorId:prior.id,priorKey:prior.verificationKey,observedAt:result.observedAt};
+}
 
 type Search = {
   courseId: string; name: string; url: string; searchId: string;

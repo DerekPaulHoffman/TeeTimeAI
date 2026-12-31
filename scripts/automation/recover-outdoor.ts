@@ -23,6 +23,7 @@ import {createAddressPinnedPublicFetch} from "@/lib/automation/search-monitoring
 import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
+import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
@@ -229,14 +230,23 @@ async function main() {
     if(result?.state==="observed" && result.checked>previous.checked) arrived.set(c.id,result);
   }
   const confirmations=review ? deferred.filter(c=>late.has(c.id) || arrived.has(c.id) || review.due.has(c.id)) : [];
-  const follow=openings.map(c=>({...c,reason:"awaiting_openings",
-    fingerprint:openingCheckFingerprint(c,calendarVersion)}))
-    .filter(c=>prior[c.id]?.fingerprint!==c.fingerprint ||
+  const alternate=new Map<string,string>();
+  if(apply && process.env.SCHEDULED_VERIFICATION==="1") {
+    for(const c of openings.filter(row=>row.family==="GOLFNOW" && row.incidentStatus==="NEEDS_HUMAN")) {
+      const plan=await alternateOpeningDay(prisma,c,plannedAt).catch(()=>"defer" as const);
+      if(plan)alternate.set(c.id,plan==="defer"?plan:plan.observedAt);
+    }
+  }
+  const follow=openings.filter(c=>alternate.get(c.id)!=="defer").map(c=>({...c,reason:"awaiting_openings",
+    fingerprint:openingCheckFingerprint(c,calendarVersion)+(alternate.has(c.id)?"|alternate-day":"")}))
+    .filter(c=>(prior[c.id]?.fingerprint!==c.fingerprint && prior[c.id]?.outcome!=="READER_ACCESS_CHALLENGE") ||
       Date.now()-prior[c.id].checked>=openingCheckRetryDelay(prior[c.id].outcome));
   // Give failed preflight checks an hour to recover before looking
   // for more links. Do not let a duplicate work item bypass its cooldown.
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
-  const group=repairs.length?repairs.slice(0,5):follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
+  // A scheduled diagnostic on another day must never move a sibling's date.
+  const group=repairs.length?(alternate.has(repairs[0].id)?repairs.slice(0,1):repairs.filter(c=>!alternate.has(c.id)).slice(0,5)):
+    follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   // Consume short-lived replies before another browser launch can outlast
   // them. This database-only pass returns immediately to the rotation.
@@ -285,6 +295,8 @@ async function main() {
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
         OUTDOOR_OPENING_RELEASE:!reconfirm && scheduled ? runtime : "",
+        OUTDOOR_ALTERNATE_OPENING:!reconfirm && scheduled && !confirming && batch.length===1
+          ? alternate.get(batch[0].id)??"" : "",
         OUTDOOR_NOTEEFY_RECHECK:reconfirm?"":batch.filter(c=>noteefy.has(c.id)).map(c=>c.id).join(","),
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
 import { detachedCpsReview, missingCpsReview } from "@/lib/automation/outdoor-cps-calendar";
@@ -420,6 +421,14 @@ export async function verifyOutdoor() {
     if(!approved.size)return;
   }
   const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected);
+  const alternateSignal=process.env.OUTDOOR_ALTERNATE_OPENING;
+  const only=openingChecks.length===1 ? openingChecks[0] : null;
+  const alternate=alternateSignal && only && rotation && responder && apply && process.send &&
+    process.env.SCHEDULED_VERIFICATION==="1" && /^[a-f0-9]{40}$/.test(process.env.OUTDOOR_OPENING_RELEASE??"") &&
+    selected.length===1 && selected[0]===only.id && names.length===1 && names[0]===only.name
+    ? await alternateOpeningDay(prisma,only,now) : null;
+  if(alternate==="defer" || (alternateSignal && alternate?.observedAt!==alternateSignal))
+    throw Error("The scheduled alternate calendar check is no longer current");
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
   const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string; cpsReview?:boolean }>();
   const since = new Date(+now - 7 * 86400000);
@@ -441,12 +450,19 @@ export async function verifyOutdoor() {
       if(!needsReceipt(c)) continue;
       updates.set(c.id,async()=>{
         const since=new Date();
-        const req={courseId:c.id,targetDate:date.toISOString().slice(0,10),players:2,bookingUrl:c.url,notBefore:since};
+        const req={courseId:c.id,targetDate:alternate?.day??date.toISOString().slice(0,10),players:2,bookingUrl:c.url,notBefore:since,
+          ...(alternate?{evidenceRenewal:{historicalVerificationKey:alternate.priorKey}}:{})};
         const job=await queueLocalReaderCourseVerification(req);
         const key=getLocalReaderCourseKey(c.url);
         if(!job || !key || job.bookingUrl!==getLocalReaderJobUrl(key,req.targetDate,2,c.url)) throw Error("Calendar changed");
-        for(let n=0;n<36;n++) {
-          await wait(2500);
+        if(alternate && (job.id===alternate.priorId || job.createdAt<since || job.targetDate!==alternate.day))
+          throw Error("Alternate check already started");
+        // The alternate job is isolated and cannot be replaced. Keep the
+        // same handle through its five-minute lifetime, with slower polls
+        // after the normal 90-second wait. Other checks keep their budget.
+        const deadline=alternate?Math.min(+job.jobExpiresAt,+since+300000):0;
+        for(let n=0;n<36 || (n<79 && Date.now()<deadline);n++) {
+          await wait(n<36?2500:Math.max(0,Math.min(5000,deadline-Date.now())));
           const read=await getLocalReaderCourseVerification(req);
           if(!read || read.status==="PENDING") continue;
           if(read.status==="TERMINAL" && read.resultStatus==="ACCESS_CHALLENGE" &&
@@ -1016,6 +1032,16 @@ export async function verifyOutdoor() {
       const [{ createdAt }] = await tx.$queryRaw<Array<{createdAt:Date}>>`SELECT clock_timestamp() AS "createdAt"`;
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
+      if(alternate) {
+        const receipt=only && dated.get(only.id);
+        if(!only || courses.length!==1 || courses[0].courseId!==only.id || !receipt ||
+            createdAt.toISOString().slice(0,10)!==now.toISOString().slice(0,10))
+          throw Error("Alternate check requires one current course");
+        const confirmed=await alternateOpeningDay(tx,only,createdAt,{plan:alternate,id:receipt.id,since:receipt.since});
+        if(!confirmed || confirmed==="defer")throw Error("Unconfirmed alternate calendar");
+        date.setUTCDate(date.getUTCDate()+1);
+        if(date.toISOString().slice(0,10)!==confirmed.day)throw Error("Alternate day changed");
+      }
       if(interruptedRelease) {
         const fresh=await interruptedOutdoorChecks(tx,selected);
         for(let i=courses.length-1;i>=0;i--) {
