@@ -5,7 +5,7 @@ import { currentReaderRechecks } from "./outdoor-sheet-recheck";
 import { currentOpeningSearches } from "@/lib/automation/outdoor-opening-check";
 import { publicSheets } from "@/lib/local-reader/course-key";
 import { loadOutdoorQueue, type QueueDisposition } from "./outdoor-queue";
-import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+import { loadScheduledSimulatorCoverage } from "./scheduled-simulator-coverage";
 import type { ProgressReports } from "./progress-reports";
 import { currentPair, currentSimulatorSources, monitoringHistory, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 
@@ -54,7 +54,7 @@ function restricted(row: Evidence) {
 
 export async function loadCoverage(now: Date, progress?: ProgressReports) {
   const since = new Date(now.getTime() - 60 * 86400000);
-  const [dispatch, rows, speed, history, queue, simulatorPairs] = await Promise.all([
+  const [dispatch, rows, speed, history, queue, scheduled] = await Promise.all([
     prisma.$queryRaw<{ completedAt: Date }[]>`
       SELECT "completedAt" FROM "AutomationRun"
       WHERE "promptVersion" = 'course-support-course-dispatch-v1'
@@ -145,7 +145,7 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
         GROUP BY s.id) t GROUP BY source`,
     monitoringHistory(prisma, now, currentSimulatorSources(prisma)),
     loadOutdoorQueue(now),
-    loadScheduledSimulatorPairs(now,progress).catch(() => new Map<string, MonitoringPair>()),
+    loadScheduledSimulatorCoverage(now,progress).catch(() => null),
   ]);
   const confirmed = new Map<string,MonitoringPair>();
   const outdoor = rows.filter(row => row.mode === "OUTDOOR" && !restricted(row));
@@ -179,7 +179,7 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
     if (pair && row.last && +pair.last===+row.last && (!row.failedAt || pair.first>row.failedAt) &&
         (row.mode!=="OUTDOOR" || (!row.incidentStart ? row.repair!=="Restored" : pair.first>row.incidentStart)))
       row.monitoringPair=pair;
-    applySimulatorConfirmation(row, simulatorPairs.get(row.id), now);
+    applySimulatorConfirmation(row, scheduled?.pairs.get(row.id), now);
     if (row.repair === "Restored") {
       const reader = confirmed.get(row.id);
       applySignedConfirmation(row, reader, now);
@@ -188,7 +188,8 @@ export async function loadCoverage(now: Date, progress?: ProgressReports) {
           row.failedAt && evidence.first<=row.failedAt) row.repair="Awaiting confirmation";
     }
   }
-  return { rows, speed, trend: history.trend, lastOutdoorAssignment: dispatch.at(0)?.completedAt ?? null };
+  return { rows, speed, trend: history.trend, scheduledStatus: scheduled?.status ?? "unavailable",
+    lastOutdoorAssignment: dispatch.at(0)?.completedAt ?? null };
 }
 
 export function applySourceSchedule(row: Evidence, state: QueueDisposition | undefined, now: Date) {

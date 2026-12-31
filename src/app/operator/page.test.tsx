@@ -38,14 +38,14 @@ async function show(patch: Partial<Worker> | null,tab="responder") {
   vi.mocked(loadOperatorOverview).mockResolvedValueOnce({
     generatedAt: now, range: { days: 7 }, dailyActivity: [], incidents: [], resolvedIncidents: [],
     courseFleet: { courses: [], counts: summarizeCourseInventory([]) },
-    health: { unresolvedFeedbackCount: 0 },
+    health: { unresolvedFeedbackCount: 0 }, today: {activeAlerts:0}, attention: {realDemandIncidents:0},
     operations: {
       workers: patch ? [{ ...worker, ...patch }] : [], recentRuns: [],
       activeSearches: { public: 0, test: 0 }, pendingDeliveries: 0
     }
   } as unknown as OperatorOverview);
   render(await OperatorPage({ searchParams: Promise.resolve({ tab }) }));
-  if (tab==="overview") return;
+  if (tab==="overview" || tab==="coverage") return;
   return screen.getByRole("link", { name: /^Responder / }).textContent;
 }
 
@@ -145,6 +145,18 @@ it("accepts a concurrent report commit only for a sample already checked at page
     await show({});
     expect(!!screen.queryByText("0 today · 8 in 7 days")).toBe(accepted);
     cleanup();
+  }
+});
+it.each(["overdue", "unavailable", "current"])("explains %s scheduled evidence on Coverage without a second report query",async scheduledStatus=>{
+  report.mockClear();
+  coverage.mockResolvedValueOnce({rows:[],speed:[],trend:[],lastOutdoorAssignment:null,scheduledStatus});
+  await show({},"coverage");
+  expect(report).not.toHaveBeenCalled(); // The coverage loader owns this tab's read.
+  const warning=screen.queryByRole("alert");
+  if (scheduledStatus==="current") expect(warning).toBeNull();
+  else {
+    expect(warning?.textContent).toContain(scheduledStatus);
+    expect(warning?.textContent).toContain("Counts exclude scheduled simulator checks");
   }
 });
 it("warns on the overview even when dispatch is current and another interruption is present",async()=>{

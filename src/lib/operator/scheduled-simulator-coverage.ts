@@ -90,11 +90,17 @@ async function scheduledRentals(rows: Offering[], now: Date, pairs: Map<string, 
 /** The scheduled reports nominate individual original offerings. Only current
  * provider observations can establish coverage, independently of the number
  * of venues counted or unrelated interruptions in the seven-day streak. */
-export async function loadScheduledSimulatorPairs(now: Date, progress?: ProgressReports): Promise<Map<string, MonitoringPair>> {
+export async function loadScheduledSimulatorCoverage(now: Date, progress?: ProgressReports): Promise<{
+  status: "current" | "overdue" | "unavailable";
+  pairs: Map<string, MonitoringPair>;
+}> {
   const pairs = new Map<string, MonitoringPair>();
   const reports = await (progress ?? loadProgressReports(now));
   const latest = report(reports?.latest, +now);
-  if (!latest?.venueCoverage) return pairs;
+  if (!latest?.venueCoverage) {
+    const stale = reports?.latest?.evidenceVersion === 6 && +now - reports.latest.checked > maxSampleGap;
+    return { status: stale ? "overdue" : "unavailable", pairs };
+  }
   const previous = report(reports?.previous, latest.checked);
   // If the first new observation was sampled before its confirmation, the
   // latest report still nominates the rolling calendar, but no longer lists
@@ -117,7 +123,8 @@ export async function loadScheduledSimulatorPairs(now: Date, progress?: Progress
           before[0].revision === read.revision && before[0].observedAt < read.observedAt) ids.push(read.offeringId);
     }
   }
-  if (!ids.length || ids.length > 8) return pairs;
+  if (!ids.length) return { status: "current", pairs };
+  if (ids.length > 8) return { status: "unavailable", pairs };
   const offerings = await readSimulatorSnapshot(prisma, {
     id: { in: ids }, active: true, kind: "SIMULATOR", monitoringState: "HEALTHY",
     publicAccessStatus: "PUBLIC", automationEligibility: "ALLOWED", monitoringMode: "AUTOMATIC",
@@ -157,5 +164,9 @@ export async function loadScheduledSimulatorPairs(now: Date, progress?: Progress
           latest.checked - +pair.last >= calendarLeaseMs) pairs.delete(row.courseId);
     }
   }
-  return pairs;
+  return { status: "current", pairs };
+}
+
+export async function loadScheduledSimulatorPairs(now: Date, progress?: ProgressReports) {
+  return (await loadScheduledSimulatorCoverage(now, progress)).pairs;
 }

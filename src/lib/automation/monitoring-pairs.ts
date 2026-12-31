@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
-import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
+import { confirmedOutdoorReadTime, independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
 // last binds the proof to the newest row. A delayed database write must
 // never make the provider's actual read look fresher for an active alert.
@@ -60,8 +60,24 @@ export function currentPair(pair: MonitoringPair | undefined, now: Date, days = 
     pair.last <= now && +pair.first >= +now - days * 86400000;
 }
 
-// Rank only narrow keys first. Fetch proof for at most two rows per
-// course, mode and period, never the whole probe history or customer fields.
+// Two dates at one course may alternate A, B, A. Match only the newest
+// search with its own previous check. The intervening check must also be a
+// distinct, successful read on the same release and provider.
+function acrossOtherSearch(first: Observation, middle: Observation, last: Observation, now: Date) {
+  if (last.mode !== "OUTDOOR" || middle.mode !== last.mode || middle.courseId !== last.courseId ||
+      middle.offeringId !== last.offeringId || !middle.teeSearchId || middle.teeSearchId === last.teeSearchId ||
+      middle.runtimeVersion !== last.runtimeVersion || middle.automationRunId === first.automationRunId ||
+      middle.automationRunId === last.automationRunId || !(first.observedAt < middle.observedAt && middle.observedAt < last.observedAt)) return;
+  const pair = monitoringPair(first,last,now);
+  const read = confirmedOutdoorReadTime(middle);
+  if (pair?.readAt && read && +pair.first < read && read < +pair.readAt &&
+      (middle.rawSummary as {providerExecution:string}).providerExecution ===
+        (last.rawSummary as {providerExecution:string}).providerExecution) return pair;
+}
+
+// Fetch row three when the newest two outdoor searches differ. Always
+// keep that row regardless of its search or outcome. Otherwise a failure
+// could disappear and an older week could supply a false confirmation.
 export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$queryRaw">, now: Date,
   simulatorSources?: ReadonlyMap<string, SimSource> | Promise<ReadonlyMap<string, SimSource>>) {
   const week = simulatorSources ? Prisma.sql`date_trunc('week',p."observedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York')`
@@ -73,10 +89,13 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
       -- global sort of every probe while retaining the same weekly boundaries.
       SELECT by_course.* FROM "Course" c CROSS JOIN LATERAL (
         SELECT p.id,p."courseId",s.mode,${week} AS week,
-          row_number() OVER (PARTITION BY p."courseId",s.mode,${week} ORDER BY p."observedAt" DESC,p.id DESC) AS n
+          row_number() OVER recent AS n,
+          (lag(p."teeSearchId",2) OVER recent IS DISTINCT FROM
+           lag(p."teeSearchId") OVER recent) AS different_searches
         FROM "CourseProbe" p JOIN "TeeSearch" s ON s.id=p."teeSearchId"
         WHERE p."courseId"=c.id AND p."observedAt" BETWEEN ${since} AND ${now}
           ${simulatorSources ? Prisma.empty : Prisma.sql`AND s.mode='OUTDOOR'`}
+        WINDOW recent AS (PARTITION BY p."courseId",s.mode,${week} ORDER BY p."observedAt" DESC,p.id DESC)
       ) by_course
     )
     SELECT k.week,k.mode::text AS mode,p."courseId",p."teeSearchId",p."offeringId",p."runtimeVersion",p."observedAt",
@@ -93,28 +112,37 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
     FROM ranked k
     JOIN LATERAL (SELECT * FROM "CourseProbe" WHERE id=k.id LIMIT 1) p ON true
     LEFT JOIN LATERAL (SELECT status,"runtimeVersion" FROM "AutomationRun" WHERE id=p."automationRunId" LIMIT 1) r ON true
-    WHERE k.n<=2 ORDER BY p."observedAt" DESC,p.id DESC`]);
+    WHERE k.n<=2 OR (k.n=3 AND k.mode='OUTDOOR' AND k.different_searches)
+    ORDER BY p."observedAt" DESC,p.id DESC`]);
   const outdoor = new Map<string,MonitoringPair>(), indoor = new Map<string,MonitoringPair>();
   const weeks = new Map<number,{week: Date; checked: number; passed: number}>();
-  const latest = new Map<string,Observation | null>();
+  const latest = new Map<string,{newest:Observation; middle?:Observation} | null>();
+  function collect(key:string,row:Observation) {
+    const saved=latest.get(key);
+    if (saved===undefined) {
+      latest.set(key,{newest:row});
+      return;
+    }
+    if (!saved) return;
+    const {newest,middle}=saved;
+    if (!middle && row.mode==="OUTDOOR" && row.teeSearchId!==newest.teeSearchId) {
+      saved.middle=row;
+      return;
+    }
+    latest.set(key,null);
+    return middle ? acrossOtherSearch(row,middle,newest,now) :
+      monitoringPair(row,newest,now,sources?.get(newest.offeringId ?? ""));
+  }
   for (const {runStatus,runVersion,...data} of rows) {
     const row = {...data, automationRun: runStatus ? {status:runStatus,runtimeVersion:runVersion} : null};
     const key = row.mode + ":" + row.courseId;
-    const newest = latest.get(key);
-    if (newest === undefined) latest.set(key,row);
-    else if (newest) {
-      latest.set(key,null);
-      const pair = monitoringPair(row, newest, now, sources?.get(newest.offeringId ?? ""));
-      if (pair) (row.mode === "OUTDOOR" ? outdoor : indoor).set(row.courseId,pair);
-    }
+    const pair = collect(key,row);
+    if (pair) (row.mode === "OUTDOOR" ? outdoor : indoor).set(row.courseId,pair);
     if (!row.week || row.mode !== "OUTDOOR") continue;
     const bucket = weeks.get(+row.week) ?? {week:row.week,checked:0,passed:0};
     const weeklyKey = key + ":" + +row.week;
-    const first = latest.get(weeklyKey);
-    if (!first) {
-      bucket.checked++;
-      latest.set(weeklyKey,row);
-    } else if (monitoringPair(row,first,now)) bucket.passed++;
+    if (!latest.has(weeklyKey)) bucket.checked++;
+    if (collect(weeklyKey,row)) bucket.passed++;
     weeks.set(+row.week,bucket);
   }
   return { outdoor, indoor, trend: [...weeks.values()] };

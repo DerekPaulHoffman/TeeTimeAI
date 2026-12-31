@@ -28,6 +28,14 @@ const row = { last: now, access: "PUBLIC", outcome: "NO_MATCH", monitoringPair: 
 describe("operator verification", () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it("reports a failed scheduled lookup without crediting a simulator or losing the other rows", async () => {
+    venueRows.mockReturnValueOnce([{id:"indoor", mode:"SIMULATOR", access:"PUBLIC", support:"RESOLVED",
+      last:null, active:0}, {id:"outdoor", mode:"OUTDOOR", access:"PUBLIC", last:now, outcome:"FETCH_FAILED"}]);
+    const result = await loadCoverage(now, Promise.reject(new Error("report read failed")));
+    expect(result.scheduledStatus).toBe("unavailable");
+    expect(result.rows.map(r => verdict(r, now))).toEqual(["Untested", "Review"]);
+  });
+
   it("keeps a synthetic Lakeside repair unverified until the displayed search has two matching reader jobs",async()=>{
     const pair={first:new Date(+now-60000),last:now};
     const current={id:"golf",mode:"OUTDOOR",access:"PUBLIC",provider:"GOLFNOW",support:"RESOLVED",

@@ -6,7 +6,7 @@ import {
 } from "@/lib/automation/simulator-revalidation-observation";
 import { browserFamily, calendarMaxAge, calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint as fingerprint } from "@/lib/simulators/source-fingerprint";
-import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+import { loadScheduledSimulatorCoverage, loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
 import { loadProgressReports } from "./progress-reports";
 import { calendarReaderTransition } from "@/lib/simulators/calendar-reader-transition";
 
@@ -84,6 +84,19 @@ beforeEach(() => {
   db.$transaction.mockImplementation(async(callback)=>callback(db));
 });
 
+it("distinguishes an empty current report, overdue evidence and an unavailable report in one read",async()=>{
+  for (const [snapshot,status] of [
+    [report([],[],+now-maxSampleGap),"current"],
+    [report([direct],[],+now-maxSampleGap-1),"overdue"],
+    [null,"unavailable"],
+  ] as const) {
+    seed([snapshot],[offering(direct)],[run(direct)]);
+    db.automationRun.findMany.mockClear();
+    expect(await loadScheduledSimulatorCoverage(now)).toEqual({status,pairs:new Map()});
+    expect(db.automationRun.findMany).toHaveBeenCalledTimes(1);
+    expect(db.courseOffering.findMany).not.toHaveBeenCalled();
+  }
+});
 it("uses one shared read for coverage and never substitutes a later sample on failure",async()=>{
   const row=offering(direct);
   seed([report([direct])],[row],[run(direct)]);

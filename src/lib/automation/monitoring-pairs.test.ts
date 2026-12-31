@@ -128,6 +128,8 @@ function historyDb(rows: Observation[]) {
     expect(sql.text).toContain('PARTITION BY p."courseId",s.mode');
     expect(sql.text).toContain('ORDER BY p."observedAt" DESC,p.id DESC');
     expect(sql.text).toContain("k.n<=2");
+    expect(sql.text).toContain("k.n=3 AND k.mode='OUTDOOR' AND k.different_searches");
+    expect(sql.text.replace(/\s+/g," ")).toContain('lag(p."teeSearchId",2) OVER recent IS DISTINCT FROM lag(p."teeSearchId") OVER recent');
     expect(sql.text).toContain("jsonb_array_elements");
     expect(sql.text).toContain("jsonb_agg(jsonb_build_object('startsAt',slot->'startsAt'))");
     expect(sql.text).not.toMatch(/WHERE[^)]*p\.outcome\s+(?:IN|=)/i);
@@ -160,6 +162,48 @@ it("uses consecutive reads across a week boundary for current coverage without i
   const fleet = await monitoringHistory(historyDb(rows.map(p => ({ ...p, week: null }))), now);
   expect(fleet.outdoor).toEqual(data.outdoor);
   expect(fleet.trend).toEqual([]);
+});
+
+it("matches the newest date across another successful search and counts a course only once", async () => {
+  const [last,other,first]=[outdoor(0,true),outdoor(-30000),outdoor(-240000,true)];
+  other.teeSearchId="another-date";
+  other.rawSummary.publicAvailability.date="2026-12-31";
+  const rows=[last,other,first];
+  const report=await monitoringHistory(historyDb(rows),now,new Map());
+  expect(report.outdoor.get(last.courseId)).toEqual(monitoringPair(first,last,now));
+  expect(report.trend).toEqual([{week,checked:1,passed:1}]);
+  const split=await monitoringHistory(historyDb([last,other,{...first,week:lastWeek}]),now,new Map());
+  expect(split.outdoor.size).toBe(1);
+  expect(split.trend.map(w=>w.passed)).toEqual([0,0]);
+});
+
+it("keeps a third search failure in front of last week's successful read",async()=>{
+  const rows=[outdoor(0),{...outdoor(-30000),teeSearchId:"other"},
+    {...outdoor(-240000),teeSearchId:"third",outcome:"FETCH_FAILED"},
+    {...outdoor(-7*day),week:lastWeek}];
+  const report=await monitoringHistory(historyDb(rows),now,new Map());
+  expect(report.outdoor.size).toBe(0);
+  expect(report.trend.map(w=>w.passed)).toEqual([0,0]);
+});
+
+it("never looks past a failure, replay, provider change or different search to grant coverage",async()=>{
+  const last=outdoor(0,true),first=outdoor(-240000);
+  const middle={...outdoor(-30000),teeSearchId:"other"};
+  for(const replacement of [
+    {outcome:"FETCH_FAILED"},{rawSummary:{}},{rawSummary:first.rawSummary},
+    {rawSummary:{...middle.rawSummary,providerExecution:"LOCAL_BROWSER_READER"}},
+    {automationRunId:last.automationRunId},{automationRunId:first.automationRunId},
+    {runtimeVersion:otherRuntime,automationRun:{status:"COMPLETED",runtimeVersion:otherRuntime}},
+  ]){
+    const report=await monitoringHistory(historyDb([last,{...middle,...replacement},first]),now,new Map());
+    expect(report.outdoor.size).toBe(0);
+    expect(report.trend).toEqual([{week,checked:1,passed:0}]);
+  }
+  for(const rows of [[last,middle,{...first,teeSearchId:"third"}],
+      [last,{...middle,teeSearchId:last.teeSearchId,outcome:"FETCH_FAILED"},first],
+      [{...last,outcome:"FETCH_FAILED"},middle,first]]){
+    expect((await monitoringHistory(historyDb(rows),now)).outdoor.size).toBe(0);
+  }
 });
 
 it("derives simulator fingerprints from the current public offering and looks them up by offering ID", async () => {

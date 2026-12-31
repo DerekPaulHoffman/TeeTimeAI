@@ -7,7 +7,7 @@ import { Verification } from "./verification";
 
 const now = new Date("2026-12-16T15:00Z");
 function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null = now, reconfirming = false, paired = true,
-  options:{affected?:number;simulator?:boolean;watched?:boolean;repair?:string}={}) {
+  options:{affected?:number;simulator?:boolean;watched?:boolean;repair?:string;publicGap?:string;range?:string}={}) {
   const monitoringPair = paired ? { first: new Date(+now - 60_000), last: now } : undefined;
   const common = {
     mode: "OUTDOOR",
@@ -35,6 +35,10 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
       monitoringPair,
     },
   ] as Evidence[];
+  if (options.publicGap) {
+    rows.splice(1, 2, { ...rows[0], id: "public", name: "Unrequested course", state: options.publicGap,
+      testing: null, demand: 0, last: null, outcome: null, monitoringPair: undefined });
+  }
   if(options.repair) {
     rows[1].repair="Awaiting confirmation";
     rows[2].repair="Waiting for change";
@@ -67,15 +71,26 @@ function report(compact: boolean, failed = 0, lastOutdoorAssignment: Date | null
   return render(
     <Verification
       compact={compact}
-      data={{ rows, speed: [], trend: [], lastOutdoorAssignment }}
+      data={{ rows, speed: [], trend: [], lastOutdoorAssignment, scheduledStatus: "current" }}
       overview={overview}
-      params={compact ? {} : options.repair ? {mode:"OUTDOOR",repair:options.repair} : reconfirming ? {mode: "OUTDOOR", result: "Awaiting reconfirmation"} :
+      params={compact ? {range:options.range} : options.repair ? {mode:"OUTDOOR",repair:options.repair} : reconfirming ? {mode: "OUTDOOR", result: "Awaiting reconfirmation"} :
         { group: "requested", result: "Not verified" }}
     />,
   );
 }
 afterEach(cleanup);
 describe("operator summary", () => {
+  it.each(["CT", "NE"])("includes an unrequested public course in the displayed gaps for %s", state => {
+    report(true, 0, now, false, true, { publicGap: state, range: "30d" });
+    expect(screen.getByText(/Groups can overlap/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Requested outdoor · 1 of 1 verified/ })).toBeTruthy();
+    expect(screen.queryByText("All listed venues verified.")).toBeNull();
+    const groupUrl = "/operator?tab=coverage&range=30d&group=outdoor";
+    expect(screen.getByRole("link", { name: /All public outdoor · 1 of 2 verified/ }).getAttribute("href")).toBe(groupUrl);
+    expect(screen.getByRole("link", { name: /Unrequested course · All public outdoor · Untested/ })
+      .getAttribute("href")).toBe(groupUrl + "&result=Not+verified");
+    expect(!!screen.queryByRole("link", { name: /Unrequested course · CT public outdoor/ })).toBe(state === "CT");
+  });
   it("flags active course incidents when scheduling and delivery are healthy",()=>{
     report(true,0,now,false,true,{affected:1});
     expect(screen.getByText("Customer alerts need attention")).toBeTruthy();

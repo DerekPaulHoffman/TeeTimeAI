@@ -160,19 +160,14 @@ export function Verification({
     const gaps = group.matches.filter((r) => verdict(r, now) !== "Verified");
     const total = group.matches.length;
     const verified = total - gaps.length;
+    const query = { tab: "coverage", range: params.range, group: group.key };
     return {
       ...group,
       gaps,
       total,
       verified,
-      href: pageLink(
-        { tab: "coverage", range: params.range },
-        { group: group.key },
-      ),
-      missing: pageLink(
-        { tab: "coverage", group: group.key },
-        { result: "Not verified" },
-      ),
+      href: pageLink(query, {}),
+      missing: pageLink(query, { result: "Not verified" }),
     };
   });
   const current = cohorts.find((c) => c.key === params.group);
@@ -217,7 +212,8 @@ export function Verification({
     if (r.outcome === "NEEDS_ADAPTER") return "Connection needed";
     return "Review latest check";
   };
-  const follow = summaries.slice(0, 3).filter((g) => g.gaps.length);
+  const visible = summaries.filter((g) => !compact || g.key !== "active");
+  const follow = visible.filter((g) => g.gaps.length);
   return (
     <section className="ops-report">
       <div className="ops-line">
@@ -318,10 +314,10 @@ export function Verification({
           </div>
           <p className="ops-caption">
             Verified means two independent checks in 30 days. Confirmed empty calendars count. Pauses and unopened dates do not.
+            Groups can overlap, so adding their totals may count a venue twice.
           </p>
           <div className="ops-cohorts">
-            {summaries
-              .filter((g) => !compact || g.key !== "active")
+            {visible
               .map((g) => (
                 <Link
                   prefetch={false}
@@ -387,7 +383,7 @@ export function Verification({
               ))
             ) : (
               <p>
-                {summaries.slice(0, 3).some((g) => g.total)
+                {visible.some((g) => g.total)
                   ? "All listed venues verified."
                   : "No recent coverage data."}
               </p>

@@ -183,6 +183,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   const isOverview=tab==="overview";
   const verificationWarning=isOverview && (!progress || progress.evidenceVersion!==6 ||
     checkedAt-progress.checked>maxSampleGap);
+  const scheduledWarning=coverage?.scheduledStatus==="current" ? null : coverage?.scheduledStatus;
   const maximumPageViews = Math.max(...overview.dailyActivity.map((day) => day.pageViews), 1);
   const filteredCourses = filterCourseInventory(overview.courseFleet.courses, {
     diagnostic: filters.diagnostic,
@@ -211,7 +212,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
       <TabBar tab={tab} days={overview.range.days}/>
 
 
-      {verificationWarning || overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
+      {verificationWarning || scheduledWarning || overview.operations.overdueRepairs > 0 || overview.operations.delayedDiscovery > 0 ? (
         <aside className="operator-responder-alert" role="alert">
           <AlertTriangle aria-hidden="true" size={22} />
           <div>
@@ -219,6 +220,11 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
             {verificationWarning && <span>{progress?.evidenceVersion===6
               ? "Verification overdue. "+verificationTime(progress,checkedAt)
               : "Current verification report unavailable. Check the reader and scheduled verification task."}</span>}
+            {scheduledWarning && <span>
+              {!verificationWarning && (scheduledWarning==="overdue"
+                ? "The simulator report is overdue. " : "Scheduled simulator results are unavailable. ")}
+              Counts exclude scheduled simulator checks. Some venues may appear untested.
+            </span>}
             {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
             {overview.operations.overdueRepairs > 0 && <span>
               {overview.operations.overdueRepairs} {overview.operations.overdueRepairs===1?"repair is overdue":"repairs are overdue"}.{" "}

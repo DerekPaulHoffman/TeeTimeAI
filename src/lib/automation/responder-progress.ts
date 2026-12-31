@@ -20,17 +20,33 @@ export const maxSampleGap = 16 * 60_000;
 // Jitter past that boundary must not discard the following scheduled result.
 export const sampleWindow = (time:number) => Math.round(time/600000);
 
+// Even a regular run may finish sampling closer to the next launch after
+// waiting on deployment. Only its key uses launch time. All freshness and
+// continuity checks use the actual observation time.
+export function scheduledObservationWindow(start:number,now:number) {
+  if(!Number.isSafeInteger(start) || start<=0 || !Number.isSafeInteger(now) ||
+     Math.abs(start-sampleWindow(start)*600000)>60000 ||
+     now<start || now-start>=555000) return null;
+  return sampleWindow(start);
+}
+export function releaseObservationWindow(start:number,now:number,last:{startedAt:Date}|null) {
+  if(now-start<300000 || (last && !(+last.startedAt<start)))return null;
+  return scheduledObservationWindow(start,now);
+}
+
 // Windows skips overlapping launches. The original task may collect one
 // more status sample after it has actually crossed the next ten-minute mark.
 // Require this task's first durable sample on the same release and cohort.
 export function overrunObservationAllowed(start:number,now:number,sha:string,
-    last:{startedAt:Date;runtimeVersion:string|null}|null,previous:{checked:number}|null) {
+    last:{startedAt:Date;runtimeVersion:string|null;id?:string}|null,previous:{checked:number;cohort?:string}|null) {
+  const pinned=previous?.cohort && scheduledObservationWindow(start,previous.checked)===sampleWindow(start) &&
+    last?.id==="responder-progress-"+previous.cohort.slice(0,12)+"-"+sampleWindow(start);
   return /^[a-f0-9]{40}$/.test(sha) && last?.runtimeVersion===sha && !!previous &&
-    +last.startedAt===previous.checked && inOverrunWindow(start,now,previous.checked);
+    +last.startedAt===previous.checked && inOverrunWindow(start,now,previous.checked,pinned?start:previous.checked);
 }
-export function inOverrunWindow(start:number,now:number,first:number) {
+export function inOverrunWindow(start:number,now:number,first:number,slotTime=first) {
   return Number.isSafeInteger(start) && start>0 && now-start>=600_000 && now-start<660_000 &&
-    first>=start && first<start+360_000 && sampleWindow(first)+1===sampleWindow(now);
+    first>=start && first<start+360_000 && sampleWindow(slotTime)+1===sampleWindow(now);
 }
 const minute = 60_000;
 // Allow CI, an idle drain, startup, and the next scheduled observation.

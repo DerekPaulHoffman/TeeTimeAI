@@ -1,11 +1,41 @@
 import { expect, it, vi } from "vitest";
-import { overrunObservationAllowed, sampleWindow } from "./responder-progress";
+import { maxSampleGap, overrunObservationAllowed, releaseObservationWindow, sampleWindow, scheduledObservationWindow } from "./responder-progress";
 import { deferredSourceSchedule, observedSourceLimits, sourceObservation, sourceWatchSnapshot,
   waitForOutdoorSchedule } from "./outdoor-source-evidence";
 import type { WatchPlan } from "./outdoor-watch";
 
 const start=Date.parse("2026-12-30T07:19:34.000Z"), minute=60000;
 const sha="7".repeat(40);
+it("keeps a slow regular sample in its own slot and requires that saved key to observe an overrun",()=>{
+  const tick=Date.parse("2026-12-31T07:50:00Z"),checked=tick+304000,now=tick+602000;
+  const slot=scheduledObservationWindow(tick,checked);
+  expect(slot).toBe(sampleWindow(now)-1);
+  const prior={checked,cohort:"b".repeat(64)};
+  const last={startedAt:new Date(checked),runtimeVersion:sha,id:"responder-progress-bbbbbbbbbbbb-"+slot};
+  expect(overrunObservationAllowed(tick,now,sha,last,prior)).toBe(true);
+  expect(overrunObservationAllowed(tick,now,sha,{...last,id:last.id+"1"},prior)).toBe(false);
+  expect(overrunObservationAllowed(tick,now,sha,last,{...prior,cohort:"other"})).toBe(false);
+});
+it("saves the late release observation without consuming the next launch or backdating the check",()=>{
+  const last={startedAt:new Date("2026-12-31T07:41:21Z")};
+  const tick=Date.parse("2026-12-31T07:49:34Z");
+  const settled=Date.parse("2026-12-31T07:56:43Z");
+  const next=Date.parse("2026-12-31T07:59:38Z");
+  expect(sampleWindow(settled)).toBe(sampleWindow(next));
+  expect(releaseObservationWindow(tick,settled,last)).toBe(sampleWindow(next)-1);
+  expect(releaseObservationWindow(tick,settled,{startedAt:new Date(settled)})).toBeNull();
+  expect(settled-Number(last.startedAt)).toBeLessThan(maxSampleGap);
+  expect(next-Number(last.startedAt)).toBeGreaterThan(maxSampleGap);
+});
+it("refuses early, overlapping, malformed or expired deployment observations",()=>{
+  expect(releaseObservationWindow(start,start+300000,null)).toBe(sampleWindow(start));
+  for(const at of [start-1,start+299999,start+555000,start+600000,NaN])
+    expect(releaseObservationWindow(start,at,null)).toBeNull();
+  for(const at of [NaN,0,start+120000,start-60000])
+    expect(releaseObservationWindow(at,at+330000,null)).toBeNull();
+  for(const at of [start,start+1,NaN])
+    expect(releaseObservationWindow(start,start+400000,{startedAt:new Date(at)})).toBeNull();
+});
 const checked=start-minute, next=checked+12*60*minute;
 const venue={id:"course",name:"Public Golf Course",incidentId:"case",cycle:2,revision:3,updatedAt:new Date(checked-500)};
 const course={id:venue.id,updatedAt:venue.updatedAt,isPublic:true,monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
