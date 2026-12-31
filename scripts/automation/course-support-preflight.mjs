@@ -341,19 +341,33 @@ export function selectApprovedCourseSupportResponderCheckout(input) {
   const eligibleCheckouts = input.requestedCheckout
     ? [input.requestedCheckout]
     : approvedCheckouts;
-  const checkout = eligibleCheckouts.find((approvedCheckout) =>
-    input.preparedCheckouts.some(
-      (candidate) => normalize(candidate) === normalize(approvedCheckout)
-    )
-  );
-  if (!checkout || !input.currentMain || input.readHead(checkout) !== input.currentMain) {
-    return { outcome: "unavailable" };
+  let failure;
+  for (const checkout of eligibleCheckouts) {
+    if (!input.currentMain || !input.preparedCheckouts.some(candidate => normalize(candidate) === normalize(checkout)) ||
+        input.readHead(checkout) !== input.currentMain) continue;
+    // Fail over only before launching anything with production access.
+    // Runtime preparation can take long enough for a checkout to change.
+    const runtime = input.inspectRuntime?.(checkout);
+    if (runtime?.failure) {
+      failure ??= runtime.failure;
+      continue;
+    }
+    if (input.inspectRuntime && (!runtime?.workerCli || input.readHead(checkout) !== input.currentMain)) continue;
+    return {
+      outcome: "selected", checkout,
+      failover: normalize(checkout) !== normalizedApprovedCheckouts[0],
+      ...(runtime ? { workerCli: runtime.workerCli } : {})
+    };
   }
-  return {
-    outcome: "selected",
-    checkout,
-    failover: normalize(checkout) !== normalizedApprovedCheckouts[0]
-  };
+  return { outcome: "unavailable", ...(failure ? { failure } : {}) };
+}
+
+function inspectPreparedRuntime(checkout) {
+  const workerCli = inspectPinnedWorkerCli(checkout);
+  const failure = pinnedWorkerCliSetupRequiredResult(workerCli) ??
+    generatedPrismaSetupRequiredResult(prepareGeneratedPrismaClient(checkout)) ??
+    playwrightChromiumSetupRequiredResult(inspectPlaywrightChromiumRuntime(checkout));
+  return { workerCli, failure };
 }
 
 export function getResponderCheckoutRefreshPlan(input) {
@@ -372,6 +386,36 @@ export function getResponderCheckoutRefreshPlan(input) {
   return { outcome: "unavailable" };
 }
 
+// Keep the approved standby (which hosts the stable preflight) synchronized
+// even when the primary is healthy. A pin excludes all other checkouts from
+// setup. A local checkout failure cannot grant access to a different path.
+export function prepareResponderPool(approvedCheckouts, requestedCheckout, {
+  fetchMain = checkout => existsSync(resolve(checkout, ".git")) && git(["fetch", "origin", "main"], checkout) !== null
+    ? git(["rev-parse", "origin/main"], checkout) : null,
+  prepare = prepareApprovedResponderCheckout,
+  platform = process.platform
+} = {}) {
+  const normalize = path => platform === "win32" ? path.toLowerCase() : path;
+  const eligible = approvedCheckouts.filter(path => !requestedCheckout || normalize(requestedCheckout) === normalize(path));
+  let currentMain = null;
+  for (const path of eligible) {
+    const head = fetchMain(path);
+    if (/^[a-f0-9]{40}$/u.test(head ?? "")) {
+      currentMain = head;
+      break;
+    }
+  }
+  const preparedCheckouts = currentMain ? eligible.filter(path => {
+    try {
+      return prepare(path, currentMain);
+    } catch (error) {
+      if (!["EACCES", "EBUSY", "ENOENT", "ENOTDIR", "EPERM", "EISDIR"].includes(error?.code)) throw error;
+      return false;
+    }
+  }) : [];
+  return { currentMain, preparedCheckouts };
+}
+
 function main() {
   const requestedCheckoutValue =
     process.env.TEE_TIME_SPOT_RESPONDER_CHECKOUT?.trim();
@@ -381,30 +425,24 @@ function main() {
   const requestedCheckout = requestedCheckoutValue
     ? resolveCheckoutPath(requestedCheckoutValue)
     : undefined;
-  const repositoryCheckout = approvedCheckouts.find((candidate) =>
-    existsSync(resolve(candidate, ".git"))
-  );
-  const fetchedMain = repositoryCheckout
-    ? git(["fetch", "origin", "main"], repositoryCheckout)
-    : null;
-  const currentMain =
-    repositoryCheckout && fetchedMain !== null
-      ? git(["rev-parse", "origin/main"], repositoryCheckout)
-      : null;
-  const preparedCheckouts = approvedCheckouts.filter((candidate) =>
-    prepareApprovedResponderCheckout(candidate, currentMain)
-  );
+  const { currentMain, preparedCheckouts } = prepareResponderPool(approvedCheckouts, requestedCheckout);
   const selection = selectApprovedCourseSupportResponderCheckout({
     approvedCheckouts,
     requestedCheckout,
     preparedCheckouts,
     currentMain,
-    readHead: (checkout) => git(["rev-parse", "HEAD"], checkout),
+    readHead: (checkout) => git(["status", "--porcelain"], checkout) === "" &&
+      isApprovedCourseSupportResponderBranch(git(["rev-parse", "--abbrev-ref", "HEAD"], checkout)) &&
+      git(["rev-parse", "origin/main"], checkout) === currentMain ? git(["rev-parse", "HEAD"], checkout) : null,
+    inspectRuntime: inspectPreparedRuntime,
     platform: process.platform
   });
   const checkout = selection.outcome === "selected" ? selection.checkout : null;
 
-  if (!checkout) {
+  if (selection.failure) {
+    process.stdout.write(JSON.stringify(selection.failure) + "\n");
+    process.exitCode = 2;
+  } else if (!checkout) {
     process.stdout.write(
       `${JSON.stringify({
         outcome: "setup_required",
@@ -424,16 +462,7 @@ function main() {
   } else {
     const resolvedCheckout = realpathSync(checkout);
     const checkoutHead = git(["rev-parse", "HEAD"], resolvedCheckout);
-    const workerCli = inspectPinnedWorkerCli(resolvedCheckout);
-    const workerCliSetupRequired = pinnedWorkerCliSetupRequiredResult(workerCli);
-    const generatedPrismaInspection = prepareGeneratedPrismaClient(resolvedCheckout);
-    const generatedPrismaSetupRequired = generatedPrismaSetupRequiredResult(
-      generatedPrismaInspection
-    );
-    const playwrightChromiumSetupRequired =
-      playwrightChromiumSetupRequiredResult(
-        inspectPlaywrightChromiumRuntime(resolvedCheckout)
-      );
+    const workerCli = selection.workerCli;
 
     if (!currentMain || checkoutHead !== currentMain) {
       process.stdout.write(
@@ -443,15 +472,6 @@ function main() {
           nextAction: "Refresh the dedicated responder checkout before running production inspection."
         })}\n`
       );
-      process.exitCode = 2;
-    } else if (workerCliSetupRequired) {
-      process.stdout.write(`${JSON.stringify(workerCliSetupRequired)}\n`);
-      process.exitCode = 2;
-    } else if (generatedPrismaSetupRequired) {
-      process.stdout.write(`${JSON.stringify(generatedPrismaSetupRequired)}\n`);
-      process.exitCode = 2;
-    } else if (playwrightChromiumSetupRequired) {
-      process.stdout.write(`${JSON.stringify(playwrightChromiumSetupRequired)}\n`);
       process.exitCode = 2;
     } else if (process.argv.includes("--context-only")) {
       process.stdout.write(JSON.stringify(selectedResponderCheckoutContext(resolvedCheckout, selection.failover, workerCli)) + "\n");

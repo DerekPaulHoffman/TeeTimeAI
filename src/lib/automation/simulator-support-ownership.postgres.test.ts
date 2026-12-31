@@ -121,6 +121,38 @@ describe.skipIf(!url)("simulator support ownership in isolated Postgres", () => 
     }
   });
 
+  it("admits only the deferred simulator path after an unrelated outdoor lease expires", async () => {
+    const f = await fixture(), path = "src/lib/simulators/providers/waiting.ts";
+    const deferred = await lane.deferSimulatorSupportImplementation({ ...f.owner, path });
+    if (!deferred.acquired) throw new Error("Deferred fixture writer was busy.");
+    const owner = { ...f.owner, revision: deferred.value.revision };
+    const audit = (await client.automationRun.findUniqueOrThrow({ where: { id: f.run.id } })).audit as unknown as
+      import("./course-support-course-dispatch").CourseDispatchAudit;
+    const now = new Date();
+    const otherPath = "src/lib/tee-times/adapters/demo/times.ts";
+    const summary = {dispatchAssignmentRef: "course-assignment-" + randomUUID(), dispatchCourseDigest: "a".repeat(64),
+      plannedPaths: [otherPath]};
+    const other = await client.courseSupportBatch.create({data:{
+      reference: "outdoor-fixture-"+randomUUID(), providerFamilyKey:"OUTDOOR_DEMO", failureFingerprint:"a".repeat(64),
+      baseSha, summary, status:"IMPLEMENTING", ownerThreadId:randomUUID(), heartbeatAt:now,
+      leaseToken:randomUUID(), leaseExpiresAt:new Date(+now+60_000)
+    }});
+    const where = { id: other.id };
+    const context = () => client.$transaction(tx => lane.readSimulatorSupportContinuationContext(tx, audit, now));
+    try {
+      expect(await context()).toMatchObject({implementationCapacityBusy:true});
+      await expect(lane.claimSimulatorSupportPath({...owner,path})).rejects.toThrow("owns implementation authority");
+      const expired = await client.courseSupportBatch.update({where, data:{leaseExpiresAt:new Date(+now-1)}});
+      expect(await context()).toMatchObject({implementationCapacityBusy:false});
+      const original = await lane.claimSimulatorSupportPath({...owner,path});
+      if (!original.acquired) throw new Error("Original fixture writer was busy.");
+      await expect(lane.claimSimulatorSupportPath({...owner,revision:original.value.revision,
+        path:"src/lib/tee-times/adapters/DEMO/other.ts"})).rejects.toThrow("owns implementation authority");
+      expect(await client.courseSupportBatch.findUnique({where})).toEqual(expired);
+      expect(coreMocks.fetch).not.toHaveBeenCalled();
+    } finally { await client.courseSupportBatch.delete({where}); }
+  });
+
   it("retains deferred implementation across retry and lease expiry without extra provider reads or a granted path", async () => {
     const f = await fixture(), path = "src/lib/simulators/providers/deferred-reader.ts";
     const originalResearch = readSimulatorResearchState(undefined, f.fingerprint);

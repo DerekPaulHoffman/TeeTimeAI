@@ -825,7 +825,7 @@ export async function planCourseSupportCourseDispatch(input: {
       }
     }
     const continuation = outdoorOnly || retryOf ? { continuationItems: [], attentionCount: 0 } : await collectCourseSupportContinuationCandidates({ ownerThreadId: input.ownerThreadId, now, runs, tx });
-    const repairAttention = { contractMissingRuntimePathCount: 0 };
+    const repairAttention = { contractMissingRuntimePathCount: 0, unconfirmedLaunchCount: 0 };
     const fullRepairContinuationItems = input.outdoorBackground || retryOf ? [] :
       await collectOwnedFullRepairContinuations(tx, activeBatches, now, repairAttention);
     // activeCount measures occupied capacity. It includes overdue owners
@@ -855,7 +855,8 @@ export async function planCourseSupportCourseDispatch(input: {
         boundCount: runs.filter((run) => run.status === "RUNNING" && run.parsed?.state === "BOUND").length,
         runtimeHoldCount: activeBatches.length - capacityBatches.length,
         expiredRecoveredImplementationCount: countExpiredRecoveredImplementations(capacityBatches, now),
-        ...(repairAttention.contractMissingRuntimePathCount ? repairAttention : {}),
+        ...(repairAttention.contractMissingRuntimePathCount ? { contractMissingRuntimePathCount: repairAttention.contractMissingRuntimePathCount } : {}),
+        ...(repairAttention.unconfirmedLaunchCount ? { unconfirmedLaunchCount: repairAttention.unconfirmedLaunchCount } : {}),
         expiredBatchCount: capacityBatches.filter((batch) => batch.leaseExpiresAt <= now).length +
           live.filter(run => run.parsed?.simulatorClaim && new Date(run.parsed.simulatorClaim.leaseExpiresAt) <= now).length,
       },
@@ -980,7 +981,7 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
 
 export async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
   activeBatches: readonly RecoveryContinuationBatch[], now: Date,
-  attention?: { contractMissingRuntimePathCount: number }) {
+  attention?: { contractMissingRuntimePathCount: number; unconfirmedLaunchCount?: number }) {
   const ids = activeBatches.filter(batch => ["CLAIMED", "VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
     (batch.status === "CLAIMED" ? batch.leaseExpiresAt <= now &&
       readCourseSupportRemediationDirective(batch.summary)?.workMode === "IMPLEMENT_REUSABLE_SUPPORT"
@@ -1008,18 +1009,37 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
   if (!refs.length) return [];
   // Consumed outdoor launch runs are complete; they intentionally are not in
   // the running-reservation inventory. Read only these original audit refs.
+  const uniqueRefs = [...new Set(refs)];
+  const byRef = (ref: string) => ({ audit: { path: ["assignmentRef"], equals: ref } });
   const originalRuns = await tx.automationRun.findMany({ where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION,
-    OR: refs.map(ref => ({ audit: { path: ["assignmentRef"], equals: ref } })) }, select: { audit: true }, take: refs.length + 1 });
-  if (originalRuns.length > refs.length) throw new Error("Original full-repair dispatch provenance is ambiguous.");
-  const audits = originalRuns.map(run => parseCourseDispatchAudit(run.audit)).filter((audit): audit is CourseDispatchAudit =>
-    Boolean(audit && audit.state === "CONSUMED" && audit.target.mode === undefined && audit.childThreadId && audit.launcherReceiptPath));
+    OR: uniqueRefs.map(byRef) }, select: { audit: true }, take: uniqueRefs.length + 1 });
+  // Count raw receipts first. A malformed duplicate or a missing neighbour
+  // cannot make an ambiguous launch unique. Only overflow needs extra reads.
+  const audits = new Map<string, CourseDispatchAudit>();
+  for (const ref of uniqueRefs) {
+    let matches = originalRuns.filter(({ audit }) => audit && typeof audit === "object" &&
+      !Array.isArray(audit) && audit.assignmentRef === ref);
+    if (originalRuns.length > uniqueRefs.length && matches.length < 2) {
+      matches = await tx.automationRun.findMany({ where: { promptVersion: COURSE_DISPATCH_PROMPT_VERSION,
+        ...byRef(ref) }, select: { audit: true }, take: 2 });
+    }
+    const audit = matches.length === 1 && refs.indexOf(ref) === refs.lastIndexOf(ref)
+      ? parseCourseDispatchAudit(matches[0].audit) : null;
+    if (audit && audit.assignmentRef === ref && audit.state === "CONSUMED" && audit.target.mode === undefined &&
+        audit.childThreadId && audit.launcherReceiptPath) audits.set(ref, audit);
+    else if (attention) attention.unconfirmedLaunchCount = (attention.unconfirmedLaunchCount ?? 0) + 1;
+  }
   const items = [];
   const writerPriority = new Map<string, number>();
   let simulatorImplementationBusy: boolean | undefined;
   for (const batch of batches) {
     const summary = batch.summary && typeof batch.summary === "object" && !Array.isArray(batch.summary) ? batch.summary : {};
-    const audit = audits.find(value => value.assignmentRef === summary.dispatchAssignmentRef &&
-      value.childThreadId === batch.ownerThreadId && value.baseSha === batch.baseSha);
+    const audit = typeof summary.dispatchAssignmentRef === "string" ? audits.get(summary.dispatchAssignmentRef) : undefined;
+    if (!audit) continue;
+    if (audit.childThreadId !== batch.ownerThreadId || audit.baseSha !== batch.baseSha) {
+      if (attention) attention.unconfirmedLaunchCount = (attention.unconfirmedLaunchCount ?? 0) + 1;
+      continue;
+    }
     const entry = batch.incidents[0];
     const paths = Array.isArray(summary.plannedPaths) ? summary.plannedPaths : null;
     const directive = readCourseSupportRemediationDirective(batch.summary);
@@ -1057,7 +1077,7 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
         !batch.deployedAt || Date.parse(runtimeHold.observedAt) < batch.deployedAt.getTime() || Date.parse(runtimeHold.heldAt) > now.getTime())) continue;
     // This projection changes no implementation/recovery authority. The local
     // helper must additionally prove that the exact clean release is on main.
-    if (!audit || batch.incidents.length !== 1 || !entry || !continuationMode ||
+    if (batch.incidents.length !== 1 || !entry || !continuationMode ||
         entry.courseId !== audit.target.courseId || entry.incidentId !== audit.target.incidentId ||
         entry.cycle !== audit.target.cycle || entry.incident.cycle !== entry.cycle ||
         entry.incident.status !== "AUTO_INVESTIGATING" || entry.incident.activeBatchId !== batch.id) continue;
@@ -1129,7 +1149,8 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     if (pendingImplementation && !observeOnly && activeBatches.some(other =>
       other.id !== batch.id && ["CLAIMED", "IMPLEMENTING", "VERIFYING"].includes(other.status) &&
       !(other.leaseExpiresAt < now) && courseSupportBatchReservesCheckout(other))) continue;
-    if ((pendingImplementation || contract || continuationMode === "DATA_ONLY") && sourcePurpose === "CONTINUE_REPAIR") {
+    if (!observeOnly && !expiredDemandRecoveryOnly && sourcePurpose === "CONTINUE_REPAIR" &&
+        (pendingImplementation || contract || continuationMode === "DATA_ONLY" || courseSupportBatchReservesCheckout(batch))) {
       simulatorImplementationBusy ??= await hasSimulatorSupportImplementationOwnership(tx);
       if (simulatorImplementationBusy) continue;
     }

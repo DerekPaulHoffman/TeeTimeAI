@@ -239,6 +239,11 @@ request must leave it alone, even if the worker has since edited a file.
 Neither this count nor a request receipt proves monitoring, authorizes cleanup,
 or permits another inspection. Continue processing independent assignments.
 
+`attention.unconfirmedLaunchCount` counts assignments without one uniquely
+validated original launch record. Leave those owners and their files alone.
+Continue only the independent items returned by the plan. Never reconstruct a
+missing receipt, select a duplicate or replay the launch.
+
 Only the original worker can update its own clean branch, read/recover its same
 packet under existing fences, and continue or safely requeue the superseded
 runtime. Read the current full-repair continuation guide for that scope.

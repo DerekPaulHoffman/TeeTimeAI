@@ -205,8 +205,10 @@ describe("scheduled implementation follow-through", () => {
     if (scenario === "busy-writer") {
       const active = { ...batch, id: "other", leaseExpiresAt: new Date(+now + 1000) };
       expect(await collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient, [batch, active] as never, now)).toEqual([]);
-    } else if (scenario === "duplicate-receipt") {
-      await expect(f.run()).rejects.toThrow("ambiguous");
+    } else if (scenario === "foreign-owner" || scenario === "foreign-base" || scenario === "duplicate-receipt") {
+      const attention = {contractMissingRuntimePathCount:0, unconfirmedLaunchCount:0};
+      expect(await collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient, [batch] as never, now, attention)).toEqual([]);
+      expect(attention.unconfirmedLaunchCount).toBe(1);
     } else expect(await f.run()).toEqual([]);
   });
 
@@ -235,9 +237,29 @@ describe("scheduled implementation follow-through", () => {
     const tx = members[0].tx;
     tx.courseSupportBatch.findMany.mockResolvedValue(members.map(f => f.batch));
     tx.automationRun.findMany.mockResolvedValue(members.map(f => ({ audit: f.audit })));
-    return { members, run: () => collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient,
-      members.map(f => f.batch) as never, members[0].now) };
+    const attention = { contractMissingRuntimePathCount: 0, unconfirmedLaunchCount: 0 };
+    return { members, attention, run: () => collectOwnedFullRepairContinuations(tx as unknown as Prisma.TransactionClient,
+      members.map(f => f.batch) as never, members[0].now, attention) };
   }
+
+  it.each(["missing peer", "valid peer", "malformed duplicate", "truncated peer"] as const)(
+    "isolates duplicate launch receipts before validating their contents (%s)", async scenario => {
+      const { members, run, attention } = cohort(2);
+      const [a,b] = members;
+      const dup = scenario === "malformed duplicate" ? { ...a.audit, state: "INVALID" } : a.audit;
+      const results = [{ audit: a.audit }, { audit: dup }];
+      if (scenario === "truncated peer") results.push({audit: a.audit});
+      else if (scenario !== "missing peer") results.push({audit: b.audit});
+      const before = structuredClone(members.map(m => m.batch));
+      a.tx.automationRun.findMany.mockResolvedValueOnce(results as never)
+        .mockImplementation(async (...args: unknown[]) => {
+          const query = args[0] as { where: { audit?: { equals: string } } };
+          return query?.where.audit?.equals === b.audit.assignmentRef ? [{audit: b.audit}] : [];
+        });
+      expect((await run()).map(item=>item.assignmentRef)).toEqual(scenario === "missing peer" ? [] : [b.audit.assignmentRef]);
+      expect(attention.unconfirmedLaunchCount).toBe(scenario === "missing peer" ? 2 : 1);
+      expect(members.map(m=>m.batch)).toEqual(before);
+    });
 
   it.each([6, 15])("keeps every current owner visible in a %i-owner inventory before local native qualification", async count => {
     const f = cohort(count), before = f.members.map(member => structuredClone(member.batch));

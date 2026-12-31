@@ -3,7 +3,7 @@ import { assertNotDiscoveryPilotTarget } from "@/lib/course-discovery/legacy-exc
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
-import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry, MAX_CONCURRENT_COURSE_SUPPORT_BATCHES, isRuntimeBearingCourseSupportPath } from "./course-support-batches";
+import { runWithCourseSupportWriterTransitionLease, withCourseSupportWriteConflictRetry, MAX_CONCURRENT_COURSE_SUPPORT_BATCHES, isRuntimeBearingCourseSupportPath, outdoorBatchBlocksSimulatorPaths } from "./course-support-batches";
 import { retryCourseSupportWriterAdmission } from "./course-support-writer-admission";
 import { isCourseSupportVerificationRuntimeHeld } from "./course-support-runtime-hold";
 import { SIMULATOR_IMPLEMENTATION_BUSY } from "./simulator-support-path-admission";
@@ -225,7 +225,8 @@ export async function readSimulatorSupportContinuationContext(tx: Prisma.Transac
   const implementationWaiting = isValidSimulatorImplementationWait(claim);
   if (implementationWaiting && source.offering.monitoringRevision !== claim.offeringRevision)
     throw new Error("Simulator source demand changed; preserve ownership and stop.");
-  const implementationCapacityBusy = implementationWaiting && await simulatorImplementationCapacityBusy(tx, audit.assignmentRef);
+  const implementationCapacityBusy = implementationWaiting &&
+    await simulatorImplementationCapacityBusy(tx, audit.assignmentRef, now, [claim.pendingImplementation!.path]);
   const postRepairResearchBoundary = getSimulatorPostRepairResearchBoundary({ claim, baseSha: audit.baseSha,
     sourceFingerprint: source.fingerprint, now });
   const ownedWork = implementationWaiting || fullRepairInvestigation ||
@@ -318,7 +319,7 @@ export async function configureSimulatorSupportOffering(input: Owner & { manifes
         (venue.website && new URL(facts.website).hostname !== new URL(venue.website).hostname)) throw new Error("Simulator configuration does not match the exact owned venue, source revision or official site.");
     if (!apply) return { mode: "dry-run" as const, offeringId: row.source.offering.id, expectedFingerprint: row.source.fingerprint, expectedOfferingRevision: row.source.offering.monitoringRevision, facts };
     if (metadataRepair && row.claim.plannedPaths.length && !simulatorSupportReservesImplementation(row.claim) &&
-        await simulatorImplementationCapacityBusy(tx, input.assignmentRef)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
+        await simulatorImplementationCapacityBusy(tx, input.assignmentRef, now)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
     const updated = await tx.courseOffering.update({ where: { id: row.source.offering.id }, data: {
       active: true, publicAccessStatus: "PUBLIC", bookingUrl: facts.bookingUrl, evidenceUrl: facts.evidenceUrl, verifiedAt: new Date(facts.verifiedAt),
       providerFamilyKey: facts.providerFamilyKey ?? null, providerMetadata: facts.providerMetadata ?? Prisma.DbNull,
@@ -646,8 +647,9 @@ export function recoverSimulatorSupport(input: Owner) {
       last?.requestId !== research.lastRecoveredFailureRequestId &&
       !research.inFlight && row.source.fingerprint === row.claim.sourceFingerprint;
     if (new Date(row.claim.leaseExpiresAt) > now && !failedRead) throw new Error("Recover is reserved for the same native owner after its lease expires.");
-    const dispatch = await import("./course-support-course-dispatch");
-    if (simulatorSupportReservesImplementation(row.claim) && await dispatch.hasSimulatorSupportImplementationOwnership(tx, input.assignmentRef)) throw new Error("Simulator implementation ownership conflicts during recovery.");
+    if (simulatorSupportReservesImplementation(row.claim) &&
+        await simulatorImplementationCapacityBusy(tx, input.assignmentRef, now, row.claim.plannedPaths))
+      throw new Error("Simulator implementation ownership conflicts during recovery.");
     const pending = research.inFlight;
     if (pending && new Date(pending.expiresAt) > now) throw new Error("The original simulator research request is still within its bounded interval.");
     const saved = await saveClaim(tx, row, now, {}, pending ? { ...research, inFlight: null, lastRecoveredFailureRequestId: pending.requestId, history: [...research.history, {
@@ -674,13 +676,13 @@ export function retireSimulatorSupport(input: Owner) {
   });
 }
 
-async function simulatorImplementationCapacityBusy(tx: Prisma.TransactionClient, assignmentRef: string) {
+async function simulatorImplementationCapacityBusy(tx: Prisma.TransactionClient, assignmentRef: string,
+  now: Date, paths: readonly string[] = []) {
   const dispatch = await import("./course-support-course-dispatch");
-  const batches = await tx.courseSupportBatch.findMany({ where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] } }, select: { status: true, summary: true } });
-  return batches.some(batch => { const summary = batch.summary as Record<string, unknown> | null;
-    return batch.status === "IMPLEMENTING" || (Array.isArray(summary?.plannedPaths) && summary.plannedPaths.length > 0) ||
-      (summary?.remediationDirective as Record<string, unknown> | undefined)?.requiresImplementationPath === true;
-  }) || await dispatch.hasSimulatorSupportImplementationOwnership(tx, assignmentRef);
+  const batches = await tx.courseSupportBatch.findMany({ where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] } },
+    select: { status: true, summary: true, leaseExpiresAt: true, baseSha: true, releaseSha: true, deployedAt: true, verificationRuntimeHold: true } });
+  return batches.some(batch => outdoorBatchBlocksSimulatorPaths(batch, paths, now)) ||
+    await dispatch.hasSimulatorSupportImplementationOwnership(tx, assignmentRef);
 }
 
 export function claimSimulatorSupportPath(input: Owner & { path: string }) {
@@ -690,7 +692,8 @@ export function claimSimulatorSupportPath(input: Owner & { path: string }) {
     if (row.audit.controlledRetryOf) throw new Error("Controlled simulator retries are research only.");
     if (row.claim.phase === "WAITING_IMPLEMENTATION" && row.claim.pendingImplementation?.path !== path)
       throw new Error("Resume only the original deferred simulator implementation request.");
-    if (await simulatorImplementationCapacityBusy(tx, input.assignmentRef)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
+    if (await simulatorImplementationCapacityBusy(tx, input.assignmentRef, now, [...row.claim.plannedPaths, path]))
+      throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
     const previousAudit = row.audit as CourseDispatchAudit & { simulatorRepairPending?: Record<string, unknown> | null };
     if (previousAudit.simulatorRepairPending && previousAudit.simulatorRepairPending.releaseSha !== row.claim.releaseSha) {
       throw new Error("Original simulator repair release lineage changed.");
@@ -716,7 +719,7 @@ export function adoptSimulatorSupportSource(input: Owner & { expectedFingerprint
     if (research.inFlight) throw new Error("Finish the original simulator research request before source adoption.");
     const changed = row.source.fingerprint !== row.claim.sourceFingerprint;
     if (changed && row.claim.plannedPaths.length && !simulatorSupportReservesImplementation(row.claim) &&
-        await simulatorImplementationCapacityBusy(tx, input.assignmentRef)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
+        await simulatorImplementationCapacityBusy(tx, input.assignmentRef, now)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
     return saveClaim(tx, row, now, { sourceFingerprint: row.source.fingerprint, offeringRevision: row.source.offering.monitoringRevision,
       ...(changed ? { deployment: null, recheckQueuedAt: null, verificationCycle: 0 } : {}) },
       changed ? { ...research, sourceFingerprint: row.source.fingerprint,
@@ -742,7 +745,7 @@ export function registerSimulatorSupportRelease(input: Owner & { releaseSha: str
       priorSha && input.releaseSha === input.trustedUpstreamSha ? "TRUSTED_UPSTREAM_OWNED_RELEASE" : null;
     if (row.claim.plannedPaths.length && !simulatorSupportReservesImplementation(row.claim)) {
       if (!metadataReuseKind) throw new Error("Claim an implementation path before registering a follow-up simulator release.");
-      if (await simulatorImplementationCapacityBusy(tx, input.assignmentRef)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
+      if (await simulatorImplementationCapacityBusy(tx, input.assignmentRef, now)) throw new Error(SIMULATOR_IMPLEMENTATION_BUSY);
     }
     const claimedRuntimePaths = input.committedPaths.filter(path => /^(src\/|scripts\/|prisma\/)/.test(path) && isRuntimeBearingCourseSupportPath(path));
     if (!/^[a-f0-9]{40}$/i.test(input.releaseSha) || !/^[a-f0-9]{40}$/i.test(input.trustedUpstreamSha) ||

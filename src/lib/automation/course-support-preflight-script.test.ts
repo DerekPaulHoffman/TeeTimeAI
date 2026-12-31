@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   approvedCourseSupportResponderCheckout,
   approvedCourseSupportResponderCheckouts,
+  prepareResponderPool,
   dependenciesNeedRefresh,
   generatedPrismaSetupRequiredResult,
   getResponderCheckoutRefreshPlan,
@@ -108,6 +109,30 @@ describe("course support preflight checkout selection", () => {
     );
   });
 
+  it("isolates broken Git metadata and unreadable setup files within the approved pool", () => {
+    const [primary, standby] = approvedCourseSupportResponderCheckouts;
+    const unreadable = Object.assign(new Error("Unreadable fixture"), {code:"EACCES"});
+    const fetchMain = vi.fn((path:string) => path === primary ? null : currentMain);
+    const prepare = vi.fn((path:string) => { if(path === primary) throw unreadable; return true; });
+    expect(prepareResponderPool([primary,standby], undefined, {fetchMain,prepare}))
+      .toEqual({currentMain,preparedCheckouts:[standby]});
+    expect(fetchMain.mock.calls.flat()).toEqual([primary,standby]);
+    expect(prepareResponderPool([primary,standby], undefined, {fetchMain:()=>currentMain,
+      prepare: (path:string) => { if(path===standby) throw unreadable; return true; }}))
+      .toEqual({currentMain,preparedCheckouts:[primary]});
+    expect(() => prepareResponderPool([primary,standby], undefined, {fetchMain:()=>currentMain,
+      prepare:()=>{throw new Error("Unknown failure");}})).toThrow("Unknown failure");
+  });
+
+  it("never refreshes a different checkout when pinned or unapproved", () => {
+    const [primary, standby] = approvedCourseSupportResponderCheckouts;
+    const fetchMain=vi.fn(()=>currentMain), prepare=vi.fn(()=>true);
+    expect(prepareResponderPool([primary,standby], wrongCheckout, {fetchMain,prepare})).toEqual({currentMain:null,preparedCheckouts:[]});
+    expect(prepareResponderPool([primary,standby], standby, {fetchMain,prepare})).toEqual({currentMain,preparedCheckouts:[standby]});
+    expect(fetchMain.mock.calls).toEqual([[standby]]);
+    expect(prepare.mock.calls).toEqual([[standby,currentMain]]);
+  });
+
   it("keeps an approved standby checkout available for safe failover", () => {
     expect(approvedCourseSupportResponderCheckouts).toEqual([
       "C:\\dev\\TeeTimeAI-course-support-clean",
@@ -154,6 +179,35 @@ describe("course support preflight checkout selection", () => {
         platform: "win32"
       })
     ).toEqual({ outcome: "selected", checkout: standbyCheckout, failover: true });
+  });
+
+  it.each(["moved", "runtime", "changed during checks"])("selects only a qualified standby when primary %s", problem => {
+    const [primary, standby] = approvedCourseSupportResponderCheckouts;
+    let moved = problem === "moved";
+    const inspectRuntime = vi.fn((path: string) => {
+      if (path === primary && problem === "changed during checks") moved = true;
+      return path === primary && problem === "runtime"
+        ? { failure: { outcome: "setup_required" } } : { workerCli: { cliPath: path } };
+    });
+    const result = selectApprovedCourseSupportResponderCheckout({
+      approvedCheckouts: [primary, standby], preparedCheckouts: [primary, standby], currentMain,
+      readHead: (path: string) => path === primary && moved ? "b".repeat(40) : currentMain,
+      inspectRuntime, platform: "win32"
+    });
+    expect(result).toEqual({ outcome: "selected", checkout: standby, failover: true, workerCli: {cliPath:standby} });
+    expect(inspectRuntime.mock.calls.flat()).toEqual(problem === "moved" ? [standby] : [primary, standby]);
+  });
+
+  it("preserves a requested checkout and its setup error without checking a different worker", () => {
+    const [primary, standby] = approvedCourseSupportResponderCheckouts;
+    const failure = {outcome:"setup_required", failureClass:"PINNED_WORKER_CLI_UNAVAILABLE"};
+    const inspectRuntime = vi.fn(() => ({failure}));
+    expect(selectApprovedCourseSupportResponderCheckout({
+      approvedCheckouts: [primary, standby], requestedCheckout:primary, preparedCheckouts: [primary, standby],
+      currentMain, readHead: () => currentMain, inspectRuntime, platform:"win32"
+    })).toEqual({ outcome:"unavailable", failure });
+    expect(inspectRuntime).toHaveBeenCalledOnce();
+    expect(inspectRuntime).toHaveBeenCalledWith(primary);
   });
 
   it("rejects an environment override to a different prepared checkout", () => {

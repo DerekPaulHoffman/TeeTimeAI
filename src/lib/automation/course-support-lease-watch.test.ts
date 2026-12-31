@@ -17,6 +17,25 @@ describe("active implementation renewal timing",()=>{
     expect(contractRenewalTiming("2026-12-30T12:18:00.000Z",at+180000))
       .toMatchObject({checkAt:"2026-12-30T12:06:00.000Z",nextPollMs:60000});
   });
+  it("keeps a single sixteen-minute offline test within its lease and stops on idle",()=>{
+    let now=at, snapshot=expiry;
+    const checkpoints:number[]=[];
+    const finish=at+16*60_000;
+    while(now<finish) {
+      const hint=contractRenewalTiming(snapshot,now);
+      if(hint.action==="RENEW_IF_ACTIVE") {
+        checkpoints.push((now-at)/60_000);
+        snapshot=new Date(now+15*60_000).toISOString();
+      } else {
+        expect(hint.action).toBe("CHECK_BEFORE_WAIT");
+        expect(hint.nextPollMs).toBeGreaterThan(0);
+        now+=hint.nextPollMs;
+        expect(now).toBeLessThanOrEqual(Date.parse(hint.checkAt!));
+      }
+    }
+    expect(checkpoints).toEqual([3,6,9,12,15]);
+    expect(contractRenewalTiming(snapshot,now+15*60_000)).toEqual({action:"STOP",nextPollMs:0});
+  });
   it("gives no more time on sleep through expiry, clock rollback or invalid proof",()=>{
     for(const time of [at-1,at+900000,at+3600000,NaN]){
       expect(contractRenewalTiming(expiry,time)).toEqual({action:"STOP",nextPollMs:0});

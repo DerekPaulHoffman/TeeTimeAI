@@ -8647,11 +8647,9 @@ export async function heartbeatCourseSupportBatch(
               },
               select: { status: true, summary: true },
             });
-          if (
-            otherActiveBatches.some((candidate) =>
-              courseSupportBatchReservesCheckout(candidate),
-            )
-          ) {
+          const dispatch = await import("./course-support-course-dispatch");
+          if (otherActiveBatches.some(courseSupportBatchReservesCheckout) ||
+              await dispatch.hasSimulatorSupportImplementationOwnership(transaction)) {
             return null;
           }
           return persistCourseSupportHeartbeat(
@@ -16078,12 +16076,9 @@ export async function recoverCourseSupportBatch(input: {
           (otherBatch.leaseExpiresAt.getTime() === batch.leaseExpiresAt.getTime() &&
             otherBatch.id.localeCompare(batch.id) < 0)),
       );
-    const sharedCheckoutConflict =
-      recoveringWouldOwnCheckout &&
-      otherBatches.some((otherBatch) =>
-        otherBatchIsLive(otherBatch) &&
-        courseSupportBatchReservesCheckout(otherBatch),
-      );
+    const sharedCheckoutConflict = recoveringWouldOwnCheckout &&
+      (otherBatches.some((otherBatch) => otherBatchIsLive(otherBatch) && courseSupportBatchReservesCheckout(otherBatch)) ||
+        await (await import("./course-support-course-dispatch")).hasSimulatorSupportImplementationOwnership(prisma));
     const conflictingBatch = otherBatches.find((otherBatch) =>
       otherBatchIsLive(otherBatch)
         ? courseSupportRecoveryBatchesConflict(batch, otherBatch)
@@ -21153,6 +21148,30 @@ export function courseSupportBatchReservesCheckout(batch: {
     readCourseSupportRemediationDirective(batch.summary)
       ?.requiresImplementationPath === true
   );
+}
+
+// Only assigned workers have independent checkouts. Expiration frees the
+// writer slot but never the original owner's files or provider scope.
+export function outdoorBatchBlocksSimulatorPaths(batch: {
+  status: CourseSupportBatchStatus; summary: Prisma.JsonValue | null; leaseExpiresAt: Date; baseSha: string;
+  releaseSha: string | null; deployedAt: Date | null; verificationRuntimeHold: unknown;
+}, requested: readonly string[], now: Date) {
+  const summary = asJsonObject(batch.summary);
+  const owned = summary.plannedPaths;
+  const assigned = readAssignedCourseDigest(batch.summary);
+  if (!assigned) return courseSupportBatchReservesCheckout(batch) ||
+    asJsonObject(summary.remediationDirective).requiresImplementationPath === true;
+  if (batch.verificationRuntimeHold !== null || !Array.isArray(owned) ||
+      !Number.isFinite(+now) || !Number.isFinite(batch.leaseExpiresAt?.getTime())) return true;
+  if (fullRepairContinuationMode({ ...batch, plannedPaths: owned, now }) === "DATA_ONLY") return false;
+  if (batch.releaseSha !== null || batch.deployedAt !== null) return true;
+  if (batch.status === "CLAIMED" && !owned.length) return false;
+  if (batch.status !== "IMPLEMENTING" || batch.leaseExpiresAt >= now || !owned.length || !requested.length) return true;
+  // Grant the narrow exception only for unambiguous repository paths.
+  const simplePath = (path: unknown): path is string => typeof path === "string" &&
+    /^(?:src|scripts|tests|tools)\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.(?:ts|tsx|mjs|js)$/u.test(path);
+  if (!owned.every(simplePath) || !requested.every(simplePath)) return true;
+  return findConflictingResponderPaths([...requested], owned).length > 0;
 }
 
 export function isIdleOutdoorAssignment(batch: {

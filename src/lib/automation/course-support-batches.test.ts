@@ -175,6 +175,7 @@ import {
   computeCourseSupportNextAttemptAt,
   countCourseSupportOperationalNoProgressAttempts,
   courseSupportRecoveryBatchesConflict,
+  outdoorBatchBlocksSimulatorPaths,
   courseSupportAssignedCandidateConflicts,
   deriveCourseSupportCurrentDemand,
   findConflictingResponderPaths,
@@ -2211,6 +2212,38 @@ describe("course-support claim writer admission", () => {
 });
 
 describe("course-support path planning", () => {
+  it("only admits disjoint simulator files beside an expired assigned outdoor implementation", () => {
+    const assigned = { dispatchAssignmentRef: "course-assignment-12345678-1234-4234-8234-000000000001",
+      dispatchCourseDigest: "a".repeat(64), plannedPaths: ["src/lib/tee-times/adapters/demo/read.ts"] };
+    const batch = { status: "IMPLEMENTING" as const, summary: assigned, leaseExpiresAt: new Date(+now-1), baseSha: "c".repeat(40),
+      releaseSha: null, deployedAt: null, verificationRuntimeHold: null };
+    const paths = ["src/lib/simulators/providers/independent.ts"];
+    expect(outdoorBatchBlocksSimulatorPaths(batch, paths, now)).toBe(false);
+    for (const unsafe of [[], ["src/lib/tee-times/adapters/Demo/other.ts"], ["src/lib/./demo.ts"],
+      ["src//other.ts"], ["src/a./b.ts"], [...paths, ...assigned.plannedPaths]]) {
+      expect(outdoorBatchBlocksSimulatorPaths(batch, unsafe, now)).toBe(true);
+    }
+    for (const blocked of [{ leaseExpiresAt: now }, { leaseExpiresAt: new Date(NaN) }, { releaseSha: "a".repeat(40) },
+      { status: "VERIFYING" as const }, { summary: { plannedPaths: assigned.plannedPaths } },
+      { summary: { ...assigned, plannedPaths: [] } }, { summary: { ...assigned, plannedPaths: [null] } },
+      { summary: { ...assigned, plannedPaths: ["src/./other.ts"] } }]) {
+      expect(outdoorBatchBlocksSimulatorPaths({ ...batch, ...blocked }, paths, now)).toBe(true);
+    }
+    const research = { ...batch, status: "CLAIMED" as const, leaseExpiresAt: new Date(+now+5000),
+      summary: { ...assigned, plannedPaths: [], remediation: {requiresImplementationPath: true} } };
+    expect(outdoorBatchBlocksSimulatorPaths(research,paths,now)).toBe(false);
+  });
+
+  it("does not make unchanged-runtime outdoor verification reserve a simulator writer", () => {
+    const batch = { status:"VERIFYING" as const, baseSha:"c".repeat(40), releaseSha:"c".repeat(40),
+      leaseExpiresAt:new Date(+now+60_000), deployedAt:now, verificationRuntimeHold:null,
+      summary:{ dispatchAssignmentRef:"course-assignment-12345678-1234-4234-8234-000000000001",
+        dispatchCourseDigest:"a".repeat(64), plannedPaths:[] } };
+    expect(outdoorBatchBlocksSimulatorPaths(batch, [], now)).toBe(false);
+    expect(outdoorBatchBlocksSimulatorPaths({...batch, releaseSha:"b".repeat(40)}, [], now)).toBe(true);
+    expect(outdoorBatchBlocksSimulatorPaths({...batch, verificationRuntimeHold:{}}, [], now)).toBe(true);
+  });
+
   it("rejects exact and provider-family code scope collisions", () => {
     expect(
       findConflictingResponderPaths(
@@ -19716,6 +19749,22 @@ describe("course-support recovery", () => {
     expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
   });
 
+  it("defers outdoor recovery while a simulator owns implementation without changing the original lease", async () => {
+    const batch = { ...expiredRecoveryBatch(["AUTO_INVESTIGATING"]), status: "IMPLEMENTING",
+      summary: { branch: "fix/recover-cps", plannedPaths: ["src/lib/tee-times/adapters/cps/fetch.ts"] } };
+    prismaMocks.batchFindUnique.mockResolvedValue(batch);
+    prismaMocks.batchFindMany.mockResolvedValue([]);
+    const dispatch = await import("./course-support-course-dispatch");
+    const other = vi.spyOn(dispatch, "hasSimulatorSupportImplementationOwnership").mockResolvedValue(true);
+    try {
+      const result = await recoverCourseSupportBatch({ batchId:batch.id, requestingThreadId:"new-thread",
+        currentBranch:"fix/recover-cps", currentHeadSha:batch.baseSha, dirtyPaths:[], releaseIsPublished:true, now });
+      expect(result).toMatchObject({outcome:"deferred_busy", recovered:false});
+      expect(other).toHaveBeenCalledOnce();
+      expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    } finally { other.mockRestore(); }
+  });
+
   it("does not recover checkout-owning implementation beside another checkout owner", async () => {
     const batch = {
       ...expiredRecoveryBatch(["AUTO_INVESTIGATING"]),
@@ -24201,6 +24250,20 @@ describe("course-support release heartbeat persistence", () => {
     expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
     expect(prismaMocks.batchFindMany).not.toHaveBeenCalled();
     expect(prismaMocks.queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("rechecks simulator ownership before extending an outdoor checkout lease", async () => {
+    prismaMocks.batchFindFirst.mockResolvedValue(ownedBatch());
+    prismaMocks.batchFindMany.mockResolvedValue([]);
+    const dispatch = await import("./course-support-course-dispatch");
+    const other = vi.spyOn(dispatch, "hasSimulatorSupportImplementationOwnership").mockResolvedValue(true);
+    try {
+      const result = await heartbeatCourseSupportBatch({ batchId:"batch-1", leaseToken:"lease-1",
+        ownerThreadId:"owner-thread", status:"VERIFYING", now });
+      expect(result).toMatchObject({outcome:"recovery_required", heartbeatRecorded:false});
+      expect(other).toHaveBeenCalledOnce();
+      expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    } finally { other.mockRestore(); }
   });
 
   it("rejects a checkout-owner heartbeat when another live checkout owner exists", async () => {
