@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   course: { findMany: vi.fn(), findFirst: vi.fn() },
   courseAvailabilityDay: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
-  localReaderJob: { findMany: vi.fn() }, queue: vi.fn(),
+  localReaderJob: { findMany: vi.fn(), findFirst: vi.fn() }, queue: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: { ...mocks, $transaction: async (run: (tx: unknown) => unknown) => run(mocks) } }));
 vi.mock("./provider-request-lease", () => ({ tryBackgroundProviderRead: async (_: string, run: () => unknown) =>
@@ -19,6 +19,7 @@ vi.mock("./provider-capabilities", async importOriginal => ({
 }));
 vi.mock("./course-provider-read", () => ({ fetchCourseTeeSheet: vi.fn() }));
 import { collectCourseHistory } from "./course-history";
+import { fetchCourseTeeSheet } from "./course-provider-read";
 
 const now = new Date("2030-01-02T15:06:00Z");
 const link = "https://www.chronogolf.com/club/sample-golf-club";
@@ -52,6 +53,31 @@ beforeEach(() => {
   mocks.queue.mockResolvedValue(true);
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+it.each(["fresh", "earlier tick", "cleared"] as const)(
+  "leaves a Chrome poll free only while a history job is still claimable (%s)", async state => {
+    const direct = Array.from({ length: 5 }, (_, i) => ({
+      ...course, id: "direct-" + i, monitoringMode: "SERVER_ONLY", availabilityDays: [],
+    }));
+    mocks.course.findMany.mockResolvedValue([
+      ...(state === "earlier tick" ? [] : [{ ...course, availabilityDays: [] }]), ...direct,
+    ]);
+    mocks.courseAvailabilityDay.findUnique.mockResolvedValue(null);
+    mocks.localReaderJob.findFirst.mockResolvedValue(state === "cleared" ? null : { id: "pending" });
+    vi.mocked(fetchCourseTeeSheet).mockImplementation(async () => {
+      vi.setSystemTime(Date.now() + 10_000);
+      return { targetDateStatus: "OPEN" as const, slots: [], bookingWindowEvidence: null };
+    });
+    const count = state === "cleared" ? 5 : 2;
+    expect(await collectCourseHistory()).toMatchObject({ queued: state === "earlier tick" ? 0 : 1, checked: count });
+    expect(fetchCourseTeeSheet).toHaveBeenCalledTimes(count);
+    expect(mocks.localReaderJob.findFirst).toHaveBeenCalledOnce();
+    expect(mocks.localReaderJob.findFirst).toHaveBeenCalledWith({
+      where: { purpose: "COURSE_HISTORY", status: "PENDING", teeSearchId: null,
+        jobExpiresAt: { gt: new Date(+now + 20_000 + 65_000) } },
+      select: { id: true },
+    });
+  });
 
 it.each([["true", 9], ["false", 6]] as const)(
   "reconciles one minute after the browser deadline with simulator mode %s", async (mode, minutes) => {

@@ -981,9 +981,11 @@ async function findReaderCandidate(input: {
 }
 
 class BusyReaderCourse extends Error {}
+class DeclinedHistoryCourse extends Error {}
 
 async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
   const busyCourses = new Set<string>();
+  const declinedHistory = new Set<string>();
   for (
     let attempt = 1;
     attempt <= READER_CLAIM_TRANSACTION_ATTEMPTS;
@@ -1043,6 +1045,7 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
                   },
                   {
                     purpose: "COURSE_HISTORY",
+                    ...(declinedHistory.size ? { courseId: { notIn: [...declinedHistory] } } : {}),
                     jobExpiresAt: { gt: new Date(databaseNow.getTime() + HISTORY_LEASE_MS) },
                   },
                 ],
@@ -1122,12 +1125,12 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
               courseId: candidate.courseId, purpose: "COURSE_HISTORY", teeSearchId: null, claimedAt: prior
             }, select: { id: true } })) {
               historyContext = await preserveHistoryPredecessor(transaction, candidate, observationLease);
-              if (!historyContext) throw new BusyReaderCourse(candidate.courseId);
+              if (!historyContext) throw new DeclinedHistoryCourse(candidate.courseId);
             }
             if (!await reserveHistoryReader(transaction, candidate, leaseToken, databaseNow, leaseExpiresAt)) {
-              // A stale history snapshot or unavailable provider slot is local
-              // to this course. Roll back before rechecking alert priority.
-              throw new BusyReaderCourse(candidate.courseId);
+              // Reject only history. An alert for this same course may have
+              // arrived while the transaction was checking provider capacity.
+              throw new DeclinedHistoryCourse(candidate.courseId);
             }
           }
           const claimed = await transaction.localReaderJob.updateMany({
@@ -1177,6 +1180,10 @@ async function claimReaderCandidate(handshake: LocalReaderAgentHandshake) {
         { isolationLevel: "Serializable" },
       );
     } catch (error) {
+      if (error instanceof DeclinedHistoryCourse) {
+        declinedHistory.add(error.message);
+        continue;
+      }
       if (error instanceof BusyReaderCourse) {
         busyCourses.add(error.message);
         continue;

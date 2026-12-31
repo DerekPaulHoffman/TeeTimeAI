@@ -1818,7 +1818,7 @@ describe("local reader job service", () => {
     const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValue(true);
     vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
     try {
-      const createdAt = new Date("2026-07-24T15:54:18Z");
+      const createdAt = new Date("2026-07-24T15:53:28Z");
       const jobExpiresAt = history.historyReaderDeadline(createdAt, "2026-07-25", "America/New_York");
       const delayed = { ...historyJob("delayed"), createdAt, jobExpiresAt };
       prismaMocks.localReaderJob.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([delayed]);
@@ -1840,14 +1840,16 @@ describe("local reader job service", () => {
     const reserve = vi.spyOn(history, "reserveHistoryReader").mockResolvedValueOnce(false).mockResolvedValue(true);
     try {
       const available = historyJob("available");
-      const alert = { ...available, purpose: "ALERT_CHECK", teeSearchId: "live", scheduleVersion: 4,
+      const alert = { ...available, courseId: "course-blocked", purpose: "ALERT_CHECK", teeSearchId: "live", scheduleVersion: 4,
         teeSearch: { scheduleVersion: 4 } };
       prismaMocks.localReaderJob.findMany
         .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([historyJob("blocked")])
         .mockResolvedValueOnce([]).mockResolvedValueOnce(next === "alert" ? [alert] : []).mockResolvedValueOnce([available]);
       await expect(claimNextLocalReaderJob("chrome-home")).resolves.toMatchObject({ id: "available" });
-      expect(prismaMocks.localReaderJob.findMany.mock.calls[4][0].where).toMatchObject({
-        courseId: { notIn: ["course-blocked"] }, purpose: "ALERT_CHECK",
+      const customer = prismaMocks.localReaderJob.findMany.mock.calls[4][0].where;
+      expect(customer.courseId).toBeUndefined();
+      expect(customer).toMatchObject({
+        purpose: "ALERT_CHECK",
         teeSearch: { is: { status: "ACTIVE", trafficClass: { notIn: ["AUTOMATION", "TEST"] } } },
       });
       expect(reserve).toHaveBeenCalledTimes(next === "alert" ? 1 : 2);
@@ -1869,8 +1871,11 @@ describe("local reader job service", () => {
       }
       expect(await claimNextLocalReaderJob("chrome-home")).toBeNull();
       expect(reserve).toHaveBeenCalledTimes(3);
-      expect(prismaMocks.localReaderJob.findMany.mock.calls[8][0].where.courseId)
-        .toEqual({ notIn: ["course-one", "course-two"] });
+      expect(prismaMocks.localReaderJob.findMany.mock.calls[8][0].where.AND).toContainEqual({
+        OR: expect.arrayContaining([expect.objectContaining({
+          purpose: "COURSE_HISTORY", courseId: { notIn: ["course-one", "course-two"] },
+        })]),
+      });
       expect(prismaMocks.localReaderJob.updateMany).not.toHaveBeenCalled();
     } finally { reserve.mockRestore(); }
   });

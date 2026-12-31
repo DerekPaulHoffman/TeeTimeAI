@@ -7,6 +7,7 @@ import { minute, observations, samplingDates, updateOpenings } from "@/lib/cours
 import { fetchCourseTeeSheet } from "./course-provider-read";
 import { classifyProviderFailure, resolveProviderCapability } from "./provider-capabilities";
 import { tryBackgroundProviderRead } from "./provider-request-lease";
+import { HISTORY_LEASE_MS } from "./course-history-lease";
 import { historyCooldown, historyEligible as eligible, historyReaderDeadline, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
 import { fetchSavedTeesnapHistory, isTeesnapMetadata } from "@/lib/adapters/teesnap";
@@ -14,6 +15,9 @@ import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
 
 const day = 1440 * minute;
+// Both paths use the same background slot. Leave a full 30s Chrome poll
+// plus 10s of slack before the next minutely collector when a job is waiting.
+const directTurnWithReaderMs = 20_000;
 const expiredHistoryFields = {
   purpose: true, teeSearchId: true, players: true, courseId: true, targetDate: true,
   jobExpiresAt: true, status: true, sourceContext: true,
@@ -222,9 +226,21 @@ export async function collectCourseHistory() {
   const busy = new Set<string>();
   const readerFamilies = new Set<string>();
   let attempts = 0;
+  let checkedHandoff = false;
   for (const task of tasks) {
     if (Date.now() - started > 45_000 || attempts >= 48) break;
     if (busy.has(task.family) || task.reader && readerFamilies.has(task.family)) { stats.skipped++; continue; }
+    // The plan puts browser publication first. Check once between direct
+    // reads, outside the lease. Include work waiting from a previous tick.
+    if (!task.reader && !checkedHandoff && Date.now() - started >= directTurnWithReaderMs) {
+      checkedHandoff = true;
+      const waiting = await prisma.localReaderJob.findFirst({
+        where: { purpose: "COURSE_HISTORY", status: "PENDING", teeSearchId: null,
+          jobExpiresAt: { gt: new Date(Date.now() + HISTORY_LEASE_MS) } },
+        select: { id: true },
+      });
+      if (waiting || Date.now() - started > 45_000) break;
+    }
     attempts++;
     try {
       const read = await tryBackgroundProviderRead(task.family, () => sample(task, new Date()));
