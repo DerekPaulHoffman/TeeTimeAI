@@ -82,6 +82,8 @@ async function target(tx:Prisma.TransactionClient,id:string,now:Date) {
 }
 export type SimulatorRevalidationTarget=NonNullable<Awaited<ReturnType<typeof target>>>;
 const latest=(id:string)=>({promptVersion:revalidationVersion,audit:{path:["offeringId"],equals:id}});
+const runFields={id:true,status:true,audit:true,startedAt:true,completedAt:true,runtimeVersion:true,outcome:true} as const;
+type GridRun=Prisma.AutomationRunGetPayload<{select:typeof runFields}>;
 const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering.id===r.offeringId &&
   isDeepStrictEqual(o.restore,r.restore) &&
   o.offering.monitoringRevision===r.revision && fingerprint(o.offering)===r.sourceFingerprint &&
@@ -176,6 +178,36 @@ function expiredRevalidation(reservation:RevalidationReservation,now:Date) {
     nextCheckAt:new Date(Math.max(+now,due)).toISOString(),failureCount,
     outcome:"UNCONFIRMED",reason:"RESERVATION_EXPIRED",observations:[]});
 }
+
+// A lease lost during a rollout says nothing about the provider's day.
+// Look back exactly one row under the offering lock. Only the date can
+// survive the interruption. Neither observations nor credit carry over.
+async function nextGridDate(tx:Prisma.TransactionClient,current:SimulatorRevalidationTarget,base:string,now:Date,
+    prior:GridRun|null,receipt?:z.infer<typeof revalidationReceiptSchema>) {
+  if(receipt?.reason!=="RESERVATION_EXPIRED")return scheduledGridDate(current,base,now,prior,receipt);
+  const recipe=current.active?.recipe;
+  const deadline=Date.parse(receipt.deadlineAt);
+  if(current.restore || recipe?.engine!=="EXISTING_ADAPTER" || recipe.adapter.family!=="MINDBODY" ||
+      receipt.transport!=="LOCAL_RECIPE" || receipt.adjacentDays || receipt.date!==addIsoDateDays(base,1) ||
+      !same(current,receipt) || receipt.outcome!=="UNCONFIRMED" || receipt.failureCount!==1 || receipt.observations.length ||
+      !prior?.completedAt || prior.status!=="COMPLETED" || prior.outcome!==revalidationOutcomes.UNCONFIRMED ||
+      prior.id!==receipt.reservationId || prior.runtimeVersion!==receipt.runtime ||
+      deadline!==+prior.startedAt+revalidationLeaseMs || deadline>+prior.completedAt || prior.completedAt>now ||
+      Date.parse(receipt.checkedAt)!==+prior.completedAt ||
+      Date.parse(receipt.nextCheckAt)!==Math.max(+prior.completedAt,deadline+revalidationBackoff(1)))return base;
+  const earlier=await tx.automationRun.findFirst({where:{...latest(receipt.offeringId),id:{not:prior.id}},
+    orderBy:[{startedAt:"desc"},{id:"desc"}],select:runFields});
+  const proof=revalidationReceiptSchema.safeParse(earlier?.audit).data;
+  if(!earlier?.completedAt || !proof || earlier.id===prior.id || proof.outcome!=="VERIFIED" ||
+      proof.failureCount!==0 || proof.date!==receipt.date || earlier.startedAt>=earlier.completedAt ||
+      Date.parse(proof.deadlineAt)!==+earlier.startedAt+revalidationLeaseMs ||
+      Date.parse(proof.nextCheckAt)!==+earlier.completedAt+revalidationIntervalMs ||
+      Date.parse(proof.nextCheckAt)>+prior.startedAt ||
+      proof.observations.some(p=>Date.parse(p.observedAt)<+earlier.startedAt ||
+        Date.parse(p.observedAt)>Date.parse(proof.checkedAt)))return base;
+  return scheduledGridDate(current,base,now,earlier,proof);
+}
+
 export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true,
   upcoming?:(delayMs:number)=>void) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
@@ -197,8 +229,8 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
       await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`;
       const now=await verificationTime(tx),current=await target(tx,candidate.id,now);
       if (!current) return null;
-      const prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],
-        select:{id:true,status:true,audit:true,startedAt:true,completedAt:true,runtimeVersion:true,outcome:true}});
+      let prior=await tx.automationRun.findFirst({where:latest(candidate.id),orderBy:[{startedAt:"desc"},{id:"desc"}],
+        select:runFields});
       let receipt:z.infer<typeof revalidationReceiptSchema>|undefined;
       if (prior?.status==="RUNNING") {
         const old=revalidationReservationSchema.safeParse(prior.audit);
@@ -209,6 +241,7 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         receipt=expiredRevalidation(old.data,now);
         await tx.automationRun.update({where:{id:prior.id,status:"RUNNING",outcome:reserved,runtimeVersion:old.data.runtime},
           data:{status:"COMPLETED",completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:receipt}});
+        prior={...prior,status:"COMPLETED",completedAt:now,outcome:revalidationOutcomes.UNCONFIRMED,audit:receipt};
         // Only a fully elapsed cooldown can continue under this same row lock.
         // The replacement always gets a fresh binding, date and observation pair.
       } else if (prior) {
@@ -228,7 +261,7 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         ...(current.restore?{restore:current.restore}:{}),
         reservationId:id,runtime,revision:o.monitoringRevision,sourceFingerprint:fingerprint(o),courseUpdatedAt:o.course.updatedAt.toISOString(),
         recipeId:active?.record.id??null,recipeHash:active?.record.hash??null,
-        date:scheduledGridDate(current,window.date,now,prior,receipt),
+        date:await nextGridDate(tx,current,window.date,now,prior,receipt),
         deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
         transport:active?"LOCAL_RECIPE":"DIRECT_PUBLIC",adjacentDays:active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="PLAYBYPOINT",
         failureCount:receipt?.failureCount??0});
