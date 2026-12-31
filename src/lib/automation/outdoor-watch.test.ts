@@ -23,6 +23,10 @@ describe("scheduled source rechecks", () => {
       message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,springYear:2027},source,1)).toBeUndefined();
+    expect(currentSourceWatch({...pause,seasonRetry:"CAPACITY_BUSY"},source,0)?.message)
+      .toBe("Online reservations are paused. The seasonal check is waiting for a free reader.");
+    expect(currentSourceWatch({...pause,seasonRetry:"UNREAD"},source,0)?.message)
+      .toBe("Online reservations are paused. The seasonal notice could not be refreshed.");
     const annual={...watch,reason:"RECHECK_REOPENING" as const,seasonal:"WINTER_SCHEDULE" as const,ratesDay:15};
     expect(currentSourceWatch(annual,source,0)?.message).toContain("Current availability is unconfirmed.");
     expect(currentSourceWatch(annual,source,1)).toBeUndefined();

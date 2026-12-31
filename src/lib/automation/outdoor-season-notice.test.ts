@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {it,expect,vi} from "vitest";
 import {outdoorSeasonNotice} from "./outdoor-season-notice";
+import {readScheduledRevalidationSite} from "./outdoor-scheduled-site";
 import {checkOutdoorSeasons,currentOutdoorSeasonReviews,deferredOutdoorImplementations} from "./outdoor-season-review";
 
 const date=new Date("2026-12-24T15:00Z");
@@ -17,6 +18,62 @@ const municipal=(detail=rates,first=landing)=>vi.fn(async(finalUrl:string)=>{
   if(![city.website,rateUrl].includes(finalUrl))throw Error("unexpected read");
   return {finalUrl,html:finalUrl===city.website?first:detail};
 });
+it("reclaims a missed slot independently for the main page and the rates page",async()=>{
+  const pause=vi.fn(async()=>{});
+  const claim=vi.fn().mockResolvedValueOnce({acquired:false})
+    .mockResolvedValueOnce({acquired:true,value:{html:landing,finalUrl:city.website}})
+    .mockResolvedValueOnce({acquired:false})
+    .mockResolvedValueOnce({acquired:true,value:{html:rates,finalUrl:rateUrl}});
+  const result=await outdoorSeasonNotice(city,date,url=>readScheduledRevalidationSite(url,claim,pause));
+  expect(result).toEqual({signal:"WINTER_SCHEDULE",year:2026,url:rateUrl,ratesDay:15});
+  expect(pause.mock.calls).toEqual([[500],[500]]);
+  expect(claim.mock.calls.map(([key])=>key)).toEqual(Array(4).fill("municipal.example"));
+});
+
+it("keeps capacity separate from failed requests and lets the next venue and tick proceed",async()=>{
+  vi.useFakeTimers();
+  vi.setSystemTime(date);
+  try{
+    const runtime="a".repeat(40);
+    const row={...city,incident:"i",cycle:2,revision:4,updated:new Date(+date-30000),runtime};
+    const courses=[{...row,id:"first"},{...row,id:"second",incident:"j",website:"https://other.example/"}];
+    const createMany=vi.fn().mockResolvedValue({count:1});
+    const db={$queryRaw:async()=>courses.map(v=>{
+      const record=createMany.mock.calls.map(([write])=>write.data[0]).reverse().find(x=>x.audit.courseId===v.id);
+      return record?{...v,audit:record.audit,outcome:record.outcome,prior:record.completedAt}:v;
+    }),automationRun:{createMany}} as unknown as Parameters<typeof checkOutdoorSeasons>[0];
+    const pause=vi.fn(async()=>{});
+    const blocked=vi.fn().mockResolvedValue({acquired:false});
+    const denied=vi.fn().mockRejectedValue(Error("Official page unavailable"));
+    const inspect=vi.fn((c:typeof city,at:Date)=>outdoorSeasonNotice(c,at,url=>
+      readScheduledRevalidationSite(url,c.website===city.website?blocked:denied,pause)));
+    const run=()=>checkOutdoorSeasons(db,runtime,()=>true,inspect);
+    await run();
+    expect(blocked).toHaveBeenCalledTimes(5);
+    expect(pause.mock.calls).toEqual([[500],[1000],[2000],[3000]]);
+    expect(denied).toHaveBeenCalledTimes(1);
+    const rows=createMany.mock.calls.map(([write])=>write.data[0]);
+    expect(rows).toMatchObject([
+      {outcome:"CAPACITY_BUSY",audit:{courseId:"first",signal:"CAPACITY_BUSY",next:+date+300000,url:null}},
+      {outcome:"UNREAD",audit:{courseId:"second",signal:"UNREAD",next:+date+1200000,url:null}},
+    ]);
+    expect(await currentOutdoorSeasonReviews(db,["first","second"],date)).toEqual(new Map());
+    expect(await deferredOutdoorImplementations(db,["first","second"],date)).toEqual(new Set());
+    await run();
+    expect(inspect).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date(+date+600000));
+    blocked.mockResolvedValueOnce({acquired:true,value:{html:landing,finalUrl:city.website}})
+      .mockResolvedValueOnce({acquired:true,value:{html:rates,finalUrl:rateUrl}});
+    await run();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(denied).toHaveBeenCalledTimes(1);
+    const watches=await currentOutdoorSeasonReviews(db,["first","second"],new Date());
+    expect([...watches.keys()]).toEqual(["first"]);
+    expect(watches.get("first")?.signal).toBe("WINTER_SCHEDULE");
+    expect(await deferredOutdoorImplementations(db,["first"],new Date())).toEqual(new Set());
+  }finally{vi.useRealTimers()}
+});
+
 it("uses linked municipal rates only as a winter schedule after the local closing date",async()=>{
   const load=municipal();
   const expected={signal:"WINTER_SCHEDULE",year:2026,url:rateUrl,ratesDay:15};

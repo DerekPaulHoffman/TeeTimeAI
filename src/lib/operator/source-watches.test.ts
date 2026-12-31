@@ -24,6 +24,24 @@ it("keeps the independently observed pause beside an annual schedule only on the
   expect(await read()).toMatchObject({reason:"RECHECK_REOPENING",ratesDay:15,next,checked:+prior});
 });
 
+it.each(["UNREAD","CAPACITY_BUSY"])("shows the earlier %s retry only beside an independently verified pause",async signal=>{
+  const now=new Date("2026-12-31T12:00:00Z"),updated=new Date(+now-86400000);
+  const prior=new Date(+now-60000),next=+prior+(signal==="CAPACITY_BUSY"?5:20)*60000;
+  const audit={courseId:"course",incident:"i",cycle:2,revision:4,updated:updated.toISOString(),
+    checked:+prior,next,signal,year:null,url:null};
+  const season={id:"course",incident:"i",cycle:2,revision:4,updated,prior,outcome:signal,audit,runtime:"a".repeat(40)};
+  const pause={id:"course",updated,incidentId:"i",cycle:2,revision:4,at:new Date(+now-3600000)};
+  const db={automationRun:{findFirst:async()=>null},$queryRaw:async(parts:TemplateStringsArray)=>
+    parts.join(" ").includes("with latest as")?[pause]:[season]} as unknown as Parameters<typeof loadLiveOperatorSourceWatches>[0];
+  const read=async(at=now)=>(await loadLiveOperatorSourceWatches(db,at,[{id:"course",updatedAt:updated}])).get("course");
+  expect(await read()).toMatchObject({reason:"RESERVATIONS_PAUSED",seasonRetry:signal,checked:+pause.at,next});
+  expect((await read(new Date(next)))?.next).toBe(+pause.at+86400000);
+  pause.revision++;
+  expect((await read())?.seasonRetry).toBeUndefined();
+  pause.updated=new Date(+updated+1);
+  expect(await read()).toBeUndefined();
+});
+
 it("drops obsolete reopening notices without moving the daily check or inventing a closure",async()=>{
   const updated=new Date("2026-10-01T05:00Z"),at=new Date("2027-03-01T04:00Z");
   const row={id:"course",updated,incidentId:"i",cycle:3,revision:1,at,timeZone:"America/New_York"};

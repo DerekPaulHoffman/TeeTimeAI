@@ -3,10 +3,10 @@ import { z } from "zod";
 import { clubIdentity, type ClubVenue } from "./outdoor-club-calendar";
 import { inspectPage } from "./outdoor-calendar-verification";
 import { noOutdoorBatch } from "./outdoor-parked-source";
-import { OutdoorCapacityBusy, readScheduledSite } from "./outdoor-scheduled-site";
-import { tryScheduledRevalidationRead } from "./provider-request-lease";
-import { getKnownProviderFamilyForHostname } from "./provider-capabilities";
+import { OutdoorCapacityBusy, readScheduledRevalidationSite as readClubSite } from "./outdoor-scheduled-site";
 import { outdoorVerificationOwner, outdoorVerificationEmail } from "./outdoor-verification-owner";
+
+export { readClubSite };
 
 // Only revisit a previously working public club after a failed read. An
 // active, nonpublic simulator is harmless only when independently settled.
@@ -141,10 +141,6 @@ export function clubDeferralReason(message:unknown,venue:Binding & {family:strin
   const m=parsed.data;
   return m.courseId===venue.id && m.incidentId===venue.incidentId && m.cycle===venue.cycle &&
     m.revision===venue.revision && m.updated===+venue.updatedAt ? m.reason : null;
-}
-export function readClubSite(url:string,claim:Parameters<typeof readScheduledSite>[1]=tryScheduledRevalidationRead,
-  pause?:Parameters<typeof readScheduledSite>[2]) {
-  return readScheduledSite(url,(host,run)=>claim(getKnownProviderFamilyForHostname(host)??host,run),pause);
 }
 export async function inspectClub(c:ClubVenue,read:(url:string)=>Promise<Page>=readClubSite):Promise<Reason|null> {
   const club=clubIdentity(c);

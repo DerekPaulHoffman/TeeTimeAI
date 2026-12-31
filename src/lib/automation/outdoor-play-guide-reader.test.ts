@@ -30,6 +30,39 @@ const membershipSite=(main=entry,detail=booking,last=booking)=>vi.fn(async(final
   return {finalUrl,html};
 });
 
+const practice=" Putting green, practice facility and driving range.";
+it.each([false,true])("checks the public calendar before renewing a practice finding (intermediate %s)",async via=>{
+  const site=()=>membershipSite(entry+practice,via?publicPlay+button("/tee-times/"):booking);
+  const read=site(),observe=vi.fn();
+  expect(await checkOutdoorSource(memberCourse,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(observe).not.toHaveBeenCalled();
+  expect(read.mock.calls.map(([url])=>url)).toEqual(via?[root,overview,rates]:[root,overview]);
+  const expected={url:note,overview,source:via?rates:overview};
+  expect(await readMembershipNoteefy(memberCourse,site())).toEqual(expected);
+  expect(await readMembershipNoteefy(memberCourse,site(),expected)).toEqual(expected);
+});
+it.each([false,true])("does not renew a practice finding after a failed page read (intermediate %s)",async via=>{
+  const read=membershipSite(entry+practice,via?publicPlay+button("/tee-times/"):"","");
+  const observe=vi.fn();
+  expect(await checkOutdoorSource(memberCourse,async()=>false,{read,observe})).toBe("SOURCE_UNAVAILABLE");
+  expect(observe).not.toHaveBeenCalled();
+  expect(read.mock.calls.map(([url])=>url)).toEqual(via?[root,overview,rates]:[root,overview]);
+});
+it("does not use an unconfirmed membership calendar or follow a sign-in or external route",async()=>{
+  for(const detail of [name+" Members only "+button(note),publicPlay+button("/login"),
+    publicPlay+button(note).replace("<a ","<a hidden "),booking+button(cps),
+    booking.replace(name,"<h1>Other Golf Course</h1>")]) {
+    const read=membershipSite(entry+practice,detail);
+    expect(await checkOutdoorSource(memberCourse,async()=>false,{read})).not.toBe("CHECK_NEW_BOOKING_LINK");
+    expect(read.mock.calls.map(([url])=>url)).toEqual([root,overview]);
+  }
+  for(const target of ["https://other.example/membership","/account","/membership/?login=1"]) {
+    const read=membershipSite(entry.replace("/membership",target)+practice);
+    expect(await checkOutdoorSource(memberCourse,async()=>false,{read})).toBe("PRACTICE_FACILITY");
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+});
+
 it.each([false,true])("rechecks a public Noteefy membership link before a dated reader check (intermediate %s)",async via=>{
   const site=()=>membershipSite(entry,via?publicPlay+button("/tee-times/"):booking);
   expect(await checkOutdoorSource(memberCourse,async()=>false,{read:site()})).toBe("CHECK_NEW_BOOKING_LINK");

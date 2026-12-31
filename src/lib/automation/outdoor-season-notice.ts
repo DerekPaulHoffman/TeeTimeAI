@@ -1,7 +1,8 @@
 import {inspectPage,inspectSignInPage} from "./outdoor-calendar-verification";
-import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
-import {tryBackgroundProviderRead} from "./provider-request-lease";
+import {readScheduledRevalidationSite} from "./outdoor-scheduled-site";
 import {linkedMunicipalRates,municipalRatesCandidate,municipalWinter} from "./outdoor-season-rates";
+
+export {OutdoorCapacityBusy} from "./outdoor-scheduled-site";
 
 type Course = {name:string;address:string;website:string;booking:string;timeZone:string};
 type Read = (url:string)=>Promise<{html:string;finalUrl:string}>;
@@ -62,16 +63,9 @@ function namedHome(c:Course,text:string){
   return normalized.includes(" "+normalize(parts.slice(1).join(" "))+" ");
 }
 
-async function read(url:string) {
-  const result=await tryBackgroundProviderRead(new URL(url).hostname.replace(/^www\./,""),
-    ()=>readOfficialOutdoorPage(url,url));
-  if (!result.acquired) throw Error("Source busy");
-  return result.value;
-}
-
 // Advisory only. Never infer course closure from a pro shop, range, empty dates,
 // a missing calendar, a sibling course, or an old season's newsletter.
-export async function outdoorSeasonNotice(c:Course,now:Date,load:Read=read):Promise<Notice|null> {
+export async function outdoorSeasonNotice(c:Course,now:Date,load:Read=readScheduledRevalidationSite):Promise<Notice|null> {
   const home=new URL(c.website);
   if (home.protocol==="http:" && !home.port) home.protocol="https:";
   if (!safeSite(home)) return null;

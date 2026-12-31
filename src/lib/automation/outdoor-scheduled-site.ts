@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
-import { tryBackgroundProviderRead } from "./provider-request-lease";
+import { tryBackgroundProviderRead, tryScheduledRevalidationRead } from "./provider-request-lease";
+import { getKnownProviderFamilyForHostname } from "./provider-capabilities";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 
 type Page = { html: string; finalUrl: string };
@@ -17,4 +18,11 @@ export async function readScheduledSite(url: string, claim: Claim = tryBackgroun
     if (result.acquired) return result.value;
   }
   throw new OutdoorCapacityBusy();
+}
+
+// Every claim checks for live demand again. In an idle system these short
+// scheduled reads can use the spare slot while calendar refreshes continue.
+export function readScheduledRevalidationSite(url:string,claim:Claim=tryScheduledRevalidationRead,
+  pause?:Parameters<typeof readScheduledSite>[2]) {
+  return readScheduledSite(url,(host,run)=>claim(getKnownProviderFamilyForHostname(host)??host,run),pause);
 }

@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { observedWatchPlans, type SourceEvidence } from "@/lib/automation/outdoor-source-evidence";
 import { isDirectoryBarrier, outdoorWatchVersion, readSourceWatches, type DisplayWatch } from "@/lib/automation/outdoor-watch";
 import { omahaReaderHistory } from "@/lib/local-reader/outdoor-directory";
-import { currentOutdoorSeasonReviews } from "@/lib/automation/outdoor-season-review";
+import { outdoorSeasonStatus } from "@/lib/automation/outdoor-season-review";
 import { parkedBookingPauses } from "@/lib/automation/outdoor-parked-watch";
 
 // Use the same scheduler evidence in the inventory, aggregate reports and detail.
@@ -60,10 +60,10 @@ export async function loadLiveOperatorSourceWatches(
 ) {
   const [display, seasons, pauses] = await Promise.all([
     loadOperatorSourceWatches(database, now, courses),
-    currentOutdoorSeasonReviews(database, courses.map(c=>c.id), now).catch(()=>undefined),
+    outdoorSeasonStatus(database, courses.map(c=>c.id), now).catch(()=>undefined),
     parkedBookingPauses(database,courses,now).catch(()=>undefined),
   ]);
-  for (const [id,row] of seasons ?? []) {
+  for (const [id,row] of seasons?.notices ?? []) {
     if (display.has(id) || !courses.some(c => c.id === id && c.updatedAt.toISOString() === row.updated) ||
         (row.signal !== "COURSE_CLOSED" && row.signal !== "WINTER_SCHEDULE")) continue;
     // A recurring winter schedule is context for the provider's pause,
@@ -78,6 +78,12 @@ export async function loadLiveOperatorSourceWatches(
       reason:"RECHECK_REOPENING", seasonal:row.signal, checked:row.checked, next:row.next,
       ...(row.ratesDay?{ratesDay:row.ratesDay}:{}) });
   }
-  for(const [id,row] of pauses??[])if(!display.has(id))display.set(id,row);
+  for(const [id,row] of pauses??[])if(!display.has(id)) {
+    const retry=seasons?.retries.get(id);
+    if(retry && retry.incident===row.incidentId && retry.revision===row.revision && retry.cycle===row.cycle &&
+        retry.next<row.next && courses.some(c=>c.id===id && c.updatedAt.toISOString()===retry.updated)) {
+      display.set(id,{...row,seasonRetry:retry.reason,next:retry.next});
+    } else display.set(id,row);
+  }
   return display;
 }

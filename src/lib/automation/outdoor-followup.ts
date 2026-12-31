@@ -245,6 +245,31 @@ export function countyPortalSweep(request?:typeof fetch,clock=Date.now) {
   };
 }
 
+// A phone number or practice amenities may stay on the named home page
+// when public tee times move to a membership overview. Only read pages
+// on the official site. The verifier must rediscover and prove the lead.
+async function publicOverviewLead(c:Venue,page:{html:string;finalUrl:string},
+  facts:ReturnType<typeof inspectPage>,read:NonNullable<SourceReaders["read"]>) {
+  const landing=new URL(page.finalUrl);
+  if(landing.pathname!=="/" || facts.frames.length || outdoorBookingPaused(facts.text))return;
+  const overview=publicMembershipOverview(landing,facts.links);
+  if(!overview)return;
+  const visible=inspectTeeInstructions(page.html,page.finalUrl,c.name,"membership");
+  if(visible.ambiguous || teeTimeDestinations(facts.links).length)return "NEEDS_RENDERED_REVIEW";
+  if(publicMembershipOverview(landing,visible.links)!==overview)return;
+  let conflict=false;
+  const child=await readMembershipCalendar(landing,visible,c.name,read,()=>{conflict=true;})
+    .catch(()=> "SOURCE_UNAVAILABLE" as const);
+  if(child==="SOURCE_UNAVAILABLE")return child;
+  if(conflict)return "NEEDS_RENDERED_REVIEW";
+  if(!child)return;
+  const info=inspectTeeInstructions(child.html,child.finalUrl,c.name,"membership");
+  const hints=outdoorSourceHints({linkCandidates:info.links,visibleText:info.text,observedUrls:info.frames});
+  return hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 &&
+    hints.urls[0].startsWith("https://") && new URL(hints.urls[0]).origin!==landing.origin
+    ? "CHECK_NEW_BOOKING_LINK" : "NEEDS_RENDERED_REVIEW";
+}
+
 export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,readers:SourceReaders={}) {
   const read=readers.read??readOfficialOutdoorPage;
   const portal=countyPortal(c);
@@ -318,6 +343,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(review)return review;
     if(teeTimeDestinations(info.links).length)
       return alternateSource(url.href,c.name,home.finalUrl,info,read);
+    const calendar=await publicOverviewLead(c,home,info,read);
+    if(calendar)return calendar;
     url=new URL("about-the-pine/",url);
   }
   const start=guide?await readPublicPlayStart(c,read):null;
@@ -388,27 +415,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
   const online=targets.filter(l=>!l.url.startsWith("tel:"));
   if(targets.length && !online.length) {
-    // The phone number can remain on the homepage when public times move
-    // to the official membership overview. Never navigate to a provider.
-    const overview=sameSite && landing.pathname==="/" && !facts.frames.length &&
-      publicMembershipOverview(landing,facts.links);
-    if(overview && !outdoorBookingPaused(facts.text)) {
-      const visible=inspectTeeInstructions(page.html,page.finalUrl,c.name,"membership");
-      if(visible.ambiguous || teeTimeDestinations(facts.links).length)return "NEEDS_RENDERED_REVIEW";
-      if(publicMembershipOverview(landing,visible.links)===overview) {
-        let conflict=false;
-        const child=await readMembershipCalendar(landing,visible,c.name,read,()=>{conflict=true;}).catch(()=>null);
-        if(conflict)return "NEEDS_RENDERED_REVIEW";
-        if(child) {
-          const info=inspectTeeInstructions(child.html,child.finalUrl,c.name,"membership");
-          const hints=outdoorSourceHints({linkCandidates:info.links,visibleText:info.text,observedUrls:info.frames});
-          if(hints.reason==="CHECK_COURSE_IDENTITY" && hints.urls.length===1 &&
-              hints.urls[0].startsWith("https://") && new URL(hints.urls[0]).origin!==landing.origin)
-            return "CHECK_NEW_BOOKING_LINK";
-          return "NEEDS_RENDERED_REVIEW";
-        }
-      }
-    }
+    const calendar=sameSite && await publicOverviewLead(c,page,facts,read);
+    if(calendar)return calendar;
     return official("PHONE");
   }
   if(sameSite && online.length===1 && new URL(online[0].url).origin===landing.origin &&
@@ -437,6 +445,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(/\b(?:putting course|putting green)\b/iu.test(facts.text) &&
         /\b(?:learning center|practice facility)\b/iu.test(facts.text) &&
         /\bdriving range\b/iu.test(facts.text)) {
+      const calendar=await publicOverviewLead(c,page,facts,read);
+      if(calendar)return calendar;
       const physical=/\b(?:9|18)[- ]hole\s+(?:(?:public|regulation|championship)\s+)?(?:golf\s+)?course\b/iu.test(facts.text);
       const publicPlay=/\b(?:open to (?:the )?public|public (?:play|golf course)|public welcome|daily[- ]fee|visitors? welcome)\b/iu.test(facts.text) ||
         /\bpublic\s+(?:9|18)[- ]hole\s+(?:golf\s+)?course\b/iu.test(facts.text);

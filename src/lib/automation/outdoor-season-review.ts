@@ -8,11 +8,13 @@ type Store=Pick<Prisma.TransactionClient,"$queryRaw"|"automationRun">;
 type Venue={id:string;name:string;address:string;website:string;booking:string;timeZone:string;updated:Date;
   incident:string;cycle:number;revision:number;prior:Date|null;outcome:string|null;audit:unknown;runtime:string|null};
 const observation=z.object({courseId:z.string(),incident:z.string(),cycle:z.number().int(),revision:z.number().int(),
-  updated:z.string(),checked:z.number().int(),next:z.number().int(),signal:z.enum(["COURSE_CLOSED","WINTER_SCHEDULE","UNCONFIRMED","UNREAD"]),
+  updated:z.string(),checked:z.number().int(),next:z.number().int(),signal:z.enum(["COURSE_CLOSED","WINTER_SCHEDULE","UNCONFIRMED","UNREAD","CAPACITY_BUSY"]),
   year:z.number().int().nullable(),url:z.string().max(512).nullable(),municipalRates:z.literal(true).optional(),
   ratesDay:z.number().int().min(1).max(31).optional()}).strict();
+// A missed slot is eligible at the next ten-minute tick, even when the last
+// claim ended a few seconds after the tick. A failed request still backs off.
 const delay=(signal:string)=>signal==="COURSE_CLOSED"?24*hour:signal==="WINTER_SCHEDULE"?4*hour:
-  signal==="UNREAD"?20*60000:6*hour;
+  signal==="CAPACITY_BUSY"?5*60000:signal==="UNREAD"?20*60000:6*hour;
 
 // Use the same unowned, no-demand boundary at collection and inside the
 // serializable planner. A notice cannot authorize an implementation or be
@@ -78,16 +80,29 @@ export async function deferredOutdoorImplementations(db:Store,ids:string[],now:D
 // Use the dispatcher's exact eligibility, source and expiry checks for the
 // operator display. An old closure notice must not hide a new assignment.
 export async function currentOutdoorSeasonReviews(db:Store,ids:string[],now:Date) {
+  return (await outdoorSeasonStatus(db,ids,now)).notices;
+}
+
+// Reuse the same lookup for retry timing. A missed slot or failed read
+// cannot create a notice, defer implementation or renew earlier evidence.
+export async function outdoorSeasonStatus(db:Store,ids:string[],now:Date) {
   const deferred=new Map<string,z.infer<typeof observation>>();
+  const retries=new Map<string,{incident:string;revision:number;cycle:number;updated:string;
+    reason:"CAPACITY_BUSY"|"UNREAD";next:number}>();
   if(ids.length) for(const v of await venues(db,ids)){
     const r=current(v,now);
+    if(r && (r.signal==="CAPACITY_BUSY" || r.signal==="UNREAD") && r.url===null && r.year===null) {
+      retries.set(v.id,{incident:r.incident,revision:r.revision,cycle:r.cycle,updated:r.updated,
+        reason:r.signal,next:r.next});
+      continue;
+    }
     if(!r?.url || !r.year || !["COURSE_CLOSED","WINTER_SCHEDULE"].includes(r.signal) ||
        !URL.canParse(r.url) || !URL.canParse(v.website))continue;
     const url=new URL(r.url);
     if(url.protocol==="https:" && url.hostname===new URL(v.website).hostname && !url.port && !url.username &&
         !url.password && !url.search && !url.hash && /^\/[a-zA-Z0-9/-]*$/.test(url.pathname))deferred.set(v.id,r);
   }
-  return deferred;
+  return {notices:deferred,retries};
 }
 
 export async function checkOutdoorSeasons(db:Store,runtime:string,enabled:()=>boolean,
@@ -95,7 +110,8 @@ export async function checkOutdoorSeasons(db:Store,runtime:string,enabled:()=>bo
   if(!/^[a-f0-9]{40}$/.test(runtime) || !enabled())return;
   const now=new Date();
   if(!inspect && now.getUTCMonth()>2 && now.getUTCMonth()<9)return;
-  const read=inspect??(await import("./outdoor-season-notice")).outdoorSeasonNotice;
+  const {outdoorSeasonNotice,OutdoorCapacityBusy}=await import("./outdoor-season-notice");
+  const read=inspect??outdoorSeasonNotice;
   const targets=(await venues(db)).filter(v=>{
     const previous=current(v,now);
     // A formerly inconclusive home page can now supply one new rates
@@ -108,9 +124,11 @@ export async function checkOutdoorSeasons(db:Store,runtime:string,enabled:()=>bo
     try{
       // Rotate even on a busy slot or a failed site. Only the notice reader
       // backs off. The normal implementation queue remains eligible.
-      const notice=await read(v,startedAt).catch(()=>undefined);
+      const result=await read(v,startedAt).catch((error:unknown)=>
+        error instanceof OutdoorCapacityBusy?"CAPACITY_BUSY" as const:"UNREAD" as const);
       if(!enabled())return;
-      const checked=Date.now(),signal=notice===undefined?"UNREAD":notice?.signal??"UNCONFIRMED";
+      const notice=typeof result==="string"?null:result;
+      const checked=Date.now(),signal=typeof result==="string"?result:result?.signal??"UNCONFIRMED";
       if(checked<startedAt.getTime() || checked-+startedAt>90000)continue;
       const audit=observation.parse({courseId:v.id,incident:v.incident,cycle:v.cycle,revision:v.revision,
         updated:v.updated.toISOString(),checked,next:checked+delay(signal),signal,year:notice?.year??null,url:notice?.url??null,
