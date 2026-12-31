@@ -460,6 +460,7 @@ export async function verifyOutdoor() {
       });
     }
     for (const a of await reviewedCalendars(prisma, names, since)) {
+      if(openingChecks.some(check=>check.id===a.id))continue;
       if (rotation && !selected.includes(a.id)) continue;
       if (rounds.size >= 3) break;
       // A new operator review may address a prior parser mismatch. Never
@@ -476,6 +477,7 @@ export async function verifyOutdoor() {
     }
     for (const c of await reviewCandidates(prisma,[],noteefy)) {
       if (approved.size >= 5) break;
+      if(openingChecks.some(check=>check.id===c.id))continue;
       if (names.length && !names.includes(c.name)) continue;
       const m = c.bookingMetadata;
       const readTarget=outdoorReadTarget(c);

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { openingCheckFingerprint, openingCheckRetryDelay, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, openingCheckRetryDelay, partitionOutdoorChecks, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {deferredSourceSchedule,dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -351,7 +351,10 @@ async function main() {
     }
     return;
   }
-  const actionable=picks.filter(c=>!(/\bFootGolf\b/i.test(c.name)));
+  // A failed home page says nothing about a separately verified booking
+  // calendar. Never let the source cooldown intercept its scheduled check.
+  const {direct,research:actionable}=partitionOutdoorChecks(
+    picks.filter(c=>!(/\bFootGolf\b/i.test(c.name))),follow,confirming);
   const evidence=new Map<string,SourceEvidence>();
   // Reconcile late signed findings during idle sweeps only. This path must
   // never enqueue a second directory job or launch a test search.
@@ -367,7 +370,7 @@ async function main() {
       website:{not:null},isPublic:true,offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},
         none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
   };
-  const runnable=[];
+  const runnable=[...direct];
   const countyRead=countyPortalSweep();
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
     {countyRead,observe:source=>evidence.set(venue.id,source),
@@ -561,7 +564,7 @@ async function main() {
       else if(!job && venue.family==="WEBTRAC" && readerCandidate(venue)) {
         outcome=municipalDeferrals.get(c.id) ?? "READER_UNCONFIRMED";
       }
-      else if(!job && !venue.outdoor) {
+      else if(!job && !venue.outdoor && !direct.some(item=>item.id===c.id)) {
         if(/\bFootGolf\b/i.test(c.name)) outcome="LISTING_MISMATCH";
         else outcome=sources.get(c.id) ?? await inspectSource(venue);
       }

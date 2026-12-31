@@ -1,7 +1,7 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {publicSheets} from "../local-reader/course-key";
-import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
+import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,partitionOutdoorChecks,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -105,6 +105,20 @@ it("revisits a missing course link once when signed evidence arrives after timeo
   expect(retry.rank).toBe(-9);
   expect(work(true,retry.fingerprint)).toEqual([]);
   expect(work(false,retry.fingerprint)).toEqual([]);
+});
+
+it("keeps a stale website review out of the handoff to the dated calendar",()=>{
+  const fingerprint=openingCheckFingerprint({url:publicSheets.lakeside.url,cycle:8,incidentStatus:"NEEDS_HUMAN"},"1.13.48");
+  const prior={fingerprint,checked:0,outcome:"SOURCE_UNAVAILABLE"};
+  const lake={id:"lake",fingerprint},other={id:"other",fingerprint},old={...lake,fingerprint:"old"};
+  expect(unchangedOutdoorSource(prior,prior.outcome)).toBe(true);
+  expect(openingCheckRetryDelay(prior.outcome)).toBe(5*60000);
+  expect(partitionOutdoorChecks([other,lake],[lake],false)).toEqual({direct:[lake],research:[other]});
+  expect(partitionOutdoorChecks([old],[lake],false).direct).toEqual([]);
+  expect(partitionOutdoorChecks([lake],[],false).direct).toEqual([]);
+  expect(partitionOutdoorChecks([lake],[lake],true).direct).toEqual([]);
+  expect(openingCheckRetryDelay("READER_UNCONFIRMED")).toBe(3600000);
+  expect(openingCheckRetryDelay("READER_ACCESS_CHALLENGE")).toBe(24*3600000);
 });
 
 it("applies the new GolfNow rendering retry only to the reviewed public facility",()=>{

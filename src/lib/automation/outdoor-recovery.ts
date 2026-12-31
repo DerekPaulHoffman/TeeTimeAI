@@ -14,7 +14,23 @@ export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatu
 // An explicit access barrier is a reason to wait for the next daily review.
 // Reserve the hourly recheck for incomplete readings and transient failures.
 export function openingCheckRetryDelay(outcome:string) {
+  // An old source review may have intercepted a dated calendar before a
+  // request was made. Wait for the next scheduler pass, never the same sweep.
+  if(outcome==="SOURCE_UNAVAILABLE")return 5*60000;
   return (["READER_UNCONFIRMED", "incomplete", "WORKER_FAILED"].includes(outcome) ? 1 : 24) * 3600000;
+}
+
+// Only a selected, due opening check may go straight to the verifier. The
+// verifier still reloads current eligibility before any search is created.
+export function partitionOutdoorChecks<T extends {id:string;fingerprint:string}>(
+  picks:readonly T[],due:readonly {id:string;fingerprint:string}[],confirming:boolean,
+) {
+  const direct:T[]=[],research:T[]=[];
+  for(const row of picks) {
+    if(!confirming && due.some(item=>item.id===row.id && item.fingerprint===row.fingerprint))direct.push(row);
+    else research.push(row);
+  }
+  return {direct,research};
 }
 
 export function movedCityPage(c:{website:string|null;name:string}) {
