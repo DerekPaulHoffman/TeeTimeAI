@@ -46,7 +46,10 @@ function namedPage(c:Site, facts:Facts, detail:boolean) {
   if((" "+addressWords(facts.text)+" ").includes(" "+street+" "+city+" "))return "located";
   // Missing location differs from a contradictory numbered address. Only a
   // linked, independently located details page may complete this identity.
-  if(!detail && !/\b\d+ [a-z]/i.test(facts.text))
+  // A layout can be the only number on the home page. Never use it as
+  // location evidence, or discard a separate conflicting street number.
+  const withoutLayout=facts.text.replace(/\b(?:9|18) hole (?:public )?golf course\b/gi," ");
+  if(!detail && !/\b\d+ [a-z]/i.test(withoutLayout))
     return !c.detectedBookingUrl && facts.headings.length ? "hint" : "unlocated";
   return false;
 }
@@ -137,7 +140,8 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
         continue;
       }
       if(u.protocol!=="https:" || u.origin===root.origin || !hints.urls.includes(url) ||
-          !page.links.some(l=>l.url===url && button.test(l.label)))return false;
+          !page.links.some(l=>l.url===url && (button.test(l.label) ||
+            teeItUpFacilityUrl.test(url) && /^available tee times?$/i.test(l.label))))return false;
       candidates.add(url);
       if(candidates.size>1)return false;
     }

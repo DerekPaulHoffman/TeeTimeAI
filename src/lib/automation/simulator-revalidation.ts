@@ -88,17 +88,57 @@ const same=(o:SimulatorRevalidationTarget,r:RevalidationReservation)=>o.offering
   o.offering.course.updatedAt.toISOString()===r.courseUpdatedAt && (o.active?.record.id??null)===r.recipeId &&
   (o.active?.record.hash??null)===r.recipeHash;
 
-// The retry for an incomplete read may be due before an older hourly check.
+type RecentCheck={id:string;attempted:Date;due?:string|null;outcome?:string|null;completedAt?:Date|null;
+  runId?:string;runtimeVersion?:string|null;retry?:unknown};
+const rotationMs=10*60_000;
+
+function providerIncomplete(pair:readonly RevalidationObservation[]) {
+  return pair.some(p=>p.status==="UNCONFIRMED") && pair.every(p=>
+    p.status==="VERIFIED" && !p.reason ||
+    p.status==="UNCONFIRMED" && p.reason==="PROVIDER_UNCONFIRMED" && p.starts===0);
+}
+
+// Give the first eligible provider retry one turn ahead of recently due
+// hourly refreshes. A missed claim, stale owner, rejection or partial
+// receipt cannot confer priority. The actual cooldown never moves.
+function firstProviderRetry(row:RecentCheck,now:Date) {
+  if(row.outcome!==revalidationOutcomes.UNCONFIRMED || !row.completedAt || row.completedAt>now)return false;
+  const r=revalidationReceiptSchema.safeParse(row.retry).data;
+  if(!r || r.restore || r.offeringId!==row.id || r.reservationId!==row.runId || r.runtime!==row.runtimeVersion ||
+     r.outcome!=="UNCONFIRMED" || r.reason!=="PROVIDER_UNCONFIRMED" || r.failureCount!==1 ||
+     r.checkedAt!==row.completedAt.toISOString() || Date.parse(r.deadlineAt)<=+row.completedAt ||
+     r.nextCheckAt!==row.due || Date.parse(r.nextCheckAt)!==+row.completedAt+revalidationBackoff(1) ||
+     Date.parse(r.nextCheckAt)>+now)return false;
+  const pair=validRevalidationPair(r,r.observations,row.completedAt);
+  const completed=+row.completedAt;
+  return !!pair && providerIncomplete(pair) && pair.every(p=>
+    Date.parse(p.observedAt)>=+row.attempted && Date.parse(p.observedAt)<=completed);
+}
+
 // These are ordering hints only. Recheck the latest receipt under the lock.
 export function orderSimulatorRevalidations<T extends {id:string;course:{stateCode:string|null}}>(
-  candidates:readonly T[],recent:readonly {id:string;attempted:Date;due?:string|null}[]) {
+  candidates:readonly T[],recent:readonly RecentCheck[],now=new Date()) {
   const last=new Map(recent.map(r=>{
     const due=z.iso.datetime().safeParse(r.due);
-    return [r.id,{attempted:+r.attempted,due:due.success?Math.max(+r.attempted,Date.parse(due.data)):+r.attempted}];
+    const at=due.success?Math.max(+r.attempted,Date.parse(due.data)):+r.attempted;
+    return [r.id,{attempted:+r.attempted,due:at,retry:firstProviderRetry(r,now),
+      routine:r.outcome===revalidationOutcomes.VERIFIED && !!r.completedAt &&
+        at===+r.completedAt+revalidationIntervalMs && at>+now-rotationMs}];
   }));
-  return [...candidates].sort((a,b)=>(last.get(a.id)?.due??0)-(last.get(b.id)?.due??0) ||
+  const ordered=[...candidates].sort((a,b)=>(last.get(a.id)?.due??0)-(last.get(b.id)?.due??0) ||
     (last.get(a.id)?.attempted??0)-(last.get(b.id)?.attempted??0) ||
     Number(b.course.stateCode==="CT")-Number(a.course.stateCode==="CT"));
+  // Move through a contiguous group only. Never displace untried venues,
+  // other repairs, a refresh waiting a full tick, or Connecticut for another state.
+  for(let i=1;i<ordered.length;i++) {
+    const candidate=ordered[i];
+    if(!last.get(candidate.id)?.retry)continue;
+    let j=i;
+    while(j>0 && last.get(ordered[j-1].id)?.routine &&
+        (candidate.course.stateCode==="CT" || ordered[j-1].course.stateCode!=="CT"))j--;
+    if(j<i)ordered.splice(j,0,...ordered.splice(i,1));
+  }
+  return ordered;
 }
 // Detached health checks have no customer date. A holiday can publish no
 // verifiable grid at all. Try one adjacent day at the next normal opportunity,
@@ -121,6 +161,10 @@ function scheduledGridDate(current:SimulatorRevalidationTarget,base:string,now:D
       pair.every(p=>p.status==="UNCONFIRMED" && p.reason==="PROVIDER_UNCONFIRMED" && p.starts===0)) return alternate;
   if (receipt.date===alternate && receipt.outcome==="VERIFIED" && !receipt.reason &&
       pair.every(p=>p.status==="VERIFIED" && !p.reason)) return alternate;
+  // One readable grid is enough to choose a retry date, never to prove
+  // coverage. Don't return to the failed day after one interrupted read.
+  if (receipt.date===alternate && receipt.outcome==="UNCONFIRMED" && receipt.reason==="PROVIDER_UNCONFIRMED" &&
+      receipt.failureCount===1 && providerIncomplete(pair) && pair.some(p=>p.status==="VERIFIED")) return alternate;
   return base;
 }
 // A deployment or a stopped worker may leave the next release to settle the
@@ -138,13 +182,16 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
     select:{id:true,course:{select:{stateCode:true}}},take:8});
   if(!mayStart()) return null;
-  const recent=candidates.length<2?[]:await prisma.$queryRaw<{id:string;attempted:Date;due:string|null}[]>`
+  const recent=candidates.length<2?[]:await prisma.$queryRaw<(RecentCheck & {observed:Date})[]>`
     SELECT DISTINCT ON (audit->>'offeringId') audit->>'offeringId' AS id, "startedAt" AS attempted,
+      "AutomationRun".id AS "runId", "runtimeVersion", "completedAt", (now() at time zone 'utc') AS observed,
+      CASE WHEN status='COMPLETED' THEN outcome END AS outcome,
+      CASE WHEN status='COMPLETED' AND outcome=${revalidationOutcomes.UNCONFIRMED} THEN audit END AS retry,
       CASE WHEN status='COMPLETED' THEN audit->>'nextCheckAt' END AS due FROM "AutomationRun"
     WHERE "promptVersion"=${revalidationVersion} AND "startedAt" >= (now() at time zone 'utc')-interval '1 day'
       AND audit->>'offeringId'=ANY(${candidates.map(c=>c.id)}::text[])
     ORDER BY audit->>'offeringId', "startedAt" DESC, "AutomationRun".id DESC`;
-  for(const candidate of orderSimulatorRevalidations(candidates,recent)) {
+  for(const candidate of orderSimulatorRevalidations(candidates,recent,recent[0]?.observed)) {
     if (!mayStart()) return null;
     const claimed=await prisma.$transaction(async tx=>{
       await tx.$queryRaw`SELECT id FROM "CourseOffering" WHERE id=${candidate.id} FOR UPDATE`;

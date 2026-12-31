@@ -95,6 +95,36 @@ it("orders the next eligible checks by deadline without letting a repeat failure
   recent[1].due="invalid";
   expect(order()).toEqual(["untried","overdue","hourly","retry"]);
 });
+it("puts the first due retry before this tick's healthy refreshes without displacing older work or Connecticut",()=>{
+  const at=(time:string)=>new Date("2026-12-31T"+time+"Z");
+  const tick=at("15:19:41"),attempted=at("14:59:40"),completedAt=at("15:01:58");
+  const r={...fixture().reservation,transport:"LOCAL_RECIPE" as const,recipeId:"recipe",recipeHash:"b".repeat(64),
+    date:"2027-01-01",failureCount:1,deadlineAt:at("15:04:40").toISOString(),nextCheckAt:at("15:16:58").toISOString()};
+  const pair=["15:00:48","15:01:56"].map(t=>unconfirmedRevalidation(r,r.date,"PROVIDER_UNCONFIRMED",at(t)));
+  const failure={...r,observations:pair,checkedAt:completedAt.toISOString(),outcome:"UNCONFIRMED",reason:"PROVIDER_UNCONFIRMED"};
+  const retry={id,attempted,completedAt,outcome:revalidationOutcomes.UNCONFIRMED,runId:r.reservationId,
+    runtimeVersion:runtime,due:r.nextCheckAt,retry:failure};
+  function hourly(key:string,due:string) {
+    const checked=new Date(+at(due)-revalidationIntervalMs);
+    return {id:key,due:at(due).toISOString(),outcome:revalidationOutcomes.VERIFIED,
+      attempted:new Date(+checked-5000),completedAt:checked};
+  }
+  const a=hourly("a","15:09:43"),b=hourly("b","15:09:49");
+  const order=(rows:Parameters<typeof orderSimulatorRevalidations>[1],clock=tick)=>
+    orderSimulatorRevalidations(rows.map(r=>({id:r.id,course:{stateCode:r.id==="ct"?"CT":"PA"}})),rows,clock).map(c=>c.id);
+  expect(order([a,b,retry])).toEqual([id,"a","b"]);
+  expect(order([a,b,retry],at("15:16:57"))).toEqual(["a","b",id]);
+  expect(order([a,b,retry],at("15:19:43"))).toEqual(["a",id,"b"]);
+  expect(order([a,b,hourly("ct","15:09:47"),retry])).toEqual(["a","ct",id,"b"]);
+  expect(order([a,b,{...retry,retry:{...failure,observations:[pair[0],{...pair[1],status:"VERIFIED",reason:undefined,starts:21}]}}]))
+    .toEqual([id,"a","b"]);
+  for(const changed of [{...retry,runId:"different"},{...retry,runtimeVersion:"c".repeat(40)},
+    ...[{failureCount:2},{observations:pair.slice(1)},{observations:[pair[0],pair[0]]},
+      {observations:[pair[0],{...pair[1],status:"REJECTED",reason:"PUBLIC_ACCESS_CHANGED"}]},
+      {observations:[pair[0],{...pair[1],reason:"CAPACITY_BUSY"}]},
+      {observations:[pair[0],{...pair[1],date:"2027-01-02"}]}].map(change=>({...retry,retry:{...failure,...change}}))])
+    expect(order([a,b,changed])).toEqual(["a","b",id]);
+});
 it("limits detached eligibility and claims one exact current venue reservation",async()=>{
   expect(simulatorRevalidationScope([id],now)).toMatchObject({monitoringState:"HEALTHY",publicCalendar:null,
     simulatorSupportIncident:{status:"RESOLVED"},preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},observationToken:null});
@@ -516,6 +546,19 @@ it("switches a detached appointment check once after a failed pair and retains a
     const next=await reserveSimulatorRevalidation([id],"c".repeat(40));
     expect(next?.reservation).toMatchObject({date:alternate,adjacentDays:false,transport:"LOCAL_RECIPE"});
     expect(next?.reservation.reservationId).not.toBe(prior.id);
+  }
+  const partial=previous(alternate);
+  const mixed={...partial.audit,failureCount:1,observations:partial.audit.observations.map((p,i)=>
+    i?p:{...p,status:"VERIFIED",starts:24,reason:undefined})};
+  for(const observations of [mixed.observations,mixed.observations.map((p,i)=>({...p,
+    status:i?"VERIFIED":"UNCONFIRMED",starts:i?24:0,reason:i?undefined:"PROVIDER_UNCONFIRMED"}))]) {
+    m.run.mockResolvedValue({...partial,audit:{...mixed,observations}});
+    expect((await reserveSimulatorRevalidation([id],runtime))?.reservation.date).toBe(alternate);
+  }
+  for(const audit of [{...mixed,failureCount:2},{...mixed,observations:mixed.observations.map((p,i)=>
+    i?{...p,status:"REJECTED",reason:"PUBLIC_ACCESS_CHANGED"}:p)}]) {
+    m.run.mockResolvedValue({...partial,audit});
+    expect((await reserveSimulatorRevalidation([id],runtime))?.reservation.date).toBe(base);
   }
   for (const prior of [previous(alternate),previous(base,true),previous(base,false,revalidationMaxAgeMs+1),
     {...failed,id:"different"},{...failed,audit:{...failed.audit,recipeHash:"e".repeat(64)}},

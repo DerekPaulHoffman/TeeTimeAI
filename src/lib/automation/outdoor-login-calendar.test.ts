@@ -186,6 +186,31 @@ it.each([true,false])("corroborates an unlocated named DriverPOS homepage on its
   expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toBeNull();
 });
 
+it.each([true,false])("corroborates a layout description and visible facility openings before sign-in (saved login %s)",async saved=>{
+  const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  for(const [addressText,label] of [[address,"Available Tee Times"],["18 hole public golf course","Book a Tee Time"],
+    ["9 hole golf course","Available Tee Times"]]) {
+    const read=pages(homepage.replace(address,addressText)+button(login),details+button(sheet,label)),provider=directory();
+    expect(await signInSourceReport(course,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+    expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+    expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({
+      signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+    expect(provider).toHaveBeenCalledOnce();
+    expect(read.mock.calls.map(([url])=>url)).toEqual(Array(3).fill([c.website,detail]).flat());
+  }
+});
+it("keeps wrong addresses and ambiguous, restricted or hidden openings out of the public handoff",async()=>{
+  const openings=button(sheet,"Available Tee Times"),provider=directory();
+  for(const [addressText,link] of [["18 hole public golf course at 123 West St, Des Moines",openings],
+    ["18 Hole Road, Des Moines",openings],[address,openings.replace("<a ","<a hidden ")],
+    [address,button(sheet,"Members Only Available Tee Times")],[address,openings+button(sheet+"1")],
+    [address,button("https://other.example/","Available Tee Times")]]) {
+    const read=pages(homepage.replace(address,addressText)+button(login),details+link);
+    expect((await signInSourceReport(c,vi.fn(),read))?.urls).toEqual([]);
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
 it("renews an unchanged sign-in only after the public details page proves the missing location",async()=>{
   const read=pages(homepage.replace(address,"")+button(login),details+button(login)),observe=vi.fn(),provider=directory();
   expect(await signInSourceReport(c,observe,read)).toEqual({reason:"SIGN_IN_LINK",urls:[]});
