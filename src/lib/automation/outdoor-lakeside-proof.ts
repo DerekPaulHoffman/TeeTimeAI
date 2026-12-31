@@ -33,7 +33,7 @@ function matches(job: LocalReaderJob, input: Search, probe: OutdoorProofProbe) {
       job.targetDate !== input.day || job.players !== 2 || job.status !== "COMPLETED" ||
       job.bookingUrl !== getLocalReaderJobUrl("lakeside", input.day, 2) ||
       job.requiredCapabilityKey !== "PUBLIC_SHEET_RENDERED" || job.requiredParserVersion !== 1 ||
-      (job.readerVersion !== "public-sheet-v5" && job.readerVersion !== "public-sheet-v8") ||
+      (job.readerVersion !== "public-sheet-v5" && job.readerVersion !== "public-sheet-v8" && job.readerVersion !== "public-sheet-v9") ||
       !job.deviceId || job.leaseToken !== null ||
       job.leaseExpiresAt !== null || !job.claimedAt || !job.completedAt || !job.resultExpiresAt ||
       !(input.createdAt <= job.createdAt && job.createdAt <= job.claimedAt &&

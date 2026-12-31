@@ -321,9 +321,9 @@ export function validateLocalReaderResultForJob(
     throw new Error("The history window does not belong to the dated history job");
   }
   if (isPublicSheet(job.courseKey) && (result.pageUrl!==job.bookingUrl ||
-      (job.courseKey==="lakeside" && (!["public-sheet-v2","public-sheet-v4","public-sheet-v5","public-sheet-v8"].includes(result.readerVersion) ||
+      (job.courseKey==="lakeside" && (!["public-sheet-v2","public-sheet-v4","public-sheet-v5","public-sheet-v8","public-sheet-v9"].includes(result.readerVersion) ||
         result.slots.some(s=>s.holes.length!==1 || s.holes[0]!==9 || s.minimumPlayers>job.players || s.availableSpots<job.players))) ||
-      !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && ["public-sheet-v4","public-sheet-v5","public-sheet-v8"].includes(result.readerVersion)) ||
+      !(result.readerVersion==="public-sheet-v1" || (job.courseKey==="lakeside" && ["public-sheet-v4","public-sheet-v5","public-sheet-v8","public-sheet-v9"].includes(result.readerVersion)) ||
         (job.courseKey!=="falcon" && result.readerVersion==="public-sheet-v2") ||
         (job.courseKey==="trailhead" && result.readerVersion==="public-sheet-v7") ||
         (["trailhead","meadows"].includes(job.courseKey) && result.readerVersion==="public-sheet-v6") ||

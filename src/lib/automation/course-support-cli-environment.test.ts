@@ -22,6 +22,8 @@ import {
   CourseSupportReleaseLineageError,
   parseCourseSupportAcceptanceHistoryOptions,
   parseCourseSupportCoverageOptions,
+  parseFirstInvestigation,
+  withFirstPacket,
   requireExplicitCourseSupportDatabaseUrl,
   runConfiguredCommand,
   runCourseSupportClaimWithImmediateReplan,
@@ -31,6 +33,27 @@ import {
 import { CourseSupportClaimReplanRequired } from "./course-support-batches";
 
 describe("course-support claim replanning", () => {
+  it("returns one immediate packet instruction for the assigned owner without issuing another claim",async()=>{
+    const now=Date.parse("2026-12-31T12:00:00.000Z");
+    const result={outcome:"ready",incidentCount:1,batchRef:"support-20261231120000-123456789a",
+      leaseExpiresAt:"2026-12-31T12:15:00.000Z"};
+    const claim=vi.fn(async()=>result);
+    const value=withFirstPacket(await runCourseSupportClaimWithImmediateReplan(claim,async()=>({outcome:"deferred"})),true,now);
+    expect(claim).toHaveBeenCalledOnce();
+    expect(JSON.parse(serializeCourseSupportResult(value))).toMatchObject({...result,firstPacket:{
+      action:"READ_OWNED_PACKET_NOW",checkAt:"2026-12-31T12:03:00.000Z",nextPollMs:60000,expiresAt:result.leaseExpiresAt}});
+    expect(withFirstPacket(result,false,now)).toBe(result);
+    for(const change of [{outcome:"writer_busy"},{outcome:"deferred"},{outcome:"command_failed"},{incidentCount:2}])
+      expect(withFirstPacket({...result,...change},true,now)).not.toHaveProperty("firstPacket");
+    for(const time of [now+900000,NaN,now-1])
+      expect(withFirstPacket(result,true,time)).toMatchObject({firstPacket:{action:"STOP"}});
+    const args=["--batch-ref",result.batchRef,"--lease-expires-at",result.leaseExpiresAt];
+    expect(parseFirstInvestigation(args,now+180000)).toEqual({batchRef:result.batchRef,firstExpiry:new Date(result.leaseExpiresAt)});
+    for(const time of [now+179999,now+900000])expect(()=>parseFirstInvestigation(args,time)).toThrow();
+    for(const extra of ["--watch","--owner-thread","--status","--release-sha","--current-runtime"])
+      expect(()=>parseFirstInvestigation([...args,extra],now+180000)).toThrow();
+  });
+
   it("allows only assigned workers to stay on an ancestor after another worker publishes", () => {
     const ancestor = (from: string, to: string) => from === "launch" && to === "new";
     expect(acceptsCourseClaimBase("launch", "new", true, ancestor)).toBe(true);

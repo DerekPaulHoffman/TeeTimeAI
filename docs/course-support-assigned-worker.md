@@ -34,6 +34,18 @@ Once bound and browser-ready, keep the clean named branch at the exact bound lau
 & 'C:\Program Files\nodejs\node.exe' scripts/automation/course-support-worker-runtime.mjs production --selected-checkout <selected-checkout> --script automation:course-support -- claim --max-courses 1 --dispatch-assignment <assignment-ref>
 Continue only if ready and exactly one course belongs to this child. A stale base, source, alert generation, incident cycle, authority or due-time fence stops; never select a replacement course or broaden the claim. Use your own worker checkout for all later commands. The parent-selected checkout is a binding reference, never a shared implementation workspace. Reserve required paths and the existing exclusive implementation authority before editing.
 
+Read your owned packet immediately, before provider research. Require `firstPacket.action=READ_OWNED_PACKET_NOW` and use the exact returned batch reference.
+
+& 'C:\Program Files\nodejs\node.exe' scripts/automation/course-support-worker-runtime.mjs production --selected-checkout <selected-checkout> --script automation:course-support -- packet --batch-ref <batch-ref>
+
+Require `ready`, the same batch, family and failure fingerprint, one matching course, a current action plan and a future `ownedLeaseSnapshotAt` equal to the claim's `leaseExpiresAt`. Follow only that plan. Stop on `STOP`, missing evidence, disagreement or expiry. Keep early reads short. Check time before each operation. Before the initial checkpoint, bound waits by `firstPacket.nextPollMs` and the remaining time to `firstPacket.checkAt`. Do not overlap commands.
+
+At or after that checkpoint, only while actively investigating under the original live claim with no files claimed, you may extend the investigation once. Use the original expiry exactly as returned.
+
+& 'C:\Program Files\nodejs\node.exe' scripts/automation/course-support-worker-runtime.mjs production --selected-checkout <selected-checkout> --script automation:course-support -- extend-investigation --batch-ref <batch-ref> --lease-expires-at <original-expiry>
+
+Require `ready`, `heartbeatRecorded=true` and a later future expiry. Read the owned packet again and require unchanged identity, cycle, source, plan and ownership with that new expiry. Stop on any uncertainty. Discard the initial checkpoint. Until a path is claimed, bound each further wait by 60 seconds and the remaining time to the validated expiry. Stop when no time remains. Never repeat this extension, extend while idle, or declare implementation before claiming a path. This grants no new provider reads. Once a path is claimed use the implementation timing below.
+
 Never send, reply to, forward or schedule emails through any tool, enter a provider account/verification flow, solve CAPTCHA, queue, reserve, hold, book, check out or pay. Synthetic TEST demand remains engineering-only and no-send. A settled dry-run bypasses rendering and transport and proves neither sent email nor inbox delivery.
 
 After a ready claim, read the provider-note index. Derive the selected family note only from the normalized `providerFamilyKey` and test that exact path for existence before any read. If the optional family note is absent or the family is not note-applicable, continue from the authoritative packet and Postgres evidence: absence is never a blocker, must not issue a failing read, and must not create a placeholder or generic note. Stop only if the index is missing or unreadable, or a note confirmed present cannot be read safely. Create or update a family note only after reusable family-specific learning and after claiming its path.

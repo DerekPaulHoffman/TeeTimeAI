@@ -685,6 +685,17 @@ async function runCommand(
     case "packet":
       writeResult(await packet(args));
       return;
+    case "extend-investigation": {
+      if(!process.env.CODEX_THREAD_ID?.trim())throw Error("An investigation requires the assigned worker's native identity.");
+      const {batchRef,firstExpiry}=parseFirstInvestigation(args, Date.now());
+      const ownerThreadId=requireOwnerThread(args);
+      const batchId=await resolveCourseSupportBatchReference(batchRef);
+      const leaseToken=await getOwnedCourseSupportLeaseToken({batchId,ownerThreadId});
+      writeResult(await renewCourseSupportBatchOperationLease({
+        batchId,ownerThreadId,leaseToken,firstExpiry,signal:AbortSignal.timeout(30_000)
+      }));
+      return;
+    }
     case "inspect-provider-contract":
       writeResult(await inspectProviderContract(args));
       return;
@@ -745,7 +756,7 @@ async function runCommand(
       return;
     default:
       throw new Error(
-        "Unknown course-support command. Use inspect, coverage, acceptance-history, claim, packet, research-context, validate-research-context, register-research-specialist, inspect-provider-contract, claim-path, source-search-context, record-source-search, mark-needs-human, heartbeat, verify-release, recover-learning, verify, closeout, recover, or backfill."
+        "Unknown course-support command. Use inspect, coverage, acceptance-history, claim, packet, extend-investigation, research-context, validate-research-context, register-research-specialist, inspect-provider-contract, claim-path, source-search-context, record-source-search, mark-needs-human, heartbeat, verify-release, recover-learning, verify, closeout, recover, or backfill."
       );
   }
 }
@@ -793,10 +804,31 @@ async function claim(args: string[]) {
     retryOrdinal,
     dispatchAssignmentRef
   };
-  return runCourseSupportClaimWithImmediateReplan(
+  const result = await runCourseSupportClaimWithImmediateReplan(
     () => claimCourseSupportBatch(claimInput),
     () => recordCourseSupportClaimStateChurn()
   );
+  return withFirstPacket(result,Boolean(dispatchAssignmentRef) && !plannedPaths.length,Date.now());
+}
+
+// A claim only selects a course. Its summary never grants a provider action.
+export function withFirstPacket<T extends {outcome:string;incidentCount?:number;batchRef?:string;leaseExpiresAt?:string}>(
+  result:T, assignedWithoutPaths:boolean, now:number
+) {
+  if (!assignedWithoutPaths || result.outcome!=="ready" || result.incidentCount!==1) return result;
+  const timing=contractRenewalTiming(result.leaseExpiresAt??null,now);
+  if(!/^support-\d{14}-[a-f0-9]{10}$/.test(result.batchRef??"") || timing.action==="STOP")
+    return {...result,firstPacket:{action:"STOP"}};
+  return {...result,firstPacket:{action:"READ_OWNED_PACKET_NOW",checkAt:timing.checkAt,
+    nextPollMs:timing.nextPollMs,expiresAt:result.leaseExpiresAt}};
+}
+
+export function parseFirstInvestigation(args:string[],now:number) {
+  const [ref,batchRef,expiry,value]=args;
+  if(args.length!==4 || ref!=="--batch-ref" || !/^support-\d{14}-[a-f0-9]{10}$/.test(batchRef) ||
+      expiry!=="--lease-expires-at" || contractRenewalTiming(value,now).action!=="RENEW_IF_ACTIVE")
+    throw Error("Expected an active first investigation at its scheduled checkpoint.");
+  return {batchRef,firstExpiry:new Date(value)};
 }
 
 export function isCourseSupportClaimReplanRequired(error: unknown) {

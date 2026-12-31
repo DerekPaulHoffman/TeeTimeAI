@@ -65,7 +65,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
             (c."monitoringMode"='AUTOMATIC' OR t."createdAt">(now() AT TIME ZONE 'UTC')-interval '2 minutes' OR EXISTS (SELECT FROM "LocalReaderJob" j
               WHERE j."teeSearchId"=t.id AND j."courseId"=c.id AND j.result->>'readerVersion'=
                 CASE WHEN c."providerFamilyKey"='TENFORE' THEN 'tenfore-rendered-v5'
-                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v8'
+                  WHEN j."courseKey"='lakeside' THEN 'public-sheet-v9'
                   WHEN j."courseKey"='trailhead' THEN 'public-sheet-v7'
                   WHEN j."courseKey"='meadows' THEN 'public-sheet-v6' ELSE 'public-sheet-v2' END)))))
     ORDER BY c.id`;

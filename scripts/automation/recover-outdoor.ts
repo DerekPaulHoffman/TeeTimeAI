@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { sourceWatchPlan, type WatchPlan } from "@/lib/automation/outdoor-watch";
 import { outdoorProofVersion } from "@/lib/automation/responder-progress";
-import { openingCheckFingerprint, openingCheckRetryDelay, partitionOutdoorChecks, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
+import { openingCheckFingerprint, openingCheckRetryDelay, openingReaderBarrier, partitionOutdoorChecks, pendingCpsAttempt, readerCandidate, scheduledOutdoorSearch } from "@/lib/automation/outdoor-recovery";
 import { prisma } from "@/lib/prisma";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordSourceReview, sourceReviewResult, isolateOutdoorFailures, outdoorFinding, chooseOutdoorWork, repeatOutdoorProof, outdoorRetryDelay, type Attempt, type Review } from "@/lib/automation/outdoor-recovery";
 import {deferredSourceSchedule,dueReaderRefreshes,planScheduledSources,sourceObservation,sourceWatchSnapshot,type SourceEvidence} from "@/lib/automation/outdoor-source-evidence";
@@ -151,7 +151,7 @@ async function main() {
   // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
   // Classifying a block in 1.13.55 does not warrant an earlier retry.
   // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66","1.13.67","1.13.68"].includes(manifest.version)?"1.13.50":manifest.version;
+  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66","1.13.67","1.13.68","1.13.69"].includes(manifest.version)?"1.13.50":manifest.version;
   const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
   const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
   const calendarBuild=calendarVersion+"-calendar-v3";
@@ -307,7 +307,7 @@ async function main() {
       }
       if(message && typeof message==="object" && "type" in message && message.type==="public-sheet-blocked" &&
           "courseId" in message && typeof message.courseId==="string" && batch.some(v=>v.id===message.courseId) &&
-          follow.some(v=>v.id===message.courseId && v.family==="PUBLIC_SHEET")) {
+          follow.some(v=>v.id===message.courseId && openingReaderBarrier(v))) {
         blockedSheets.add(message.courseId);
         return;
       }
@@ -488,7 +488,7 @@ async function main() {
     // This signal only extends the normal retry interval. It cannot establish
     // monitoring, approve a source, or change the incident.
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
-      candidateFailed?"WORKER_FAILED":blockedSheets.has(c.id)?"READER_ACCESS_CHALLENGE":"READER_UNCONFIRMED";
+      blockedSheets.has(c.id)?"READER_ACCESS_CHALLENGE":candidateFailed?"WORKER_FAILED":"READER_UNCONFIRMED";
     if (outcome==="verified" && scheduled && !follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED")) {
       const sha=git("rev-parse","HEAD");
       const incident=await prisma.courseSupportIncident.findUnique({where:{courseId:c.id}});

@@ -1,7 +1,7 @@
 import { describe,expect,it } from "vitest";
 import {countyPortal,nextEvidence} from "./outdoor-followup";
 import {publicSheets} from "../local-reader/course-key";
-import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,partitionOutdoorChecks,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
+import {citySheet,movedCityPage,openingCheckFingerprint,openingCheckRetryDelay,openingReaderBarrier,partitionOutdoorChecks,reviewedSheet,scheduledOutdoorSearch} from "./outdoor-recovery";
 import { preferredSourceFinding, changedOutdoorSource, unchangedOutdoorSource, recordOutdoorAttempt, outdoorRetryDelay, calendarLead,chooseOutdoorWork,outdoorTestStarted,repeatOutdoorProof,sameCalendarWrite,verifiedSheetIdentity } from "./outdoor-recovery";
 import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facilitySheets,discoverNamedReader,findNamedReader } from "./outdoor-calendar-verification";
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
@@ -124,7 +124,12 @@ it("keeps a stale website review out of the handoff to the dated calendar",()=>{
 it("applies the new GolfNow rendering retry only to the reviewed public facility",()=>{
   const {url}=publicSheets.lakeside;
   const row={cycle:8,url,incidentStatus:"AUTO_INVESTIGATING"};
-  expect(JSON.parse(openingCheckFingerprint(row,"1.13.48"))).toEqual(["openings",8,url,"1.13.48","public-sheet-v8"]);
+  expect(JSON.parse(openingCheckFingerprint(row,"1.13.48"))).toEqual(["openings",8,url,"1.13.48","public-sheet-v9"]);
+  const lake={family:"GOLFNOW",name:publicSheets.lakeside.name,url};
+  expect(openingReaderBarrier(lake)).toBe(true);
+  expect(openingReaderBarrier({...lake,url:url+"?other"})).toBe(false);
+  expect(openingReaderBarrier({...lake,name:"Another club"})).toBe(false);
+  expect(openingReaderBarrier({...lake,family:"PUBLIC_SHEET"})).toBe(true);
   expect(JSON.parse(openingCheckFingerprint({...row,url:url+"?other"},"1.13.48")))
     .toEqual(["openings",8,url+"?other","1.13.48"]);
 });

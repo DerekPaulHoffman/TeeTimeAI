@@ -288,38 +288,50 @@
   const lakeAllowed=(job,url)=>job?.courseKey==="lakeside" && job.courseName==="Lakeside Village Golf & Athltc" &&
     url===job.bookingUrl && url==="https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search#date="+
       dateText(job.targetDate,{month:"short",day:"numeric",year:"numeric"}).replace(",","").replaceAll(" ","+");
-  function lakeDated(doc,url,date,job) {
-    if(!lakeAllowed(job,url) || date!==job.targetDate) return false;
+  const lakeVersion="public-sheet-v9";
+  // Four diagnostic bits on an unsettled page. Never transmit page text,
+  // account details, search values, or a different venue's address.
+  const issue={route:1,session:2,challenge:3,selection:4,heading:5,missingDay:6,day:7,address:8,identity:9};
+  function lakeIssue(doc,url,date,job) {
+    if(!lakeAllowed(job,url) || date!==job.targetDate) return issue.route;
     const clean=value=>(value??"").replace(/\s+/g," ").trim();
-    const body=clean(doc.body.innerText);
-    if(/verify you are human|sign out|log out|captcha/i.test(body)) return false;
+    const body=clean(doc.body?.innerText);
+    if(/\b(?:sign|log)[ -]?out\b/i.test(body)) return issue.session;
+    if(/verify (?:that )?you are human|captcha|checking your browser|access denied/i.test(body)) return issue.challenge;
     const title=venue+" Tee Times - Fayetteville, AR | GolfNow";
     const header=clean(doc.querySelector("h1")?.innerText);
-    const expected="Showing Tee Times for: "+venue+" on "+dateText(date,{weekday:"short",month:"short",day:"numeric"});
+    const selected=clean(doc.querySelector("#fed-search-big")?.value);
+    if(selected && selected!==venue) return issue.selection;
+    const dayLabel=dateText(date,{weekday:"short",month:"short",day:"numeric"});
+    const expected="Showing Tee Times for: "+venue+" on ";
+    const unpad=value=>value.replace(/ 0([1-9])(?=,|$)/," $1");
     const headings=[...doc.querySelectorAll("h2")].map(e=>clean(e.innerText)).filter(t=>/^Showing Tee Times for:/i.test(t));
-    if(headings.some(t=>t!==expected && t!==expected+", "+date.slice(0,4))) return false;
+    const labels=[dayLabel,dayLabel+", "+date.slice(0,4),full(date)];
+    if(headings.some(t=>!t.startsWith(expected) || !labels.includes(unpad(t.slice(expected.length))))) return issue.heading;
     const days=[...doc.querySelectorAll("button.fed-search-input")].flatMap(e=>
       clean(e.innerText).match(/\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [A-Z][a-z]+ \d{1,2}, \d{4}\b/g)??[]);
-    const address="200 Village Lake Dr, Fayetteville, Arkansas, 72703";
-    // In the compact layout the facility header and selected date remain,
-    // while the address panel and summary heading may be collapsed.
-    const compact=doc.title===title && !headings.length &&
-      !/\b\d{1,5} [^,]{1,55}, Fayetteville, (?:AR|Arkansas),? \d{5}\b/.test(body);
-    const selected=clean(doc.querySelector("#fed-search-big")?.value);
-    const identified=header===venue+" in Fayetteville, Arkansas" || (doc.title===title && header===venue) ||
-      (compact && selected===venue && (!header || header.includes(venue)));
-    return identified &&
-      (body.includes(address) || compact) &&
-      days.length>0 && days.every(value=>value===full(date)) &&
-      (headings.length>0 || doc.title===title);
+    if(!days.length) return issue.missingDay;
+    if(days.some(value=>unpad(value)!==full(date))) return issue.day;
+    const address=/\b200 Village Lake Dr(?:ive)?\.?, Fayetteville, (?:Arkansas|AR),? 72703\b/g;
+    const remainder=body.replace(address,"");
+    if(/\b\d{1,5} [^,]{1,55}, [a-z .'-]{2,45}, (?:[a-z]{2}|Arkansas),? \d{5}\b/i.test(remainder)) return issue.address;
+    const local=header===venue+" in Fayetteville, Arkansas" || header===venue+" in Fayetteville, AR";
+    const named=local || (doc.title===title && header===venue);
+    if(remainder!==body) return named && (headings.length || doc.title===title) ? 0 : issue.identity;
+    // The city and selected venue must agree when the address is collapsed.
+    // An exact date summary may render independently of the address panel.
+    if(doc.title!==title) return issue.identity;
+    if(headings.length) return named && selected===venue ? 0 : issue.identity;
+    return named || (!header && selected===venue) ? 0 : issue.identity;
   }
+  const lakeDated=(doc,url,date,job)=>lakeIssue(doc,url,date,job)===0;
   // Hidden duplicates in a promotion carousel cannot prove player capacity.
   const lakeTimes=doc=>[...doc.querySelectorAll("time")].filter(t=>t.getClientRects().length>0 &&
     !t.hidden && !t.parentElement?.closest("[hidden],[aria-hidden=true]") &&
     (typeof t.checkVisibility!=="function" || t.checkVisibility({visibilityProperty:true,opacityProperty:true})));
   function lakeSnapshot(doc,pageUrl,job) {
     const result=(status,slots=[])=>({courseKey:job.courseKey,status,pageUrl,pageTitle:job.courseName,
-      readerVersion:"public-sheet-v8",observedAt:new Date().toISOString(),slots});
+      readerVersion:lakeVersion,observedAt:new Date().toISOString(),slots});
     if(!lakeDated(doc,pageUrl,job.targetDate,job)) return result("PAGE_MISMATCH");
     const seen=new Set(),offers=new Map(),promos=[];
     const times=lakeTimes(doc);
@@ -353,14 +365,15 @@
   }
   root.TeeTimeSpotLakesideReader={SKIP_DATE_SELECTION:true,SKIP_PLAYER_SELECTION:true,
     isAllowedPageUrl:lakeAllowed,isTargetDateVisible:lakeDated,readSnapshot:lakeSnapshot,
-    failureSnapshot:(job,pageUrl,status)=>({courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
-      renderFlags:[false,document.querySelector("h1")?.innerText?.includes(venue)===true,
-        document.title===venue+" Tee Times - Fayetteville, AR | GolfNow",
-        [...document.querySelectorAll("button.fed-search-input")].some(e=>e.innerText.includes(full(job.targetDate))),
-        document.querySelector("#fed-search-big")?.value===venue,
-        lakeTimes(document).some(e=>/\b9\s*\/\s*[1-4]\s*[-–]\s*[1-4]/.test(e.closest("a")?.innerText??"")),
-        lakeDated(document,pageUrl,job.targetDate,job)].map(Number).join(""),
-      observedAt:new Date().toISOString(),readerVersion:"public-sheet-v8",slots:[]}),
+    isAccessChallenge:doc=>/verify (?:that )?you are human|captcha|checking your browser|access denied/i.test(doc.body?.innerText??""),
+    failureSnapshot:(job,pageUrl,status,doc=document)=>{
+      const failure=lakeIssue(doc,pageUrl,job.targetDate,job);
+      const times=lakeTimes(doc);
+      const capacity=times.some(e=>/\b9\s*\/\s*[1-4]\s*[-–]\s*[1-4]/.test(e.closest("a")?.innerText??""));
+      return {courseKey:job.courseKey,pageUrl,status,pageTitle:job.courseName,
+        renderFlags:"0"+failure.toString(2).padStart(4,"0")+Number(times.length>0)+Number(capacity),
+        observedAt:new Date().toISOString(),readerVersion:lakeVersion,slots:[]};
+    },
     countRenderedSlots:doc=>lakeTimes(doc).length,
     async prepareRenderedResults(doc,win,job) {
       if(!job || !lakeDated(doc,win.location.href,job.targetDate,job)) return;

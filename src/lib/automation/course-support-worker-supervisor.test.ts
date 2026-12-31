@@ -111,6 +111,10 @@ describe("course worker launch supervisor", () => {
     const workerGit=vi.fn((_cmd:string,args:string[])=>args[0]==="merge-base" ? "" : values[args.join(" ")]);
     const promptPath=join(outputDir,"worker.prompt.private.md");
     const stored=readFileSync(promptPath,"utf8");
+    expect(stored).toContain("firstPacket.action=READ_OWNED_PACKET_NOW");
+    expect(stored).toContain("extend-investigation --batch-ref <batch-ref> --lease-expires-at <original-expiry>");
+    expect(stored.indexOf("packet --batch-ref <batch-ref>")).toBeGreaterThan(stored.indexOf("claim --max-courses 1"));
+    expect(stored.indexOf("packet --batch-ref <batch-ref>")).toBeLessThan(stored.indexOf("read the provider-note index"));
     for (const hint of ["retainedContractPaths", "ownedLeaseSnapshotAt", "renewal.checkAt", "renewal.nextPollMs",
       "initial yield", "same test handle", "never renew while idle"]) expect(stored).toContain(hint);
     const supervisor=JSON.parse(readFileSync(result.receiptPath,"utf8"));

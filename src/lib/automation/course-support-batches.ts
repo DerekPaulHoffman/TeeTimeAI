@@ -30,7 +30,8 @@ import {
 import { readCustomerRecovery } from "./course-support-customer-recovery";
 import { createCourseDispatchIncidentFingerprint, isCourseDispatchIncidentSnapshotCurrent } from "./course-support-dispatch-snapshot";
 import { retryCourseSupportWriterAdmission } from "./course-support-writer-admission";
-import { appendCourseSupportLineage, createCourseSupportLineage } from "./course-support-lineage";
+import { appendCourseSupportLineage, createCourseSupportLineage, readCourseSupportLineage } from "./course-support-lineage";
+import { contractRenewalTiming } from "./course-support-lease-watch";
 import { matchesEndedOwner, type EndedOwner } from "./course-support-ended-owner";
 import {
   isCourseSupportVerificationRuntimeHeld, isFreshRuntimeReadyReceipt, readCourseSupportVerificationRuntimeHold, readPreAdmissionRuntimeBlocker,
@@ -1414,6 +1415,7 @@ export async function renewCourseSupportBatchOperationLease(input: {
   batchId: string;
   leaseToken: string;
   ownerThreadId: string;
+  firstExpiry?: Date;
   now?: Date;
   signal?: AbortSignal;
 }) {
@@ -1437,9 +1439,23 @@ export async function renewCourseSupportBatchOperationLease(input: {
   if (!batch) {
     return operationLeaseRenewalResult(null);
   }
+  // A single investigator can extend only the original untouched assignment.
+  // Preserve revision zero so a crash is still eligible for no-work cleanup.
+  const expected=input.firstExpiry;
+  if(expected) {
+    const lineage=readCourseSupportLineage(batch.summary);
+    const claim=lineage?.events[0];
+    const paths=asJsonObject(batch.summary).plannedPaths;
+    if(batch.status!=="CLAIMED" || batch.revision!==0 || !readAssignedCourseDigest(batch.summary) ||
+        !Array.isArray(paths) || paths.length!==0 || lineage?.completeness!=="COMPLETE_FROM_CLAIM" ||
+        lineage.events.length!==1 || claim?.kind!=="CLAIM" || claim.ownerThreadId!==input.ownerThreadId ||
+        claim.actorThreadId!==input.ownerThreadId || +expected!==Date.parse(claim.observedAt)+COURSE_SUPPORT_BATCH_LEASE_MS)
+      return operationLeaseRenewalResult(null);
+  }
   async function renew(transaction: Prisma.TransactionClient, current: NonNullable<typeof batch>) {
     const heartbeatAt = await lockedHeartbeatTime(transaction, input, current.revision);
     if (!heartbeatAt) return null;
+    if(expected && contractRenewalTiming(expected.toISOString(),+heartbeatAt).action!=="RENEW_IF_ACTIVE")return null;
     const leaseExpiresAt = new Date(+heartbeatAt + COURSE_SUPPORT_BATCH_LEASE_MS);
     input.signal?.throwIfAborted();
     const updated = await transaction.courseSupportBatch.updateMany({
@@ -1449,7 +1465,9 @@ export async function renewCourseSupportBatchOperationLease(input: {
         ownerThreadId: input.ownerThreadId,
         status: current.status,
         revision: current.revision,
-        leaseExpiresAt: { gt: heartbeatAt },
+        leaseExpiresAt: { gt: heartbeatAt, ...(expected ? {equals:expected} : {}) },
+        ...(expected ? {maxCourses:1, releaseSha:null, deployedAt:null, completedAt:null,
+          recheckDispatchKey:null, verificationRuntimeHold:{equals:Prisma.DbNull}} : {}),
       },
       data: { heartbeatAt, leaseExpiresAt },
     });
@@ -7399,7 +7417,7 @@ export async function getCourseSupportBatchPacket(input: {
   const retainedContractPaths = contractClaim && contractClaim.failureFingerprint === batch.failureFingerprint &&
     contractEntry && contractClaim.providerSnapshotFingerprint === buildCourseSupportProviderSnapshotFingerprint(contractEntry.course)
     ? retainedContractImplementationPaths({ directive: remediationDirective, actionPlan: contractClaim.actionPlan,
-        paths: contractSummary.plannedPaths }) : null;
+        paths: contractSummary.plannedPaths, ownedPacket:true }) : null;
   const { discoveryEngineeringContext } = await import("@/lib/course-discovery/engineering-repair");
   const discoveryEngineeringContexts = new Map(await Promise.all(batch.incidents.map(async entry => [entry.id,
     await discoveryEngineeringContext(prisma, { courseId: entry.course.id }, entry.incident.id, now)] as const)));

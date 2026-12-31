@@ -156,7 +156,7 @@ function lakesideJanuary() {
 it("distinguishes a Lakeside carousel without capacity from an unsettled page and waits for the public list",async()=>{
   const f=lakesideJanuary();
   const before=f.reader.readSnapshot(f.doc,f.url,f.job);
-  expect(before).toMatchObject({status:"READER_ERROR",readerVersion:"public-sheet-v8",slots:[]});
+  expect(before).toMatchObject({status:"READER_ERROR",readerVersion:"public-sheet-v9",slots:[]});
   expect(before.renderFlags).toMatch(/^1[01]{6}$/);
   f.headers[0]=f.label+", 2026";
   const pending=f.reader.failureSnapshot(f.job,f.url,"READER_ERROR");
@@ -174,8 +174,52 @@ it("distinguishes a Lakeside carousel without capacity from an unsettled page an
     observedAt:"2026-12-31T12:00:05.000Z"});
   expect(()=>validateLocalReaderResultForJob(f.job,signed)).not.toThrow();
   expect(()=>validateLocalReaderResultForJob(f.job,{...signed,readerVersion:"public-sheet-v5"})).not.toThrow();
+  expect(()=>validateLocalReaderResultForJob(f.job,{...signed,readerVersion:"public-sheet-v8"})).not.toThrow();
   expect(()=>validateLocalReaderResultForJob(f.job,{...signed,readerVersion:"public-sheet-v7"})).toThrow();
   expect(f.click).not.toHaveBeenCalled();
+});
+
+it("reads only the selected Lakeside facility when the address collapses before the calendar summary",()=>{
+  const f=lakesideJanuary();
+  f.doc.body.innerText="";
+  f.cards.push(f.card("9 / 1-4 /"));
+  f.days.push("Friday, January 01, 2027");
+  f.headers.push(f.label+", 2027",f.label.replace("Jan 1","Jan 01, 2027"),
+    f.label.replace("Fri, Jan 1",f.days[1]));
+  const read=()=>f.reader.readSnapshot(f.doc,f.url,f.job);
+  expect(read()).toMatchObject({status:"AVAILABLE",slots:[{startsAtLocal:"2027-01-01T15:12:00",availableSpots:4}]});
+  f.doc.body.innerText="200 Village Lake Dr, Fayetteville, AR 72703";
+  expect(read().status).toBe("AVAILABLE");
+  f.doc.body.innerText+=" 501 Other Road, Fayetteville, AR 72703";
+  expect(read().status).toBe("PAGE_MISMATCH");
+  f.doc.body.innerText="";
+  f.doc.querySelector=q=>q==="h1"?{innerText:"Lakeside Village Golf & Athletic Club"}:{value:""};
+  expect(read().status).toBe("PAGE_MISMATCH");
+});
+
+it("reports a fixed reason without returning the selected course, address or account text",()=>{
+  const f=lakesideJanuary();
+  const failure=()=>{
+    const result=f.reader.failureSnapshot(f.job,f.url,"READER_ERROR");
+    expect(result.slots).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("example-private");
+    return parseInt(result.renderFlags.slice(1,5),2);
+  };
+  f.doc.body.innerText="Sign out example-private";
+  expect(failure()).toBe(2);
+  f.doc.body.innerText="Checking your browser";
+  expect(f.reader.isAccessChallenge(f.doc)).toBe(true);
+  expect(failure()).toBe(3);
+  f.doc.body.innerText="";
+  f.headers.push(f.label+", 2026");
+  expect(failure()).toBe(5);
+  f.headers.pop();
+  f.days.length=0;
+  expect(failure()).toBe(6);
+  f.days.push("Friday, January 02, 2027");
+  expect(failure()).toBe(7);
+  f.doc.querySelector=q=>q==="h1"?{innerText:"Lakeside Village Golf & Athletic Club"}:{value:"example-private"};
+  expect(failure()).toBe(4);
 });
 
 it("leaves unconfirmed promotional offers unresolved and never scrolls on a conflicting date or restricted page",async()=>{
@@ -945,7 +989,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.68");
+    expect(manifest.version).toBe("1.13.69");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");

@@ -27,7 +27,7 @@ import { getLocalReaderCourseKey, getLocalReaderJobUrl } from "@/lib/local-reade
 import { readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { outdoorTestStarted, outdoorVerificationGroups, readerCandidate, repeatOutdoorProof, reviewedSheet, sameCalendarWrite, verifiedSheetIdentity, type Review } from "@/lib/automation/outdoor-recovery";
 import {isPublicSheet} from "@/lib/local-reader/course-key";
-import {citySheet,movedCityPage} from "@/lib/automation/outdoor-recovery";
+import {citySheet,movedCityPage,openingReaderBarrier} from "@/lib/automation/outdoor-recovery";
 import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarget,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
 import {readMembershipNoteefy,readPlayGuideReader} from "@/lib/automation/outdoor-play-guide-reader";
@@ -450,7 +450,7 @@ export async function verifyOutdoor() {
           const read=await getLocalReaderCourseVerification(req);
           if(!read || read.status==="PENDING") continue;
           if(read.status==="TERMINAL" && read.resultStatus==="ACCESS_CHALLENGE" &&
-              c.family==="PUBLIC_SHEET" && rotation && process.send)
+              openingReaderBarrier(c) && rotation && process.send)
             process.send({type:"public-sheet-blocked",courseId:c.id});
           if(read.status!=="COMPLETED") break;
           dated.set(c.id,{...c,id:job.id,url:job.bookingUrl,since,updatedAt:since});
@@ -1042,7 +1042,7 @@ export async function verifyOutdoor() {
                 status:"COMPLETED",deviceId:{not:null},teeSearchId:null,players:2,
                 claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)}});
               if(!receipt || !job ||
-                (check.family==="GOLFNOW" && (job.readerVersion!=="public-sheet-v8" ||
+                (check.family==="GOLFNOW" && (job.readerVersion!=="public-sheet-v9" ||
                   (job.result as {readerVersion?:string}|null)?.readerVersion!==job.readerVersion)) ||
                 !verifiedSheetIdentity({family:"PUBLIC_SHEET",name:check.name,
                 detectedBookingUrl:check.url},receipt.url,job.result) ||

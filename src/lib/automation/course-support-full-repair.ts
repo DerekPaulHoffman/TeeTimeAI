@@ -94,6 +94,9 @@ export function retainedContractImplementationPaths(input: {
   actionPlan?: { primaryAction: string; allowedActions: readonly string[];
     route: { workMode: string; strategyAction: string; playbookStage: string | null } } | null;
   paths: unknown;
+  // Only the live owner's packet can include its already-claimed reader
+  // files. Keep stopped-worker continuation on the original path policy.
+  ownedPacket?: boolean;
 }) {
   const { directive, actionPlan, paths } = input;
   if (directive?.reason !== "IMPLEMENTATION_REQUIRED" || directive.workMode !== "IMPLEMENT_REUSABLE_SUPPORT" ||
@@ -105,7 +108,8 @@ export function retainedContractImplementationPaths(input: {
       !actionPlan.allowedActions.includes("INSPECT_PROVIDER_CONTRACT") ||
       !Array.isArray(paths) || paths.length < 1 || paths.length > 32 ||
       !paths.every((path): path is string => typeof path === "string" && path.length <= 300 &&
-        /^(?:src|scripts|tests)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:ts|tsx|mjs|js)$/u.test(path)) ||
+        (/^(?:src|scripts|tests)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:ts|tsx|mjs|js)$/u.test(path) ||
+          (input.ownedPacket===true && /^tools\/local-chrome-reader\/(?:[a-z]+(?:-[a-z]+)*-reader\.js|(?:official-source-)?content\.js|background\.js|manifest\.json)$/u.test(path)))) ||
       new Set(paths.map(path => path.toLowerCase())).size !== paths.length) return null;
   return paths.slice().sort();
 }

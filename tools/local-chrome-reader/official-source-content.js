@@ -5,6 +5,7 @@
   const startedAt = Date.now();
   let retryTimer;
   let pauseSeenAt;
+  let tableLead;
   function namedTeeTimes(label) {
     if(!/\btee times?\b/i.test(label))return;
     const name=label.replace(/^(?:book |reserve |view )?(?:a )?tee times?(?: at| for)?[ :–-]+/i,"")
@@ -18,8 +19,9 @@
     return /\bOmaha Parks & Recreation operates\b/i.test(text) ||
       /\bOmaha Parks (?:&|and) Recreation (?:manages|operates) (?:(?:[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten) )?(?:(?:public|municipal) )?golf courses?\b/i.test(text);
   }
-  // If the introductory sentence moves, a visible, city-branded listing
-  // can still corroborate a citywide pause. It cannot authorize a new URL.
+  // Keep the named, visible rows so an unlabelled button outside a course
+  // row can never be associated with the nearest course on the page.
+  const courseLabel=name=>name.trim().toLowerCase().replace(/ golf (?:course|club)$/,"");
   function omahaCourseTables(text) {
     if (!/^Golf Course [–-] City of Omaha Parks and Recreation$/i.test(document.title?.trim()??"") ||
         !/\bOfficial Website Of The City Of Omaha, NE\b/i.test(text) ||
@@ -27,7 +29,7 @@
         !text.includes("18-Hole Golf Courses") || !text.includes("9-Hole Golf Courses")) return false;
     const shown=node=>!!node && !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]') &&
       node.checkVisibility?.({visibilityProperty:true,opacityProperty:true})===true;
-    const names=new Set();
+    const names=new Map();
     for (const id of ["tablepress-25","tablepress-26"]) {
       const tables=document.querySelectorAll("table#"+id);
       if(tables.length!==1 || !shown(tables[0]) || tables[0].rows.length!==5)return false;
@@ -36,10 +38,28 @@
         if(!shown(row) || !shown(cell))return false;
         const name=cell.innerText.replace(/\s+/g," ").match(/^([a-z][a-z .'-]{2,55} golf course)\b/i)?.[1];
         if(!name || !text.toLowerCase().includes(name.toLowerCase()))return false;
-        names.add(name.toLowerCase());
+        names.set(courseLabel(name),{row,name});
       }
     }
-    return names.size===8;
+    return names.size===8 && names;
+  }
+  const generic=/^(?:(?:book|reserve|view) )?(?:a )?tee times?$/i;
+  function tableCourse(tables,a,label,aria) {
+    const row=a.closest?.("tr");
+    const inRow=row && [...tables.values()].find(entry=>entry.row===row);
+    const labels=[label,aria].filter(Boolean);
+    if(!labels.length || (row && !inRow) || a.closest?.('[aria-busy="true"],[disabled],.disabled') ||
+        a.hasAttribute?.("onclick") || a.hasAttribute?.("download") ||
+        /\b(?:members?|private|sign[ -]?in|log[ -]?in|account|passholders?|residents? only)\b/i.test(a.getAttribute?.("title")??""))return;
+    let entry=inRow;
+    for(const text of labels) {
+      if(generic.test(text))continue;
+      const name=namedTeeTimes(text);
+      const match=name && tables.get(courseLabel(name));
+      if(!match || (entry && entry!==match))return;
+      entry=match;
+    }
+    return entry?.name;
   }
   const accessNotice = /\b(?:access denied|request (?:was )?blocked|just a moment|checking your browser|verify (?:that )?you are human|security (?:verification|check)|captcha|turnstile|waiting room)\b/i;
   // A generic booking instruction can coexist with a current citywide pause.
@@ -105,7 +125,9 @@
         }
         let paused=city ? false : omahaPause(text);
         const needsTables=omaha && !omahaDirectory(text);
-        if(city ? !entries.length : needsTables && (paused!==true || !omahaCourseTables(text))) {
+        const tables=needsTables && omahaCourseTables(text);
+        if(tableLead && !tables) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
+        if(city ? !entries.length : needsTables && !tables) {
           if(needsTables)pauseSeenAt=undefined;
           if(omaha && Date.now()-startedAt>=19_500)
             await failedDirectory(job,text?"DIRECTORY_IDENTITY_UNCONFIRMED":"EMPTY_DOCUMENT");
@@ -114,16 +136,16 @@
         }
         const bookingLinks=[];
         if(omaha) {
-          // Only public booking links explicitly labeled with a course.
-          // Never send page text, session parameters, or an unscoped button.
+          // A stable city listing supplies a lead only. Provider identity
+          // and dated public openings must still be verified independently.
           for(const a of document.querySelectorAll("a[href]")) {
             if(a.closest?.('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
-                (a.checkVisibility && !a.checkVisibility({visibilityProperty:true})))continue;
+                (a.checkVisibility && !a.checkVisibility({visibilityProperty:true,opacityProperty:true})))continue;
             const label=(a.innerText||"").replace(/\s+/g," ").trim();
             const aria=(a.getAttribute?.("aria-label")||"").replace(/\s+/g," ").trim();
-            const generic=/^(?:(?:book|reserve|view) )?(?:a )?tee times?$/i;
-            const name=namedTeeTimes(label && !generic.test(label) ? label : aria);
-            if(!name || (aria && !generic.test(aria) && namedTeeTimes(aria)?.toLowerCase()!==name.toLowerCase()))continue;
+            const name=tables ? tableCourse(tables,a,label,aria) :
+              namedTeeTimes(label && !generic.test(label) ? label : aria);
+            if(!name || (!tables && aria && !generic.test(aria) && namedTeeTimes(aria)?.toLowerCase()!==name.toLowerCase()))continue;
             let u;
             try {u=new URL(a.href);} catch {continue;}
             if(u.protocol!=="https:" || u.username || u.password || u.port ||
@@ -134,11 +156,17 @@
               const raw=a.getAttribute?.("href")??a.href;
               const slug=/^https:\/\/www\.chronogolf\.com\/club\/([a-z0-9]+(?:-[a-z0-9]+)*-golf-(?:course|club))(?:-nebraska)?$/.exec(raw)?.[1];
               if(!slug || raw!==u.href || raw.length>160 || /(?:^|-)(?:log-?in|sign-?in|account|token|session|checkout|private|members?|admin|password|cancel|register|payment|reservations?)(?:-|$)/.test(slug))continue;
+              if(tables && courseLabel(slug.replaceAll("-"," "))!==courseLabel(name))continue;
+            } else if(tables) {
+              if(!/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(u.href) ||
+                  (a.getAttribute?.("href")??a.href)!==u.href)continue;
             } else if(!/^https:\/\/(?:[a-z0-9-]+\.cps\.golf\/|[a-z0-9-]+\.book\.teeitup\.(?:golf|com)\/(?:\?course=[1-9]\d{0,8})?|foreupsoftware\.com\/index\.php\/booking\/\d+(?:\/\d+)?(?:#teetimes)?|app\.membersports\.com\/tee-times\/[1-9]\d{0,9}\/[1-9]\d{0,9}\/0\/[18]\/0|bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}\/?|booking\.noteefy\.app\/e\/[0-9a-f-]{36})$/.test(u.href)) continue;
             bookingLinks.push({name,url:u.href});
             if(bookingLinks.length>40) return;
           }
-          if(needsTables && bookingLinks.length) {
+          if(tables && bookingLinks.length && (paused!==false ||
+              new Set(bookingLinks.map(l=>l.name)).size!==bookingLinks.length ||
+              new Set(bookingLinks.map(l=>l.url)).size!==bookingLinks.length)) {
             await failedDirectory(job,"AMBIGUOUS_NOTICE");
             return;
           }
@@ -147,6 +175,16 @@
           if(paused===true)pauseSeenAt??=Date.now();
           if(pauseSeenAt!==undefined && !paused)paused=null;
           if(paused===null) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
+          if(tables && (bookingLinks.length || tableLead)) {
+            const signature=JSON.stringify(bookingLinks);
+            const now=Date.now();
+            tableLead??={signature,since:now};
+            if(tableLead.signature!==signature || Date.parse(job.expiresAt)-now<1500 ||
+                (now-tableLead.since<4000 && now-startedAt>=19_500)) {
+              await failedDirectory(job,"AMBIGUOUS_NOTICE");return;
+            }
+            if(now-tableLead.since<4000) {retry();return;}
+          }
           if(!bookingLinks.length) {
             if(Date.now()-startedAt<19_500 && Date.parse(job.expiresAt)-Date.now()>1_000 &&
                 (!paused || Date.now()-pauseSeenAt<2_000)) {

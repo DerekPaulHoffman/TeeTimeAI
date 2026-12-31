@@ -1,6 +1,21 @@
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, fullRepairReadProgressMatchesClaim, hasStoppedFullRepairVerification, isDataOnlyFullRepair, isPendingOwnedImplementation, readLegacyFullRepairBaseVerification, shouldContinueOwnedFullRepair } from "./course-support-full-repair";
+import { allowsRetainedFullRepairResearch, fullRepairContinuationMode, fullRepairSourceContinuation, fullRepairReadProgressMatchesClaim, hasStoppedFullRepairVerification, isDataOnlyFullRepair, isPendingOwnedImplementation, readLegacyFullRepairBaseVerification, retainedContractImplementationPaths, shouldContinueOwnedFullRepair } from "./course-support-full-repair";
+
+it("shows a claimed calendar reader to its live owner without expanding eligibility to wake stopped workers",()=>{
+  const route={workMode:"IMPLEMENT_REUSABLE_SUPPORT",strategyAction:"REPAIR_PROVIDER_ADAPTER",playbookStage:"OFFICIAL_IDENTITY"};
+  const directive={...route,reason:"IMPLEMENTATION_REQUIRED",requiresImplementationPath:true,allowUnchangedRuntime:false};
+  const actionPlan={route,primaryAction:route.workMode,allowedActions:[route.workMode,"INSPECT_PROVIDER_CONTRACT"]};
+  const paths=["tools/local-chrome-reader/public-sheet-reader.js","tools/local-chrome-reader/manifest.json","src/lib/reader.test.ts"];
+  const input={directive,actionPlan,paths};
+  expect(retainedContractImplementationPaths(input)).toBeNull();
+  expect(retainedContractImplementationPaths({...input,ownedPacket:true})).toEqual([...paths].sort());
+  for(const path of ["../content.js","options.js","config.json","nested/public-sheet-reader.js","manifest.json/other.js"]) {
+    expect(retainedContractImplementationPaths({...input,ownedPacket:true,paths:[...paths,"tools/local-chrome-reader/"+path]})).toBeNull();
+  }
+  expect(retainedContractImplementationPaths({...input,ownedPacket:true,paths:[...paths,paths[0]]})).toBeNull();
+  expect(retainedContractImplementationPaths({...input,ownedPacket:true,directive:null})).toBeNull();
+});
 
 describe("unstarted owned implementation continuation", () => {
   const pending = { status: "CLAIMED", result: "PENDING", baseSha: "a".repeat(40), releaseSha: null, deployedAt: null,

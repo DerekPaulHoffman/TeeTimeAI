@@ -23884,6 +23884,57 @@ describe("course-support release heartbeat persistence", () => {
     expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
   });
 
+  it("extends an active first investigation once and keeps a crashed assignment eligible for cleanup", async () => {
+    const owner="11111111-1111-4111-8111-111111111111";
+    const firstExpiry=new Date(+now+720000);
+    const input={batchId:"batch-1",ownerThreadId:owner,leaseToken:"lease-1",firstExpiry,now};
+    const summary={dispatchAssignmentRef:"course-assignment-22222222-2222-4222-8222-222222222222",
+      dispatchCourseDigest:"a".repeat(64),plannedPaths:[],
+      ownershipLineageV1:createCourseSupportLineage("run-1",owner,new Date(+now-180000))};
+    const batch={status:"CLAIMED",revision:0,summary};
+    prismaMocks.batchFindFirst.mockResolvedValue(batch);
+    prismaMocks.queryRaw.mockResolvedValue([{now}]);
+    let expires=+firstExpiry;
+    prismaMocks.batchUpdateMany.mockImplementation(async({where,data})=>{
+      expect(where).toMatchObject({id:input.batchId,ownerThreadId:owner,leaseToken:input.leaseToken,status:"CLAIMED",
+        maxCourses:1,revision:0,releaseSha:null,completedAt:null,leaseExpiresAt:{equals:firstExpiry,gt:now}});
+      expect(data).toEqual({heartbeatAt:now,leaseExpiresAt:new Date(+now+900000)});
+      if(+where.leaseExpiresAt.equals!==expires)return {count:0};
+      expires=+data.leaseExpiresAt;
+      return {count:1};
+    });
+    expect(await renewCourseSupportBatchOperationLease(input)).toMatchObject({heartbeatRecorded:true,
+      leaseExpiresAt:new Date(+now+900000).toISOString()});
+    expect(await renewCourseSupportBatchOperationLease(input)).toMatchObject({heartbeatRecorded:false});
+    expect(await renewCourseSupportBatchOperationLease({...input,firstExpiry:new Date(expires)}))
+      .toMatchObject({heartbeatRecorded:false});
+    expect(prismaMocks.batchUpdateMany).toHaveBeenCalledTimes(2);
+    expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
+  });
+
+  it("refuses to renew the initial claim before its checkpoint, after expiry or after work changes",async()=>{
+    const firstExpiry=new Date(+now+720000);
+    const input={batchId:"batch-1",ownerThreadId:"owner-thread",leaseToken:"lease-1",firstExpiry,now};
+    const summary={dispatchAssignmentRef:"course-assignment-22222222-2222-4222-8222-222222222222",
+      dispatchCourseDigest:"a".repeat(64),plannedPaths:[],
+      ownershipLineageV1:createCourseSupportLineage("run-1",input.ownerThreadId,new Date(+now-180000))};
+    const batch={status:"CLAIMED",revision:0,summary};
+    for(const change of [{status:"IMPLEMENTING"},{revision:1},{summary:null},
+      {summary:{...summary,ownershipLineageV1:null}},{summary:{...summary,dispatchAssignmentRef:null}},
+      {summary:{...summary,plannedPaths:["src/reader.ts"]}}]) {
+      prismaMocks.batchFindFirst.mockResolvedValueOnce({...batch,...change});
+      expect(await renewCourseSupportBatchOperationLease(input)).toMatchObject({heartbeatRecorded:false});
+    }
+    prismaMocks.batchFindFirst.mockResolvedValue(batch);
+    expect(await renewCourseSupportBatchOperationLease({...input,ownerThreadId:"other"})).toMatchObject({heartbeatRecorded:false});
+    expect(prismaMocks.queryRaw).not.toHaveBeenCalled();
+    for(const time of [new Date(+now-1),firstExpiry]) {
+      prismaMocks.queryRaw.mockResolvedValueOnce([{now:time}]);
+      expect(await renewCourseSupportBatchOperationLease(input)).toMatchObject({heartbeatRecorded:false});
+    }
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("stops before writing when the operation times out waiting for its row", async () => {
     const controller = new AbortController();
     prismaMocks.batchFindFirst.mockResolvedValue({ ...ownedBatch(), summary: { branch, plannedPaths: [] } });

@@ -38,15 +38,15 @@ function fixture(day = "2026-12-24", utc = "15:00") {
 }
 
 describe("Lakeside public opening evidence", () => {
-  it("requires two jobs and their signed results to agree on the reader release",async()=>{
+  it.each(["public-sheet-v8","public-sheet-v9"])("requires two jobs and their signed results to agree on %s",async version=>{
     const {check,jobs}=fixture("2027-01-01");
-    jobs[0].readerVersion="public-sheet-v8";
+    jobs[0].readerVersion=version;
     expect(await check()).toBe(false);
-    jobs[0].result.readerVersion="public-sheet-v8";
+    jobs[0].result.readerVersion=version;
     expect(await check()).toBe(false);
-    jobs[1].readerVersion="public-sheet-v8";
+    jobs[1].readerVersion=version;
     expect(await check()).toBe(false);
-    jobs[1].result.readerVersion="public-sheet-v8";
+    jobs[1].result.readerVersion=version;
     expect(await check()).toBe(true);
   });
 

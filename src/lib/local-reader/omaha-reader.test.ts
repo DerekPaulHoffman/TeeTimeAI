@@ -6,9 +6,10 @@ import {directories,directoryResult,omahaDirectoryHint} from "./outdoor-director
 const script=readFileSync("tools/local-chrome-reader/official-source-content.js","utf8");
 const heading="Omaha\u00a0Parks   &\nRecreation operates eight public courses. ";
 const link={innerText:"Book Tee Times at Knolls",href:"https://omaha.book.teeitup.com/?course=123"};
-async function read(notice:string,links:typeof link[]=[],{
+type CityLink=typeof link & {courseRow?:string;hidden?:boolean;disabled?:boolean;aria?:string;title?:string;attribute?:string};
+async function read(notice:string,links:CityLink[]=[],{
   location=directories.omaha,intro=heading,late,lostReply,title="",tables=[],hidden=false,
-}:{location?:string;intro?:string;late?:{notice:string;links?:typeof link[];at?:number};lostReply?:boolean;
+}:{location?:string;intro?:string;late?:{notice:string;links?:CityLink[];at?:number};lostReply?:boolean;
    title?:string;tables?:string[][];hidden?:boolean}={}) {
   vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
   try {
@@ -18,12 +19,16 @@ async function read(notice:string,links:typeof link[]=[],{
     if(lostReply)sendMessage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("sleeping"))
       .mockResolvedValueOnce({tabId:-1});
     const visible={closest:()=>null,checkVisibility:()=>true};
+    const rows=tables.map(names=>names.map(name=>({...visible,cells:[
+      {...visible,innerText:name+"\n402-555-0100",checkVisibility:()=>!hidden}]})));
     const document={title,body:{innerText:intro+notice},querySelectorAll:(selector:string)=>{
       const index=["table#tablepress-25","table#tablepress-26"].indexOf(selector);
-      if(index<0)return links;
-      const names=tables[index];
-      return names?[{...visible,rows:[{},...names.map(name=>({...visible,cells:[
-        {...visible,innerText:name+"\n402-555-0100",checkVisibility:()=>!hidden}]}))]}]:[];
+      if(index<0)return links.map(item=>!item.courseRow ? item : {...item,
+        checkVisibility:()=>!item.hidden,hasAttribute:(key:string)=>key===item.attribute,
+        getAttribute:(key:string)=>key==="aria-label"?item.aria:key==="title"?item.title:key==="href"?item.href:null,
+        closest:(q:string)=>q==="tr"?rows.flat().find(r=>r.cells[0].innerText.startsWith(item.courseRow+"\n")):
+          item.disabled && q.includes("disabled")?{}:null});
+      return rows[index]?[{...visible,rows:[{},...rows[index]]}]:[];
     }};
     runInNewContext(script,{
       document,location:new URL(location),URL,Date,setTimeout,clearTimeout,
@@ -132,12 +137,17 @@ it("distinguishes a blank document and still reads older unanswered jobs",async(
   expect(directoryResult.safeParse({...blank,readDiagnostic:"MISSING_HEADING"}).success).toBe(true);
 });
 
-it("requires the entire visible city listing and a stable pause when the introduction has moved",async()=>{
+function cityListing() {
   const tables=[["Benson","Elmwood Park","Johnny Goodman","Knolls"],["Spring Lake","Steve Hogan","Warren Swigart","Westwood"]]
     .map(group=>group.map(name=>name+" Golf Course"));
   const intro="Official Website Of The City Of Omaha, NE Omaha’s Premier Golf Courses 18-Hole Golf Courses "+
     tables[0].join(" ")+" 9-Hole Golf Courses "+tables[1].join(" ")+" ";
-  const page={intro,tables,title:"Golf Course \u2013 City of Omaha Parks and Recreation"};
+  return {intro,tables,title:"Golf Course \u2013 City of Omaha Parks and Recreation"};
+}
+
+it("requires the entire visible city listing and a stable pause when the introduction has moved",async()=>{
+  const page=cityListing();
+  const {intro,tables}=page;
   const pause="Online reservations will be temporarily unavailable for several months.";
   expect(await read(pause,[],page)).toMatchObject({paused:true,entries:[]});
   for(const change of [{hidden:true},{title:"Golf Course"},{tables:[tables[0]]},{tables:[tables[1],tables[1]]},
@@ -146,6 +156,37 @@ it("requires the entire visible city listing and a stable pause when the introdu
   expect(await read("Reservations have resumed.",[],page)).toMatchObject({paused:false,readFailure:"NO_RESULT"});
   expect(await read(pause,[link],page)).toMatchObject({paused:false,readDiagnostic:"AMBIGUOUS_NOTICE"});
   expect(await read("",[],{...page,late:{at:19000,notice:pause}})).toMatchObject({paused:false,readDiagnostic:"AMBIGUOUS_NOTICE"});
+});
+
+it("retains a uniquely named public calendar lead when Omaha reopens without its old introduction",async()=>{
+  const page=cityListing();
+  const row={...link,courseRow:"Knolls Golf Course",innerText:"Book Tee Times"};
+  const profile={...row,href:"https://www.chronogolf.com/club/knolls-golf-course-nebraska"};
+  for(const button of [link,row,profile]) {
+    const result=await read("Online bookings have resumed.",[button],page);
+    expect(result).toMatchObject({paused:false,entries:[],bookingLinks:[{name:row.courseRow,url:button.href}]});
+    expect(omahaDirectoryHint({name:row.courseRow,website:directories.omaha,
+      address:"11630 Sahler St, Omaha, NE 68164, USA"},result!)).toBe(button.href);
+  }
+  for(const links of [[{...row,hidden:true}],[{...row,disabled:true}],[{...row,courseRow:undefined}],
+    [{...row,title:"Members Only"}],[{...row,attribute:"download"}],[{...row,attribute:"onclick"}],
+    [{...row,aria:"View Tee Times at Benson"}],[{...row,href:link.href.split("?")[0]}],
+    [{...row,href:link.href+"&session=token"}],[{...profile,href:profile.href.replace("knolls","benson")}],
+    [row,row],[row,profile],[row,{...row,courseRow:"Benson Golf Course"}]]) {
+    const result=await read("Online bookings have resumed.",links,page);
+    expect(result).toMatchObject({paused:false,readFailure:"NO_RESULT"});
+    expect(result).not.toHaveProperty("bookingLinks");
+  }
+  for(const notice of ["Online reservations are paused.","Verify you are human."]) {
+    const result=await read("",[row],{...page,late:{at:3100,notice,links:[row]}});
+    expect(result).toMatchObject({paused:false,readFailure:"NO_RESULT"});
+    expect(result).not.toHaveProperty("bookingLinks");
+  }
+  for(const [at,buttons] of [[2000,[row]],[19400,[]]] as const) {
+    const result=await read("",[...buttons],{...page,late:{at,notice:"",links:[profile]}});
+    expect(result).toMatchObject({readFailure:"NO_RESULT",readDiagnostic:"AMBIGUOUS_NOTICE"});
+    expect(result).not.toHaveProperty("bookingLinks");
+  }
 });
 
 it("waits for the city notice instead of treating a heading as a reopening",async()=>{

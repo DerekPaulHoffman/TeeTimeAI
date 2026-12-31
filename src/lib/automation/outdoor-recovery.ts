@@ -7,7 +7,7 @@ import { independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-moni
 export function openingCheckFingerprint(c:{cycle:number;url:string;incidentStatus:string},calendarVersion:string) {
   return JSON.stringify(["openings",c.cycle,c.url,calendarVersion,
     ...(c.url===publicSheets.meadows.url?["activityreg-date-v2"]:[]),
-    ...(c.url===publicSheets.lakeside.url?["public-sheet-v8"]:[]),
+    ...(c.url===publicSheets.lakeside.url?["public-sheet-v9"]:[]),
     ...(c.incidentStatus==="NEEDS_HUMAN"?["stalled"]:[])]);
 }
 
@@ -18,6 +18,11 @@ export function openingCheckRetryDelay(outcome:string) {
   // request was made. Wait for the next scheduler pass, never the same sweep.
   if(outcome==="SOURCE_UNAVAILABLE")return 5*60000;
   return (["READER_UNCONFIRMED", "incomplete", "WORKER_FAILED"].includes(outcome) ? 1 : 24) * 3600000;
+}
+
+export function openingReaderBarrier(c:{family:string;name:string;url:string}) {
+  return c.family==="PUBLIC_SHEET" || (c.family==="GOLFNOW" &&
+    c.name===publicSheets.lakeside.name && c.url===publicSheets.lakeside.url);
 }
 
 // Only a selected, due opening check may go straight to the verifier. The
@@ -136,7 +141,7 @@ export function verifiedSheetIdentity(c:Course, url:string, value:unknown) {
   if(c.family==="PUBLIC_SHEET" && c.detectedBookingUrl===publicSheets.lakeside.url)
     return openings && getLocalReaderCourseKey(url)==="lakeside" && url.includes("#date=") &&
       result.pageUrl===url && result.pageTitle===c.name &&
-      (result.readerVersion==="public-sheet-v5" || result.readerVersion==="public-sheet-v8");
+      (result.readerVersion==="public-sheet-v5" || result.readerVersion==="public-sheet-v8" || result.readerVersion==="public-sheet-v9");
   if (c.family==="PUBLIC_SHEET") return isPublicSheet(getLocalReaderCourseKey(url)??"") &&
     c.detectedBookingUrl===url && result.pageUrl===url && result.pageTitle===c.name &&
     result.readerVersion===(getLocalReaderCourseKey(url)==="falcon"?"public-sheet-v1":
