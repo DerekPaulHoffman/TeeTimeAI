@@ -19,7 +19,7 @@ export function contractRenewalTiming(leaseExpiresAt: string | null, now: number
 export async function runCourseSupportLeaseWatch(input: {
   maxMinutes?: number;
   intervalMs?: number;
-  renew: () => Promise<{ heartbeatRecorded: boolean; leaseExpiresAt?: string | null;
+  renew: (signal: AbortSignal) => Promise<{ heartbeatRecorded: boolean; leaseExpiresAt?: string | null;
     outcome?: string; stateChanged?: boolean; requiredAction?: string }>;
   onRenewed?: (input: {
     renewalCount: number;
@@ -71,8 +71,22 @@ export async function runCourseSupportLeaseWatch(input: {
       throw new Error("Course-support lease expired during the watch; ownership is unconfirmed.");
     }
     if (before >= deadline) break;
-    // Let the original write settle even when its response arrives late.
-    const result = await input.renew();
+    // Prevent a pending read or writer retry from starting a new write
+    // past the deadline. An already issued write must still settle once.
+    const controller = new AbortController();
+    const cutoff = Math.min(deadline, expiry ?? deadline);
+    const timeout = setTimeout(() => controller.abort(new Error(
+      cutoff < deadline
+        ? "Course-support lease expired during the watch; ownership is unconfirmed."
+        : "Course-support renewal reached the watch deadline; ownership is unconfirmed.",
+    )), cutoff - before);
+    let result: Awaited<ReturnType<typeof input.renew>>;
+    try {
+      result = await input.renew(controller.signal);
+      controller.signal.throwIfAborted();
+    } finally {
+      clearTimeout(timeout);
+    }
     if (renewalCount === 0 && result.heartbeatRecorded === false &&
         result.outcome === "implementation_path_required" && result.stateChanged === false &&
         result.requiredAction === "CLAIM_IMPLEMENTATION_PATH") {

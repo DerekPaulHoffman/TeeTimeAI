@@ -3,6 +3,15 @@ import { retryCourseSupportWriterAdmission } from "./course-support-writer-admis
 import { courseSupportWriterTransactionOptions } from "./course-support-writer-budget";
 
 describe("course-support writer admission", () => {
+  it("does not request the writer again after the heartbeat timer fires", async () => {
+    const controller = new AbortController();
+    const transition = vi.fn(async () => ({ acquired: false as const }));
+    const sleep = async () => controller.abort(new Error("renewal timed out"));
+    await expect(retryCourseSupportWriterAdmission(transition, { sleep, signal: controller.signal }))
+      .rejects.toThrow("renewal timed out");
+    expect(transition).toHaveBeenCalledOnce();
+  });
+
   it("keeps a heartbeat admission inside its smaller deadline without extending the transaction budget", async () => {
     let clock = 0;
     const lease = vi.fn(async () => lease.mock.calls.length === 1

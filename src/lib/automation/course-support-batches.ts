@@ -1248,9 +1248,10 @@ function buildParkedSourceCompleteFinalizationRecoveryWhere(): Prisma.CourseSupp
 }
 
 function runCourseSupportTransactionWithRetry<T>(
-  operation: (transaction: Prisma.TransactionClient) => Promise<T>
+  operation: (transaction: Prisma.TransactionClient) => Promise<T>,
+  signal?: AbortSignal,
 ) {
-  return withCourseSupportWriteConflictRetry(() => prisma.$transaction(operation));
+  return withCourseSupportWriteConflictRetry(() => prisma.$transaction(operation), { signal });
 }
 
 function runCourseSupportSerializableTransactionWithRetry<T>(
@@ -1382,12 +1383,41 @@ export async function getOwnedCourseSupportLeaseToken(input: {
   return batch.leaseToken;
 }
 
+// Take the time sample after waiting for this row, on every transaction
+// attempt. Concurrent operation renewals do not advance the batch revision.
+// Keep the lock through the guarded write so a late caller cannot shorten
+// a newer heartbeat or revive an expired owner.
+async function lockedHeartbeatTime(
+  transaction: Prisma.TransactionClient,
+  input: { batchId: string; leaseToken: string; ownerThreadId: string; signal?: AbortSignal },
+  revision: number,
+) {
+  input.signal?.throwIfAborted();
+  const [row] = await transaction.$queryRaw<Array<{ now: Date }>>(Prisma.sql`
+    WITH locked AS MATERIALIZED (
+      SELECT "heartbeatAt" FROM "CourseSupportBatch"
+      WHERE id = ${input.batchId} AND "leaseToken" = ${input.leaseToken}
+        AND "ownerThreadId" = ${input.ownerThreadId} AND revision = ${revision}
+      FOR UPDATE
+    ), sampled AS MATERIALIZED (
+      SELECT "heartbeatAt", clock_timestamp() AS "now" FROM locked
+    )
+    SELECT "now" FROM sampled WHERE "heartbeatAt" <= ("now" AT TIME ZONE 'UTC')
+  `);
+  input.signal?.throwIfAborted();
+  if (!row) return null;
+  if (!Number.isFinite(row.now?.getTime())) throw new Error("Course-support database time is unavailable.");
+  return row.now;
+}
+
 export async function renewCourseSupportBatchOperationLease(input: {
   batchId: string;
   leaseToken: string;
   ownerThreadId: string;
   now?: Date;
+  signal?: AbortSignal;
 }) {
+  input.signal?.throwIfAborted();
   const now = input.now ?? new Date();
   const batch = await prisma.courseSupportBatch.findFirst({
     where: {
@@ -1395,7 +1425,7 @@ export async function renewCourseSupportBatchOperationLease(input: {
       leaseToken: input.leaseToken,
       ownerThreadId: input.ownerThreadId,
       status: { in: ACTIVE_BATCH_STATUSES },
-      leaseExpiresAt: { gte: now }
+      leaseExpiresAt: { gt: now }
     },
     select: {
       status: true,
@@ -1403,8 +1433,27 @@ export async function renewCourseSupportBatchOperationLease(input: {
       summary: true
     }
   });
+  input.signal?.throwIfAborted();
   if (!batch) {
     return operationLeaseRenewalResult(null);
+  }
+  async function renew(transaction: Prisma.TransactionClient, current: NonNullable<typeof batch>) {
+    const heartbeatAt = await lockedHeartbeatTime(transaction, input, current.revision);
+    if (!heartbeatAt) return null;
+    const leaseExpiresAt = new Date(+heartbeatAt + COURSE_SUPPORT_BATCH_LEASE_MS);
+    input.signal?.throwIfAborted();
+    const updated = await transaction.courseSupportBatch.updateMany({
+      where: {
+        id: input.batchId,
+        leaseToken: input.leaseToken,
+        ownerThreadId: input.ownerThreadId,
+        status: current.status,
+        revision: current.revision,
+        leaseExpiresAt: { gt: heartbeatAt },
+      },
+      data: { heartbeatAt, leaseExpiresAt },
+    });
+    return updated.count === 1 ? leaseExpiresAt : null;
   }
   if (courseSupportBatchReservesCheckout(batch)) {
     // A refused advisory lock has not entered the transition. Briefly retry
@@ -1443,44 +1492,16 @@ export async function renewCourseSupportBatchOperationLease(input: {
             await simulatorDispatch.hasSimulatorSupportImplementationOwnership(transaction)) {
           return null;
         }
-        const leaseExpiresAt = new Date(databaseNow.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS);
-        const updated = await transaction.courseSupportBatch.updateMany({
-          where: {
-            id: input.batchId,
-            leaseToken: input.leaseToken,
-            ownerThreadId: input.ownerThreadId,
-            status: current.status,
-            revision: current.revision,
-            leaseExpiresAt: { gt: databaseNow }
-          },
-          data: {
-            heartbeatAt: databaseNow,
-            leaseExpiresAt
-          }
-        });
-        return updated.count === 1 ? leaseExpiresAt : null;
-      }), { timeout }
-    ), { budgetMs: 25_000 });
+        return renew(transaction, current);
+      }, input.signal), { timeout }
+    ), { budgetMs: 25_000, signal: input.signal });
     if (!transition.acquired) return { ...operationLeaseRenewalResult(null), outcome: "writer_busy" as const };
     return operationLeaseRenewalResult(transition.value);
   }
 
-  const leaseExpiresAt = new Date(now.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS);
-  const updated = await prisma.courseSupportBatch.updateMany({
-    where: {
-      id: input.batchId,
-      leaseToken: input.leaseToken,
-      ownerThreadId: input.ownerThreadId,
-      status: batch.status,
-      revision: batch.revision,
-      leaseExpiresAt: { gte: now }
-    },
-    data: {
-      heartbeatAt: now,
-      leaseExpiresAt
-    }
-  });
-  return operationLeaseRenewalResult(updated.count === 1 ? leaseExpiresAt : null);
+  return operationLeaseRenewalResult(await runCourseSupportTransactionWithRetry(
+    transaction => renew(transaction, batch), input.signal,
+  ));
 }
 
 function operationLeaseRenewalResult(leaseExpiresAt: Date | null) {
@@ -8554,6 +8575,7 @@ type CourseSupportHeartbeatInput = {
   batchId: string;
   leaseToken: string;
   ownerThreadId: string;
+  signal?: AbortSignal;
   status?: "IMPLEMENTING" | "VERIFYING";
   releaseSha?: string | null;
   deployedAt?: Date | null;
@@ -8573,6 +8595,7 @@ type CourseSupportHeartbeatInput = {
 export async function heartbeatCourseSupportBatch(
   input: CourseSupportHeartbeatInput,
 ) {
+  input.signal?.throwIfAborted();
   const now = input.now ?? new Date();
   if (input.releaseSha) {
     validateGitSha(input.releaseSha, "release SHA");
@@ -8586,10 +8609,11 @@ export async function heartbeatCourseSupportBatch(
       leaseToken: input.leaseToken,
       ownerThreadId: input.ownerThreadId,
       status: { in: ACTIVE_BATCH_STATUSES },
-      leaseExpiresAt: { gte: now },
+      leaseExpiresAt: { gt: now },
     },
     select: courseSupportHeartbeatBatchSelect,
   });
+  input.signal?.throwIfAborted();
   if (!batch) {
     return {
       outcome: "recovery_required" as const,
@@ -8657,11 +8681,9 @@ export async function heartbeatCourseSupportBatch(
             input,
             current,
             plan,
-            databaseNow,
-            true,
           );
-        }),
-        { timeout }), { budgetMs: 25_000 })
+        }, input.signal),
+        { timeout }), { budgetMs: 25_000, signal: input.signal })
     : {
         acquired: true as const,
         value: await runCourseSupportTransactionWithRetry((transaction) =>
@@ -8670,9 +8692,8 @@ export async function heartbeatCourseSupportBatch(
             input,
             batch,
             initialPlan,
-            now,
-            false,
           ),
+          input.signal,
         ),
       };
   if (!persisted.acquired) {
@@ -8811,9 +8832,9 @@ async function persistCourseSupportHeartbeat(
   input: CourseSupportHeartbeatInput,
   batch: CourseSupportHeartbeatBatch,
   plan: ReturnType<typeof prepareCourseSupportHeartbeat>,
-  now: Date,
-  useStrictDatabaseTime: boolean,
 ) {
+  const now = await lockedHeartbeatTime(transaction, input, batch.revision);
+  if (!now) return null;
   const leaseExpiresAt = new Date(
     now.getTime() + COURSE_SUPPORT_BATCH_LEASE_MS,
   );
@@ -8877,6 +8898,7 @@ async function persistCourseSupportHeartbeat(
         recordedAt: now
       })
     : releaseSummary;
+  input.signal?.throwIfAborted();
   const batchUpdated = await transaction.courseSupportBatch.updateMany({
     where: {
       id: input.batchId,
@@ -8884,7 +8906,7 @@ async function persistCourseSupportHeartbeat(
       ownerThreadId: input.ownerThreadId,
       status: batch.status,
       revision: batch.revision,
-      leaseExpiresAt: useStrictDatabaseTime ? { gt: now } : { gte: now },
+      leaseExpiresAt: { gt: now },
       releaseSha: batch.releaseSha,
       deployedAt: batch.deployedAt,
     },

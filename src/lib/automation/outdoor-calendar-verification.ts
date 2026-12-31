@@ -181,7 +181,7 @@ export function inspectPage(html: string, base: string, name: string) {
 // A link offered beside a sign-in button can replace a saved destination.
 // Only use visible, enabled controls and identity evidence for that decision.
 export function inspectSignInPage(html:string,base:string,name:string) {
-  const state={ambiguous:false};
+  const state={ambiguous:false,signIn:true};
   const facts=inspectMarkup(html,base,name,state);
   return {...facts,ambiguous:state.ambiguous};
 }
@@ -210,7 +210,7 @@ export function retainedBookingControls(html:string,base:string,name:string) {
 }
 
 function inspectMarkup(html: string, base: string, name: string,
-    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean; membership?:boolean;
+    controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean; membership?:boolean; signIn?:boolean;
       card?:{heading:string;buttons:string[]}}) {
   const headings: string[] = [],
     titles: string[] = [],
@@ -231,7 +231,7 @@ function inspectMarkup(html: string, base: string, name: string,
     )) return "";
     if(controls && "tagName" in node) {
       const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
-      if((controls.county || controls.instructions) && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
+      if((controls.county || controls.instructions || controls.signIn) && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
           /(?:^|;)\s*pointer-events\s*:\s*none/iu.test(attr("style")??"") ||
           (node.tagName==="details" && attr("open")===undefined)))return "";
       if(["head","title","form"].includes(node.tagName) || attr("disabled")!==undefined ||
@@ -270,6 +270,12 @@ function inspectMarkup(html: string, base: string, name: string,
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
+        if(controls?.signIn && (teeItUpFacilityUrl.test(url) || driverSignIn.test(url) ||
+            /\btee[- ]?times?\b|^(?:course details|check openings|golf reservations|book online|reserve online|book now)$/iu.test(text)) &&
+            node.attrs.some(a=>a.name==="download" || a.name.startsWith("on") ||
+              (["aria-label","title"].includes(a.name) &&
+                /\b(?:members?|private|residents?|log[- ]?in|sign[- ]?in|account|indoor|waitlist|lessons?)\b/iu.test(a.value))))
+          controls.ambiguous=true;
         if(controls?.guide && (/\btee[- ]?times?\b|^book online here$/iu.test(text) ||
             (controls.membership && /^membership$/iu.test(text))) &&
             ((href!==url && new URL(base).origin+href!==url) ||

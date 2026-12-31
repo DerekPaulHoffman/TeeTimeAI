@@ -35,6 +35,49 @@ function publicPages(home:string,child:string,prices:string,finalRates=rates) {
   return vi.fn(async(url:string)=>url===rates?{finalUrl:finalRates,html:prices}:source(url));
 }
 
+it.each(["Rates &amp; Tee Times","Rates and Online Tee Times"])("follows the official %s tab next to sign-in",async label=>{
+  const tab=button(rates,label);
+  const unrelated='<a href="/members/" aria-label="Member sign in">Members</a>';
+  for(const course of [c,{...c,family:"SOURCE_MISSING",detectedBookingUrl:null}]) {
+    const read=publicPages(homepage+button(login)+unrelated,details+tab,details+tab+button(sheet));
+    const provider=directory();
+    expect(await signInSourceReport(course,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+    expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+    expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({
+      signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+    expect(read.mock.calls.map(([url])=>url)).toEqual(Array(3).fill([c.website,detail,rates]).flat());
+    expect(provider).toHaveBeenCalledOnce();
+  }
+});
+
+it.each(["download",'onclick="return false;"','aria-label="Residents only"',
+  'aria-label="Sign in to book"','title="Login required"','class="is-disabled"',
+  'style="pointer-events:none"'])("rejects a restricted rates or calendar control with %s",async attr=>{
+  const restrict=(link:string)=>link.replace("<a ","<a "+attr+" ");
+  const provider=directory();
+  for(const [tab,booking] of [[restrict(ratesLink),button(sheet)],[ratesLink,restrict(button(sheet))]]) {
+    const read=publicPages(homepage+button(login),details+tab,details+booking);
+    expect((await signInSourceReport(c,vi.fn(),read))?.urls).toEqual([]);
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.some(([url])=>url===login)).toBe(false);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("rejects a short rates label on an unsafe route or a second unconfirmed calendar",async()=>{
+  const provider=directory(),tab=(url:string)=>button(url,"Rates &amp; Tee Times");
+  for(const url of [site+"members/tee-times/",rates+"?venue=2","https://other.example/tee-times/"]) {
+    const read=publicPages(homepage+button(login),details+tab(url)+button(sheet),details+button(sheet));
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail]);
+  }
+  for(const prices of [details+button(sheet+"2"),details.replace("808","1808")+button(sheet)]) {
+    const read=publicPages(homepage+button(login),details+tab(rates)+button(sheet),prices);
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it.each(["home","details","both"])("verifies a shared public button beside rates navigation on %s",async where=>{
   const link=ratesLink+button(sheet);
   const home=homepage+button(login)+(where==="details"?"":link);

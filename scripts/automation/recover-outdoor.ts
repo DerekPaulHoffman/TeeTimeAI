@@ -182,9 +182,9 @@ async function main() {
       directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
       countyPortal(c) ? directoryVersion+"-county-v5" :
       directoryFor(c) ? directoryVersion+"-calendar-v3" :
-      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-rates-v4" :
+      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-rates-v5" :
         (prior[c.id]?.outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
-        ? calendarVersion+"-public-details-v3" :
+        ? calendarVersion+"-public-details-v4" :
       prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
       c.family==="CPS" ? strategyRelease+"-calendar-v5" :
       // Revisit only the findings whose identity checks changed. Keep city,

@@ -1160,11 +1160,12 @@ async function heartbeat(args: string[]) {
     batchId,
     ownerThreadId
   });
-  const transition = async () =>
+  const transition = async (signal?: AbortSignal) =>
     heartbeatCourseSupportBatch({
       batchId,
       leaseToken,
       ownerThreadId,
+      signal,
       status: requestedStatus as "IMPLEMENTING" | "VERIFYING" | undefined,
       releaseSha,
       releaseAdvanceProof
@@ -1174,16 +1175,17 @@ async function heartbeat(args: string[]) {
   }
 
   let statusRecorded = !requestedStatus;
-  const renew = async () => {
+  const renew = async (signal: AbortSignal) => {
     if (!statusRecorded) {
-      const result = await transition();
+      const result = await transition(signal);
       statusRecorded = result.heartbeatRecorded;
       return result;
     }
     return renewCourseSupportBatchOperationLease({
       batchId,
       leaseToken,
-      ownerThreadId
+      ownerThreadId,
+      signal
     });
   };
 
@@ -2150,7 +2152,8 @@ async function runWithCourseSupportOperationHeartbeat<T>(
     const result = await renewCourseSupportBatchOperationLease({
       batchId: input.batchId,
       leaseToken,
-      ownerThreadId: input.ownerThreadId
+      ownerThreadId: input.ownerThreadId,
+      signal
     });
     signal?.throwIfAborted();
     if (!result.heartbeatRecorded) {

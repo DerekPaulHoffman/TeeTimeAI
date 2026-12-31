@@ -51,6 +51,7 @@ jobs:
           export DATABASE_URL="$OUTDOOR_TEST_DATABASE_URL" DATABASE_URL_UNPOOLED="$OUTDOOR_TEST_DATABASE_URL"
           npx prisma migrate deploy
           npx vitest run --maxWorkers=1 \
+            src/lib/automation/course-support-heartbeat.postgres.test.ts \
             src/lib/automation/outdoor-interrupted-checks.postgres.test.ts \
             src/lib/automation/outdoor-directory-website.postgres.test.ts \
             src/lib/automation/outdoor-county-roster.postgres.test.ts \

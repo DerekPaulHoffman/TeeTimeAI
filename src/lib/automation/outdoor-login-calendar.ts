@@ -53,11 +53,18 @@ function namedPage(c:Site, facts:Facts, detail:boolean) {
 
 const button=/^(?:(?:book|reserve|find|view|online) )?(?:a |your |public |online )?tee times?$|^check openings$|^golf reservations$/i;
 const review={kind:"review"} as const;
+// Only an exact same-site rates tab can use this shorter label. It is
+// navigation, never sufficient evidence for a provider button.
+const shortRatesTab=/^rates (?:and|&) (?:online )?tee times$/i;
+function ratesTabUrl(url:string,origin:string) {
+  const u=new URL(url);
+  return url===origin+u.pathname && /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname);
+}
 
 function ratesNavigation(links:Facts["links"],url:string) {
   const controls=links.filter(l=>l.url===url);
   return controls.length>0 && controls.every(l=>button.test(l.label) ||
-    dailyRatesTeeTimes.test(l.label) || /^(?:daily )?rates$/i.test(l.label));
+    dailyRatesTeeTimes.test(l.label) || shortRatesTab.test(l.label) || /^(?:daily )?rates$/i.test(l.label));
 }
 
 // The initial parse also includes screen-reader notes and hidden navigation.
@@ -102,6 +109,10 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
     if(hints.reason==="RESERVATIONS_PAUSED" || /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(page.text))return false;
     const targets=new Set([...teeTimeDestinations(page.links), ...hints.urls]);
     for(const link of page.links) {
+      if(shortRatesTab.test(link.label)) {
+        if(!ratesTabUrl(link.url,root.origin))return false;
+        targets.add(link.url);
+      }
       if(teeItUpFacilityUrl.test(link.url) && (membersOnlyTeeTimeLabel(link.label) ||
           /\b(?:members? only|indoor|simulator|lessons?|outings?|tournaments?|cancel|waitlist|leagues?|gift cards?)\b/i.test(link.label)))return false;
       if(driverSignIn.test(link.url)) {
@@ -119,7 +130,7 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
     if(current===rates && requireRatesConfirmation && targets.size!==1)return false;
     for(const url of targets) {
       const u=new URL(url);
-      if(url===root.origin+u.pathname && /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname)) {
+      if(ratesTabUrl(url,root.origin)) {
         if((rates && url!==rates) || !ratesNavigation(page.links,url))return false;
         rates=url;
         if(targets.size===2)requireRatesConfirmation=true;

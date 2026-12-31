@@ -12,7 +12,7 @@ const MAX_BACKOFF_MS = 750;
 
 export async function retryCourseSupportWriterAdmission<T>(
   transition: (timeout: number) => Promise<WriterResult<T>>,
-  options: { now?: () => number; sleep?: (milliseconds: number) => Promise<void>; budgetMs?: number } = {},
+  options: { now?: () => number; sleep?: (milliseconds: number) => Promise<void>; budgetMs?: number; signal?: AbortSignal } = {},
 ): Promise<WriterResult<T>> {
   const budgetMs = options.budgetMs ?? TOTAL_BUDGET_MS;
   if (!Number.isInteger(budgetMs) || budgetMs < COURSE_SUPPORT_WRITER_MIN_TRANSACTION_BUDGET_MS || budgetMs > TOTAL_BUDGET_MS) {
@@ -24,6 +24,7 @@ export async function retryCourseSupportWriterAdmission<T>(
   const deadline = startedAt + budgetMs;
   const admissionDeadline = startedAt + Math.min(ADMISSION_WINDOW_MS, budgetMs - COURSE_SUPPORT_WRITER_MIN_TRANSACTION_BUDGET_MS);
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    options.signal?.throwIfAborted();
     const currentTime = now();
     const remaining = Math.floor(deadline - currentTime);
     if ((attempt > 1 && currentTime >= admissionDeadline) ||
@@ -39,6 +40,7 @@ export async function retryCourseSupportWriterAdmission<T>(
     if (result.acquired !== false || Object.keys(result).length !== 1) {
       throw new Error("Course-support writer returned an ambiguous result.");
     }
+    options.signal?.throwIfAborted();
     if (attempt === MAX_ATTEMPTS) return { acquired: false };
     const backoff = Math.min(BACKOFF_STEP_MS * attempt, MAX_BACKOFF_MS);
     if (Math.min(deadline - now() - COURSE_SUPPORT_WRITER_MIN_TRANSACTION_BUDGET_MS,

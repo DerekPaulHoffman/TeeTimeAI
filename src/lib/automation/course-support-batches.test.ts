@@ -2567,6 +2567,8 @@ beforeEach(() => {
   prismaMocks.queryRaw.mockImplementation(
     async (query: { strings?: readonly string[]; values?: unknown[] }) => {
       const sql = query.strings?.join("") ?? "";
+      if (sql.includes("clock_timestamp()") && sql.includes('FROM "CourseSupportBatch"') &&
+          sql.includes("FOR UPDATE")) return [{ now }];
       if (
         sql.includes("FOR UPDATE") &&
         [
@@ -23848,6 +23850,52 @@ describe("course-support release heartbeat persistence", () => {
     ).toBe(true);
   });
 
+  it.each(["operation", "verification"] as const)(
+    "does not revive a delayed %s heartbeat when a retry reaches the expiry boundary",
+    async kind => {
+      const expires = new Date(+now + 10_000);
+      const input = { batchId: "batch-1", ownerThreadId: "owner-thread", leaseToken: "lease-1", now };
+      prismaMocks.batchFindFirst.mockResolvedValue({ ...ownedBatch(), summary: { branch, plannedPaths: [] } });
+      prismaMocks.queryRaw.mockResolvedValueOnce([{ now }]).mockResolvedValueOnce([{ now: expires }]);
+      prismaMocks.batchUpdateMany.mockRejectedValueOnce({ code: "P2034" }).mockImplementationOnce(async ({ where }) =>
+        ({ count: where.leaseExpiresAt.gt && +where.leaseExpiresAt.gt >= +expires ? 0 : 1 }));
+      const result = kind === "operation"
+        ? await renewCourseSupportBatchOperationLease(input)
+        : await heartbeatCourseSupportBatch({ ...input, status: "VERIFYING" });
+      expect(result).toMatchObject({ outcome: "recovery_required", heartbeatRecorded: false, leaseExpiresAt: null });
+      expect(prismaMocks.queryRaw).toHaveBeenCalledTimes(2);
+      for (const [query] of prismaMocks.queryRaw.mock.calls) {
+        expect(query.strings.join(" ")).toMatch(/FROM "CourseSupportBatch"[^;]+FOR UPDATE[^;]+clock_timestamp\(\)/i);
+        expect(query.values).toContain("batch-1");
+      }
+      expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])("never writes after a timed-out operation read (writer %s)", async writer => {
+    const controller = new AbortController();
+    prismaMocks.batchFindFirst.mockImplementationOnce(async () => {
+      controller.abort(new Error("renewal timed out"));
+      return { ...ownedBatch(), summary: { branch, plannedPaths: writer ? ["src/lib/provider.ts"] : [] } };
+    });
+    await expect(renewCourseSupportBatchOperationLease({ batchId: "batch-1", ownerThreadId: "owner-thread",
+      leaseToken: "lease-1", now, signal: controller.signal })).rejects.toThrow("renewal timed out");
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+    expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
+  });
+
+  it("stops before writing when the operation times out waiting for its row", async () => {
+    const controller = new AbortController();
+    prismaMocks.batchFindFirst.mockResolvedValue({ ...ownedBatch(), summary: { branch, plannedPaths: [] } });
+    prismaMocks.queryRaw.mockImplementationOnce(async () => {
+      controller.abort(new Error("renewal timed out"));
+      return [{ now }];
+    });
+    await expect(renewCourseSupportBatchOperationLease({ batchId: "batch-1", ownerThreadId: "owner-thread",
+      leaseToken: "lease-1", now, signal: controller.signal })).rejects.toThrow("renewal timed out");
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("renews a no-path operation lease without serializing against a checkout owner", async () => {
     prismaMocks.batchFindFirst.mockResolvedValue({
       status: "VERIFYING",
@@ -23880,7 +23928,7 @@ describe("course-support release heartbeat persistence", () => {
         ownerThreadId: "owner-thread",
         status: "VERIFYING",
         revision: 4,
-        leaseExpiresAt: { gte: now },
+        leaseExpiresAt: { gt: now },
       }),
       data: {
         heartbeatAt: now,
@@ -23889,7 +23937,7 @@ describe("course-support release heartbeat persistence", () => {
     });
     expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
     expect(prismaMocks.batchFindMany).not.toHaveBeenCalled();
-    expect(prismaMocks.queryRaw).not.toHaveBeenCalled();
+    expect(prismaMocks.queryRaw).toHaveBeenCalledOnce();
   });
 
   it("renews the same owner after a definite writer-lock refusal without repeating a transition", async () => {
@@ -24122,7 +24170,7 @@ describe("course-support release heartbeat persistence", () => {
       }),
     );
     expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
-    expect(prismaMocks.queryRaw).not.toHaveBeenCalled();
+    expect(prismaMocks.queryRaw).toHaveBeenCalledOnce();
   });
 
   it("records the release heartbeat after a definite writer refusal without repeating its transition", async () => {
@@ -24249,7 +24297,7 @@ describe("course-support release heartbeat persistence", () => {
     expect(result).toMatchObject({ outcome: "ready", heartbeatRecorded: true });
     expect(leaseMocks.withPostgresAdvisoryTextLease).not.toHaveBeenCalled();
     expect(prismaMocks.batchFindMany).not.toHaveBeenCalled();
-    expect(prismaMocks.queryRaw).not.toHaveBeenCalled();
+    expect(prismaMocks.queryRaw).toHaveBeenCalledOnce();
   });
 
   it("rechecks simulator ownership before extending an outdoor checkout lease", async () => {

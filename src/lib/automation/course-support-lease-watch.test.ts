@@ -117,6 +117,28 @@ describe("runCourseSupportLeaseWatch", () => {
     }
   );
 
+  it("cancels a pending read at the deadline without issuing a write or replay", async () => {
+    vi.useFakeTimers();
+    try {
+      const write = vi.fn();
+      const renew = vi.fn(async (signal: AbortSignal) => {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        signal.throwIfAborted();
+        write();
+        return { heartbeatRecorded: true };
+      });
+      const result = expect(runCourseSupportLeaseWatch({ maxMinutes: 5, renew }))
+        .rejects.toThrow("watch deadline");
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await result;
+      expect(renew).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("waits for an in-flight renewal to settle and rejects its late receipt without replay", async () => {
     let now = 0;
     const renew = vi.fn(async () => {
