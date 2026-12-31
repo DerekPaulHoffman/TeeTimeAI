@@ -7,6 +7,7 @@ import {
 import { browserFamily, calendarMaxAge, calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint as fingerprint } from "@/lib/simulators/source-fingerprint";
 import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+import { loadProgressReports } from "./progress-reports";
 import { calendarReaderTransition } from "@/lib/simulators/calendar-reader-transition";
 
 const db = vi.hoisted(() => ({
@@ -83,6 +84,16 @@ beforeEach(() => {
   db.$transaction.mockImplementation(async(callback)=>callback(db));
 });
 
+it("uses one shared read for coverage and never substitutes a later sample on failure",async()=>{
+  const row=offering(direct);
+  seed([report([direct])],[row],[run(direct)]);
+  const read=loadProgressReports(now);
+  expect((await loadScheduledSimulatorPairs(now,read)).has(row.courseId)).toBe(true);
+  expect((await read).latest?.simulators).toBe(1);
+  expect(await loadScheduledSimulatorPairs(now,Promise.resolve(null))).toEqual(new Map());
+  const queries=db.automationRun.findMany.mock.calls.filter(([q])=>q.where.promptVersion===progressVersion);
+  expect(queries).toHaveLength(1);
+});
 it("shows a new rental pair between reports without reusing pre-report proof or stale nominations",async()=>{
   const nomination=pending(local),row=offering(local),pair=run(local,+now-5000);
   const [item]=nomination.audit.pendingSimulatorChecks;

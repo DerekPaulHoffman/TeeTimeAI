@@ -9,8 +9,11 @@ vi.mock("@/lib/operator/auth", () => ({ getCurrentOperator: async () => ({ email
 vi.mock("@/lib/env", () => ({ hasClerkConfig: () => true }));
 vi.mock("@/lib/operator-notifications/config", () => ({ getOperatorNotificationConfig: () => null }));
 const report=vi.hoisted(()=>vi.fn().mockResolvedValue(null));
-vi.mock("@/lib/prisma", () => ({ prisma: { automationRun: { findFirst: report } } }));
-vi.mock("@/lib/operator/coverage", () => ({loadCoverage:async()=>null}));
+const coverage=vi.hoisted(()=>vi.fn().mockResolvedValue(null));
+vi.mock("@/lib/prisma", () => ({ prisma: { automationRun: {
+  findMany:async(args:unknown)=>[await report(args)],
+} } }));
+vi.mock("@/lib/operator/coverage", () => ({loadCoverage:coverage}));
 vi.mock("@/lib/operator/overview", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/operator/overview")>(),
   loadOperatorOverview: vi.fn()
@@ -94,6 +97,55 @@ it("shows the pending confirmation and later automatic recovery apart from origi
   report.mockResolvedValueOnce(verified);
   await show({});
   expect(screen.queryByText(/calendar recovered automatically/)).toBeNull();
+});
+it("shares the exact report read with overview coverage and reads just one on the responder tab",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(1000);
+  report.mockClear().mockResolvedValueOnce(row);
+  await show({},"overview");
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({take:2}));
+  expect((await coverage.mock.lastCall![1]).latest).toEqual(row.audit);
+  cleanup();
+  report.mockClear().mockResolvedValueOnce(row);
+  await show({});
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({take:1}));
+});
+it("shows each restored calendar once, separate from original first repairs",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(0), recovery={key:"shattuck",failed:+now-400000,
+    first:+now-180000,second:+now-96000,accepted:+now-80000};
+  const newer={...recovery,key:"mullys",accepted:+now-70000};
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,calendarReturns:[newer,recovery]}});
+  await show({});
+  const summary=screen.getByText("2 calendars restored · last 24h");
+  const details=summary.closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("The Shattuck");
+  expect(details.textContent).toContain("Mully’s");
+  expect(screen.getByText("0 today · 8 in 7 days")).toBeTruthy();
+  expect(screen.getByText("Run interrupted")).toBeTruthy();
+});
+it.each(["2026-12-25T05:01:00Z","2026-07-02T04:01:00Z"])("does not label a prior Eastern day's count as today at %s",async stamp=>{
+  const at=Date.parse(stamp);
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(at);
+  const row=receipt(+now-at+120000);
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,today:3}});
+  await show({});
+  expect(screen.getByText("3 yesterday · 8 in 7 days")).toBeTruthy();
+  expect(screen.queryByText(/3 today/)).toBeNull();
+});
+it("accepts a concurrent report commit only for a sample already checked at page load",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  for(const [age,delay,accepted] of [[1000,1,true],[-1,10,false],[1000,21,false],[1000,-1001,false]] as const){
+    vi.setSystemTime(now);
+    report.mockImplementationOnce(async()=>{
+      vi.setSystemTime(+now+20);
+      return {...receipt(age),completedAt:new Date(+now+delay)};
+    });
+    await show({});
+    expect(!!screen.queryByText("0 today · 8 in 7 days")).toBe(accepted);
+    cleanup();
+  }
 });
 it("warns on the overview even when dispatch is current and another interruption is present",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);

@@ -79,12 +79,14 @@ function officialMatches(html:string,identity:OutdoorPlaceIdentity,independentSi
   const visible=text(parse(html)),address=completeUSAddress(identity.address!);
   // A replacement must identify this venue on its own. A directory card,
   // sign-in wall or browser verification page is not an alternative site.
+  const separator=independentSite?/\s+(?:\||[•–—-])\s+/u:/\s+(?:\||[•–—])\s+/u;
+  const namesVenue=(heading:string)=>heading.split(separator).some(part=>key(part)===key(identity.name));
   if(independentSite && (gated || !titles.length ||
-      titles.some(title=>!title.split(/\s+(?:\||[•–—-])\s+/u).some(part=>key(part)===key(identity.name))) ||
-      headings.some(heading=>heading.split(/\s+(?:\||[•–—-])\s+/u).some(part=>
+      titles.some(title=>!namesVenue(title)) ||
+      headings.some(heading=>heading.split(separator).some(part=>
         /\bgolf (?:club|course|center|links|resort)s?\b/iu.test(part) && key(part)!==key(identity.name))) ||
       /\b(?:sign[ -]?in|log[ -]?in|captcha|recaptcha|turnstile|checking your browser|verify (?:that )?you(?: are|'re) human|access denied|security (?:verification|check)|waiting room|just a moment)\b/iu.test(visible)))return false;
-  if(!address||!headings.some(heading=>heading.split(/\s+(?:\||[•–—])\s+/u).some(part=>key(part)===key(identity.name))))return false;
+  if(!address||!headings.some(namesVenue))return false;
   const expected=locationKey(`${address.street} ${address.locality} ${address.region} ${address.postalCode}`);
   return (` ${locationKey(visible)} `).includes(` ${expected} `)&&
     /\b(?:public|municipal) golf (?:course|club)\b|\bopen to (?:the )?public\b/iu.test(visible)&&

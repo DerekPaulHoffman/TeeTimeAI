@@ -8,7 +8,7 @@ import { enrollReviewedCalendars } from "@/lib/automation/responder-calendar-enr
 import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress, overrunObservationAllowed,
   originalCalendarEvidence, progressCalendarStatus, progressVersion, rosterSchema, sampleSchema, sampleWindow,
-  calendarReturnWindow, verifiedCalendarReturn } from "@/lib/automation/responder-progress";
+  calendarHistoryLimit, calendarReturnWindow, verifiedCalendarReturns } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
@@ -63,7 +63,7 @@ async function main(){
   ]);
   const proofUntil=new Date();
   const cohort=createHash("sha256").update(JSON.stringify(roster)).digest("hex");
-  const [worker,outdoor,last,proofs,restoration]=await Promise.all([
+  const [worker,outdoor,last,proofs,restorations]=await Promise.all([
     prisma.automationWorkerState.findUnique({where:{workerKey:"course-support-responder"}}),
     prisma.course.findMany({where:{id:{in:roster.outdoor}},select:{id:true,updatedAt:true,isPublic:true,providerFamilyKey:true,
       automationEligibility:true,monitoringMode:true,bookingAccessMode:true,intelligenceVerifiedAt:true,
@@ -79,14 +79,14 @@ async function main(){
         ...roster.simulators.map(id=>({audit:{path:["offeringId"],equals:id}}))]},
       orderBy:{id:"asc"},take:128,...(cursor?{cursor:{id:cursor},skip:1}:{}),
       select:{id:true,startedAt:true,outcome:true,audit:true,completedAt:true,promptVersion:true,runtimeVersion:true}})),
-    // Read one indexed event on the scheduled pass. Keep the operator request
-    // cheap and never substitute an older event when the newest is stale.
-    prisma.automationRun.findFirst({where:{promptVersion:calendarRestorationVersion,
+    // Bound history on the scheduled pass. Operator requests read the saved
+    // summaries without looking up individual venues or restoration events.
+    prisma.automationRun.findMany({where:{promptVersion:calendarRestorationVersion,
       outcome:calendarRestorationOutcome,status:"COMPLETED",
       startedAt:{gte:new Date(+proofUntil-calendarReturnWindow-90_000),lte:proofUntil},completedAt:{lte:proofUntil}},
-      orderBy:[{startedAt:"desc"},{id:"desc"}],
+      orderBy:[{startedAt:"desc"},{id:"desc"}],take:calendarHistoryLimit+1,
       select:{startedAt:true,completedAt:true,status:true,outcome:true,audit:true,promptVersion:true,runtimeVersion:true}})
-      .catch(()=>null),
+      .catch(()=>[]),
   ]);
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
@@ -111,7 +111,7 @@ async function main(){
   const receipts=proofs.flatMap(p=>{const receipt=verifyRecoveryReceipt(p,checked,probes);return receipt?[receipt]:[];});
   const snapshots=calendars.map(o=>({offering:o,calendar:o.publicCalendar}));
   const calendarStatus=progressCalendarStatus(snapshots,checked,previous?.checked);
-  const calendarReturn=verifiedCalendarReturn(snapshots,restoration,checked);
+  const calendarReturns=verifiedCalendarReturns(snapshots,restorations,checked);
   const nativeReader=apply ? nativeReaderProgress({expected:runtimeVersion,checked,previous:previous?.nativeReader,
     versions:calendarStatus.healthy?calendars.map(o=>o.publicCalendar?.readerVersion):[]},isReleaseAncestor) : undefined;
   const verifiedOutdoor=outdoor.filter(o=>receipts.some(p=>p.courseId===o.id));
@@ -196,7 +196,7 @@ async function main(){
     dispatch,...(completions.length?{interveningDispatches:completions}:{}),
     chrome:readerGaps.chrome,calendars:calendarStatus.calendars,nativeReader,
     ...(!calendarStatus.healthy ? {calendarActivity:calendarStatus.calendarActivity} : {}),
-    ...(calendarReturn?{calendarReturn}:{}),
+      ...(calendarReturns.length?{calendarReturns}:{}),
     worktrees:readdirSync(root).filter(n=>/^support-[a-f0-9-]{36}$/.test(n)).length,
     freeGB:Math.floor(disk.bavail*disk.bsize/2**30),
     removed:read("storage.log").split(/\r?\n/).filter(line=>line.endsWith(" removed") &&

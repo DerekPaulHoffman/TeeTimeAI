@@ -1,8 +1,7 @@
 import type { SimulatorCalendar } from "@prisma/client";
 import type { MonitoringPair } from "@/lib/automation/monitoring-pairs";
 import {
-  healthyProgressCalendar, maxSampleGap, originalCalendarEvidence, progressVersion,
-  sampleSchema, type Progress,
+  healthyProgressCalendar, maxSampleGap, originalCalendarEvidence, type Progress,
 } from "@/lib/automation/responder-progress";
 import { recurringHistoryLimit } from "@/lib/automation/responder-progress-recurring";
 import { readSimulatorSnapshot } from "@/lib/automation/responder-simulator-snapshot";
@@ -14,22 +13,13 @@ import { prisma } from "@/lib/prisma";
 import { browserFamily, calendarLeaseMs } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
 import { previousCalendarReads, type TransitionCandidate } from "@/lib/simulators/calendar-reader-transition";
+import { loadProgressReports, type ProgressReports } from "./progress-reports";
 
 type Offering = RevalidationCurrentOffering & { publicCalendar: SimulatorCalendar | null };
-type Report = { startedAt: Date; completedAt: Date | null; audit: unknown };
 
-function report(row: Report | undefined, cutoff: number, read?: { start: number; end: number }) {
-  const sample = sampleSchema.safeParse(row?.audit).data;
-  // A progress sample can be committed while this query is in flight. Only
-  // its write may cross the cutoff. The sample and all provider observations
-  // must already exist at the original cutoff. Never backfill older reports.
-  const concurrentWrite = read && row?.completedAt &&
-    +row.completedAt >= read.start && +row.completedAt <= read.end;
-  if (!row?.completedAt || !sample?.venueCoverage || sample.evidenceVersion !== 6 ||
-      !/^[a-f0-9]{64}$/.test(sample.cohort) || sample.checked !== +row.startedAt ||
-      sample.checked > +row.completedAt || sample.checked > cutoff ||
-      (+row.completedAt > cutoff && !concurrentWrite) ||
-      cutoff - sample.checked > maxSampleGap) return null;
+function report(sample: Progress | null | undefined, cutoff: number) {
+  if (!sample?.venueCoverage || sample.evidenceVersion !== 6 ||
+      !/^[a-f0-9]{64}$/.test(sample.cohort) || sample.checked > cutoff || cutoff - sample.checked > maxSampleGap) return null;
   const { simulators, outdoor } = sample.venueCoverage;
   if (new Set(simulators).size !== simulators.length || simulators.some(id => outdoor.includes(id))) return null;
   return sample;
@@ -100,17 +90,12 @@ async function scheduledRentals(rows: Offering[], now: Date, pairs: Map<string, 
 /** The scheduled reports nominate individual original offerings. Only current
  * provider observations can establish coverage, independently of the number
  * of venues counted or unrelated interruptions in the seven-day streak. */
-export async function loadScheduledSimulatorPairs(now: Date): Promise<Map<string, MonitoringPair>> {
+export async function loadScheduledSimulatorPairs(now: Date, progress?: ProgressReports): Promise<Map<string, MonitoringPair>> {
   const pairs = new Map<string, MonitoringPair>();
-  const start = Date.now();
-  const reports = await prisma.automationRun.findMany({
-    where: { promptVersion: progressVersion, status: "COMPLETED" },
-    orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 2,
-    select: { startedAt: true, completedAt: true, audit: true },
-  });
-  const latest = report(reports[0], +now, { start, end: Date.now() });
+  const reports = await (progress ?? loadProgressReports(now));
+  const latest = report(reports?.latest, +now);
   if (!latest?.venueCoverage) return pairs;
-  const previous = report(reports[1], latest.checked);
+  const previous = report(reports?.previous, latest.checked);
   // If the first new observation was sampled before its confirmation, the
   // latest report still nominates the rolling calendar, but no longer lists
   // it as verified. Retain the prior membership only across that transition.

@@ -93,6 +93,7 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
   const candidates=new Set<string>();
   let loginButton=false;
   let rates:string|undefined;
+  let requireRatesConfirmation=false;
   function inspect(page:ReturnType<typeof inspectSignInPage>, current:string) {
     if(page.ambiguous)return false;
     const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
@@ -112,17 +113,22 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
     // A rates page can repeat its own navigation beside the booking button.
     // Never follow a second rates URL or accept a frame as navigation.
     if(current===rates && ratesNavigation(page.links,current))targets.delete(current);
-    if(accounts.size>1 || targets.size>1)return false;
+    if(accounts.size>1 || targets.size>2)return false;
+    // A public button may appear next to a link to the course's own
+    // rates page. That page must independently repeat the same button.
+    if(current===rates && requireRatesConfirmation && targets.size!==1)return false;
     for(const url of targets) {
       const u=new URL(url);
       if(url===root.origin+u.pathname && /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname)) {
         if((rates && url!==rates) || !ratesNavigation(page.links,url))return false;
         rates=url;
+        if(targets.size===2)requireRatesConfirmation=true;
         continue;
       }
       if(u.protocol!=="https:" || u.origin===root.origin || !hints.urls.includes(url) ||
           !page.links.some(l=>l.url===url && button.test(l.label)))return false;
       candidates.add(url);
+      if(candidates.size>1)return false;
     }
     return true;
   }

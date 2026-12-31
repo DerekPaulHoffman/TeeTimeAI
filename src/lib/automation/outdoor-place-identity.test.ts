@@ -15,6 +15,16 @@ function readers(value:unknown=place(),official=html()){
   return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
 }
 describe("bounded exact outdoor place identity inspection",()=>{
+  it.each(["title","h1"])("accepts a spaced title separator on an independent venue %s",async tag=>{
+    const h=html().replace(/<title>.+?<\/title>/,"").replace(/<h1>.+?<\/h1>/,
+      "<"+tag+">Five-Hole Golf Course - Official Site</"+tag+">");
+    const check=(body:string)=>inspectOutdoorPlaceIdentity(identity,{...readers(place(),body),independentOmahaSite:true});
+    expect(await check(h)).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:"https://course.example/"});
+    for(const other of [h.replace("100 Main","200 Main"),h.replace("Official Site","Other Golf Club"),
+      h.replace("Official Site","Sign in"),h.replace("Five-Hole","Five-Other")]){
+      expect(await check(other)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    }
+  });
   it.each(["https://parks.omaha.gov/golf-course/","http://parks.cityofomaha.org/venues/","https://www.parks.omaha.gov/",
     "https://course.example/login.php","https://course.example/challenge/start","https://town.cps.golf/"])(
     "never requests a city, booking or gated page during independent site recovery (%s)",async websiteUri=>{

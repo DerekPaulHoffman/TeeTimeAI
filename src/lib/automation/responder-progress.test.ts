@@ -3,7 +3,7 @@ import { accountForVenues, calendarActivitySummary, canEnrollReviewedCalendars, 
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
-import { calendarReturnSummary, verifiedCalendarReturn } from "./responder-progress";
+import { calendarReturnSummary, calendarReturnSummaries, verifiedCalendarReturn, verifiedCalendarReturns } from "./responder-progress";
 import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 
 const t=Date.parse("2026-12-24T03:00:00Z");
@@ -358,6 +358,30 @@ it("reports an outage and one good read separately from a verified return withou
   expect(calendarReturnSummary(reported,t)).toEqual({name:"Concord",at:t-90000});
   expect(calendarReturnSummary(reported,t+maxSampleGap+1)).toBeNull();
   expect(calendarReturnSummary({...reported,calendarActivity:pending.calendarActivity},t)).toBeNull();
+  const other={...offering,id:ids[1],providerMetadata:{calendar:"berlin"},
+    bookingUrl:calendars.berlin.booking,evidenceUrl:calendars.berlin.booking};
+  const otherSource=getSimulatorOfferingSourceFingerprint(other);
+  const both=[...rows,{offering:other,calendar:{...calendar,offeringId:other.id,sourceFingerprint:otherSource}}];
+  const berlin={...run,completedAt:new Date(t-80000),
+    audit:{...audit,offeringId:other.id,key:"berlin",source:otherSource}};
+  const recoveries=verifiedCalendarReturns(both,[run,berlin],t);
+  expect(recoveries.map(r=>r.key)).toEqual(["berlin","concord"]);
+  const fresh=sampleSchema.parse(measure({...tick(),calendarReturns:recoveries,unhealthyGap:true},null));
+  expect(fresh).toMatchObject({today:0,week:0,since:null,interruptions:["Monitoring interruption since last report"]});
+  expect(calendarReturnSummaries(fresh,t)).toEqual([{name:"Berlin",at:t-80000},{name:"Concord",at:t-90000}]);
+  expect(calendarReturnSummaries({...fresh,calendarActivity:pending.calendarActivity},t)).toEqual([{name:"Berlin",at:t-80000}]);
+  expect(calendarReturnSummaries(fresh,t+maxSampleGap+1)).toEqual([]);
+  expect(calendarReturnSummaries(sampleSchema.parse({...fresh,calendarReturns:[...recoveries,recoveries[0]]}),t)).toEqual([]);
+  expect(calendarReturnSummaries({...fresh,calendarReturns:[],calendarReturn},t)).toEqual([]);
+  expect(calendarReturnSummaries(reported,t)).toEqual([{name:"Concord",at:t-90000}]);
+  const blocked={...run,startedAt:new Date(t-88000),audit:{...audit,revision:99}};
+  expect(verifiedCalendarReturns(both,[run,berlin,blocked],t).map(r=>r.key)).toEqual(["berlin"]);
+  expect(verifiedCalendarReturns(both,[run,berlin,{...blocked,audit:{key:"concord"}}],t)
+    .map(r=>r.key)).toEqual(["berlin"]);
+  expect(verifiedCalendarReturns(both,[run,berlin,{...blocked,audit:{key:"mullys"}}],t)).toEqual(recoveries);
+  expect(verifiedCalendarReturns(both,[run,berlin,run],t).map(r=>r.key)).toEqual(["berlin"]);
+  expect(verifiedCalendarReturns(both,[run,berlin,{...blocked,startedAt:new Date(t-188000)}],t)).toEqual(recoveries);
+  expect(verifiedCalendarReturns(both,Array.from({length:65},()=>run),t)).toEqual([]);
   for(const patch of [{offeringId:"wrong"},{source:"f".repeat(64)},{revision:8},{key:"berlin"},{version:"c".repeat(40)},
     {current:audit.previous},{previous:audit.lastFailureAt},{failureRunId:""},{failure:"OTHER"}])
     expect(verifiedCalendarReturn(rows,{...run,audit:{...audit,...patch}},t)).toBeUndefined();

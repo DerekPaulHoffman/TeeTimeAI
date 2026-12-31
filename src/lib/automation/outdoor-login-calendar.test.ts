@@ -35,6 +35,33 @@ function publicPages(home:string,child:string,prices:string,finalRates=rates) {
   return vi.fn(async(url:string)=>url===rates?{finalUrl:finalRates,html:prices}:source(url));
 }
 
+it.each(["home","details","both"])("verifies a shared public button beside rates navigation on %s",async where=>{
+  const link=ratesLink+button(sheet);
+  const home=homepage+button(login)+(where==="details"?"":link);
+  const child=details+button(login)+(where==="home"?"":link);
+  const read=publicPages(home,child,details+ratesLink+button(sheet)),provider=directory();
+  expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,rates]);
+  read.mockClear();
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,rates]);
+  read.mockClear();
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toMatchObject({
+    signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,rates]);
+  expect(provider).toHaveBeenCalledOnce();
+});
+it("never promotes a competing or unconfirmed public button beside rates navigation",async()=>{
+  const home=homepage+button(login)+ratesLink+button(sheet),provider=directory();
+  for(const prices of ["",button(login),button(sheet+"2"),button(sheet,"Members only"),
+    "<div hidden>"+button(sheet)+"</div>",button(sheet)+"Access denied",button(sheet)+button(site+"tee-times/")]){
+    const read=publicPages(home,details+button(login),details+ratesLink+prices);
+    expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it.each([true,false])("rechecks named details and a linked public rates page with a saved sign-in %s",async saved=>{
   const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
   const home=homepage.replace(address,"")+button(login)+(saved?ratesLink:"");

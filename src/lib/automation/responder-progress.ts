@@ -90,6 +90,8 @@ export const sampleSchema = z.object({
   nativeReader:nativeReaderSchema.optional(),
   calendarActivity:z.array(calendarAttempt).max(8).optional(),
   calendarReturn:calendarReturn.optional(),
+  calendarReturns:z.array(calendarReturn).max(calendarKey.options.length)
+    .refine(rows=>new Set(rows.map(r=>r.key)).size===rows.length).catch([]).optional(),
   readerGapCheckedAt:z.number().positive().optional(),
   readerObservedAt:z.number().int().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
@@ -105,6 +107,17 @@ export const sampleSchema = z.object({
     evidenceVersion:evidenceVersion.optional()}).optional(),
 });
 export type Progress = z.infer<typeof sampleSchema>;
+
+// A report can finish saving while the page reads it. Only its commit
+// may cross the cutoff. Never borrow observations from a later sample.
+export function progressSampleAt(row:{startedAt:Date;completedAt:Date|null;audit:unknown}|null|undefined,
+    cutoff:number,read?:{start:number;end:number}) {
+  if(!row?.completedAt)return null;
+  const sample=sampleSchema.safeParse(row.audit).data;
+  const concurrent=read && +row.completedAt>=read.start && +row.completedAt<=read.end;
+  return sample && sample.checked===+row.startedAt && sample.checked<=cutoff &&
+    sample.checked<=+row.completedAt && (+row.completedAt<=cutoff || concurrent) ? sample : null;
+}
 
 const outdoorPending="Outdoor courses awaiting paired checks or current source watches";
 const simulatorPending="Simulator venues awaiting paired checks";
@@ -178,12 +191,16 @@ export function calendarActivitySummary(sample:Progress,now:number) {
 }
 
 export const calendarReturnWindow=24*60*minute;
-export function calendarReturnSummary(sample:Progress,now:number) {
-  const r=sample.calendarReturn;
+export function calendarReturnSummary(sample:Progress,now:number,r=sample.calendarReturn) {
   if(!r || sample.evidenceVersion!==6 || now<sample.checked || now-sample.checked>maxSampleGap ||
       r.accepted>sample.checked || now-r.accepted>calendarReturnWindow ||
       sample.calendarActivity?.some(a=>a.key===r.key && (a.failure || a.awaitingConfirmation))) return null;
   return {name:venueNames[r.key],at:r.accepted};
+}
+
+export function calendarReturnSummaries(sample:Progress,now:number) {
+  const rows=sample.calendarReturns??(sample.calendarReturn?[sample.calendarReturn]:[]);
+  return rows.flatMap(r=>calendarReturnSummary(sample,now,r)??[]).sort((a,b)=>b.at-a.at);
 }
 
 /** Only fresh, fully validated calendar observations can prove an update.
@@ -311,13 +328,13 @@ export function accountForVenues(roster:{outdoor:string[];simulators:string[]},e
     ...(pendingSimulatorChecks.length?{pendingSimulatorChecks}:{})};
 }
 
+export const repairDay = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"}).format;
 export function countRecoveries(entries: Entry[], checked:number) {
   const confirmed=entries.filter(e=>confirmedRecovery(e,checked));
-  const date = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"}).format;
   return {
     outdoor:confirmed.filter(e=>e.kind==="outdoor").length,
     simulators:confirmed.filter(e=>e.kind==="simulator").length,
-    today:confirmed.filter(e=>date(e.firstRepair??e.proof!)===date(checked)).length,
+    today:confirmed.filter(e=>repairDay(e.firstRepair??e.proof!)===repairDay(checked)).length,
     week:confirmed.filter(e=>checked-(e.firstRepair??e.proof!)<7*86400000).length,
     regressions:entries.filter(e=>{
       const repaired=e.firstRepair??e.proof;
@@ -384,10 +401,39 @@ type CalendarSnapshot={offering:CourseOffering & {course:{timeZone:string}};cale
 
 // A reader returning after an outage is operational history, separate from
 // incident resolutions, original-venue repair totals and continuity evidence.
-export function verifiedCalendarReturn(rows:readonly CalendarSnapshot[],run:{
+type RestorationRun={
   promptVersion:string;outcome:string|null;status:string;runtimeVersion:string|null;
   startedAt:Date;completedAt:Date|null;audit:unknown;
-}|null,checked:number) {
+};
+
+export const calendarHistoryLimit=64;
+const restorationBinding=z.object({
+  offeringId:z.string().min(1).max(128).optional().catch(undefined),
+  key:calendarKey.optional().catch(undefined),
+});
+// Select the newest event for each offering BEFORE checking its proof. A
+// failed validation or a tie cannot uncover an earlier event for that venue.
+export function verifiedCalendarReturns(rows:readonly CalendarSnapshot[],runs:readonly RestorationRun[],checked:number) {
+  if(runs.length>calendarHistoryLimit)return [];
+  const candidates=runs.map(run=>({run,binding:restorationBinding.safeParse(run.audit).data}));
+  const returns=rows.flatMap(({offering})=>{
+    const key=eligibleCalendar(offering,offering.course.timeZone,new Date(checked));
+    if(!key)return [];
+    // Even a malformed newer receipt can veto the same venue. An unrelated
+    // failure cannot erase a different calendar's independently verified pair.
+    const history=candidates.filter(({binding})=>binding?.offeringId===offering.id || binding?.key===key)
+      .map(({run})=>run);
+    if(!history.length || history.some(r=>!Number.isFinite(+r.startedAt)))return [];
+    const [latest,next]=history.sort((a,b)=>+b.startedAt-+a.startedAt);
+    if(next && +next.startedAt===+latest.startedAt)return [];
+    const verified=verifiedCalendarReturn(rows,latest,checked);
+    return verified?.key===key ? verified : [];
+  });
+  return returns.filter(r=>returns.filter(other=>other.key===r.key).length===1)
+    .sort((a,b)=>b.accepted-a.accepted);
+}
+
+export function verifiedCalendarReturn(rows:readonly CalendarSnapshot[],run:RestorationRun|null,checked:number) {
   if(!run || run.status!=="COMPLETED" || run.promptVersion!==calendarRestorationVersion ||
       run.outcome!==calendarRestorationOutcome || !releaseSha.safeParse(run.runtimeVersion).success ||
       !run.completedAt || +run.completedAt>checked || checked-+run.completedAt>calendarReturnWindow) return;

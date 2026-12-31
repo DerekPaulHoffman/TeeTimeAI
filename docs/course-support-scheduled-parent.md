@@ -111,6 +111,14 @@ appears. The reader may spend up to twelve seconds waiting for the exact
 venue name when there is spare time. It still checks the street address
 and dated sheet in the same visit and keeps the original deadline.
 
+The report lists each calendar that recovered in the last 24 hours and
+is still healthy. Validate the newest restoration for each venue against
+the live calendar. A new failure or an ambiguous latest event removes that
+venue from the list until a new pair is verified. A restoration leaves
+both the original 35 first-repair counts and interruption history intact.
+The overview reads the same report once for its totals and coverage. The
+daily count uses Eastern time, including across midnight.
+
 Spokane County lists three public courses on one booking service. The
 responder checks each named course independently, including MeadowWood
 when it is present only on the larger outdoor roster. Within one sweep,
@@ -127,6 +135,9 @@ restrictions, CAPTCHA and human decisions keep their existing protections.
 For a public site that leads to sign-in, the scheduled reader may follow
 the site's own course details and one explicitly linked rates page. It
 stops on conflicting courses, addresses, calendars or access notices.
+If a booking button appears beside the rates link, that public page
+must repeat the exact same destination. The reader independently checks
+the venue with the provider before testing availability.
 After two signed Omaha directory access notices, a changed website on the
 same Google Place can trigger a source review. The new site must independently
 confirm the public course and full address. Keep the prior URL as evidence.

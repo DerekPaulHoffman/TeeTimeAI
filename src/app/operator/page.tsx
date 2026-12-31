@@ -1,6 +1,7 @@
-import { prisma } from "@/lib/prisma";
+import { loadProgressReports } from "@/lib/operator/progress-reports";
 import { AUTOMATION_WORKERS, isAutomationWorkerOverdue } from "@/lib/automation/worker-state";
-import { calendarActivitySummary, calendarReturnSummary, maxSampleGap, ownerReviewMessage, progressVersion, sampleSchema, type Progress } from "@/lib/automation/responder-progress";
+import { calendarActivitySummary, calendarReturnSummaries, maxSampleGap, ownerReviewMessage,
+  repairDay, type Progress } from "@/lib/automation/responder-progress";
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
@@ -89,16 +90,11 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
     ? params.tab! : params.courseView || params.issue || params.q || params.state ? "responder" : "overview";
   const days = parseOperatorRange(params.range);
   const now = new Date();
-  const [overview,coverage,progress] = await Promise.all([loadOperatorOverview({ days,now,tab }),
-    tab==="overview" || tab==="coverage" ? loadCoverage(now) : null,
-    tab==="overview" || tab==="responder" ? prisma.automationRun.findFirst({
-      where:{promptVersion:progressVersion,status:"COMPLETED"}, orderBy:{startedAt:"desc"},
-      select:{startedAt:true,completedAt:true,audit:true}
-    }).then(row=>{
-      const sample=sampleSchema.safeParse(row?.audit).data;
-      return row?.completedAt && sample && sample.checked===+row.startedAt &&
-        +row.completedAt>=sample.checked && +row.completedAt<=+now ? sample : null;
-    }).catch(()=>null) : null]);
+  const reports=tab==="overview" || tab==="responder"
+    ? loadProgressReports(now,tab==="overview"?2:1).catch(()=>null) : undefined;
+  const [overview,coverage,history] = await Promise.all([loadOperatorOverview({ days,now,tab }),
+    tab==="overview" || tab==="coverage" ? loadCoverage(now,reports) : null, reports]);
+  const progress=history?.latest??null;
   const filters = {
     diagnostic: parseCourseDiagnosticFilter(params.issue),
     query: params.q?.trim().slice(0, 80) ?? "",
@@ -126,23 +122,32 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
   if (!sample) return <p>No verified responder report is available. Check worker health below.</p>;
   const stale=sample.checked>now || now-sample.checked>maxSampleGap;
   const activity=calendarActivitySummary(sample,now);
-  const restored=calendarReturnSummary(sample,now);
+  const restored=calendarReturnSummaries(sample,now);
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
   const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
     minutes>=60?Math.floor(minutes/60)+"h "+minutes%60+"m":minutes+"m";
   return <div className="responder-progress">
     <div><strong>Original 35 venues</strong>
-      <span>{sample.reviewedOutdoor} outdoor and {sample.reviewedSimulators} simulator sources checked</span>
-      {!stale && sample.watchedLimits && <span>{sample.watchedLimits.length} outdoor limits confirmed and watched
-        {sample.classifiedOutdoor ? " · "+sample.classifiedOutdoor+" classified":""} · {sample.unverifiedOutdoor} under review</span>}</div>
+      <span>{sample.reviewedOutdoor+sample.reviewedSimulators} sources reviewed</span>
+      {!stale && sample.watchedLimits && <>
+        {sample.watchedLimits.length>0 && <span>{sample.watchedLimits.length} outdoor {sample.watchedLimits.length===1?"site":"sites"} scheduled for recheck</span>}
+        {!!sample.classifiedOutdoor && <span>{sample.classifiedOutdoor} classified</span>}
+        {!!sample.unverifiedOutdoor && <span>{sample.unverifiedOutdoor} under review</span>}
+      </>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Awaiting current counts":
       sample.outdoor+" of 27 outdoor · "+sample.simulators+" of 8 indoor"}</strong>
-      <span>Two checks confirmed at last report · {sample.regressions} regressed</span>
+      <span>Monitoring requires two successful checks</span>
+      {sample.regressions>0 && <span>{sample.regressions} lost coverage</span>}
       {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader at last report</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":
-      sample.today+" today · "+sample.week+" in 7 days"}</strong>
-      <span>First repairs still working among the original 35 venues</span>
-      {restored && <span>{restored.name} calendar recovered automatically · Two checks confirmed {formatDateTime(new Date(restored.at))}</span>}
+      sample.today+(repairDay(sample.checked)===repairDay(now)?" today":" yesterday")+" · "+sample.week+" in 7 days"}</strong>
+      <span>First repairs still working at last report</span>
+      {restored.length===1 && <span>{restored[0].name} calendar recovered automatically · Two checks confirmed {formatDateTime(new Date(restored[0].at))}</span>}
+      {restored.length>1 && <details className="calendar-recoveries">
+        <summary>{restored.length} calendars restored · last 24h</summary>
+        <span>Each passed two automatic checks.</span>
+        {restored.map(r=><span key={r.name}>{r.name} · {formatDateTime(new Date(r.at))}</span>)}
+      </details>}
       {activity && <span>{activity.recent ? "Recent calendar reader activity" : "Calendar reader activity at last report"}
         {activity.failed.length>0 && <> · Failed checks at {activity.failed.join(", ")}</>}
         {activity.confirming && <> · Waiting for a second check at {activity.confirming.join(", ")}</>}

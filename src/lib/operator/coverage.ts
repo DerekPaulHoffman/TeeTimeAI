@@ -4,6 +4,7 @@ import { outdoorReaderReconfirmationCampaignStart } from "./reader-reconfirmatio
 import { currentReaderRechecks } from "./outdoor-sheet-recheck";
 import { loadOutdoorQueue, type QueueDisposition } from "./outdoor-queue";
 import { loadScheduledSimulatorPairs } from "./scheduled-simulator-coverage";
+import type { ProgressReports } from "./progress-reports";
 import { currentPair, currentSimulatorSources, monitoringHistory, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 
 export type Evidence = {
@@ -48,7 +49,7 @@ function restricted(row: Evidence) {
   return row.access === "NOT_PUBLIC" || row.access === "MEMBERS_ONLY";
 }
 
-export async function loadCoverage(now: Date) {
+export async function loadCoverage(now: Date, progress?: ProgressReports) {
   const since = new Date(now.getTime() - 60 * 86400000);
   const [dispatch, rows, speed, history, queue, simulatorPairs] = await Promise.all([
     prisma.$queryRaw<{ completedAt: Date }[]>`
@@ -140,7 +141,7 @@ export async function loadCoverage(now: Date) {
         GROUP BY s.id) t GROUP BY source`,
     monitoringHistory(prisma, now, currentSimulatorSources(prisma)),
     loadOutdoorQueue(now),
-    loadScheduledSimulatorPairs(now).catch(() => new Map<string, MonitoringPair>()),
+    loadScheduledSimulatorPairs(now,progress).catch(() => new Map<string, MonitoringPair>()),
   ]);
   const confirmed = new Map<string,MonitoringPair>();
   const outdoor = rows.filter(row => row.mode === "OUTDOOR" && !restricted(row));
