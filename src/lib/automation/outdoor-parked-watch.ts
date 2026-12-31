@@ -22,6 +22,13 @@ export const noOutdoorBatch = Prisma.sql`NOT EXISTS (
   WHERE bi."courseId"=c.id AND (b.status IN ('CLAIMED','IMPLEMENTING','VERIFYING')
     OR b."verificationRuntimeHold" IS NOT NULL))`;
 
+// A dedicated FootGolf page can link to the same tee sheet as a regular
+// golf course. Check both live fields before reserving a background slot.
+// Never exclude a shared facility, a sibling or a corrected listing by URL alone.
+export const outdoorGolfSource=Prisma.sql`not (
+  c.name ~* '(^|[^a-z0-9_])footgolf([^a-z0-9_]|$)'
+  and coalesce(c.website,'') ~* '^https?://[a-z0-9.-]+/footgolf([-/]|$)')`;
+
 // Keep the read-only operator projection and the scheduled collector on the
 // same ownership boundary. A provider pause does not close the incident.
 export const parkedScope=Prisma.sql`e."eventType"='HUMAN_REVIEW_REQUESTED' and e.source='COURSE_SUPPORT_RESPONDER'
@@ -31,7 +38,7 @@ export const parkedScope=Prisma.sql`e."eventType"='HUMAN_REVIEW_REQUESTED' and e
       and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
       and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
       and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
-      and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
+      and ${outdoorGolfSource} and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
       and (c.website like 'https://%' or (c.website ~ '^http://[a-z0-9.-]+/$'
         and c."providerFamilyKey"='FOREUP' and c."detectedBookingUrl" ~ ${numberedTabPattern}))
       and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF')

@@ -299,6 +299,18 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       fromState:"AUTO_INVESTIGATING",toState:"ENGINEERING_VERIFICATION_NEEDED",message:"No provider work",
       audit:{stoppedBackgroundImplementation:true,reason:"ORCHESTRATION_RETRY_BUDGET_EXHAUSTED",cycle:parkedIncident.cycle}}});
     expect(await dueParkedSources(client)).toMatchObject([{id:parked.id}]);
+    const updateListing=async(name:string,website=parked.website)=>client.course.update({
+      where:{id:parked.id},data:{name,website,updatedAt:parked.updatedAt},
+    });
+    const footName="Memorial FOOTGOLF Course at City Park",footPage="https://example.org/footgolf-at-city-park/";
+    await updateListing(footName,footPage);
+    expect(await dueParkedSources(client)).toEqual([]);
+    for(const [name,website] of [["City Park Golf Course",footPage],[footName,"https://example.org/golf/"],
+      ["City Park Golf & FootGolf","https://example.org/"],["BarefootGolf Course",footPage]]) {
+      await updateListing(name,website);
+      expect(await dueParkedSources(client)).toMatchObject([{id:parked.id}]);
+    }
+    await updateListing(parked.name);
     const {sourceReviewKey,currentSourceKey}=await import("./outdoor-current-reviews");
     const savedKey=sourceReviewKey({id:parked.id,cycle:parkedIncident.cycle,website:parked.website});
     const matchesSource=()=>client.$queryRaw<{id:string}[]>`
@@ -332,6 +344,14 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const leads=await parkedSourceLeads(client);
     expect(leads).toMatchObject([{id:parked.id,url:record.url}]);
     expect((await scheduleOutdoorReviews(false,leads)).some(r=>r.courseId===parked.id)).toBe(true);
+    // Even a fresh local link cannot authorize this handoff for a different
+    // activity. Retain both the original receipt and the course's ownership.
+    await updateListing(footName,footPage);
+    expect(await parkedSourceLeads(client)).toEqual([]);
+    const footLead={...leads[0],name:footName,sourceWebsite:footPage};
+    expect((await scheduleOutdoorReviews(false,[footLead])).some(r=>r.courseId===parked.id)).toBe(false);
+    await updateListing(parked.name);
+    expect(await parkedSourceLeads(client)).toMatchObject([{id:parked.id,url:record.url}]);
     // A different provider's pause, an older revision or a URL hint from
     // disk must never reopen the existing sheet. A fresh matched pair can.
     record.url=parked.detectedBookingUrl!;
@@ -372,6 +392,9 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
       providerPause:true,reason:"RESERVATIONS_PAUSED",next:+parkedAt+30000+86400000,
     });
     expect((await parkedBookingPauses(client,[{id:parked.id,updatedAt:new Date()}],new Date())).size).toBe(0);
+    await updateListing(footName,footPage);
+    expect((await pauses()).size).toBe(0);
+    await updateListing(parked.name);
     record.url=previousUrl;
     await observe("PUBLIC_CALENDAR_FOR_REVIEW",35000);
     expect((await pauses()).size).toBe(0);

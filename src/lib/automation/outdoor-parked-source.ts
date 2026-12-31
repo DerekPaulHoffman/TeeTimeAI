@@ -7,7 +7,7 @@ import {tryScheduledRevalidationRead} from "./provider-request-lease";
 import {getKnownProviderFamilyForHostname} from "./provider-capabilities";
 import {outdoorSourceHints} from "./outdoor-source-report";
 import {calendarKey,numberedTabPattern} from "./outdoor-review-leads";
-import {parkedScope,parkedSourceVersion,noOutdoorBatch,upcomingSpring} from "./outdoor-parked-watch";
+import {outdoorGolfSource,parkedScope,parkedSourceVersion,noOutdoorBatch,upcomingSpring} from "./outdoor-parked-watch";
 export {parkedSourceVersion,noOutdoorBatch};
 
 // Stopped implementation assignments have no monitoring evidence. Revisit the
@@ -222,7 +222,7 @@ export async function parkedSourceLeads(db:Store) {
       and a."startedAt" between greatest(e."occurredAt",c."updatedAt") and a."completedAt"
       and c.website is not null and c."detectedBookingUrl" is not null and c."activeAccessRecipeId" is null
       and c."providerFamilyKey" in ('FOREUP','CHRONOGOLF') and m.state='ENGINEERING_VERIFICATION_NEEDED'
-      and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
+      and ${outdoorGolfSource} and ${noOutdoorBatch} and m."revalidationRequestedAt" is null
       and i.status='NEEDS_HUMAN' and i."engineeringOnly" and i."activeRealSearchCount"=0 and i."activeBatchId" is null
       and i."humanReviewReason"='AUTOMATION_STALLED' and i."decisionAt" is null and i.resolution is null and i."resolvedAt" is null
       and i.revision::text=a.audit->>'revision' and i.cycle::text=a.audit->>'cycle'

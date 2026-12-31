@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
 import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
 import { noOutdoorBatch, parkedSourceLeads } from "./outdoor-parked-source";
+import { outdoorGolfSource } from "./outdoor-parked-watch";
 import { alternateCalendarTab } from "./outdoor-review-leads";
 import { directoryFor, latestOmahaDirectoryRead, omahaDirectoryHint, priorOmahaPause } from "../local-reader/outdoor-directory";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
@@ -322,7 +323,7 @@ export async function scheduleOutdoorReviews(apply = false,
         and i.resolution is null and i."decisionAt" is null and i."resolvedAt" is null
         and i."humanReviewReason" in ('AUTOMATION_STALLED','SOURCE_UNVERIFIED','OTHER_TECHNICAL_LIMITATION')
         and m.state='ENGINEERING_VERIFICATION_NEEDED' and c."isPublic"
-        and ${noOutdoorBatch}
+        and ${outdoorGolfSource} and ${noOutdoorBatch}
         and (hint.unprocessed or not exists(select from "CourseMonitoringEvent" parked
           where parked."incidentId"=i.id and parked."courseId"=c.id and parked."occurredAt"=m."stateChangedAt"
             and parked."eventType"='HUMAN_REVIEW_REQUESTED' and parked.source='COURSE_SUPPORT_RESPONDER'

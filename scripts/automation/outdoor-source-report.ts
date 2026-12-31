@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prisma } from "@/lib/prisma";
+import { outdoorGolfSource } from "@/lib/automation/outdoor-parked-watch";
 import { collectOfficialSiteEvidence, readOfficialOutdoorPage } from "@/lib/automation/search-monitoring-discovery";
 import { followOutdoorSourceHints, outdoorSourceReportDue, outdoorSourceFacts, outdoorSemanticObservation, validOutdoorSemanticKey, type OutdoorSourceFacts } from "@/lib/automation/outdoor-source-report";
 import { isForeupMetadata } from "@/lib/adapters/foreup";
@@ -151,6 +152,7 @@ export async function runOutdoorSourceReport() {
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     WHERE c."isPublic" AND i.resolution IS NULL AND i."decisionAt" IS NULL
       AND i.status IN ('AUTO_INVESTIGATING','NEEDS_HUMAN') AND i."activeRealSearchCount"=0
+      AND ${outdoorGolfSource}
       AND (c.id=ANY(${ids}::text[]) OR (i."activeBatchId" IS NULL AND NOT EXISTS (
         SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
           AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)))
