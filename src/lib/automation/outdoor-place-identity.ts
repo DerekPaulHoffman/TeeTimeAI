@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {isIP} from "node:net";
 import {parse,type DefaultTreeAdapterMap} from "parse5";
 import {z} from "zod";
@@ -10,6 +11,25 @@ export type OutdoorPlaceIdentityResult={kind:"NO_CORROBORATED_VENUE"|"PLACE_WITH
   {kind:"MATCHING_OFFICIAL_WEBSITE";website:string};
 export type OutdoorPlaceIdentityDependencies={googleFetch?:typeof fetch;publicFetch?:typeof fetch;signal?:AbortSignal;deadlineAt?:Date;
   independentOmahaSite?:boolean};
+
+const placeId=(value:string|null)=>value?.trim().replace(/^places\//u,"")??null;
+
+// No website means the link report alone cannot distinguish two different
+// places. Bind only this lookup to its inputs, without storing another copy
+// of the address, coordinates or provider ID in the retry file.
+export function placeLookupStrategy(course:OutdoorPlaceIdentity & {updatedAt:Date}, version:string,
+    prior:{checked:number;fingerprint:string}|undefined) {
+  // Legacy lookups have no digest. Honor their original delay only while the
+  // saved course predates that check. Never downgrade an already bound key.
+  if(prior && +course.updatedAt<=prior.checked) {
+    try {
+      const fields=JSON.parse(prior.fingerprint);
+      if(Array.isArray(fields) && fields[6]===version)return version;
+    } catch { /* A malformed attempt cannot defer fresh research. */ }
+  }
+  const inputs=[placeId(course.googlePlaceId),course.name,course.address,course.latitude,course.longitude];
+  return version+"-"+createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+}
 const key=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
 const locationKey=(value:string)=>key(value.replace(/\b(?:drive|road|street|avenue|boulevard|lane|court|parkway|highway|circle|trail|terrace)\b/giu,
   word=>({drive:"dr",road:"rd",street:"st",avenue:"ave",boulevard:"blvd",lane:"ln",court:"ct",parkway:"pkwy",highway:"hwy",circle:"cir",trail:"trl",terrace:"ter"})[word.toLowerCase()]!));
@@ -107,7 +127,7 @@ function officialMatches(html:string,identity:OutdoorPlaceIdentity){
 export async function inspectOutdoorPlaceIdentity(input:OutdoorPlaceIdentity,deps:OutdoorPlaceIdentityDependencies={}):Promise<OutdoorPlaceIdentityResult>{
   const supplied=identitySchema.safeParse(input);if(!supplied.success)return {kind:"NO_CORROBORATED_VENUE"};
   const identity=supplied.data;
-  const id=identity.googlePlaceId?.trim().replace(/^places\//u,""),address=identity.address&&completeUSAddress(identity.address);
+  const id=placeId(identity.googlePlaceId),address=identity.address&&completeUSAddress(identity.address);
   if(!id||!/^[A-Za-z0-9_-]{10,200}$/u.test(id)||!address&&!literalAddress(identity.address)||identity.name.length<2||identity.name.length>200||
     !Number.isFinite(identity.latitude)||Math.abs(identity.latitude)>90||!Number.isFinite(identity.longitude)||Math.abs(identity.longitude)>180)
     return {kind:"NO_CORROBORATED_VENUE"};

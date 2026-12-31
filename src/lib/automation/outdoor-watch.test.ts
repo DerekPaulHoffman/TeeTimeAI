@@ -19,6 +19,10 @@ describe("scheduled source rechecks", () => {
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,ratesDay:15},source,0)?.message)
       .toBe("Online reservations are paused. The course lists December 15 as its usual closing date.");
+    expect(currentSourceWatch({...pause,springYear:2027},source,0)).toEqual({
+      message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",
+      checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
+    expect(currentSourceWatch({...pause,springYear:2027},source,1)).toBeUndefined();
     const annual={...watch,reason:"RECHECK_REOPENING" as const,seasonal:"WINTER_SCHEDULE" as const,ratesDay:15};
     expect(currentSourceWatch(annual,source,0)?.message).toContain("Current availability is unconfirmed.");
     expect(currentSourceWatch(annual,source,1)).toBeUndefined();

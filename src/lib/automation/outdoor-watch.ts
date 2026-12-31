@@ -35,7 +35,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
   return reason === "DIRECTORY_ACCESS_NOTICE" || reason === "DIRECTORY_READ_DENIED" || reason === "DIRECTORY_SERVER_DENIED";
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
-  seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number };
+  seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number; springYear?:number };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
   ACCESS_NOTICE: "The browser encountered a verification prompt.",
   STILL_LOADING: "The city page was still loading at the reader deadline.",
@@ -145,7 +145,9 @@ export function currentSourceWatch(
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
   let message = messages[row.reason];
-  if(row.providerPause && row.ratesDay)message+=" The course lists December "+row.ratesDay+" as its usual closing date.";
+  if(row.providerPause && row.springYear)
+    message="Closed for the season. The booking page says the course expects to reopen in spring "+row.springYear+".";
+  else if(row.providerPause && row.ratesDay)message+=" The course lists December "+row.ratesDay+" as its usual closing date.";
   if (row.reason === "DIRECTORY_SERVER_DENIED" && row.readDiagnostic)
     message = directoryDetails[row.readDiagnostic] + " The server received HTTP 403. Online booking status is unknown.";
   if (isDirectoryBarrier(row.reason) &&

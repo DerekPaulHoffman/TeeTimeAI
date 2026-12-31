@@ -7,7 +7,7 @@ import {tryScheduledRevalidationRead} from "./provider-request-lease";
 import {getKnownProviderFamilyForHostname} from "./provider-capabilities";
 import {outdoorSourceHints} from "./outdoor-source-report";
 import {calendarKey,numberedTabPattern} from "./outdoor-review-leads";
-import {parkedScope,parkedSourceVersion,noOutdoorBatch} from "./outdoor-parked-watch";
+import {parkedScope,parkedSourceVersion,noOutdoorBatch,upcomingSpring} from "./outdoor-parked-watch";
 export {parkedSourceVersion,noOutdoorBatch};
 
 // Stopped implementation assignments have no monitoring evidence. Revisit the
@@ -20,7 +20,7 @@ const site=(s:string)=>{
   if(u.protocol!=="https:" || u.username || u.password || u.port) throw Error("Invalid site");
   return u.hostname.replace(/^www\./,"");
 };
-type Source={name:string;website:string;booking:string};
+type Source={name:string;website:string;booking:string;timeZone?:string};
 type Row=Source & {id:string;incident:string;cycle:number;revision:number;event:string;updated:Date};
 const changed="PUBLIC_CALENDAR_FOR_REVIEW";
 const paused="PROVIDER_BOOKING_PAUSED";
@@ -45,33 +45,49 @@ export function parkedCalendarLink(source:Source,html:string,landing:string) {
 }
 
 export function parkedProviderSignal(source:Source,url:string,html:string) {
+  return providerFinding(source,url,html,new Date()).signal;
+}
+
+function providerFinding(source:Source,url:string,html:string,at:Date):{signal:string;springYear?:number} {
   try {
     const slug=chrono.exec(url)?.[1];
     if (slug) {
       // Read only the linked public club. Translation dictionaries often
       // contain closed and open wording for every club on this platform.
       const tags=[...html.matchAll(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/g)];
-      if(tags.length!==1) return unknown;
+      if(tags.length!==1) return {signal:unknown};
       const club=JSON.parse(tags[0][1])?.props?.pageProps?.club;
       if(club?.name!==source.name || club.slug!==slug || site(club.website)!==site(source.website) ||
-          typeof club.features?.onlineBookingEnabled!=="boolean") return unknown;
-      return club.features.onlineBookingEnabled ? changed : paused;
+          typeof club.features?.onlineBookingEnabled!=="boolean") return {signal:unknown};
+      return {signal:club.features.onlineBookingEnabled ? changed : paused};
     }
     const [,facility,sheet]=foreup.exec(url)??[];
-    if(!facility) return unknown;
+    if(!facility) return {signal:unknown};
     const records=[...html.matchAll(/^[ \t]*COURSE\s*=\s*(\{[^\r\n]+\});[ \t]*\r?$/gm)];
-    if(records.length!==1) return unknown;
+    if(records.length!==1) return {signal:unknown};
     const data=JSON.parse(records[0][1]);
-    if(String(data.course_id)!==facility || data.online_booking_protected!=="0") return unknown;
-    if(sheet && hasDisabledPublicCalendar(html,Number(facility),source.name)) return paused;
-    const notice=String(data.online_booking_welcome_message??"").replace(/<[^>]*>|&#(?:65279|160);/gu," ").replace(/\s+/g," ");
+    if(String(data.course_id)!==facility || data.online_booking_protected!=="0") return {signal:unknown};
+    const raw=typeof data.online_booking_welcome_message==="string"?data.online_booking_welcome_message:"";
+    const notice=raw.replace(/<[^>]*>|&#(?:65279|160);/gu," ").replace(/\s+/g," ").trim();
+    if(sheet && hasDisabledPublicCalendar(html,Number(facility),source.name)) {
+      // Only the named course's own disabled sheet can explain a pause.
+      // Never turn a general facility notice into a reopening date or proof.
+      const springYear=upcomingSpring(source.timeZone,at);
+      if(springYear && calendarKey(source.booking)===calendarKey(url) &&
+        /^[ \t]*SCHEDULES\s*=\s*false;[ \t]*\r?$/m.test(html) &&
+        !/<(?:script|style|template)\b/i.test(raw) &&
+        notice===source.name+" is closed for the season and online booking is disabled. "+
+          "We look forward to welcoming golfers again in the spring of "+springYear+".")
+        return {signal:paused,springYear};
+      return {signal:paused};
+    }
     // A shared facility pause does not identify the specific course sheet.
     if(data.online_booking==="0" && /online booking disabled for the year/i.test(notice) &&
-        /call the golf shop to schedule your tee time/i.test(notice)) return paused;
-    if(data.online_booking!=="1")return unknown;
+        /call the golf shop to schedule your tee time/i.test(notice)) return {signal:paused};
+    if(data.online_booking!=="1")return {signal:unknown};
     const config=parseForeupPublicConfiguration({bookingUrl:url,courseName:source.name,html});
-    return config && (!sheet || Number(sheet)===config.scheduleId) ? changed : unknown;
-  } catch {return unknown;}
+    return {signal:config && (!sheet || Number(sheet)===config.scheduleId) ? changed : unknown};
+  } catch {return {signal:unknown};}
 }
 
 async function read(url:string) {
@@ -106,7 +122,8 @@ async function retainedSheet(source:Source,home:Awaited<ReturnType<Load>>,load:L
     shown.links.some(l=>/^book (?:a )?tee times?$/i.test(l.label) && same(l.url)) ? direct : null;
 }
 
-export async function observeParkedSource(stored:Source,load:Load=read) {
+export async function observeParkedSource(stored:Source,load:Load=read,at=new Date()):
+  Promise<{url:string|null;signal:string;springYear?:number}> {
   let url:string|null=null;
   try {
     const source=secureSource(stored);
@@ -115,7 +132,7 @@ export async function observeParkedSource(stored:Source,load:Load=read) {
     url=parkedCalendarLink(source,home.html,home.finalUrl) ?? await retainedSheet(source,home,load);
     if(url){
       const provider=await load(url);
-      if(provider.finalUrl===url) return {url,signal:parkedProviderSignal(source,url,provider.html)};
+      if(provider.finalUrl===url) return {url,...providerFinding(source,url,provider.html,at)};
     }
   }catch(error){
     if(error instanceof ParkedCapacityBusy)return {url,signal:busy};
@@ -129,7 +146,7 @@ export async function observeParkedSource(stored:Source,load:Load=read) {
 type Store=Pick<Prisma.TransactionClient,"$queryRaw"|"automationRun">;
 export async function dueParkedSources(db:Store,excluded:readonly string[]=[]) {
   return db.$queryRaw<Row[]>`
-    select c.id,c.name,c.website,c."detectedBookingUrl" booking,i.id incident,i.cycle,i.revision,e.id event,
+    select c.id,c.name,c.website,c."timeZone",c."detectedBookingUrl" booking,i.id incident,i.cycle,i.revision,e.id event,
       c."updatedAt" as updated
     from "CourseMonitoringEvent" e
       join "CourseSupportIncident" i on i.id=e."incidentId" and i."courseId"=e."courseId"
@@ -165,11 +182,12 @@ export async function checkParkedSources(db:Store,runtime:string,enabled:()=>boo
   for(const row of due.slice(0,excluded.length ? 1 : 2)) {
     if (!enabled()) return;
     const startedAt=new Date();
-    const {url,signal}=await observeParkedSource(row);
+    const {url,signal,springYear}=await observeParkedSource(row,read,startedAt);
     if(!enabled()) return;
     const completedAt=new Date();
     const audit={courseId:row.id,cycle:row.cycle,incidentId:row.incident,event:row.event,revision:row.revision,
-      updated:row.updated.toISOString(),url,signal,changedLink:!!url && calendarKey(row.booking)!==calendarKey(url)};
+      updated:row.updated.toISOString(),url,signal,...(springYear?{springYear}:{}),
+      changedLink:!!url && calendarKey(row.booking)!==calendarKey(url)};
     await db.automationRun.createMany({skipDuplicates:true,data:[{id:[parkedSourceVersion,row.event,row.revision,+row.updated,Math.floor(+startedAt/600000)].join("-"),
       startedAt,completedAt,promptVersion:parkedSourceVersion,runtimeVersion:runtime,status:"COMPLETED",outcome:signal,audit}]});
   }

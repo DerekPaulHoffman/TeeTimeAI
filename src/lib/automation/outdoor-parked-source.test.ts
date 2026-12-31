@@ -70,6 +70,30 @@ it("recognizes both tee time tabs for the same numbered sheet without combining 
   expect(parkedProviderSignal(course,course.booking.replace("7505","7506"),enabled)).toBe("UNCONFIRMED");
 });
 
+it("reports the upcoming spring only from the retained course's explicit disabled calendar",async()=>{
+  const target={...course,timeZone:"America/New_York"};
+  const at=new Date("2026-12-31T15:00Z");
+  const notice="<span>&#65279;"+course.name+" is closed for the season and online booking is disabled.</span>"+
+    "<span>We look forward to welcoming golfers again in the spring of 2027.</span>";
+  const read=async(message:string,now=at,url=target.booking,patch={})=>observeParkedSource(target,async link=>({
+    finalUrl:link,html:link===course.website?"<h1>"+course.name+"</h1><a href='"+url+"'>Book A Tee Time</a>":[
+      "<title>"+course.name+" - Online Booking</title>","COURSE_ID = 21389;",
+      "COURSE = "+JSON.stringify({name:course.name,course_id:"21389",online_booking:"0",online_booking_protected:"0",
+        online_booking_welcome_message:message,...patch})+";","DEFAULT_FILTER = false;","SCHEDULES = false;",
+    ].join("\n"),
+  }),now);
+  const plain={url:course.booking,signal:"PROVIDER_BOOKING_PAUSED"};
+  expect(await read(notice)).toEqual({...plain,springYear:2027});
+  expect(await read(notice,new Date("2027-03-01T04:59Z"))).toEqual({...plain,springYear:2027});
+  expect(await read(notice,new Date("2027-03-01T05:00Z"))).toEqual(plain);
+  for(const text of [notice.replace("2027","2026"),notice.replace(course.name,"South Course"),
+    notice+" Open again today.","<script>"+notice+"</script>","Closed for the season."])
+    expect(await read(text)).toEqual(plain);
+  const replacement=course.booking.replace("7505","7506");
+  expect(await read(notice,at,replacement)).toEqual({...plain,url:replacement});
+  expect(await read(notice,at,course.booking,{online_booking_protected:"1"})).toEqual({url:course.booking,signal:"UNCONFIRMED"});
+});
+
 const runtime="a".repeat(40);
 const parked={...course,id:"parked",incident:"incident",cycle:3,revision:7,event:"event",updated:new Date("2026-12-02T17:00:00Z")};
 function mockStore() {

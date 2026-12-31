@@ -24,6 +24,22 @@ it("keeps the independently observed pause beside an annual schedule only on the
   expect(await read()).toMatchObject({reason:"RECHECK_REOPENING",ratesDay:15,next,checked:+prior});
 });
 
+it("drops obsolete reopening notices without moving the daily check or inventing a closure",async()=>{
+  const updated=new Date("2026-10-01T05:00Z"),at=new Date("2027-03-01T04:00Z");
+  const row={id:"course",updated,incidentId:"i",cycle:3,revision:1,at,timeZone:"America/New_York"};
+  const read=async(springYear:unknown,now=at)=>{
+    const db={automationRun:{findFirst:async()=>null},$queryRaw:async(parts:TemplateStringsArray)=>
+      parts.join(" ").includes("with latest as")?[{...row,springYear}]:[]} as unknown as Parameters<typeof loadLiveOperatorSourceWatches>[0];
+    return (await loadLiveOperatorSourceWatches(db,now,[{id:"course",updatedAt:updated}])).get("course");
+  };
+  const pause={reason:"RESERVATIONS_PAUSED",providerPause:true,checked:+at,next:+at+86400000};
+  expect(await read(2027)).toMatchObject({...pause,springYear:2027});
+  for(const w of [await read("2027"),await read(2026),await read(2027,new Date("2027-03-01T05:00Z"))]) {
+    expect(w).toMatchObject(pause);
+    expect(w?.springYear).toBeUndefined();
+  }
+});
+
 it("selects the plan visible when the page started even if another sweep commits during the read", async () => {
   const now = new Date("2026-12-29T11:20:00Z");
   const active = { courseId:"venue", incidentId:"incident", cycle:2, revision:5,

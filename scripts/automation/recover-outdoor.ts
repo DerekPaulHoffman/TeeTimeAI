@@ -29,11 +29,11 @@ import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-che
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
 import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
-import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide,publicPlayGuideStrategy} from "@/lib/automation/outdoor-followup";
+import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
 import {clubReview,clubDeferralReason} from "@/lib/automation/outdoor-club-admission";
 import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
-import { driverSignIn } from "@/lib/automation/outdoor-calendar-verification";
+import {calendarBuild,calendarVersion,outdoorReviewStrategy} from "@/lib/automation/outdoor-review-strategy";
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
 import {noteefyRechecks,noteefyNotice,readerResultTime,type NoteefyNotice} from "@/lib/automation/outdoor-noteefy-recheck";
@@ -148,14 +148,6 @@ async function main() {
       .catch(()=>{console.warn("Outdoor reader notice unavailable. Keeping the existing cooldown.");return [];}));
   }
   const deferred:{id:string;name:string;fingerprint:string;ct:boolean;next:number}[]=[];
-  // Do not reset unrelated cooldowns when only one source strategy changes.
-  // 1.13.54 only changes ActivityReg date selection in openingCheckFingerprint.
-  // Classifying a block in 1.13.55 does not warrant an earlier retry.
-  // City notice and link parsing changes preserve current deadlines.
-  const strategyRelease=["1.13.51","1.13.52","1.13.53","1.13.54","1.13.55","1.13.56","1.13.57","1.13.58","1.13.59","1.13.60","1.13.61","1.13.62","1.13.63","1.13.64","1.13.65","1.13.66","1.13.67","1.13.68","1.13.69"].includes(manifest.version)?"1.13.50":manifest.version;
-  const calendarVersion=["1.13.49","1.13.50"].includes(strategyRelease)?"1.13.48":strategyRelease;
-  const directoryVersion=strategyRelease==="1.13.50"?"1.13.49":strategyRelease;
-  const calendarBuild=calendarVersion+"-calendar-v3";
   const notices:NoteefyNotice[]=[];
   const noteefy=await noteefyRechecks(prisma,process.env.SCHEDULED_VERIFICATION==="1" ?
     courses.filter(c=>c.noteefyChallenge).map(c=>c.id):[],plannedAt,undefined,notices).catch(()=>{
@@ -178,28 +170,7 @@ async function main() {
   }
   const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
     (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
-    strategyVersion:c.club ? "public-club-calendar-v2" :
-      c.outdoor ? "tenfore-outdoor-reopening-v1" :
-      noteefy.has(c.id) ? "noteefy-public-header-v2" :
-      c.family==="WEBTRAC" && readerCandidate(c) ? "webtrac-nonmember-v3" :
-      publicPlayGuide(c) ? publicPlayGuideStrategy :
-      directoryFor(c)==="omaha" ? directoryVersion+"-city-v5" :
-      countyPortal(c) ? directoryVersion+"-county-v5" :
-      directoryFor(c) ? directoryVersion+"-calendar-v3" :
-      prior[c.id]?.outcome==="SIGN_IN_LINK" ? calendarVersion+"-public-details-rates-v5" :
-        (prior[c.id]?.outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
-        ? calendarVersion+"-public-details-v4" :
-      prior[c.id]?.outcome==="PHONE" ? calendarVersion+"-tee-instructions-v1" :
-      c.family==="CPS" ? strategyRelease+"-calendar-v5" :
-      // Revisit only the findings whose identity checks changed. Keep city,
-      // county and access-challenge cooldowns independent of this release.
-      c.identityReview && c.website && ["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY"].includes(prior[c.id]?.outcome)
-        ? calendarVersion+"-identity-public-v3" :
-      c.identityReview && c.website && ["RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(prior[c.id]?.outcome)
-        ? calendarVersion+"-identity-rates-v2" :
-      c.identityReview && (!c.website || ["LISTING_MISMATCH","NO_VERIFIED_CALENDAR","VERIFY_PUBLIC_ACCESS",
-        "VERIFY_PLAYABLE_COURSE","COURSE_WITHOUT_VERIFIED_CALENDAR"].includes(prior[c.id]?.outcome)) ?
-        calendarVersion+"-identity-v1" : undefined,
+    strategyVersion:outdoorReviewStrategy(c,prior[c.id],noteefy.has(c.id)),
     priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
       "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarBuild,+plannedAt,(id,attempt,next)=>{
