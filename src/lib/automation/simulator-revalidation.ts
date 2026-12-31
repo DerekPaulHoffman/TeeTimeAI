@@ -425,7 +425,7 @@ export async function verifySimulatorRevalidationProvider(current:SimulatorReval
   return unconfirmedRevalidation(r,r.date,"CAPACITY_BUSY",now());
 }
 
-type GridIssue={category:"DEADLINE"|"INCOMPLETE"|"INVALID_RESULT"|"EXCEPTION";totalMs:number;budgetMs:number;
+type GridIssue={category:"DEADLINE"|"INCOMPLETE"|"INVALID_RESULT"|"EXCEPTION"|"CLIENT_UNVERIFIED";totalMs:number;budgetMs:number;
   stage?:string;pendingReads?:number;elapsedMs?:number};
 export async function observeSimulatorRevalidationRecipe(current:SimulatorRevalidationTarget & {reservation:RevalidationReservation},second=false,
   deps:{execute?:typeof executeAccessRecipe;now?:()=>Date;deadlineAt?:Date;firstRead?:RevalidationObservation;
@@ -455,7 +455,7 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
   if(!Number.isFinite(deadline) || deadline<=+started) return unconfirmedRevalidation(r,date,"RESERVATION_EXPIRED",started);
   const unconfirmed=(category:GridIssue["category"],grid?:Pick<GridIssue,"stage"|"pendingReads"|"elapsedMs">)=>{
     const at=now();
-    if(adapter?.family==="MINDBODY" && deps.onIncompleteGrid) {
+    if((adapter?.family==="MINDBODY" || adapter?.family==="PLAYBYPOINT") && deps.onIncompleteGrid) {
       try {
         deps.onIncompleteGrid({category:+at>=deadline?"DEADLINE":category,totalMs:Math.max(0,+at-+started),
           budgetMs:deadline-+started,...(grid?{stage:grid.stage,pendingReads:grid.pendingReads,elapsedMs:grid.elapsedMs}:{})});
@@ -484,7 +484,9 @@ export async function observeSimulatorRevalidationRecipe(current:SimulatorRevali
     // Its signed-out rental grid does not publish a separate service ID.
     // Keep this diagnostic local. Never put URLs or raw errors in scheduled
     // output or change the proof or retry decision based on pending assets.
-    const grid=result.evidence.diagnostic?.mindbodyReplay;
+    if(!result.complete && adapter?.family==="PLAYBYPOINT" &&
+        result.evidence.reason==="PLAYBYPOINT_CLIENT_UNVERIFIED")return unconfirmed("CLIENT_UNVERIFIED");
+    const grid=adapter?.family==="MINDBODY"?result.evidence.diagnostic?.mindbodyReplay:undefined;
     if(!result.complete)return unconfirmed("INCOMPLETE",grid);
     if (!["AVAILABLE","EMPTY"].includes(result.status) || Date.parse(result.observedAt)>+now() ||
         result.slots.some(s=>!s.endsAt || !s.resourceId || s.bookingUrl!==o.bookingUrl ||

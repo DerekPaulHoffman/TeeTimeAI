@@ -5,6 +5,9 @@ export const PLAYBYPOINT_CLIENT_URL = "https://greenfield.playbypoint.com/assets
 export const PLAYBYPOINT_CLIENT_HASH = "01d6ff63449aea7b0b82386704e91cc8817dbc6f8064642f8b935e67f0116f65";
 export function playbyPointClientHash(url: string) {
   if (url === PLAYBYPOINT_CLIENT_URL) return PLAYBYPOINT_CLIENT_HASH;
+  // The Dec 31 public facility and booking options queries are unchanged.
+  if (url === "https://greenfield.playbypoint.com/assets/index-ek5sKNy-.js")
+    return "d5e3b01ddc5c15cd8c7aee921fcdec2fb10243ef9472c413d6caea5f6d105bf1";
   // The Dec 18 booking screen retains the exact public options query.
   if (url === "https://greenfield.playbypoint.com/assets/index-DmZuyqYM.js")
     return "858d13a9d3b761c5b9ad1a5ba85dc110adf17de464ce5c78e36df9e3cee481e8";

@@ -402,6 +402,16 @@ it("matches each numbered public bay to the saved facility, resource and start w
       observedAt:now.toISOString(),slots:[observation],evidence:{recipeHash:hash,venueVerified:true,dateVerified:true,
         capacityVerified:true,durationVerified:true,completeVerified:true}})});
   expect(await check(slot)).toMatchObject({status:"VERIFIED",starts:1});
+  const log=vi.fn();
+  const incomplete=async(reason:string)=>observeSimulatorRevalidationRecipe(current as unknown as Parameters<typeof observeSimulatorRevalidationRecipe>[0],
+    false,{now:()=>now,onIncompleteGrid:log,execute:vi.fn().mockResolvedValue({status:"INCOMPLETE",complete:false,
+      sourceUrl:f.offering.bookingUrl,observedAt:now.toISOString(),slots:[],evidence:{recipeHash:hash,reason,venueVerified:false,
+        dateVerified:false,capacityVerified:false,durationVerified:false,completeVerified:false}})});
+  expect(await incomplete("PLAYBYPOINT_CLIENT_UNVERIFIED")).toMatchObject({status:"UNCONFIRMED",starts:0,reason:"PROVIDER_UNCONFIRMED"});
+  expect(log).toHaveBeenCalledWith({category:"CLIENT_UNVERIFIED",totalMs:0,budgetMs:85000});
+  await incomplete("PRIVATE_URL?token=private");
+  expect(log).toHaveBeenCalledWith({category:"INCOMPLETE",totalMs:0,budgetMs:85000});
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private");
   for(const other of [{...slot,sourceId:"playbypoint-785-142-"+startsAt},{...slot,resourceId:"143",sourceId:"playbypoint-784-143-"+startsAt},
     {...slot,startsAt:"2027-01-02T15:30:00.000Z",endsAt:"2027-01-02T16:30:00.000Z"}])
     expect(await check(other)).toMatchObject({status:"UNCONFIRMED"});

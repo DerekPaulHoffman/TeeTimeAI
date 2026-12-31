@@ -23,7 +23,7 @@ function fixture(label: string, hourly = false, identity?: {
   headings: { level: number; text: string; hidden?: boolean }[]; paragraphAddress?: string;
   blockedQuery?: string;
 }, behavior:{sport?:"SIMULATOR"|"GOLF"; availableBays?:boolean; hiddenSport?:boolean; disabledSport?:boolean; multipleSports?:boolean; requestSport?:"GOLF";
-  requestChange?:"date"|"range"|"endpoint"|"query"|"input"; courtSurface?:string}={}) {
+  requestChange?:"date"|"range"|"endpoint"|"query"|"input"; courtSurface?:string; changedClient?:boolean}={}) {
   const root = "https://book.example.org/", facilityUuid = "13bb78da-12d1-6280-3b0e-0234297bb93d";
   const widget = `https://greenfield.playbypoint.com/booking/select?whiteLabelHost=true&whiteLabelFacilityUuid=${facilityUuid}`;
   const source = { officialUrl: "https://example.org/golf-simulator", bookingUrl: root, venueName: "Example Golf",
@@ -48,7 +48,7 @@ function fixture(label: string, hourly = false, identity?: {
     goto: vi.fn(async (url: string) => {
       current = url;
       if (url === root) {
-        const response = { status: () => 200, body: async () => Buffer.from("fixture-client"), finished: async () => {} };
+        const response = { status: () => 200, body: async () => Buffer.from(behavior.changedClient?"different":"fixture-client"), finished: async () => {} };
         await routeHandler({ request: () => ({ url: () => PLAYBYPOINT_CLIENT_URL, method: () => "GET", resourceType: () => "script",
           allHeaders: async () => ({}), postData: () => null, response: async () => response }), continue: async () => {}, abort: async () => {} });
       }
@@ -133,6 +133,12 @@ describe("fixed PlayByPoint public reader", () => {
       '<div hidden>'+text+'</div>'+link,text+'<p>3 simulator bays</p>'+link,
       text+link.replace(root,"https://other.org/")])expect(playbyPointOfficialSimulatorBayCount(html,page,root)).toBeNull();
     expect(playbyPointOfficialSimulatorBayCount(text+link,"https://example.org/",root)).toBeNull();
+  });
+  it("reports a changed client separately and stops before requesting golf times",async()=>{
+    const f=fixture("Golf",true,undefined,{sport:"GOLF",availableBays:true,changedClient:true});
+    await expect(readPlaybyPoint(f.source,f.input,f.deps)).rejects.toThrow("PLAYBYPOINT_CLIENT_UNVERIFIED");
+    expect(f.requests).toHaveLength(0);
+    expect(f.close).toHaveBeenCalledOnce();
   });
   it("binds a visible Golf control to GOLF options and exact full-hour simulator bays",async()=>{
     const f=fixture("Golf",true,undefined,{sport:"GOLF",availableBays:true});

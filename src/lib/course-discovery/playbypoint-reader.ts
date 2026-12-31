@@ -257,7 +257,8 @@ export async function readPlaybyPoint(source: PlaybyPointSource, input: AccessEx
       phase = "SIMULATOR_CONTROL";
       const sportControl=ui.getByRole("button", { name: /^(?:Simulator|Golf)$/u });
       await sportControl.waitFor({state:"visible",timeout:18000});
-      if(await sportControl.count()!==1 || !await sportControl.isVisible() || !await sportControl.isEnabled() || !verifiedClient)
+      if(!verifiedClient)fail("PLAYBYPOINT_CLIENT_UNVERIFIED");
+      if(await sportControl.count()!==1 || !await sportControl.isVisible() || !await sportControl.isEnabled())
         fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");
       const label=(await sportControl.innerText()).trim();
       if(label!=="Simulator" && label!=="Golf") fail("PLAYBYPOINT_SPORT_CONTROL_UNVERIFIED");

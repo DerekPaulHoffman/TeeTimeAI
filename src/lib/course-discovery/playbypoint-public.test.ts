@@ -4,6 +4,10 @@ import { PLAYBYPOINT_QUERY, PLAYBYPOINT_CLIENT_HASH, PLAYBYPOINT_CLIENT_URL, pla
 import { playbyPointRouteAllowed, playbyPointFailureCode } from "./playbypoint-reader";
 
 it("pairs each public script with its own digest and rejects lookalikes", () => {
+  const december31 = "https://greenfield.playbypoint.com/assets/index-ek5sKNy-.js";
+  expect(playbyPointClientHash(december31)).toBe("d5e3b01ddc5c15cd8c7aee921fcdec2fb10243ef9472c413d6caea5f6d105bf1");
+  for(const changed of [december31+"?other",december31.replace("greenfield","other"),december31.replace("KNy-","KNy")])
+    expect(playbyPointClientHash(changed)).toBeNull();
   const current = "https://greenfield.playbypoint.com/assets/index-FmmQMkcG.js";
   const december18 = "https://greenfield.playbypoint.com/assets/index-DmZuyqYM.js";
   expect(playbyPointClientHash(december18)).toBe("858d13a9d3b761c5b9ad1a5ba85dc110adf17de464ce5c78e36df9e3cee481e8");
