@@ -4,7 +4,7 @@ import { acquireCourseMonitoringWriteLockInTransaction } from "./course-monitori
 import { inspectOutdoorPlaceIdentity, type OutdoorPlaceIdentity } from "./outdoor-place-identity";
 import { outdoorRetryDelay, type Attempt } from "./outdoor-recovery";
 import { observedWatchPlans, type SourceEvidence } from "./outdoor-source-evidence";
-import { appendWebsiteDiscovery } from "./outdoor-source-repair";
+import { appendWebsiteDiscovery, websiteInUse } from "./outdoor-source-repair";
 
 type Venue = OutdoorPlaceIdentity & {
   id:string; website:string|null; updatedAt:Date; incidentUpdatedAt:Date;
@@ -83,9 +83,7 @@ export async function recoverDirectoryWebsite(db:PrismaClient,c:Venue,notice:Sou
     await acquireCourseMonitoringWriteLockInTransaction(tx,c.id);
     const fresh=await authority(tx,c,notice,previous);
     if(!fresh || fresh.priorJob!==before.priorJob || !current())return false;
-    const base=website.replace(/^https:\/\/(?:www\.)?/u,"").replace(/\/$/u,"");
-    const sites=["https://","http://","https://www.","http://www."].flatMap(prefix=>[prefix+base,prefix+base+"/"]);
-    if(await tx.course.findFirst({where:{id:{not:c.id},website:{in:sites,mode:"insensitive"}},select:{id:true}}))return false;
+    if(await websiteInUse(tx,c.id,website))return false;
     const rows=await tx.course.updateManyAndReturn({where:fresh.where,data:{website},select:{updatedAt:true}});
     if(rows.length!==1)return false;
     await appendWebsiteDiscovery(tx,c,website,rows[0].updatedAt,

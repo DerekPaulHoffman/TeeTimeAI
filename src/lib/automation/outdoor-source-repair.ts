@@ -1,6 +1,7 @@
-import type { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { acquireCourseMonitoringWriteLockInTransaction } from "./course-monitoring";
-import type { OutdoorPlaceIdentity } from "./outdoor-place-identity";
+import { validOutdoorWebsite, type OutdoorPlaceIdentity } from "./outdoor-place-identity";
+import { completeUSAddress } from "../course-discovery/teeitup-official-identity";
 import { localReaderResultSchema } from "../local-reader/contracts";
 import { getLocalReaderCourseKey, isDynamicCpsCourseKey } from "../local-reader/course-key";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
@@ -10,33 +11,58 @@ type Candidate = OutdoorPlaceIdentity & {
   id:string; incidentId:string; cycle:number; revision:number; updatedAt:Date;
 };
 
+export async function websiteInUse(tx:Prisma.TransactionClient,courseId:string,website:string) {
+  const base=website.replace(/^https:\/\/(?:www\.)?/u,"").replace(/\/$/u,"");
+  const sites=["https://","http://","https://www.","http://www."].flatMap(prefix=>[prefix+base,prefix+base+"/"]);
+  return !!await tx.course.findFirst({where:{id:{not:courseId},website:{in:sites,mode:"insensitive"}},select:{id:true}});
+}
+
 // Accept only a separately corroborated official website from the current
 // exact-place lookup. It is not a booking link, reader binding or resolution.
-export async function saveCorroboratedWebsite(db:PrismaClient, candidate:Candidate, website:string) {
+export async function saveCorroboratedWebsite(db:PrismaClient, candidate:Candidate, website:string,current:()=>boolean) {
   const c=candidate;
-  if(!c.googlePlaceId || !c.address || !URL.canParse(website))return false;
-  const page=new URL(website);
-  if(page.protocol!=="https:" || page.username || page.password || page.port || page.search || page.hash)return false;
+  const place=c.googlePlaceId?.replace(/^places\//u,"");
+  if(!place || !/^[\w-]{10,200}$/u.test(place) || !c.address || !completeUSAddress(c.address) ||
+      !validOutdoorWebsite(website) || !current())return false;
+  const ids=[place,"places/"+place];
   return db.$transaction(async tx=>{
     await acquireCourseMonitoringWriteLockInTransaction(tx,c.id);
-    if(await tx.googlePlaceReview.findFirst({where:{googlePlaceId:c.googlePlaceId!,active:true},select:{id:true}}) ||
+    if(await tx.googlePlaceReview.findFirst({where:{active:true,
+        OR:[{googlePlaceId:{in:ids}},{canonicalPlaceId:{in:ids}}]},select:{id:true}}) ||
+        await tx.course.findFirst({where:{id:{not:c.id},googlePlaceId:{in:ids}},select:{id:true}}) ||
+        await websiteInUse(tx,c.id,website) ||
         await tx.automationRun.findFirst({where:{status:"RUNNING",promptVersion:"course-support-course-dispatch-v1",
-          audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}))return false;
+          audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}) || !current())return false;
     const updated=await tx.course.updateManyAndReturn({where:{
       id:c.id,googlePlaceId:c.googlePlaceId,name:c.name,address:c.address,latitude:c.latitude,longitude:c.longitude,
-      updatedAt:c.updatedAt,isPublic:true,website:null,detectedBookingUrl:null,providerFamilyKey:"SOURCE_MISSING",
-      activeAccessRecipeId:null,bookingMethod:"UNKNOWN",monitoringMode:"AUTOMATIC",
+      updatedAt:c.updatedAt,isPublic:true,isManual:false,website:null,detectedBookingUrl:null,providerFamilyKey:"SOURCE_MISSING",
+      activeAccessRecipeId:null,bookingMethod:"UNKNOWN",bookingAccessMode:"UNKNOWN",monitoringMode:"AUTOMATIC",
+      automationEligibility:"UNKNOWN",automationReason:"NONE",bookingMetadata:{equals:Prisma.DbNull},
       supportIncident:{id:c.incidentId,cycle:c.cycle,revision:c.revision,status:"NEEDS_HUMAN",
         humanReviewReason:{in:["AUTOMATION_STALLED","SOURCE_UNVERIFIED","OTHER_TECHNICAL_LIMITATION"]},
         failureClass:{in:["MISSING_SOURCE","MISSING_METADATA"]},decisionAt:null,decisionActorId:null,
         resolution:null,resolvedAt:null,activeBatchId:null,activeRealSearchCount:0,
         OR:[{nextAttemptAt:null},{nextAttemptAt:{lte:new Date()}}]},
-      monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
-      offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},none:{active:true,kind:{not:"OUTDOOR"}}},
+      monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED",lastSuccessfulAt:null},
+      offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC",bookingUrl:null,
+        activeAccessRecipeId:null,observationToken:null,providerMetadata:{equals:Prisma.DbNull},
+        OR:[{providerFamilyKey:"SOURCE_MISSING"},{providerFamilyKey:null}]},none:{active:true,kind:{not:"OUTDOOR"}}},
+      supportBatchIncidents:{none:{batch:{OR:[{status:{in:["CLAIMED","IMPLEMENTING","VERIFYING"]}},
+        {verificationRuntimeHold:{not:Prisma.DbNull}}]}}},
+      discoveryJobs:{none:{OR:[{activeTargetKey:{not:null}},{status:{in:["QUEUED","RUNNING"]}}]}},
+      supportVerificationRequests:{none:{status:{in:["QUEUED","CHECKING","RETRYABLE_FAILED"]}}},
+      localReaderJobs:{none:{status:{in:["PENDING","LEASED"]}}},
       preferences:{none:{teeSearch:{status:{in:["ACTIVE","PAUSED"]}}}},
     },data:{website},select:{updatedAt:true}});
     if(updated.length!==1)return false;
-    await appendWebsiteDiscovery(tx,c,website,updated[0].updatedAt);
+    // Retire the old no-site or closure message and bind the calendar handoff
+    // to the new revision in this transaction. No verification is implied.
+    const incident=await tx.courseSupportIncident.updateManyAndReturn({where:{
+      id:c.incidentId,courseId:c.id,cycle:c.cycle,revision:c.revision,activeBatchId:null,status:"NEEDS_HUMAN",
+    },data:{revision:{increment:1},latestMessage:"The official website matches the course and street address.",
+      nextAction:"The responder will look for a dated public calendar and verify it before monitoring."},select:{revision:true}});
+    if(incident.length!==1)throw Error("The course changed during website recovery.");
+    await appendWebsiteDiscovery(tx,{...c,revision:incident[0].revision},website,updated[0].updatedAt);
     return true;
   },{isolationLevel:"Serializable",timeout:10000});
 }

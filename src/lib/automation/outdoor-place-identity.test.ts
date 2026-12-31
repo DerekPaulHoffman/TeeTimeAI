@@ -15,6 +15,47 @@ function readers(value:unknown=place(),official=html()){
   return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
 }
 describe("bounded exact outdoor place identity inspection",()=>{
+  it("accepts a neutral home title or welcome heading only with an exact venue title or H1",async()=>{
+    const welcome=html().replace("<h1>","<h1>Welcome to ");
+    const home=welcome.replace(/<title>.*?<\/title>/u,"<title>Home</title>");
+    for(const body of [welcome,home]) {
+      expect(await inspectOutdoorPlaceIdentity(identity,readers(place(),body))).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:place().websiteUri});
+    }
+    for(const body of [home.replaceAll("h1>","h2>"),home.replace("Welcome to","Welcome to Other"),
+      home.replace("Home","City golf directory"),home.replace("Home","Sign in")]) {
+      expect(await inspectOutdoorPlaceIdentity(identity,readers(place(),body))).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    }
+  });
+  it("recognizes a newly listed course site with a spaced title and a separate member link",async()=>{
+    const body=html().replace(" | Official Site"," - Official Site").replace(/<h1>.*?<\/h1>/u,
+      '<nav><a href="/members/login">Member login</a></nav>');
+    const deps=readers(place(),body);
+    expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:place().websiteUri});
+    expect(deps.publicFetch).toHaveBeenCalledOnce();
+  });
+  it.each(["<h1>Golf course directory</h1>","<h2>Other Golf Club</h2>","<p>This golf course is not open to the public.</p>",
+    "<p>Members-only golf course</p>","<p>Private club</p>","<p>Closed to the public</p>",
+    "<input type=password>","<meta http-equiv=refresh content='0;url=/account'>",
+    "<iframe src='/captcha'></iframe>","<p>Sign in to proceed</p>","<p>Verify you are human</p>"])(
+    "does not recover a first site from contradictory or gated evidence (%s)",async markup=>{
+      const body=html().replace("</body>",markup+"</body>");
+      expect(await inspectOutdoorPlaceIdentity(identity,readers(place(),body))).toEqual({kind:"NO_CORROBORATED_VENUE"});
+    });
+  it("does not use a directory card, a hidden heading or hidden public status to prove a first site",async()=>{
+    for(const body of [
+      html().replace(/<title>.*?<\/title>/u,"<title>Golf directory</title>").replaceAll("h1>","h2>"),
+      html().replace(/<title>.*?<\/title>/u,"").replace("<h1>",'<h1 class="d-none">'),
+      html().replace("<p>",'<p style="opacity: 0">'),
+      html().replace("<address>",'<address class="visually-hidden">'),
+    ]) expect(await inspectOutdoorPlaceIdentity(identity,readers(place(),body))).toEqual({kind:"NO_CORROBORATED_VENUE"});
+  });
+  it.each(["https://course.example/login.php","https://course.example/sso/start","https://course.example/checkout.html",
+    "https://course.example/challenge","https://course.example/reservations/new","https://www.chronogolf.com/club/demo",
+    "https://town.cps.golf/","https://www.golfnow.com/courses/demo"])("never requests a restricted or provider page as a first site (%s)",async websiteUri=>{
+      const deps=readers({...place(),websiteUri});
+      expect(await inspectOutdoorPlaceIdentity(identity,deps)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+      expect(deps.publicFetch).not.toHaveBeenCalled();
+    });
   it.each(["title","h1"])("accepts a spaced title separator on an independent venue %s",async tag=>{
     const h=html().replace(/<title>.+?<\/title>/,"").replace(/<h1>.+?<\/h1>/,
       "<"+tag+">Five-Hole Golf Course - Official Site</"+tag+">");

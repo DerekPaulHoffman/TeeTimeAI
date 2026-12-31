@@ -182,6 +182,41 @@ it("binds a reader update during confirmation to the same outage without crediti
     await settle({...offering,...change});
   expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
 });
+it("requests one independent confirmation a minute after a validated reader update",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",version);
+  const offering=row();
+  offering.publicCalendar.readerVersion="c".repeat(40);
+  await settle(offering);
+  const first=tx.simulatorCalendar.update.mock.calls.at(-1)?.[0].data;
+  expect(first).toMatchObject({nextCheckAt:new Date(+now+60_000),leaseToken:null,readerVersion:version});
+  expect(tx.automationRun.create).toHaveBeenCalledExactlyOnceWith({data:expect.objectContaining({
+    promptVersion:transitionVersion,outcome:"calendar_reader_changed",
+  })});
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
+  // A later lease on the same version returns to normal polling.
+  vi.setSystemTime(new Date(+now+61_000));
+  const second=row();
+  second.publicCalendar.observedAt=first.observedAt;
+  second.monitoringVerifiedAt=first.observedAt;
+  second.publicCalendar.leaseStartedAt=new Date(+now+60_000);
+  second.publicCalendar.leaseExpiresAt=new Date(+now+120_000);
+  await settle(second);
+  expect(tx.simulatorCalendar.update.mock.calls.at(-1)?.[0].data.nextCheckAt)
+    .toEqual(new Date(+now+240_000));
+  expect(tx.automationRun.create).toHaveBeenCalledTimes(1);
+  expect(tx.simulatorSupportIncident.updateMany).not.toHaveBeenCalled();
+});
+it("does not bring unproved or mismatched reader changes forward",async()=>{
+  vi.stubEnv("VERCEL_GIT_COMMIT_SHA",version);
+  for (const previous of [null,"invalid",version,"c".repeat(40)]) {
+    const offering=row();
+    offering.publicCalendar.readerVersion=previous;
+    if(previous==="c".repeat(40))vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
+    await settle(offering);
+    expect(tx.simulatorCalendar.update.mock.calls.at(-1)?.[0].data.nextCheckAt)
+      .toEqual(new Date(+offering.publicCalendar.leaseStartedAt!+180000));
+  }
+});
 it("keeps only the first new reader observation and gives no restoration credit",async()=>{
   vi.stubEnv("VERCEL_GIT_COMMIT_SHA",runtime);
   const offering=row();

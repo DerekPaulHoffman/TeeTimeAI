@@ -29,13 +29,15 @@ function safeWebsite(value:string,independentSite=false){
   const url=new URL(value);
   if(!["https:","http:"].includes(url.protocol)||url.username||url.password||url.port||url.search||url.hash||isIP(url.hostname)||
     !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(url.hostname)||/(?:^|\.)(?:localhost|local|internal|invalid|test)$/iu.test(url.hostname)||
-    /(?:^|\.)(?:googleapis|google|facebook|instagram|mindbodyonline|foreupsoftware)\.com$/iu.test(url.hostname)||
-    /%|(?:^|\/)(?:sign[-_]?in|login|account|checkout|cart|pay|payment|purchase|book|booking|reserve|reservation|confirm|verify|logout)(?:\/|$)/iu.test(url.pathname))
+    /(?:^|\.)(?:(?:googleapis|google|facebook|instagram|mindbodyonline|foreupsoftware|myvscloud|golfnow|membersports|chronogolf)\.com|noteefy\.app|book\.teeitup\.(?:com|golf)|cps\.golf)$/iu.test(url.hostname)||
+    /%|(?:^|[./_-])(?:auth|sso|captcha|challenge|sign[-_]?in|log[-_]?in|account|checkout|cart|pay|payment|purchase|book|bookings?|reserve|reservations?|confirm|verify|logout)(?:[./_-]|$)/iu.test(url.pathname))
     throw Error("Unsafe website");
-  if(independentSite && (/(?:^|\.)(?:cityofomaha\.org|omaha\.gov|noteefy\.app|book\.teeitup\.(?:com|golf)|cps\.golf|myvscloud\.com|golfnow\.com|membersports\.com|chronogolf\.com)$/iu.test(url.hostname) ||
-      /(?:^|[./_-])(?:auth|login|log-in|sign[-_]?in|sso|captcha|challenge|checkout|payment|booking|reserve|reservation|purchase)(?:[./_-]|$)/iu.test(url.pathname)))
+  if(independentSite && /(?:^|\.)(?:cityofomaha\.org|omaha\.gov)$/iu.test(url.hostname))
     throw Error("Not an independent venue website");
   url.protocol="https:";return url;
+}
+export function validOutdoorWebsite(value:string) {
+  try{return safeWebsite(value).href===value;}catch{return false;}
 }
 async function bounded<T>(work:Promise<T>,signal:AbortSignal):Promise<T>{
   signal.throwIfAborted();let abort:(()=>void)|undefined;
@@ -57,7 +59,7 @@ function distance(a:OutdoorPlaceIdentity,b:{latitude:number;longitude:number}){
     Math.cos(rad(a.latitude))*Math.cos(rad(b.latitude))*Math.sin(rad(b.longitude-a.longitude)/2)**2;
   return 6371000*2*Math.atan2(Math.sqrt(delta),Math.sqrt(Math.max(0,1-delta)));
 }
-function officialMatches(html:string,identity:OutdoorPlaceIdentity,independentSite=false){
+function officialMatches(html:string,identity:OutdoorPlaceIdentity){
   const headings:string[]=[];let count=0;
   const titles:string[]=[];
   let gated=false;
@@ -65,33 +67,39 @@ function officialMatches(html:string,identity:OutdoorPlaceIdentity,independentSi
     if(++count>30000)throw Error("Source nodes");
     if("tagName" in node){const attr=(name:string)=>node.attrs.find(row=>row.name===name)?.value;
       if(["script","style","template","noscript","svg"].includes(node.tagName)||attr("hidden")!==undefined||attr("inert")!==undefined||
-        attr("aria-hidden")==="true"||/display\s*:\s*none|visibility\s*:\s*hidden/iu.test(attr("style")??""))return "";
-      if(independentSite && ((node.tagName==="input" && attr("type")?.toLowerCase()==="password") ||
+        attr("aria-hidden")?.toLowerCase()==="true"||/display\s*:\s*none|visibility\s*:\s*hidden|(?:^|;)\s*opacity\s*:\s*0(?:\.0*)?\s*(?:!important\s*)?(?:;|$)/iu.test(attr("style")??"")||
+        /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??""))return "";
+      if((node.tagName==="input" && attr("type")?.toLowerCase()==="password") ||
           (node.tagName==="meta" && attr("http-equiv")?.toLowerCase()==="refresh") ||
-          (node.tagName==="iframe" && /captcha|turnstile|challenge/iu.test(attr("src")??""))))gated=true;}
+          (node.tagName==="iframe" && /captcha|turnstile|challenge/iu.test(attr("src")??"")))gated=true;}
     if("value" in node)return node.value;
     const value="childNodes" in node?node.childNodes.map(text).join(" ").replace(/\s+/gu," ").trim():"";
     if("tagName" in node&&["title","h1","h2"].includes(node.tagName))headings.push(value);
-    if(independentSite && "tagName" in node && ["h1","title"].includes(node.tagName)) titles.push(value);
+    if("tagName" in node && ["h1","title"].includes(node.tagName)) titles.push(value);
+    // A separate member navigation link is neither a gate nor public evidence.
+    // Do not include the page title in the visible street or access proof.
+    if("tagName" in node && (node.tagName==="head" ||
+      node.tagName==="a" && /^members? (?:sign[ -]?in|log[ -]?in)$/iu.test(value))) return "";
     return value;
   };
   if(!/<\/body\s*>/iu.test(html)||!/<\/html\s*>/iu.test(html))return false;
   const visible=text(parse(html)),address=completeUSAddress(identity.address!);
   // A replacement must identify this venue on its own. A directory card,
   // sign-in wall or browser verification page is not an alternative site.
-  const separator=independentSite?/\s+(?:\||[•–—-])\s+/u:/\s+(?:\||[•–—])\s+/u;
-  const namesVenue=(heading:string)=>heading.split(separator).some(part=>key(part)===key(identity.name));
-  if(independentSite && (gated || !titles.length ||
-      titles.some(title=>!namesVenue(title)) ||
+  const separator=/\s+(?:\||[•–—-])\s+/u;
+  const namesVenue=(heading:string)=>heading.split(separator).some(part=>
+    key(part)===key(identity.name) || key(part.replace(/^welcome to\s+/iu,""))===key(identity.name));
+  if(gated || !titles.some(namesVenue) ||
+      titles.some(title=>!namesVenue(title) && !/^(?:home|welcome)$/iu.test(title)) ||
       headings.some(heading=>heading.split(separator).some(part=>
-        /\bgolf (?:club|course|center|links|resort)s?\b/iu.test(part) && key(part)!==key(identity.name))) ||
-      /\b(?:sign[ -]?in|log[ -]?in|captcha|recaptcha|turnstile|checking your browser|verify (?:that )?you(?: are|'re) human|access denied|security (?:verification|check)|waiting room|just a moment)\b/iu.test(visible)))return false;
-  if(!address||!headings.some(namesVenue))return false;
+        /\bgolf (?:club|course|center|links|resort)s?\b/iu.test(part) && !namesVenue(part))) ||
+      /\b(?:sign[ -]?in|log[ -]?in|captcha|recaptcha|turnstile|checking your browser|verify (?:that )?you(?: are|'re) human|access denied|security (?:verification|check)|waiting room|just a moment)\b/iu.test([visible,...titles].join(" ")))return false;
+  if(!address)return false;
   const expected=locationKey(`${address.street} ${address.locality} ${address.region} ${address.postalCode}`);
   return (` ${locationKey(visible)} `).includes(` ${expected} `)&&
     /\b(?:public|municipal) golf (?:course|club)\b|\bopen to (?:the )?public\b/iu.test(visible)&&
     /\bgolf (?:course|club)\b/iu.test(visible)&&
-    !/\b(?:members? only|private golf (?:course|club))\b/iu.test(visible);
+    !/\b(?:members?[ -]only|private (?:golf )?(?:course|club)|(?:not open|closed) to (?:the )?public|no public (?:golf|access|play))\b/iu.test([visible,...titles].join(" "));
 }
 
 /** Research only: exact provider identity and an independently corroborated
@@ -142,7 +150,7 @@ export async function inspectOutdoorPlaceIdentity(input:OutdoorPlaceIdentity,dep
         if(next.origin!==root)throw Error("Source left origin");website=next;continue;}
       if(page.status!==200||!/^text\/html(?:;|$)/iu.test(page.headers.get("content-type")??"")||page.url&&page.url!==website.href){
         void page.body?.cancel().catch(()=>{});throw Error("Source unavailable");}
-      return officialMatches(await readBody(page,1000000,signal),identity,deps.independentOmahaSite)?{kind:"MATCHING_OFFICIAL_WEBSITE",website:website.href}:{kind:"NO_CORROBORATED_VENUE"};
+      return officialMatches(await readBody(page,1000000,signal),identity)?{kind:"MATCHING_OFFICIAL_WEBSITE",website:website.href}:{kind:"NO_CORROBORATED_VENUE"};
     }
     return {kind:"SOURCE_UNAVAILABLE"};
   }catch{return {kind:"SOURCE_UNAVAILABLE"};}

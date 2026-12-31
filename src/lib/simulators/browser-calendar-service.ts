@@ -185,7 +185,21 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
         }, acceptedAt, getAutomationRuntimeVersion());
         if (first) await tx.automationRun.create({ data: first });
       }
-      const nextCheckAt = recovering ? new Date(+acceptedAt + 60_000)
+      // A new reader needs its own second observation. Use the existing
+      // confirmation cadence once when it matches the deployed release.
+      // A different build or a missing transition record cannot accelerate it.
+      const confirming = row.monitoringState === "VERIFYING" && row.lastFailureAt && row.monitoringVerifiedAt &&
+        row.monitoringVerifiedAt < row.lastFailureAt && state.observedAt && row.lastFailureAt < state.observedAt &&
+        state.sourceFingerprint === state.leaseSource;
+      const change = days && !state.failure && state.readerVersion !== version && state.observedAt &&
+        state.observedAt < observedAt && (confirming || (alreadyVerified && +row.monitoringVerifiedAt! === +state.observedAt))
+        ? calendarReaderTransition({
+          offeringId: row.id, source: state.leaseSource, revision: row.monitoringRevision,
+          observedAt: +observedAt, dates: days.map(day => day.date),
+          previousVersion: state.readerVersion, readerVersion: version,
+          ...(row.lastFailureAt && { lastFailure: +row.lastFailureAt }),
+        }, acceptedAt, getAutomationRuntimeVersion()) : null;
+      const nextCheckAt = recovering || change?.runtimeVersion === version ? new Date(+acceptedAt + 60_000)
         : new Date(+observedAt + (days && (alreadyVerified || pair) ? 180_000 : 210_000));
       await tx.simulatorCalendar.update({
         where: { offeringId: row.id },
@@ -250,21 +264,7 @@ export async function settlePublicCalendar(input: z.infer<typeof calendarReport>
           data:{ status:"AUTO_INVESTIGATING", reason:"PUBLIC_CALENDAR_FAILED", firstSeenAt:now, resolvedAt:null, retryAt:now },
         });
       }
-      // A reader may update after the first return but before confirmation.
-      // Retain its first new read without pairing it with the older build.
-      const confirming = row.monitoringState === "VERIFYING" && row.lastFailureAt && row.monitoringVerifiedAt &&
-        row.monitoringVerifiedAt < row.lastFailureAt && state.observedAt && row.lastFailureAt < state.observedAt &&
-        state.sourceFingerprint === state.leaseSource;
-      if (days && !state.failure && state.readerVersion !== version && state.observedAt && state.observedAt < observedAt &&
-          (confirming || (alreadyVerified && +row.monitoringVerifiedAt! === +state.observedAt))) {
-        const change = calendarReaderTransition({
-          offeringId: row.id, source: state.leaseSource, revision: row.monitoringRevision,
-          observedAt: +observedAt, dates: days.map(day => day.date),
-          previousVersion: state.readerVersion, readerVersion: version,
-          ...(row.lastFailureAt && { lastFailure: +row.lastFailureAt }),
-        }, acceptedAt, getAutomationRuntimeVersion());
-        if (change) await tx.automationRun.create({ data: change });
-      }
+      if (change) await tx.automationRun.create({ data: change });
       if (coverageGap) await tx.automationRun.create({data:{
         promptVersion:calendarCoverageGapVersion,runtimeVersion:getAutomationRuntimeVersion(),auditSchemaVersion:1,
         startedAt:acceptedAt,completedAt:acceptedAt,status:"COMPLETED",outcome:calendarCoverageGapOutcome,audit:coverageGap,

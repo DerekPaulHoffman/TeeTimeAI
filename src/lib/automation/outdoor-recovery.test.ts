@@ -327,6 +327,8 @@ it("retains source findings without treating them as a restoration or a decision
   const {outdoorFinding}=await import("./outdoor-recovery");
   expect(outdoorFinding("CITY_BOOKING_PAUSED")?.latestMessage).toContain("paused");
   expect(outdoorFinding("SIGN_IN_LINK")?.latestMessage).toContain("sign-in");
+  expect(outdoorFinding("PLACE_IDENTITY_CHANGED")?.latestMessage).toContain("no longer matches");
+  expect(outdoorFinding("PLACE_IDENTITY_CHANGED")?.nextAction).toContain("identity");
   expect(outdoorFinding("WORKER_FAILED")).toBeUndefined();
   expect(outdoorFinding("verified")).toBeUndefined();
 });

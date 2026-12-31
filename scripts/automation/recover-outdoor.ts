@@ -408,7 +408,8 @@ async function main() {
       if(result.kind==="PLACE_TEMPORARILY_CLOSED" || result.kind==="PLACE_WITHOUT_WEBSITE")
         evidence.set(c.id,{kind:"place",reason:result.kind});
       if(result.kind==="MATCHING_OFFICIAL_WEBSITE") {
-        const attached=enabled() && await saveCorroboratedWebsite(prisma,venue,result.website).catch(()=>false);
+        const attached=await saveCorroboratedWebsite(prisma,venue,result.website,
+          ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain")).catch(()=>false);
         source=attached?"MATCHING_OFFICIAL_WEBSITE":"SOURCE_UNAVAILABLE";
       }
       sources.set(c.id,source);
@@ -557,11 +558,13 @@ async function main() {
     const note = blockedSheets.has(c.id) ? null : outdoorFinding(outcome);
     let noted=0;
     if (note && venue && !candidateFailed && !probes.length && enabled()) {
+      const identityResult=venue.identityReview && !venue.website &&
+        ["PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE","PLACE_IDENTITY_CHANGED","NO_CORROBORATED_VENUE"].includes(outcome);
       const updated=await prisma.courseSupportIncident.updateMany({
         where:{courseId:c.id, cycle:venue.cycle, revision:venue.revision, status:"NEEDS_HUMAN",
           decisionAt:null, decisionActorId:null, resolution:null, resolvedAt:null, activeBatchId:null, activeRealSearchCount:0,
           humanReviewReason:{in:["AUTOMATION_STALLED","SOURCE_UNVERIFIED",
-            ...(["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(outcome)
+            ...(identityResult || ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE"].includes(outcome)
               ? ["OTHER_TECHNICAL_LIMITATION" as const]:[])]},
           OR:[{latestMessage:null},{latestMessage:{not:note.latestMessage}}],
           course:{isPublic:true, name:venue.name, website:venue.website, updatedAt:venue.updatedAt, detectedBookingUrl:venue.detectedBookingUrl,

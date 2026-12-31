@@ -227,8 +227,33 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     const i=newCourse.supportIncident!;
     const candidate={...newCourse,incidentId:i.id,cycle:i.cycle,revision:i.revision};
     const site="https://official.example.org/";
-    const save=()=>saveCorroboratedWebsite(client,candidate,site);
-    expect(await saveCorroboratedWebsite(client,{...candidate,revision:i.revision+1},site)).toBe(false);
+    const save=()=>saveCorroboratedWebsite(client,candidate,site,()=>true);
+    expect(await saveCorroboratedWebsite(client,{...candidate,revision:i.revision+1},site,()=>true)).toBe(false);
+    expect(await saveCorroboratedWebsite(client,{...candidate,address:"Map Area, Test, CT 06000, USA"},site,()=>true)).toBe(false);
+    expect(await saveCorroboratedWebsite(client,candidate,site+"login.php",()=>true)).toBe(false);
+    let checks=0;
+    expect(await saveCorroboratedWebsite(client,candidate,site,()=>++checks===1)).toBe(false);
+    expect(checks).toBe(2);
+    const prefixed="places/"+candidate.googlePlaceId;
+    for(const link of [{googlePlaceId:prefixed},{googlePlaceId:randomUUID(),canonicalPlaceId:prefixed},
+        {googlePlaceId:randomUUID(),canonicalPlaceId:candidate.googlePlaceId}]) {
+      const review=await client.googlePlaceReview.create({data:{...link,name:"Reviewed course",
+        classification:"fixture",evidenceUrl:site,reviewedAt:new Date()}});
+      expect(await save()).toBe(false);
+      await client.googlePlaceReview.delete({where:{id:review.id}});
+    }
+    const other=await client.course.create({data:{googlePlaceId:prefixed,name:"Existing listing",
+      latitude:41,longitude:-73,timeZone:"America/New_York"}});
+    expect(await save()).toBe(false);
+    await client.course.update({where:{id:other.id},data:{googlePlaceId:randomUUID(),website:"http://www.official.example.org"}});
+    expect(await save()).toBe(false);
+    await client.course.delete({where:{id:other.id}});
+    const job=await client.courseDiscoveryJob.create({data:{courseId:candidate.id,targetKey:randomUUID(),
+      sourceFingerprint:"b".repeat(64),request:{}}});
+    expect(await save()).toBe(false);
+    await client.courseDiscoveryJob.delete({where:{id:job.id}});
+    expect(await client.courseAutomationDiscovery.count({where:{courseId:candidate.id}})).toBe(0);
+    expect(await client.courseMonitoringEvent.count({where:{courseId:candidate.id}})).toBe(0);
     for(const patch of [{decisionAt:new Date()},{activeRealSearchCount:1},{nextAttemptAt:new Date(Date.now()+60000)}]){
       await client.courseSupportIncident.update({where:{id:i.id},data:patch});
       expect(await save()).toBe(false);
@@ -241,7 +266,8 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await save()).toBe(true);
     expect(await save()).toBe(false);
     expect(await client.course.findUnique({where:{id:candidate.id},include:{supportIncident:true}}))
-      .toMatchObject({website:site,detectedBookingUrl:null,supportIncident:{status:"NEEDS_HUMAN",resolution:null}});
+      .toMatchObject({website:site,detectedBookingUrl:null,supportIncident:{status:"NEEDS_HUMAN",resolution:null,
+        revision:i.revision+1,latestMessage:expect.stringContaining("official website"),nextAction:expect.stringContaining("verify")}});
     expect(await client.courseAutomationDiscovery.count({where:{courseId:candidate.id,sourceUrl:site}})).toBe(1);
     expect(await client.courseMonitoringEvent.count({where:{courseId:candidate.id,eventType:"AUTOMATION_ATTEMPTED"}})).toBe(1);
     const identity={id:candidate.id,name:candidate.name,cycle:candidate.cycle,failure:"MISSING_METADATA"};
@@ -253,7 +279,8 @@ it.skipIf(!url)("serializes scheduled reviews, honors dates, and keeps past evid
     expect(await recentlyRestoredWebsite(client,identity,site,new Date(+observed+86400000))).toBe(false);
     await client.courseSupportIncident.update({where:{id:i.id},data:{revision:{increment:1}}});
     expect(await recentlyRestoredWebsite(client,identity,site,observed)).toBe(false);
-    await client.courseSupportIncident.update({where:{id:i.id},data:{revision:i.revision}});
+    await client.courseSupportIncident.update({where:{id:i.id},data:{revision:i.revision+1}});
+    expect(await recentlyRestoredWebsite(client,identity,site,observed)).toBe(true);
     await client.course.update({where:{id:identity.id},data:{updatedAt:new Date(+observed+1)}});
     expect(await recentlyRestoredWebsite(client,identity,site,new Date(+observed+500))).toBe(false);
     const {dueParkedSources,parkedSourceLeads,parkedSourceVersion}=await import("./outdoor-parked-source");

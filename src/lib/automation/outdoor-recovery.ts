@@ -366,6 +366,10 @@ export function chooseOutdoorWork<T extends Item>(courses:T[], reports:Review[],
 // These are observations for the operator, never technical dispositions.
 // A changed source can still trigger an independent automatic review.
 export function outdoorFinding(outcome:string) {
+  if(outcome==="PLACE_IDENTITY_CHANGED")return {
+    latestMessage:"The current place listing no longer matches the saved course.",
+    nextAction:"The responder will recheck the course identity before using a new website or calendar.",
+  };
   const notes: Record<string,string> = {
     ...identityMessages,
     CITY_BOOKING_PAUSED: "The city has paused online reservations.",
