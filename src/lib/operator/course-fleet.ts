@@ -2,7 +2,7 @@ import { Prisma, type CourseProbe, type WebsiteTrafficClass } from "@prisma/clie
 
 import { currentSourceWatch } from "@/lib/automation/outdoor-watch";
 import { classifyProviderCoverage } from "@/lib/automation/provider-coverage";
-import { latestPair, monitoringPair as checkMonitoringPair, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
+import { latestPair, monitoringPair as checkMonitoringPair, monitoringPairAcrossSearch, type MonitoringPair } from "@/lib/automation/monitoring-pairs";
 import { syntheticWebsiteTrafficClasses } from "@/lib/engagement/traffic-class";
 import { localReaderResultSchema } from "@/lib/local-reader/contracts";
 import {
@@ -317,24 +317,24 @@ export type OperatorCourseFleetCountsReadDatabase = Pick<
   "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun" | "courseSupportVerificationRequest"
 >;
 
-type ProbeKey = Pick<CourseProbe, "id" | "courseId" | "outcome" | "observedAt">;
+type ProbeKey = Pick<CourseProbe, "id" | "courseId" | "teeSearchId" | "outcome" | "observedAt">;
 type LatestProbe = ProbeKey & Pick<CourseProbe, "message" | "evidenceUrl">;
 
-// Get the newest two readings without sorting or transferring a month of
-// keys. Never skip a failure or hide a stale newest reading from the UI.
+// Keep one extra key for alternating searches. Never skip a failure or
+// hide a stale newest reading from the UI.
 async function loadLiveProbeHistory(courseIds: string[], now: Date) {
   const rows = courseIds.length ? await prisma.$queryRaw<LatestProbe[]>`
-    SELECT latest.id, latest."courseId", latest.outcome, latest."observedAt",
+    SELECT latest.id, latest."courseId", latest."teeSearchId", latest.outcome, latest."observedAt",
       CASE WHEN row_number() OVER recent = 1 THEN latest.message END AS message,
       CASE WHEN row_number() OVER recent = 1 THEN latest."evidenceUrl" END AS "evidenceUrl"
     FROM unnest(${courseIds}::text[]) AS course(id)
     CROSS JOIN LATERAL (
-      SELECT p.id, p."courseId", p.outcome, p."observedAt", p.message, p."evidenceUrl"
+      SELECT p.id, p."courseId", p."teeSearchId", p.outcome, p."observedAt", p.message, p."evidenceUrl"
       FROM "CourseProbe" p
       JOIN "TeeSearch" s ON s.id=p."teeSearchId" AND s.mode='OUTDOOR'
       WHERE p."courseId"=course.id
       ORDER BY p."observedAt" DESC, p.id DESC
-      LIMIT 2
+      LIMIT 3
     ) latest
     WINDOW recent AS (PARTITION BY latest."courseId" ORDER BY latest."observedAt" DESC, latest.id DESC)
     ORDER BY latest."courseId", latest."observedAt" DESC, latest.id DESC
@@ -348,8 +348,8 @@ async function loadLiveProbeHistory(courseIds: string[], now: Date) {
 }
 
 // The acceptance reader measures all matching rows before it runs a query.
-// Read compact keys only for recent successes, then hydrate at most two
-// observations per course. Keep intervening failures in the ordered history.
+// Load two readings for one search or all three for A, B, A. Never skip
+// a failed check to reach an earlier success.
 async function loadFleetPairs(
   db: Pick<Prisma.TransactionClient, "courseProbe">,
   latest: Pick<CourseProbe, "courseId" | "observedAt" | "outcome">[],
@@ -366,16 +366,17 @@ async function loadFleetPairs(
     ?? await db.courseProbe.findMany({
     where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" }, observedAt: { gte: since, lte: now } },
     orderBy: [{ observedAt: "desc" }, { id: "desc" }],
-    select: { courseId: true, id: true, outcome: true, observedAt: true },
+    select: { courseId: true, id: true, teeSearchId: true, outcome: true, observedAt: true },
   });
   const byCourse = new Map<string, typeof keys>();
   for (const key of keys) {
     const probes = byCourse.get(key.courseId);
     if (!probes) byCourse.set(key.courseId, [key]);
-    else if (probes.length === 1) probes.push(key);
+    else if (probes.length === 1 ||
+      (probes.length === 2 && probes[0].teeSearchId !== probes[1].teeSearchId)) probes.push(key);
   }
   const selected = Array.from(byCourse, ([id, probes]) => ({ id, probes }))
-    .filter(c => c.probes.length === 2 &&
+    .filter(c => c.probes.length >= 2 && c.probes[0].teeSearchId === c.probes.at(-1)?.teeSearchId &&
       c.probes.every(p => p.outcome === "MATCH_FOUND" || p.outcome === "NO_MATCH"));
   if (!selected.length) return pairs;
   const ids=selected.flatMap(c=>c.probes.map(p=>p.id));
@@ -388,13 +389,15 @@ async function loadFleetPairs(
   const byId=new Map(rows.map(row=>[row.id,row]));
   if(rows.length!==ids.length || byId.size!==ids.length) throw new Error("READ_FAILED");
   for(const c of selected) {
-    const [latest,previous]=c.probes.map(p=>{
+    const [latest,previous,earlier]=c.probes.map(p=>{
       const row=byId.get(p.id);
-      if(!row || row.courseId!==c.id || row.outcome!==p.outcome || +row.observedAt!==+p.observedAt)
+      if(!row || row.courseId!==c.id || row.teeSearchId!==p.teeSearchId ||
+          row.outcome!==p.outcome || +row.observedAt!==+p.observedAt)
         throw new Error("READ_FAILED");
       return {...row,mode:"OUTDOOR" as const,week:null};
     });
-    const pair=checkMonitoringPair(previous,latest,now);
+    const pair=earlier ? monitoringPairAcrossSearch(earlier,previous,latest,now)
+      : checkMonitoringPair(previous,latest,now);
     if(pair)pairs.set(c.id,pair);
   }
   return pairs;

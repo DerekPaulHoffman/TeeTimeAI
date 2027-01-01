@@ -61,7 +61,7 @@ export function currentPair(pair: MonitoringPair | undefined, now: Date, days = 
 // Two dates at one course may alternate A, B, A. Match only the newest
 // search with its own previous check. The intervening check must also be a
 // distinct, successful read on the same release and provider.
-function acrossOtherSearch(first: Observation, middle: Observation, last: Observation, now: Date) {
+export function monitoringPairAcrossSearch(first: Observation, middle: Observation, last: Observation, now: Date) {
   if (last.mode !== "OUTDOOR" || middle.mode !== last.mode || middle.courseId !== last.courseId ||
       middle.offeringId !== last.offeringId || !middle.teeSearchId || middle.teeSearchId === last.teeSearchId ||
       middle.runtimeVersion !== last.runtimeVersion || middle.automationRunId === first.automationRunId ||
@@ -128,7 +128,7 @@ export async function monitoringHistory(db: Pick<Prisma.TransactionClient,"$quer
       return;
     }
     latest.set(key,null);
-    return middle ? acrossOtherSearch(row,middle,newest,now) :
+    return middle ? monitoringPairAcrossSearch(row,middle,newest,now) :
       monitoringPair(row,newest,now,sources?.get(newest.offeringId ?? ""));
   }
   for (const {runStatus,runVersion,...data} of rows) {

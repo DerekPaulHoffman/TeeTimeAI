@@ -73,6 +73,43 @@ beforeEach(() => {
 });
 
 describe("operator course fleet loader", () => {
+  it.each(["independent", "failed", "reused run", "changed reader", "different search", "interrupted"] as const)(
+    "checks a pair across one alternate date in the detail and totals (%s)", async kind => {
+      providerCoverageMocks.classifyProviderCoverage.mockImplementation(realProviderCoverage.classifyProviderCoverage);
+      const rows = fleetParityRows(null);
+      const courseId = "alternating";
+      rows.push({ ...rows.find(row => row.id === "ready")!, id: courseId, name: "Alternating dates" });
+      const runtimeVersion = "b".repeat(40);
+      const probes = [1, 2, 3, 4].map(i => {
+        const middle = i === 2;
+        const at = new Date(+NOW - i * 60_000);
+        return {
+          id: "alt-" + i, courseId, observedAt: at, outcome: middle && kind === "failed" ? "FETCH_FAILED" : "NO_MATCH",
+          teeSearchId: middle ? "second" : i === 3 && kind === "different search" ? "third" : "first",
+          message: null, evidenceUrl: null, offeringId: null, runtimeVersion,
+          automationRunId: "alt-run-" + (middle && kind === "reused run" ? 1 : i),
+          automationRun: { status: "COMPLETED", runtimeVersion },
+          rawSummary: {
+            providerExecution: middle && kind === "changed reader" ? "LOCAL_BROWSER_READER" : "RUNNABLE_PROVIDER_CHECK",
+            providerObservedAt: at.toISOString(),
+            publicAvailability: { date: middle ? "2026-08-25" : "2026-08-24", confirmedAt: at.toISOString(), times: [] },
+          },
+        };
+      });
+      if (kind === "interrupted") probes[2].outcome = "FETCH_FAILED";
+      installSelectedFleetReads(rows, { probes });
+      const detail = await loadOperatorCourseFleet({ now: NOW });
+      const counts = await loadOperatorCourseFleetCounts({ now: NOW });
+      expect(detail.courses.find(course => course.id === courseId)?.priorityGroup)
+        .toBe(kind === "independent" ? "WORKING" : "UNCHECKED");
+      expect(counts.working).toBe(kind === "independent" ? 2 : 1);
+      expect(counts).toEqual(detail.counts);
+      for (const [query] of prismaMocks.courseProbeFindMany.mock.calls) {
+        if (query.where.id) expect(query.where.id.in).not.toContain("alt-4");
+      }
+    },
+  );
+
   it("keeps a recent detached reader restoration awaiting proof in both detail and totals", async () => {
     const guardNow = new Date("2026-12-30T14:00:00Z");
     const row = courseRow();
@@ -537,7 +574,8 @@ describe("operator course fleet loader", () => {
       expect(query).toContain("CROSS JOIN LATERAL");
       expect(query).toContain("s.mode='OUTDOOR'");
       expect(query).toContain('ORDER BY p."observedAt" DESC, p.id DESC');
-      expect(query).toContain("LIMIT 2");
+      expect(query).toContain("LIMIT 3");
+      expect(query).toContain('latest."teeSearchId"');
       expect(query).toContain("CASE WHEN row_number() OVER recent = 1 THEN latest.message");
       expect(query).toContain('PARTITION BY latest."courseId" ORDER BY latest."observedAt" DESC, latest.id DESC');
       expect(query).toContain('ORDER BY latest."courseId", latest."observedAt" DESC, latest.id DESC');
@@ -925,8 +963,8 @@ function installSelectedFleetReads(rows: Record<string, unknown>[], input: {
     ids.flatMap(id => matchingFleetRows(probes, {
       where: {courseId:id}, orderBy: [{observedAt:"desc"},{id:"desc"}],
       select: {},
-    }).slice(0,2).map((row,index) => projectFleetRow(row, {
-      id:true, courseId:true, outcome:true, observedAt:true, ...(index===0?{message:true,evidenceUrl:true}:{}),
+    }).slice(0,3).map((row,index) => projectFleetRow(row, {
+      id:true, courseId:true, teeSearchId:true, outcome:true, observedAt:true, ...(index===0?{message:true,evidenceUrl:true}:{}),
     }))));
   prismaMocks.courseProbeFindMany.mockImplementation(async (query: {
     where: { courseId: { in: string[] }; id?: { in: string[] }; observedAt?: {gte: Date; lte: Date} }; select: FleetTestSelect;

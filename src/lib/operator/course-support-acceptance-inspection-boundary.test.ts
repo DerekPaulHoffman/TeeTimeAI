@@ -608,7 +608,7 @@ describe("full native campaign inspection through the acceptance read boundary",
       where: { teeSearch: { mode: "OUTDOOR" }, courseId: { in: expect.arrayContaining(candidates) },
         observedAt: { gte: new Date(+NOW - 30 * 86400000), lte: NOW } },
       orderBy: [{ observedAt: "desc" }, { id: "desc" }],
-      select: { id: true, courseId: true, outcome: true, observedAt: true },
+      select: { id: true, courseId: true, teeSearchId: true, outcome: true, observedAt: true },
     });
     expect(((nativeProbes[1].args as Query).where!.courseId as Row).in).toHaveLength(candidates.length);
     const probeBytes = fixture.byteTotals.filter(({ statement }) => statement.text.includes('FROM "CourseProbe"'));
