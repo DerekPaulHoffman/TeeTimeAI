@@ -24,7 +24,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
+import {cityCalendarRechecks,cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
   readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
   type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings,openingMarkerId,openingProofId} from "@/lib/automation/outdoor-opening-proof";
@@ -275,18 +275,19 @@ async function main() {
   const accessChecks=new Map<string,CpsCheck|CpsTimeout|MunicipalCheck|null>();
   const blockedSheets=new Set<string>();
   const cityTickets:CityTicket[]=[];
+  const cityRechecks=cityCalendarRechecks();
   const cityWaiting=new Set<string>();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
   const clubDeferrals=new Map<string,ReturnType<typeof clubDeferralReason>>();
   const run = (batch:{id:string;name:string}[],reconfirm=false) => new Promise<string|null>((resolve,reject)=>{
     const receipts:unknown[]=[];
+    const dispatched=!reconfirm && scheduled ? cityTickets.filter(row=>batch.some(c=>c.id===row.id)) : [];
     const verificationEnv={...process.env};
     delete verificationEnv.GOOGLE_PLACES_API_KEY;
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
-        OUTDOOR_CITY_REVIEWS:!reconfirm && scheduled ?
-          JSON.stringify(cityTickets.filter(row=>batch.some(c=>c.id===row.id))) : "",
+        OUTDOOR_CITY_REVIEWS:dispatched.length?JSON.stringify(dispatched):"",
         OUTDOOR_OPENING_RELEASE:!reconfirm && scheduled ? runtime : "",
         OUTDOOR_ALTERNATE_OPENING:!reconfirm && scheduled && !confirming && batch.length===1
           ? alternate.get(batch[0].id)??"" : "",
@@ -294,6 +295,7 @@ async function main() {
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
     child.on("message",message=>{
+      if(cityRechecks.receive(message,dispatched,new Date()))return;
       if(message && typeof message==="object" && "type" in message && message.type==="club-calendar-deferred") {
         for(const {id} of batch) {
           const venue=courses.find(v=>v.id===id);
@@ -534,7 +536,8 @@ async function main() {
     const previous=review?.attempts[c.id]??prior[c.id];
     // Neither date's timeout should renew a full-day directory cooldown.
     // Both share the one retry with failed handoffs.
-    const timing=incompleteDates.has(c.id)?reviewWindows.get(c.id):cityTickets.find(row=>row.id===c.id);
+    const ticket=cityTickets.find(row=>row.id===c.id);
+    const timing=incompleteDates.has(c.id)?reviewWindows.get(c.id):ticket;
     const retry=retryCityHandoff(previous,timing,probes.length,status?.state,Date.now());
     if(retry) {
       prior[c.id]=retry;
@@ -666,7 +669,9 @@ async function main() {
     console.log(c.name,outcome);
     const reopen=venue && balloonFiestaSource(venue) && outcome==="RECHECK_REOPENING"
       ? Date.parse("2027-04-01T00:00:00-06:00"):undefined;
-    const observed=evidence.get(c.id);
+    const source=evidence.get(c.id);
+    const observed=ticket && source?.kind==="directoryAccessNotice" && !probes.length && !candidateFailed
+      ? {...source,calendar:cityRechecks.calendar(ticket)} : source;
     const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
       observed?.kind==="directory" || observed?.kind==="directoryDenied" || observed?.kind==="directoryAccessNotice" ? observed.observed : undefined;
     const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);

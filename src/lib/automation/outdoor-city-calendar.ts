@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import type {Prisma} from "@prisma/client";
 import {fetchTeeItUpTeeSheet} from "../adapters/teeitup";
@@ -22,6 +23,36 @@ const ticket=z.object({id,incidentId:id,cycle:stamp,revision:z.number().int().no
   facility:z.number().int().positive(),providerCourse:z.string().regex(/^[a-f0-9]{24}$/)}).strict()
   .refine(t=>t.job!==t.priorJob && t.checked<t.next && t.checked<t.observed && t.observed<=t.readAt);
 export type CityTicket=z.infer<typeof ticket>;
+
+// Inventory can change between discovery and the independent verification.
+// This channel only corrects the source note. It cannot launch a different
+// date, identify a search, reset a retry or establish monitoring.
+const recheck=z.object({type:z.literal("city-calendar-recheck"),ticket,
+  result:z.enum(["PRIMARY_OPENINGS","OPENINGS","NO_OPENINGS"])}).strict();
+export function cityCalendarRechecks() {
+  const replies=new Map<CityTicket,z.infer<typeof recheck>["result"]|null>();
+  return {
+    receive(message:unknown,dispatched:CityTicket[],at:Date) {
+      if(!message || typeof message!=="object" || !("type" in message) ||
+          message.type!=="city-calendar-recheck")return false;
+      const parsed=recheck.safeParse(message);
+      if(!parsed.success)return true;
+      const {ticket:review,result}=parsed.data;
+      const original=dispatched.find(t=>isDeepStrictEqual(t,review));
+      if(original && !deferredCityTickets([original],1,at).length &&
+          (result!=="PRIMARY_OPENINGS" || original.emptyDay))
+        replies.set(original,replies.has(original)?null:result);
+      return true;
+    },
+    calendar(review:CityTicket) {
+      const result=replies.get(review);
+      if(result==="PRIMARY_OPENINGS" && review.emptyDay)return {day:review.emptyDay,status:"OPENINGS" as const};
+      if(result==="OPENINGS" || result==="NO_OPENINGS")
+        return {day:review.day,status:result,...(review.emptyDay?{emptyDay:review.emptyDay}:{})};
+      return {day:review.day,status:"UNCONFIRMED" as const};
+    }
+  };
+}
 
 type WindowFields={bookingWindowDaysAhead:number|null;bookingReleaseTimeLocal:string|null};
 type CityWindows=WindowFields & CourseObservedInventoryHorizonFields & {offerings:(WindowFields & {kind:string})[]};
@@ -258,7 +289,7 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
   const read:typeof fetch=(url,init)=>request(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"});
   return async (c:Venue,date:Date,signal?:AbortSignal)=>{
     const day=date.toISOString().slice(0,10);
-    const fail=<T extends "IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS">(status:T)=>({status,day});
+    const fail=<T extends "IDENTITY_UNCONFIRMED"|"UNCONFIRMED">(status:T)=>({status,day});
     if(directoryFor(c)!=="omaha")return fail("IDENTITY_UNCONFIRMED");
     try {
       const raw=await (directory??=publicFacilities(origin,read));
@@ -280,7 +311,7 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
       if(result.targetDateStatus!=="OPEN")return fail("UNCONFIRMED");
       if(!result.slots.some(slot=>slot.courseId===c.id && slot.availableSpots>=2 && slot.startsAt.startsWith(day+"T") &&
           slot.startsAt.slice(11,16)>="06:00" && slot.startsAt.slice(11,16)<"17:00"))
-        return fail("NO_OPENINGS");
+        return {day,status:"NO_OPENINGS" as const,facility:facility.id,providerCourse:facility.courseId};
       return {status:"OPENINGS" as const,day,facility:facility.id,providerCourse:facility.courseId,
         sheet:{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}};
     } catch(error) {

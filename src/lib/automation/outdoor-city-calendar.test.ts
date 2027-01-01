@@ -1,8 +1,9 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
 import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlternateDate,cityBatchAlternate,readCityAlternate,
-  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick} from "./outdoor-city-calendar";
-import {chooseOutdoorWork,sourceReviewDue} from "./outdoor-recovery";
+  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick,cityCalendarRechecks} from "./outdoor-city-calendar";
+import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch} from "./outdoor-recovery";
+import {currentSourceWatch} from "./outdoor-watch";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 import {restartBatchDate,restartHasOpenings} from "./outdoor-calendar-restart";
 
@@ -86,14 +87,15 @@ it("does not contact other directories or accept an empty day as a reopening",as
   const r=reader(undefined,[{...inventory,teetimes:[]}]);
   expect(await r.sweep({...venue,website:"https://parks.omaha.gov.example/"},day)).toMatchObject({status:"IDENTITY_UNCONFIRMED"});
   expect(r.request).not.toHaveBeenCalled();
-  expect(await r.sweep(venue,day)).toEqual({day:"2027-01-02",status:"NO_OPENINGS"});
+  expect(await r.sweep(venue,day)).toEqual({day:"2027-01-02",status:"NO_OPENINGS",
+    facility:facility.id,providerCourse:facility.courseId});
 });
 
 it("only promotes openings that can pass the responder test window and party size",async()=>{
   for(const change of [{teetime:"2027-01-02T23:00:00Z"},{teetime:"2027-01-02T11:59:00Z"},
       {rates:[{allowedPlayers:[1,3,4],holes:9}]}]) {
     expect(await reader(undefined,[{...inventory,teetimes:[{...slot,...change}]}]).sweep(venue,day))
-      .toEqual({status:"NO_OPENINGS",day:"2027-01-02"});
+      .toMatchObject({status:"NO_OPENINGS",day:"2027-01-02"});
   }
 });
 
@@ -191,6 +193,44 @@ const second={id:venue.id,incidentId:"incident",cycle:2,revision:4,job:"job1",pr
   checked:+now-86400000,next:+now+60000,observed:+now-100,readAt:+now,facility:13485,
   emptyDay:"2027-01-02",day:"2027-01-03",providerCourse:facility.courseId};
 
+it("retains the latest day after the retry is used and keeps a sibling's stopped search separate",()=>{
+  const previous={fingerprint:"same",sourceReview:1 as const,checked:second.checked,
+    outcome:"DIRECTORY_ACCESS_NOTICE",cityRetry:1 as const};
+  expect(retryCityHandoff(previous,second,0,"ENGINEERING_VERIFICATION_NEEDED",+now)).toBeUndefined();
+  const other={...second,id:"other",facility:12345};
+  const rechecks=cityCalendarRechecks();
+  const searchId="c"+"a".repeat(23);
+  const receipts=[{type:"city-calendar-recheck",ticket:second,result:"PRIMARY_OPENINGS"},
+    {type:"city-calendar-recheck",ticket:other,result:"NO_OPENINGS"},
+    {type:"outdoor-check-stopped",searchId}].filter(m=>!rechecks.receive(m,[second,other],now));
+  expect(scheduledOutdoorSearch(receipts,0)).toBe(searchId);
+  expect(rechecks.calendar(second)).toEqual({day:second.emptyDay,status:"OPENINGS"});
+  expect(rechecks.calendar(other)).toEqual({day:other.day,emptyDay:other.emptyDay,status:"NO_OPENINGS"});
+  const {id,incidentId,cycle,revision,checked,next}=second;
+  const watch=currentSourceWatch({courseId:id,incidentId,cycle,revision,checked,next,reason:"DIRECTORY_ACCESS_NOTICE",
+    calendar:rechecks.calendar(second)},{id,isPublic:true,monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
+    supportIncident:{id:incidentId,cycle,revision,status:"NEEDS_HUMAN",activeRealSearchCount:0,
+      failureClass:"MISSING_SOURCE",decisionAt:null,resolvedAt:null,resolution:null,activeBatchId:null,
+      humanReviewReason:"SOURCE_UNVERIFIED",nextAttemptAt:null}},0);
+  expect(watch?.lookupGroup).toBe("openings");
+  expect(watch?.message).toContain(second.emptyDay);
+  expect(watch?.message).not.toMatch(/No matching times|2027-01-03/);
+});
+
+it("never repeats an earlier claim on a missing, stale, conflicting or mismatched calendar result",()=>{
+  const message={type:"city-calendar-recheck",ticket:second,result:"PRIMARY_OPENINGS"};
+  for(const messages of [[],[message,{...message,result:"NO_OPENINGS"}],[{...message,extra:true}],
+      ...[{job:"job2"},{id:"other"},{cycle:42},{providerCourse:"b".repeat(24)},{readAt:+now-1}]
+        .map(change=>[{...message,ticket:{...second,...change}}])]) {
+    const rechecks=cityCalendarRechecks();
+    for(const m of messages)expect(rechecks.receive(m,[second],now)).toBe(true);
+    expect(rechecks.calendar(second)).toEqual({day:second.day,status:"UNCONFIRMED"});
+  }
+  const rechecks=cityCalendarRechecks();
+  rechecks.receive(message,[second],new Date(+now+300001));
+  expect(rechecks.calendar(second)).toEqual({day:second.day,status:"UNCONFIRMED"});
+});
+
 it("looks one day farther only after matching empty inventory and reuses the public directory",async()=>{
   const request=vi.fn(async(input:RequestInfo|URL)=>{
     const target=new URL(String(input));
@@ -207,7 +247,8 @@ it("looks one day farther only after matching empty inventory and reuses the pub
   expect(await read({day:second.emptyDay,status:"IDENTITY_UNCONFIRMED"})).toBeUndefined();
   expect(await read({day:second.emptyDay,status:"UNCONFIRMED"})).toBeUndefined();
   expect(await read({day:second.emptyDay,status:"UNCONFIRMED",timedOut:true})).toBeUndefined();
-  expect(await read({day:"2027-01-01",status:"NO_OPENINGS"})).toBeUndefined();
+  expect(await read({day:"2027-01-01",status:"NO_OPENINGS",facility:facility.id,
+    providerCourse:facility.courseId})).toBeUndefined();
   expect(request).toHaveBeenCalledTimes(3);
 });
 

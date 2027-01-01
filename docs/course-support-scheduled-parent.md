@@ -201,6 +201,10 @@ starting verification. Keep the local date isolated if other checks use
 a different day. If tomorrow has no two-player openings between 6 a.m.
 and 5 p.m., check the following day when released. Preserve both dates
 when a second read confirms times or returns another empty calendar.
+If availability changes during verification, report the latest dates for
+that exact course. A newly open first date supersedes the earlier pair.
+Missing or conflicting replies leave availability unconfirmed. Keep the
+existing retry limit and never change the date for a sibling course.
 A timeout on the first date, an inconclusive second read, a date that
 opens by the next rotation and a failed handoff share one early retry.
 Keep the original deadline. A refused request does not earn a

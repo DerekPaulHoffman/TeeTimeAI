@@ -70,11 +70,12 @@ beforeEach(()=>{
 });
 afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 
-it.each(["ready","new primary openings","changed facility","new release window","expired receipt","owner took over",
+it.each(["ready","new primary openings","second day emptied","changed facility","new release window","expired receipt","owner took over",
     "evening primary","evening alternate","evening window changed"])(
   "checks the municipal day again before a detached search when %s",async change=>{
     const send=process.send;
-    if(!send)process.send=vi.fn(()=>true);
+    const notify=vi.fn(()=>true);
+    process.send=notify;
     try {
       const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
       const {currentCityReview}=await import("./outdoor-directory-website");
@@ -108,7 +109,7 @@ it.each(["ready","new primary openings","changed facility","new release window",
           courseId:change==="changed facility"?"b".repeat(24):providerCourse}]);
         const requested=target.searchParams.get("date")!;
         dates.push(requested);
-        const open=requested===day || change==="new primary openings";
+        const open=(requested===day && change!=="second day emptied") || change==="new primary openings";
         const courseId=change==="changed facility"?"b".repeat(24):providerCourse;
         return Response.json([{courseId,teetimes:open?[{courseId,teetime:requested+"T16:00:00Z",
           rates:[{allowedPlayers:[1,2,3,4],holes:18}]}]:[]}]);
@@ -129,8 +130,14 @@ it.each(["ready","new primary openings","changed facility","new release window",
         expect(tx.courseSupportIncident.update).not.toHaveBeenCalled();
       }
       expect(dates).toEqual(first || change==="new primary openings"?[emptyDay]:[emptyDay,day]);
+      if(change==="new primary openings" || change==="second day emptied") {
+        expect(notify).toHaveBeenCalledWith({type:"city-calendar-recheck",ticket,
+          result:change==="new primary openings"?"PRIMARY_OPENINGS":"NO_OPENINGS"});
+      }
+      if(change==="changed facility")expect(notify).not.toHaveBeenCalled();
     }finally{
-      if(!send)delete process.send;
+      if(send)process.send=send;
+      else delete process.send;
     }
   });
 

@@ -563,6 +563,16 @@ export async function verifyOutdoor() {
           if(!primaryDay || primaryDay.toISOString().slice(0,10)!==(ticket.emptyDay??ticket.day))continue;
           const primary=await citySweep(place,primaryDay);
           const found=ticket.emptyDay ? await readCityAlternate(citySweep,place,contact,primary,new Date()) : primary;
+          // Never change a sibling's date. Return the current inventory to
+          // the source review even when this course drops out of the search.
+          const latest=found??primary;
+          if((latest.status==="OPENINGS" || latest.status==="NO_OPENINGS") &&
+              latest.facility===ticket.facility && latest.providerCourse===ticket.providerCourse) {
+            if(latest.day===ticket.day)
+              process.send?.({type:"city-calendar-recheck",ticket,result:latest.status});
+            else if(latest.day===ticket.emptyDay && latest.status==="OPENINGS")
+              process.send?.({type:"city-calendar-recheck",ticket,result:"PRIMARY_OPENINGS"});
+          }
           if(found?.status==="OPENINGS" && found.day===ticket.day &&
               found.facility===ticket.facility && found.providerCourse===ticket.providerCourse) {
             publicReads.set(c.id,{candidate:c,sheet:found.sheet,city:null,cityReview:ticket,day:(cityDateOverride??date).toISOString()});
