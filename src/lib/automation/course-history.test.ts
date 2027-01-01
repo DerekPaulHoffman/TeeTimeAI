@@ -155,6 +155,44 @@ it("preserves inter-course fairness ahead of a same-date retry", async () => {
   expect(mocks.queue.mock.calls[0][1].id).toBe("b");
 });
 
+it("lets an equally overdue course use its turn before a recently due retry", async () => {
+  const other = { ...row, courseId: "b", nextCheckAt: new Date(+now + 60000) };
+  mocks.course.findMany.mockResolvedValue([
+    { ...course, availabilityDays: [row] }, { ...course, id: "b", availabilityDays: [other] },
+  ]);
+  await collectCourseHistory();
+  expect(mocks.queue).toHaveBeenCalledOnce();
+  expect(mocks.queue.mock.calls[0][1].id).toBe("b");
+  expect(mocks.queue.mock.calls[0][3]).toBe("2030-01-03");
+});
+
+it.each([true,false])("retains a course's place when a due retry replaces its oldest date (retry first: %s)",async retryFirst=>{
+  const checked = (courseId:string,day:string,minutesAgo:number) => ({
+    ...row,courseId,playDate:new Date(day),outcome:"CHECKED",failures:0,
+    lastAttemptAt:new Date(+now-(minutesAgo+10)*60000),nextCheckAt:new Date(+now-minutesAgo*60000),
+  });
+  const [retryDay,otherDay]=retryFirst ? ["2030-01-02","2030-01-03"] : ["2030-01-03","2030-01-02"];
+  const timeout={...row,playDate:new Date(retryDay)};
+  const oldest=checked("a",otherDay,345);
+  const other=[checked("b",retryDay,320),checked("b",otherDay,290)];
+  mocks.course.findMany.mockResolvedValue([
+    {...course,id:"b",availabilityDays:other},
+    {...course,availabilityDays:[timeout,oldest]},
+  ]);
+  mocks.localReaderJob.findMany.mockResolvedValue([{...job,targetDate:retryDay}]);
+  mocks.courseAvailabilityDay.findUnique.mockImplementation(async({where})=>
+    [timeout,oldest,...other].find(d=>d.courseId===where.courseId_playDate.courseId &&
+      +d.playDate===+where.courseId_playDate.playDate));
+  expect(await collectCourseHistory()).toMatchObject({queued:1});
+  expect(mocks.queue).toHaveBeenCalledOnce();
+  expect(mocks.queue.mock.calls[0][1].id).toBe("a");
+  expect(mocks.queue.mock.calls[0][3]).toBe(retryDay);
+  timeout.nextCheckAt=new Date(+now+60000);
+  mocks.queue.mockClear();
+  expect(await collectCourseHistory()).toMatchObject({queued:1});
+  expect(mocks.queue.mock.calls[0][3]).toBe(otherDay);
+});
+
 it("settles only the exact expired attempt and carries consecutive timeout backoff", async () => {
   const pending = { ...row, outcome: "READER_PENDING", failures: 2 };
   mocks.courseAvailabilityDay.findMany.mockResolvedValue([pending]);

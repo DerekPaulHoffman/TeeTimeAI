@@ -68,7 +68,7 @@ async function plan(now: Date) {
     orderBy: [{ jobExpiresAt: "desc" }, { id: "asc" }], take: 200,
     select: expiredHistoryFields,
   }) : [];
-  const tasks: Task[] = [];
+  const tasks: (Task & { courseDue: number })[] = [];
   for (const course of courses) {
     const capability = resolveProviderCapability(course);
     if (!capability.isRunnable || !isValidTimeZone(course.timeZone) ||
@@ -83,23 +83,26 @@ async function plan(now: Date) {
         row.outcome === "NOT_FOUND" && row.sourceHash === directSource)));
     if (reader && course.availabilityDays.some(d => d.cooldownUntil && d.cooldownUntil > now)) continue;
     let next: Task | undefined;
+    let courseDue = Infinity;
     for (const { date, interval } of samplingDates(course, now)) {
       const prior = course.availabilityDays.find(d => d.playDate.toISOString().startsWith(date));
       // Shorten ordinary intervals as play approaches. Never shorten error backoff.
       const due = !prior || outdatedWindow(prior, reader ? renderedSource : directSource) ? Date.parse(date) - 15 * day :
         prior.outcome === "CHECKED" ? Math.min(+prior.nextCheckAt, +prior.lastAttemptAt + interval * minute)
           : +prior.nextCheckAt;
-      // Give one proven timeout the same date again within this course. Keep
-      // inter-course due ordering, and stop favoring it after a second failure.
+      if (!(due <= +now)) continue;
+      // A retry chooses what to read when this course gets a turn. It must
+      // not move a course with older pending dates to the back of the queue.
+      courseDue = Math.min(courseDue, due);
       const retry = reader && prior?.outcome === "READER_TIMEOUT" && prior.failures === 1 &&
         prior.sourceHash === renderedSource && expiredJobs.some(job => matchesExpiredHistoryAttempt(job, prior, now));
-      if (due <= +now && (!next || Number(retry) > Number(next.retry) || retry === next.retry && due < next.due)) {
+      if (!next || Number(retry) > Number(next.retry) || retry === next.retry && due < next.due) {
         next = { course, family, interval, date, due, reader, retry };
       }
     }
-    if (next) tasks.push(next);
+    if (next) tasks.push({ ...next, courseDue });
   }
-  return tasks.sort((a, b) => Number(b.reader) - Number(a.reader) || a.due - b.due);
+  return tasks.sort((a, b) => Number(b.reader) - Number(a.reader) || a.courseDue - b.courseDue || a.due - b.due);
 }
 
 async function sample(task: Task, now: Date) {
