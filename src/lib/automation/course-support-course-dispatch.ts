@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, posix, win32 } from "node:path";
 
 import { Prisma, type CourseSupportBatchStatus } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
+import { AUTOMATION_WORKERS } from "./worker-state";
 import { earliestPotentiallyActiveSearchDate, isSearchWindowActive } from "./date-boundary";
 import { getSyntheticMultiCycleExpiresAt } from "./synthetic-test-window";
 import { listSimulatorSupportDispatchCandidates, reconcileSimulatorCapabilityWakeups, validateSimulatorEngineeringAuthority } from "./simulator-support-incidents";
@@ -981,8 +982,9 @@ async function hasUnsettledEndedDemandExecution(tx: Prisma.TransactionClient, in
 
 export async function collectOwnedFullRepairContinuations(tx: Prisma.TransactionClient,
   activeBatches: readonly RecoveryContinuationBatch[], now: Date,
-  attention?: { contractMissingRuntimePathCount: number; unconfirmedLaunchCount?: number }) {
-  const ids = activeBatches.filter(batch => ["CLAIMED", "VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
+  attention?: { contractMissingRuntimePathCount: number; unconfirmedLaunchCount?: number }, onlyBatchId?: string) {
+  const ids = activeBatches.filter(batch => (onlyBatchId === undefined || batch.id === onlyBatchId) &&
+    ["CLAIMED", "VERIFYING", "IMPLEMENTING"].includes(batch.status) &&
     (batch.status === "CLAIMED" ? batch.leaseExpiresAt <= now &&
       readCourseSupportRemediationDirective(batch.summary)?.workMode === "IMPLEMENT_REUSABLE_SUPPORT"
       : readCourseSupportRemediationDirective(batch.summary)?.reason === "FAILED_LEARNER_IMPLEMENTATION_HANDOFF" ||
@@ -1199,6 +1201,46 @@ export async function collectOwnedFullRepairContinuations(tx: Prisma.Transaction
     .sort((a, b) => writerPriority.get(a.assignmentRef)! - writerPriority.get(b.assignmentRef)!);
   let nextWriter = 0;
   return items.map(item => writerPriority.has(item.assignmentRef) ? { ...writers[nextWriter++], sharedWriterTick } : item);
+}
+
+// A normal plan can be several minutes old by the time an idle Desktop
+// owner is found. Reapply its eligibility rules to just this original
+// assignment. Other owners supply conflicts only. Never rerun the planner,
+// reclaim a lease or return a private launcher path on this command.
+export async function currentImplementationWake(tx: Prisma.TransactionClient, assignmentRef: string, now: Date) {
+  const active = await tx.courseSupportBatch.findMany({
+    where: { status: { in: ["CLAIMED", "IMPLEMENTING", "VERIFYING"] } },
+    select: { id: true, status: true, ownerThreadId: true, releaseSha: true, leaseExpiresAt: true,
+      providerFamilyKey: true, failureFingerprint: true, summary: true, verificationRuntimeHold: true },
+  });
+  const targets = active.filter(batch => batch.summary && typeof batch.summary === "object" &&
+    !Array.isArray(batch.summary) && batch.summary.dispatchAssignmentRef === assignmentRef);
+  if (targets.length !== 1) return null;
+  const [target] = targets;
+  if (target.releaseSha !== null || target.leaseExpiresAt > now || target.verificationRuntimeHold != null ||
+      (target.status !== "CLAIMED" && (target.status !== "IMPLEMENTING" ||
+        readCourseSupportRemediationDirective(target.summary)?.reason !== "IMPLEMENTATION_REQUIRED" ||
+        contractOwnerHistory(target, now) !== "original"))) return null;
+  const items = await collectOwnedFullRepairContinuations(tx, active, now, undefined, target.id);
+  const [item] = items;
+  if (items.length !== 1 || item.assignmentRef !== assignmentRef || item.observeExpiredRecovery ||
+      (item.continuationMode !== "PENDING_IMPLEMENTATION" && item.continuationMode !== "CONTRACT_IMPLEMENTATION")) return null;
+  // These two projections contain only scalar values and a list of paths.
+  // Sort keys to preserve equality through the scheduler's JSON round trip.
+  return createHash("sha256").update(JSON.stringify(item, Object.keys(item).sort())).digest("hex");
+}
+
+export async function readImplementationWake(assignmentRef: string, baseSha: string, database = prisma) {
+  return database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    const now = await getCourseDispatchDatabaseNow(tx);
+    const worker = await tx.automationWorkerState.findUnique({
+      where: { workerKey: AUTOMATION_WORKERS.COURSE_SUPPORT.workerKey }, select: { desiredState: true, runnerVersion: true },
+    });
+    const digest = worker?.desiredState === "ACTIVE" && worker.runnerVersion === baseSha
+      ? await currentImplementationWake(tx, assignmentRef, now) : null;
+    return { outcome: "implementation_wake_checked", baseSha, digest, tick: tickRef(now), checkedAt: now.toISOString() };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 10_000 });
 }
 
 /** Only the same original Desktop owner may close an expired, completed-alert

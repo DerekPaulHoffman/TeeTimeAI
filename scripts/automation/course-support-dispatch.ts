@@ -13,6 +13,7 @@ import {
   bindCourseSupportCourseDispatch,
   cancelCourseSupportCourseDispatch,
   getCourseSupportCourseDispatchAssignment,
+  readImplementationWake,
   planCourseSupportCourseDispatch,
   recordCourseSupportContinuationSent,
   reserveCourseSupportContinuation,
@@ -46,8 +47,8 @@ export function readDispatchOption(args: readonly string[], name: string) {
 
 export function readDispatchArguments(args: readonly string[]) {
   const [command, ...options] = args;
-  const commands = new Set(["plan", "start", "bind", "cancel", "assignment", "continue", "continued"]);
-  if (!command || !commands.has(command)) throw new Error("Use plan, start, bind, cancel, assignment, continue, or continued.");
+  const commands = new Set(["plan", "start", "bind", "cancel", "assignment", "continue", "continued", "check-wake"]);
+  if (!command || !commands.has(command)) throw new Error("Use plan, start, bind, cancel, assignment, continue, continued, or check-wake.");
   const allowedValues = new Set(["--assignment-ref", "--child-thread", "--max-starts", "--receipt-file", "--launcher-receipt", "--retry-sports-haus-once"]);
   const allowedFlags = new Set(["--scheduled-cycle", "--confirmed-not-started", "--outdoor-background", "--outdoor-alerts", "--all-courses"]);
   const outdoorBackground = options.includes("--outdoor-background");
@@ -68,6 +69,8 @@ export function readDispatchArguments(args: readonly string[]) {
     if (options.filter(value => value === flag).length > 1) throw new Error(`${flag} may be provided only once.`);
   }
   const assignmentRef = readDispatchOption(options, "--assignment-ref");
+  if (command === "check-wake" && (options.length !== 2 || !/^course-assignment-[a-f0-9-]{36}$/u.test(assignmentRef ?? "")))
+    throw new Error("A wake check requires only the original assignment reference.");
   const childThreadId = readDispatchOption(options, "--child-thread");
   const controlledRetryOf = readDispatchOption(options, "--retry-sports-haus-once");
   if (controlledRetryOf && (command !== "plan" || options.includes("--scheduled-cycle") || options.includes("--max-starts") ||
@@ -276,7 +279,7 @@ async function main() {
   const ownerThreadId = resolveCodexOwnerThreadId({ environmentOwnerThreadId: process.env.CODEX_THREAD_ID });
   // Binding an already-created child must survive another worker's legitimate
   // main advance. The durable assignment still supplies its own exact fences.
-  const { baseSha, branch } = readDispatchGitState(["plan", "start", "continue"].includes(input.command));
+  const { baseSha, branch } = readDispatchGitState(["plan", "start", "continue", "check-wake"].includes(input.command));
   let scheduled: DispatchStart | undefined;
   try {
     if (input.scheduledCycle) {
@@ -334,6 +337,8 @@ async function main() {
       });
       result = plan;
       if (scheduled) await finishScheduledDispatch(plan, scheduled, { ...input, baseSha, ownerThreadId });
+    } else if (input.command === "check-wake") {
+      result = await readImplementationWake(input.assignmentRef!, baseSha);
     } else if (input.command === "start") {
       result = await beginCourseSupportCourseDispatch({ ownerThreadId, assignmentRef: input.assignmentRef!, baseSha });
     } else if (input.command === "bind") {

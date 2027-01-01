@@ -33,6 +33,15 @@ const emptyPlan = {
   },
 } as AcquiredPlan;
 
+it("limits a read-only wake check to one assignment and rejects all dispatch and scheduling flags", () => {
+  const ref = "course-assignment-12345678-1234-4234-8234-123456789abc";
+  const check = ["check-wake", "--assignment-ref", ref];
+  expect(readDispatchArguments(check)).toMatchObject({ command: "check-wake", scheduledCycle: false, assignmentRef: ref });
+  for (const args of [["check-wake"], ["check-wake", "--assignment-ref", "other"], [...check, "--scheduled-cycle"],
+    [...check, "--receipt-file", "unrelated"], [...check, "--confirmed-not-started"], [...check, "--max-starts", "1"]])
+    expect(() => readDispatchArguments(args)).toThrow();
+});
+
 describe("scheduled dispatch completion evidence", () => {
   const input = { baseSha: "a".repeat(40), ownerThreadId: "parent-a", allCourses: true };
   const start = { lastStartedAt: new Date("2026-12-28T10:00:05Z"),

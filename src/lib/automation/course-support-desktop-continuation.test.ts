@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -40,6 +40,12 @@ function fixture() {
   });
   const client = { request, notify: vi.fn(), close: vi.fn(async () => {}) };
   const deps = { environment: { CODEX_THREAD_ID: PARENT }, approvedCheckouts: [selected], now: () => Date.parse("2030-01-01T00:00:00.000Z"),
+    readWakeProof: vi.fn(async ({ item, currentSha }: { item: Record<string, unknown>; currentSha: string }) => {
+      const at = deps.now();
+      const keys = Object.keys(item).filter(k => k !== "sharedWriterTick").sort();
+      return JSON.stringify({ outcome: "implementation_wake_checked", baseSha: currentSha, checkedAt: new Date(at).toISOString(),
+        tick: "course-" + Math.floor(at / 600000), digest: createHash("sha256").update(JSON.stringify(item, keys)).digest("hex") });
+    }),
     inspectCli: vi.fn(() => ({ status: "current", cliPath: join(selected, "codex.exe") })),
     resolveRuntime: vi.fn(() => ({ status: "available", nodePath: process.execPath })), clientFactory: vi.fn(() => client),
     readProductionProof: vi.fn(() => ({ source: "git", state: "READY", branch: "main", commitSha: CURRENT,
@@ -230,6 +236,49 @@ describe("original Desktop full-repair continuation", () => {
         }, second.deps) };
     }
 
+    it.each(["contract", "pending"])("keeps both markers free when a different writer starts after planning a %s wake", async kind => {
+      const f = writers();
+      const contract = kind === "contract";
+      const target = contract ? f.first : f.second;
+      const qualify = () => contract ? f.first.run({ sharedWriterTick: tick }) : f.runSecond();
+      const read = target.deps.readWakeProof.getMockImplementation()!;
+      target.deps.readWakeProof.mockImplementationOnce(async input => {
+        expect(target.deps.readProductionProof).toHaveBeenCalledTimes(contract ? 2 : 1);
+        expect(target.client.request).toHaveBeenCalledWith("thread/turns/list", expect.anything());
+        return JSON.stringify({ ...JSON.parse(await read(input)), digest: null });
+      });
+      expect(await qualify()).toMatchObject({ outcome: "deferred_busy", messageRequired: false });
+      expect(target.deps.readWakeProof).toHaveBeenCalledTimes(1);
+      expect(readdirSync(join(f.first.selected, ".codex-artifacts"))).toEqual([]);
+      expect(existsSync(f.first.marker) || existsSync(f.secondMarker) || existsSync(f.gate)).toBe(false);
+      expect(await qualify()).toMatchObject({ messageRequired: true });
+      expect(await qualify()).toMatchObject({ messageRequired: false });
+      expect(target.deps.readWakeProof).toHaveBeenCalledTimes(2);
+    });
+
+    it("defers a failed eligibility read without preventing another original writer from working", async () => {
+      const f = writers();
+      f.first.deps.readWakeProof.mockRejectedValueOnce(Error("timeout"));
+      expect(await f.first.run({ sharedWriterTick: tick })).toMatchObject({
+        outcome: "implementation_qualification_unavailable", messageRequired: false });
+      expect(existsSync(f.first.marker) || existsSync(f.gate)).toBe(false);
+      expect(await f.runSecond()).toMatchObject({ messageRequired: true });
+    });
+
+    it.each([30001, 600000])("keeps the gate and wake open if the last native check takes us to %ims", async end => {
+      const f = writers(), start = f.first.deps.now(), request = f.first.client.request.getMockImplementation()!;
+      let elapsed = end === 600000 ? 599900 : 0;
+      f.first.deps.now = () => start + elapsed;
+      f.first.client.request.mockImplementation(async method => {
+        if (method === "thread/read" && f.first.deps.readWakeProof.mock.calls.length) elapsed = end;
+        return request(method);
+      });
+      expect(await f.first.run({ sharedWriterTick: tick })).toMatchObject({ outcome: "deferred_busy", messageRequired: false });
+      expect(elapsed).toBe(end);
+      expect(f.first.deps.readWakeProof).toHaveBeenCalledTimes(1);
+      expect(existsSync(f.first.marker) || existsSync(f.gate)).toBe(false);
+    });
+
     it("lets only one qualified writer consume an intent in a race and keeps the other wake for a later plan", async () => {
       const f = writers();
       const results = await Promise.all([f.first.run({ sharedWriterTick: tick }), f.runSecond()]);
@@ -242,6 +291,7 @@ describe("original Desktop full-repair continuation", () => {
       expect(JSON.parse(readFileSync(f.gate, "utf8"))).toMatchObject({ sharedWriterTick: tick,
         assignmentRef: winner === 0 ? REF : f.item.assignmentRef });
       const next = "course-3155761";
+      f.first.deps.now = f.second.deps.now = () => Date.parse("2030-01-01T00:10:00.000Z");
       const runs = [(sharedWriterTick: string) => f.first.run({ sharedWriterTick }), f.runSecond];
       expect(await runs[winner](next)).toMatchObject({ outcome: "already_requested", messageRequired: false });
       expect(await runs[1 - winner](next)).toMatchObject({ messageRequired: true, receiptPath: markers[1 - winner] });

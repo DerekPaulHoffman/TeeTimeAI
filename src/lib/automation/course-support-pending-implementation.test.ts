@@ -10,7 +10,9 @@ vi.mock("./course-support-batches", async importOriginal => {
     readCourseSupportRemediationClaimAttempt: ({ summary }: { summary: { claim: unknown } }) => summary.claim,
   };
 });
-import { collectOwnedFullRepairContinuations, countExpiredRecoveredImplementations } from "./course-support-course-dispatch";
+import { collectOwnedFullRepairContinuations, countExpiredRecoveredImplementations, currentImplementationWake,
+  readImplementationWake } from "./course-support-course-dispatch";
+import { matchesImplementationWake } from "../../../scripts/automation/course-support-desktop-continuation.mjs";
 import { appendCourseSupportLineage, createCourseSupportLineage } from "./course-support-lineage";
 import { assessWorkerHealth,workerRecoveryGraceMs } from "./responder-worker-health";
 import { buildCourseSupportProviderSnapshotFingerprint } from "./course-support-verification";
@@ -62,6 +64,76 @@ describe("scheduled implementation follow-through", () => {
     Object.assign(audit.target, { formerDemand: true });
     return f;
   }
+
+  it.each(["pending", "contract"])("checks the current %s assignment again with all competing writers before spending a wake", async mode => {
+    const f = mode === "contract" ? contractFixture() : fixture();
+    const { batch, audit, tx, now } = f;
+    const [item] = await f.run();
+    const other = { ...batch, id: "other", status: "IMPLEMENTING", providerFamilyKey: "OTHER", failureFingerprint: "other",
+      summary: { plannedPaths: ["src/another.ts"] }, leaseExpiresAt: new Date(+now + 60000) };
+    const check = () => currentImplementationWake(tx as unknown as Prisma.TransactionClient, audit.assignmentRef, now);
+    tx.courseSupportBatch.findMany.mockResolvedValueOnce([batch, other as never]);
+    expect(await check()).toBeNull();
+    const digest = await check();
+    expect(digest).toMatch(/^[a-f0-9]{64}$/u);
+    const tick = "course-" + Math.floor(+now / 600000);
+    const proof = { outcome: "implementation_wake_checked", baseSha: batch.baseSha, checkedAt: now.toISOString(), tick, digest };
+    const output = "npm run automation:course-dispatch\n" + JSON.stringify(proof);
+    const reordered = Object.fromEntries(Object.entries(item).reverse());
+    const verify = (changes = {}) => matchesImplementationWake(output, { ...reordered, ...changes }, batch.baseSha, +now);
+    expect(verify()).toBe(true);
+    expect(verify({ sharedWriterTick: tick })).toBe(true);
+    for (const changes of [{ threadId: "different" }, { plannedPaths: ["unrelated.ts"] }, { sharedWriterTick: "course-0" },
+      { baseSha: "b".repeat(40) }, { batchReference: "changed" }, { launcherReceiptPath: "changed" }])
+      expect(verify(changes)).toBe(false);
+    for (const bad of ["", output + "\n" + output, JSON.stringify({ ...proof, baseSha: "c".repeat(40) })])
+      expect(() => matchesImplementationWake(bad, item, batch.baseSha, +now)).toThrow("IMPLEMENTATION_WAKE_PROOF_UNAVAILABLE");
+    expect(() => matchesImplementationWake(output, item, batch.baseSha, +now + 30001)).toThrow("IMPLEMENTATION_WAKE_PROOF_UNAVAILABLE");
+    tx.providerRequestLease.findFirst.mockResolvedValueOnce({ slot: 1 } as never);
+    expect(await check()).toBeNull();
+    audit.childThreadId = "another-owner";
+    expect(await check()).toBeNull();
+    audit.childThreadId = batch.ownerThreadId;
+    batch.summary.claim.providerSnapshotFingerprint = "c".repeat(64);
+    expect(await check()).toBeNull();
+  });
+
+  it("uses a read-only snapshot and does not inspect assignments on a paused or superseded responder", async () => {
+    const { batch, audit, tx, now } = contractFixture();
+    const calls: string[] = [];
+    const active = { desiredState: "ACTIVE", runnerVersion: batch.baseSha };
+    const worker = vi.fn(async () => active);
+    const db = { $transaction: vi.fn(async run => run({
+      ...tx, automationWorkerState: { findUnique: worker },
+      $executeRaw: async (sql: TemplateStringsArray) => { calls.push(sql.join("")); },
+      $queryRaw: async () => { calls.push("clock"); return [{ now }]; },
+    })) };
+    const check = () => readImplementationWake(audit.assignmentRef, batch.baseSha, db as never);
+    worker.mockResolvedValueOnce({ ...active, desiredState: "PAUSED" }).mockResolvedValueOnce({ ...active, runnerVersion: "b".repeat(40) });
+    expect((await check()).digest).toBeNull();
+    expect((await check()).digest).toBeNull();
+    expect(tx.courseSupportBatch.findMany).not.toHaveBeenCalled();
+    const proof = await check();
+    expect(proof.digest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(JSON.stringify(proof)).not.toContain(audit.launcherReceiptPath);
+    expect(calls).toEqual(Array(3).fill(["SET TRANSACTION READ ONLY", "clock"]).flat());
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead", timeout: 10000 });
+  });
+
+  it("does not expand a missing, ambiguous, or already recovered contract owner into another worker inspection", async () => {
+    const { batch, audit, tx, now } = contractFixture();
+    const check = () => currentImplementationWake(tx as unknown as Prisma.TransactionClient, audit.assignmentRef, now);
+    tx.courseSupportBatch.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([batch, batch]);
+    expect(await check()).toBeNull();
+    expect(await check()).toBeNull();
+    const owner = batch.ownerThreadId;
+    Object.assign(batch, { summary: appendCourseSupportLineage(batch.summary, {
+      kind: "RECOVERY_TRANSFER", actorThreadId: owner, ownerThreadId: owner, previousOwnerThreadId: owner,
+    }, new Date(+now - 3600000)) });
+    expect(await check()).toBeNull();
+    expect(tx.courseSupportBatch.findMany).toHaveBeenCalledTimes(3);
+    expect(tx.automationRun.findMany).not.toHaveBeenCalled();
+  });
 
   it("wakes just the original contract owner with the existing paths, no release and no public research", async () => {
     const f = contractFixture(), before = structuredClone(f.batch);

@@ -324,6 +324,19 @@ take another tick. On `deferred_busy`, send no message and preserve the
 assignment for the next normal plan. Continue processing independent items.
 The gate grants no lease, path, replay or monitoring credit.
 
+Before an original pending or contract implementation receives its first
+wake, the helper uses the selected checkout's production wrapper for a
+read-only `check-wake`. It checks the current responder version, owner,
+source, planned files, provider and competing workers again. It then
+confirms the same idle turn and clean checkout. The proof expires after
+30 seconds or at the next ten-minute boundary, whichever comes first.
+On `deferred_busy`, `implementation_qualification_unavailable`,
+`pending_evidence_changed` or `contract_evidence_changed`, leave the
+assignment and its one-use request alone. Continue to the next independent
+item. Only a later scheduled plan may offer this work again. No separate
+eligibility command or second message is needed. Private observation logs
+use distinct files in the existing artifacts directory.
+
 Retain its process handle through terminal success. `original_worker_active`,
 `unchanged_runtime`, `original_recovery_unconfirmed`, `original_recovery_completed`
 and `already_requested` require no message. For an expired background handoff,

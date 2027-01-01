@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { approvedCourseSupportResponderCheckouts } from "./course-support-preflight.mjs";
 import { inspectPinnedWorkerCli } from "./course-support-worker-cli.mjs";
 import { assertFullAccessAcknowledgement, buildWorkerFirstTurnPrompt, createWorkerAppServer, privateWrite } from "./course-support-worker-launcher.mjs";
-import { COURSE_SUPPORT_WORKER_MODEL, hasDesktopLaunchProvenance, resolveCourseSupportWorkerRuntime } from "./course-support-worker-runtime.mjs";
+import { COURSE_SUPPORT_WORKER_MODEL, courseSupportWorkerProductionCommand, courseSupportWorkerRuntimeEnvironment,
+  hasDesktopLaunchProvenance, resolveCourseSupportWorkerRuntime } from "./course-support-worker-runtime.mjs";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 const SHA = /^[a-f0-9]{40}$/u;
@@ -37,6 +38,32 @@ export function readDesktopContinuationProduction({ selected, nodePath, currentS
       !/^dpl_[A-Za-z0-9]+$/u.test(d.id ?? "")) || deployments[0].id !== deployments[1].id ||
       !deployments[0].url || deployments[0].url !== deployments[1].url) return null;
   return { source: "git", state: "READY", branch: "main", commitSha: currentSha, deploymentId: deployments[0].id, aliases };
+}
+
+export function matchesImplementationWake(output, item, currentSha, now) {
+  const replies = output.trim().split(/\r?\n/u).flatMap(line => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+  const [proof] = replies;
+  if (replies.length !== 1 || proof?.outcome !== "implementation_wake_checked" || proof.baseSha !== currentSha ||
+      typeof proof.checkedAt !== "string" || !Number.isFinite(Date.parse(proof.checkedAt)) ||
+      !Number.isFinite(now) || Math.abs(now - Date.parse(proof.checkedAt)) > 30000 ||
+      proof.tick !== "course-" + Math.floor(Date.parse(proof.checkedAt) / 600000)) fail("IMPLEMENTATION_WAKE_PROOF_UNAVAILABLE");
+  // A shared gate belongs to this plan's tick, not to the owner. It is
+  // intentionally absent from the single-owner eligibility projection.
+  const { sharedWriterTick, ...projection } = item;
+  if (proof.tick !== "course-" + Math.floor(now / 600000) || (sharedWriterTick && sharedWriterTick !== proof.tick)) return false;
+  const expected = createHash("sha256").update(JSON.stringify(projection, Object.keys(projection).sort())).digest("hex");
+  return proof.digest === expected;
+}
+
+function readWakeProof({ selected, runtime, item }) {
+  const command = courseSupportWorkerProductionCommand(runtime, "automation:course-dispatch",
+    ["check-wake", "--assignment-ref", item.assignmentRef], selected);
+  return execFileSync(command.command, command.args, {
+    cwd: selected, encoding: "utf8", windowsHide: true, shell: false, timeout: 40000, maxBuffer: 65536,
+    env: courseSupportWorkerRuntimeEnvironment(runtime, selected), stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 function readFailedLearningProgress(item, now, simulatorLearning) {
@@ -410,10 +437,13 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
   }
   let client;
   try {
-    const artifactDir = join(selected, ".codex-artifacts", `desktop-repair-observation-${item.assignmentRef}-${randomUUID()}`);
-    mkdirSync(artifactDir, { mode: 0o700 });
+    // Keep the private streams distinct, even for simultaneous observers.
+    // A deferred check should not create a new directory on every tick.
+    const artifactDir = join(selected, ".codex-artifacts");
+    if (!lstatSync(artifactDir).isDirectory() || !same(realpathSync(artifactDir), artifactDir)) fail("PRIVATE_OBSERVATION_PATH_REQUIRED");
+    const log = join(artifactDir, `desktop-repair-observation-${item.assignmentRef}-${randomUUID()}`);
     client = (dependencies.clientFactory ?? createWorkerAppServer)({ cliPath: cli.cliPath, cwd: selected,
-      eventPath: join(artifactDir, "events.private.jsonl"), stderrPath: join(artifactDir, "stderr.private.log") });
+      eventPath: log + ".events.private.jsonl", stderrPath: log + ".stderr.private.log" });
     await client.request("initialize", { clientInfo: { name: "course_support_desktop_continuation", version: "1.0" }, capabilities: { experimentalApi: true } });
     client.notify("initialized", {});
     const account = await client.request("account/read", { refreshToken: false });
@@ -454,17 +484,31 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       } catch {
         return { outcome: "production_qualification_unavailable", messageRequired: false, monitoringVerified: false };
       }
-      // An owner can resume, or finish a different turn, while release
-      // checks are in flight without ever changing its checkout.
+    }
+    let wakeProof;
+    const eligible = () => matchesImplementationWake(wakeProof, item, currentSha, (dependencies.now ?? Date.now)());
+    if (recoverAtBase && !expiredRecovery) {
+      // A competing implementation or provider request can start while
+      // this helper is checking the native turn and deployment. Leave both
+      // the shared gate and the one-use wake untouched on any uncertainty.
+      try {
+        wakeProof = await (dependencies.readWakeProof ?? readWakeProof)({ selected, runtime, item, currentSha });
+        if (!eligible()) return busy;
+      } catch {
+        return { outcome: "implementation_qualification_unavailable", messageRequired: false, monitoringVerified: false };
+      }
+      // Recheck the native owner after the last network request.
       const latest = await idleTurn();
       if (!latest || latest.id !== turn.id || latest.completedAt !== turn.completedAt)
-        return { outcome: "contract_evidence_changed", messageRequired: false, monitoringVerified: false };
+        return { outcome: contractImplementation ? "contract_evidence_changed" : "pending_evidence_changed",
+          messageRequired: false, monitoringVerified: false };
     }
     if (execute(selected, ["rev-parse", "HEAD"]) !== currentSha || execute(worker, ["rev-parse", "HEAD"]) !== workerHead) fail("CONTINUATION_RUNTIME_CHANGED");
-    if (contractImplementation && (turn.completedAt * 1000 > now || execute(worker, ["branch", "--show-current"]) !== launcher.branch ||
+    if (recoverAtBase && !expiredRecovery && (turn.completedAt * 1000 > now || execute(worker, ["branch", "--show-current"]) !== launcher.branch ||
         execute(worker, ["status", "--porcelain"]) || execute(selected, ["rev-parse", "origin/main"]) !== currentSha ||
         execute(selected, ["status", "--porcelain"]))) {
-      return { outcome: "contract_evidence_changed", messageRequired: false, monitoringVerified: false };
+      return { outcome: contractImplementation ? "contract_evidence_changed" : "pending_evidence_changed",
+        messageRequired: false, monitoringVerified: false };
     }
     if (expiredRecovery) {
       if ((turn.completedAt + 1) * 1000 < Date.parse(prior.preparedAt) || turn.completedAt * 1000 > now ||
@@ -512,6 +556,11 @@ export async function prepareOwnedDesktopContinuation({ context, item }, depende
       : simulator
       ? `Resume your SAME original simulator Desktop assignment ${item.assignmentRef}, at durable WAITING_IMPLEMENTATION revision ${item.claimRevision}. The human authorized your original ChatGPT Desktop continuation. Implementation capacity was available at planning. Use First user Chrome if needed. On your original clean branch fast-forward to the exact reviewed main. Revalidate your existing claim, source, expired lease and pending path with the normal simulator commands, recover only that original owner, and request only the saved pending implementation path. This wake grants no path, provider read, source change or additional learning attempt. Stop on a changed claim or a fresh busy result. Continue the full original mission after an actual path grant.${commonInstruction}`
       : `This is an automatic continuation of your SAME owned ${pendingImplementation ? "implementation" : "full repair"}, not a new assignment. The human authorized Desktop worker continuation.\nOriginal assignment: ${item.assignmentRef}\nOwned batch reference: ${item.batchReference}\nContinuation mode: ${item.continuationMode ?? "DATA_ONLY"}\nContinuation purpose: ${purpose}\nOriginal registered release: ${item.releaseSha ?? "none"}${candidateInstruction}${commonInstruction}`, item.threadId, runtime.nodePath);
+    // The last native and Git checks can outlive a proof or cross a tick.
+    // Reuse the same read and never take an earlier plan's gate.
+    if (wakeProof !== undefined) {
+      try { if (!eligible()) return busy; } catch { return busy; }
+    }
     // Only a fully qualified owner competes. Exclusive creation also fences
     // two helpers that both passed the early check. A crash here can delay
     // the next writer until the next plan but cannot spend another wake.
