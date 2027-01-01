@@ -223,7 +223,7 @@ it.skipIf(!database).each(["lost reply","vanished opening","expired release","fa
     await prisma.$transaction(async db=>{
       const reference=Date.now(),at=(minutes:number)=>new Date(reference+minutes*60000);
       const url="https://course.example.org/public",name="Installation fixture",runtime="a".repeat(40);
-      let start=scenario==="lost reply"?-12:-1500;
+      let start=scenario==="lost reply"?-12:scenario==="failed launch"?-35:-1500;
       const createdAt=at(start);
       const course=await db.course.create({data:{name,latitude:40,longitude:-73,isPublic:true,
         providerFamilyKey:"TEEITUP",detectedPlatform:"TEEITUP",monitoringMode:"AUTOMATIC",bookingMethod:"PUBLIC_ONLINE",automationEligibility:"ALLOWED",
@@ -281,6 +281,10 @@ it.skipIf(!database).each(["lost reply","vanished opening","expired release","fa
         await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:7}});
         expect(await retry()).toEqual([]);
         await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:6}});
+        // Even a stopped unrelated test keeps the full 12-hour exclusion.
+        const older=await search(-80);
+        expect(await retry()).toEqual([]);
+        await db.teeSearch.update({where:{id:older.id},data:{createdAt:at(-800)}});
         const next=await retry();
         expect(next).toMatchObject([{id:courseId,restart:{audit:{searchId:initial.id,offeringId,cycle:4,revision:6}}}]);
         start=-12;

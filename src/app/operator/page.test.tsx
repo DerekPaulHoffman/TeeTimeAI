@@ -73,6 +73,27 @@ function originalReport(age=0) {
     watchedLimits:[1,2].map(i=>"outdoor-source-observation-v1-"+courseId(i)+"-"+(+prior))}};
 }
 
+it.each([[0,"None of the 27 selected for testing"],[4,"4 selected for testing, no results"]] as const)(
+  "distinguishes no outdoor results with %i selected even after simulator repairs",async(selected,message)=>{
+    vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+    const row=receipt(0);
+    report.mockResolvedValueOnce({...row,audit:{...row.audit,outdoorTests:{since:+now-86400000,selected,tested:0}}});
+    await show({});
+    expect(screen.getByText(/No original outdoor progress/).textContent).toContain(message);
+    expect(screen.getByText(/0 of 27 outdoor/)).toBeTruthy();
+  });
+
+it.each(["result","coverage","stale","legacy","missing"])("avoids a false outdoor warning for %s",async reason=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(reason==="stale"?17*60000:0);
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,outdoor:reason==="coverage"?1:0,
+    evidenceVersion:reason==="legacy"?5:6,
+    outdoorTests:reason==="missing"?undefined:{since:row.audit.checked-600000,selected:2,tested:reason==="result"?1:0}}});
+  await show({});
+  expect(screen.queryByText(/No original outdoor progress/)).toBeNull();
+  expect(!!screen.queryByText(/Original outdoor tests/)).toBe(["coverage","result"].includes(reason));
+});
+
 it.each([null,"unavailable"] as const)("shows the queue while history is still loading and distinguishes %s",async value=>{
   let finish!:(result:null|"unavailable")=>void;
   const pending=new Promise<null|"unavailable">(resolve=>{finish=resolve;});

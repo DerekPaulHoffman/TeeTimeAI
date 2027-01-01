@@ -10,6 +10,17 @@ import {datedCalendarConfirmed,sameScheduledFacility} from "./outdoor-public-cal
 type Restart=Awaited<ReturnType<typeof unstartedCalendarChecks>>[number];
 type Client=Pick<Prisma.TransactionClient,"course">;
 
+// All preferences on a test share one date. Leave unrelated dates for the
+// next rotation and never move an ordinary check to a restart's local day.
+export function restartBatchDate(checks:readonly {id:string;restart?:{timeZone:string}}[],selected:readonly string[],at:Date) {
+  const zone=checks.find(c=>c.restart)?.restart?.timeZone;
+  if(zone===undefined)return null;
+  if(!zone || new Set(checks.map(c=>c.id)).size!==checks.length ||
+      checks.some(c=>!selected.includes(c.id) || c.restart?.timeZone!==zone))
+    throw Error("Calendar retries require one local date");
+  return new Date(addIsoDateDays(getCourseLocalDate(at,zone),1)+"T00:00:00Z");
+}
+
 // Repeat the window check in the transaction. Keep network reads outside it.
 export async function availableRestartDate(db:Client,check:Restart,date:Date,at:Date) {
   const {timeZone,updatedAt,audit}=check.restart;

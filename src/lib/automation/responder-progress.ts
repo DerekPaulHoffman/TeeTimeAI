@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
+import type { CourseOffering, Prisma, SimulatorCalendar } from "@prisma/client";
+import { outdoorVerificationWhere } from "./outdoor-verification-owner";
 import { LOCAL_READER_MAX_CLOCK_SKEW_MS } from "@/lib/local-reader/contracts";
 import { eligibleCalendar } from "@/lib/simulators/browser-calendar-availability";
 import { calendarDates, calendarDays, calendarKey, calendarMaxAge, validCalendarDays } from "@/lib/simulators/browser-calendar";
@@ -71,6 +72,37 @@ const nativeReaderSchema = z.object({
 });
 const evidenceVersion=z.union([z.literal(2),z.literal(3),z.literal(4),z.literal(5),z.literal(6)]);
 const count=z.number().int().nonnegative();
+const outdoorTests=z.object({since:z.number().int().positive(),selected:count.max(27),tested:count.max(27)})
+  .refine(row=>row.tested<=row.selected);
+
+// One course can be selected repeatedly. Only a probe from the very same
+// test counts as activity. Even a failed check is activity, never proof.
+export async function originalOutdoorTests(db:Pick<Prisma.TransactionClient,"teeSearch">,
+    ids:string[],start:Date,checked:number) {
+  const since=Math.max(+start,checked-86400000);
+  const original=new Set(ids);
+  if(ids.length!==27 || original.size!==27 || !Number.isFinite(since) || since>checked)return;
+  const range={gte:new Date(since),lte:new Date(checked)};
+  const courseId={in:ids};
+  const tests=await db.teeSearch.findMany({
+    where:{...outdoorVerificationWhere,alertGroupId:null,createdAt:range,preferences:{some:{courseId}}},
+    orderBy:[{createdAt:"desc"},{id:"desc"}],take:146,
+    select:{createdAt:true,preferences:{where:{courseId},select:{courseId:true},take:6},
+      probes:{where:{courseId,observedAt:range},select:{courseId:true,observedAt:true},take:81}},
+  });
+  // A partial day must not produce a false zero.
+  if(tests.length>145)return;
+  const selected=new Set<string>(),tested=new Set<string>();
+  for(const test of tests) {
+    if(test.preferences.length>5 || test.probes.length>80)return;
+    const picks=new Set(test.preferences.map(p=>p.courseId).filter(id=>original.has(id)));
+    for(const id of picks)selected.add(id);
+    for(const probe of test.probes)
+      if(picks.has(probe.courseId) && probe.observedAt>=test.createdAt && +probe.observedAt<=checked)
+        tested.add(probe.courseId);
+  }
+  return {since,selected:selected.size,tested:tested.size};
+}
 // Calendar storage is a rolling snapshot. Retain the last signed observation
 // per original offering so successive samples can demonstrate separate reads.
 const calendarRead=z.object({
@@ -113,6 +145,7 @@ export const sampleSchema = z.object({
   readerObservedAt:z.number().int().positive().optional(),
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
+  outdoorTests:outdoorTests.optional().catch(undefined),
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   sourceCoverageSince:z.number().int().positive().optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),

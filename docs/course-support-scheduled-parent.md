@@ -221,7 +221,10 @@ expired, require a new pair after the normal 24-hour wait. Changed sources,
 active work and manual tests cannot supply the missing proof.
 
 Allow one new test for an installed TeeItUp calendar whose first test
-never launched. Wait at least 12 hours. Verify the stopped test, no later
+never launched. Wait at least 20 minutes so the scheduled rotation can
+retire the expired test and retry before the one-hour incident deadline.
+Other searches keep the 12-hour exclusion. Group retries by time zone and
+use the course's local tomorrow again at launch. Verify the stopped test, no later
 work, unchanged course and time zone, exact incident and offering, local date and
 release windows. Require a fresh public facility match and two-player
 openings. Save the new attempt with a reference to the old one. It still

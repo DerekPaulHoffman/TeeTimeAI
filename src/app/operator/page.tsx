@@ -123,6 +123,9 @@ function verificationTime(sample: Progress, now: number) {
 function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
   if (!sample) return <p>No verified responder report is available. Check worker health below.</p>;
   const stale=sample.checked>now || now-sample.checked>maxSampleGap;
+  const tests=!stale && sample.evidenceVersion===6 && sample.outdoorTests &&
+    sample.outdoorTests.since<=sample.checked && sample.checked-sample.outdoorTests.since<=86400000
+    ? sample.outdoorTests : undefined;
   const activity=calendarActivitySummary(sample,now);
   const restored=calendarReturnSummaries(sample,now);
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
@@ -139,6 +142,14 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     <div><strong>{stale || sample.evidenceVersion!==6?"Awaiting current counts":
       sample.outdoor+" of 27 outdoor · "+sample.simulators+" of 8 indoor"}</strong>
       <span>Monitoring requires two successful checks</span>
+      {tests && <span>
+        {sample.outdoor===0 && tests.tested===0
+          ? <strong role="status">No original outdoor progress. {tests.selected
+            ? tests.selected+" selected for testing, no results"
+            : "None of the 27 selected for testing"}</strong>
+          : <>Original outdoor tests · {tests.selected} selected · {tests.tested} with results</>}
+        {sample.checked-tests.since===86400000?" in 24h":" since "+formatDateTime(new Date(tests.since))}
+      </span>}
       {sample.regressions>0 && <span>{sample.regressions} lost coverage</span>}
       {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader at last report</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":

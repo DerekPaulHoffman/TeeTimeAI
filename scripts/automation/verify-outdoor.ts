@@ -38,7 +38,7 @@ import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-cou
 import {activeScheduledCalendar,readerPageCalendar,type PublicReaderPage} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {recordOpeningLaunch} from "@/lib/automation/outdoor-opening-proof";
-import {availableRestartDate,restartHasOpenings} from "@/lib/automation/outdoor-calendar-restart";
+import {availableRestartDate,restartBatchDate,restartHasOpenings} from "@/lib/automation/outdoor-calendar-restart";
 import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead,eligiblePublicDetails,readDetailsNoteefy,signInNavigation } from "@/lib/automation/outdoor-login-calendar";
@@ -463,6 +463,7 @@ export async function verifyOutdoor() {
   const restartIds=rotation && responder && apply && process.send && process.env.SCHEDULED_VERIFICATION==="1" &&
     /^[a-f0-9]{40}$/.test(process.env.OUTDOOR_OPENING_RELEASE??"")?selected:[];
   const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected,restartIds);
+  const restartDate=restartBatchDate(openingChecks,selected,now);
   const restarted=new Map<string,string>();
   const alternateSignal=process.env.OUTDOOR_ALTERNATE_OPENING;
   if(cityDateOverride && (openingChecks.length || noteefyIds.length || interruptedRelease || alternateSignal))
@@ -494,8 +495,8 @@ export async function verifyOutdoor() {
     for(const c of openingChecks) {
       if(c.restart) {
         updates.set(c.id,async()=>{
-          if(!await restartHasOpenings(prisma,c,date,new Date(),citySweep))throw Error("No confirmed public openings");
-          restarted.set(c.id,date.toISOString());
+          if(!restartDate || !await restartHasOpenings(prisma,c,restartDate,new Date(),citySweep))throw Error("No confirmed public openings");
+          restarted.set(c.id,restartDate.toISOString());
         });
         continue;
       }
@@ -1144,6 +1145,12 @@ export async function verifyOutdoor() {
       const changes:{id:string;incidentId:string;cycle:number;revision:number;url:string}[]=[];
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
+      if(restartDate) {
+        const current=restartBatchDate(openingChecks,selected,createdAt);
+        if(!current || +current!==+restartDate || courses.some(c=>!restarted.has(c.courseId)))
+          throw Error("Calendar retry date changed");
+        date.setTime(+current);
+      }
       if(cityDateOverride) {
         const checked=cityBatchAlternate(reviews,selected,createdAt);
         if(!checked || +checked!==+cityDateOverride ||

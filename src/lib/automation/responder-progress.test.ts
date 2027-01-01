@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { originalOutdoorTests } from "./responder-progress";
+import { outdoorVerificationWhere } from "./outdoor-verification-owner";
 import { accountForVenues, calendarActivitySummary, canEnrollReviewedCalendars, countRecoveries, healthyProgressCalendar, maxSampleGap, measure, nativeReaderGrace, nativeReaderProgress, originalCalendarEvidence, ownerReviewMessage, progressCalendarStatus, rosterSchema, sampleSchema, sampleWindow, type Progress } from "./responder-progress";
 import type { CourseOffering, SimulatorCalendar } from "@prisma/client";
 import { calendars, venueClock } from "@/lib/simulators/browser-calendar";
@@ -13,6 +15,36 @@ it("keeps successive scheduled runs distinct when the first one is slightly late
 });
 const ids=Array.from({length:35},(_,i)=>"c"+String(i).padStart(24,"0"));
 const roster={outdoor:ids.slice(0,27),simulators:ids.slice(27)};
+it("counts only original course results from the same dedicated test, once per course",async()=>{
+  const [a,b,c]=ids,other=ids[27];
+  const test=(picks:string[],results:string[])=>({createdAt:new Date(t-5000),
+    preferences:picks.map(courseId=>({courseId})),
+    probes:results.map(courseId=>({courseId,observedAt:new Date(t-1000)}))});
+  const findMany=vi.fn().mockResolvedValue([test([a,b,other],[a,a,other]),test([a,c],[a,b])]);
+  const db={teeSearch:{findMany}} as unknown as Parameters<typeof originalOutdoorTests>[0];
+  const start=new Date(t-2*86400000);
+  expect(await originalOutdoorTests(db,roster.outdoor,start,t)).toEqual({since:t-86400000,selected:3,tested:1});
+  const range={gte:new Date(t-86400000),lte:new Date(t)};
+  expect(findMany.mock.calls[0][0]).toMatchObject({take:146,
+    where:{...outdoorVerificationWhere,alertGroupId:null,createdAt:range,preferences:{some:{courseId:{in:roster.outdoor}}}},
+    select:{preferences:{take:6},probes:{take:81,where:{courseId:{in:roster.outdoor},observedAt:range}}}});
+  findMany.mockResolvedValueOnce([]);
+  expect(await originalOutdoorTests(db,roster.outdoor,new Date(t-1000),t)).toEqual({since:t-1000,selected:0,tested:0});
+  expect(findMany.mock.calls[1][0].where.createdAt.gte).toEqual(new Date(t-1000));
+  for(const rows of [Array(146).fill(test([a],[])),[test(ids.slice(0,6),[])],[test([a],Array(81).fill(a))]]) {
+    findMany.mockResolvedValueOnce(rows);
+    expect(await originalOutdoorTests(db,roster.outdoor,start,t)).toBeUndefined();
+  }
+});
+
+it("keeps the optional outdoor test diagnostic separate from coverage and continuity",()=>{
+  const first=measure(tick(),null);
+  const next=tick(t+600000),outdoorTests={since:t,selected:0,tested:0};
+  const sample=measure({...next,outdoorTests},first);
+  expect(sample).toEqual({...measure(next,first),outdoorTests});
+  expect(sampleSchema.parse(sample).outdoorTests).toEqual(outdoorTests);
+  expect(sampleSchema.parse({...sample,outdoorTests:{...outdoorTests,tested:1}}).outdoorTests).toBeUndefined();
+});
 function tick(checked=t) {
   return {cohort:"original",readerDeviceDigest:"d".repeat(64),readerBuildId:"chrome-extension-live",readerGapCheckedAt:checked,checked,dispatch:checked-30000,chrome:checked-45000,calendars:checked-120000,
     freeGB:160,worktrees:12,removed:7,complete:true,paused:false,intervention:false,healthy:true,unhealthyGap:false,

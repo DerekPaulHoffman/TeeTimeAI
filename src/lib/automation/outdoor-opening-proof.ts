@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import type {Prisma,PrismaClient} from "@prisma/client";
 import {z} from "zod";
 import {confirmedOutdoorReadTime, independentOutdoorChecks, outdoorProofFields, type OutdoorProofProbe} from "./outdoor-monitoring-proof";
-import {outdoorVerificationWhere,stoppedBeforeLaunch} from "./outdoor-verification-owner";
+import {outdoorVerificationWhere,stoppedBeforeLaunch,unstartedOutdoorWaitMs} from "./outdoor-verification-owner";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
 import {tenForeOutdoorPair} from "./outdoor-tenfore-proof";
 import {lakesideOutdoorPair} from "./outdoor-lakeside-proof";
@@ -59,7 +59,8 @@ const stopped={...outdoorVerificationWhere,status:"CANCELLED",checkStatus:"STOPP
 // A later preference, even another failed restart, consumes the opportunity.
 export async function unstartedCalendarChecks(db:DB,ids:string[],now:Date) {
   if(!ids.length)return [];
-  const cutoff=new Date(+now-12*3600000);
+  const cutoff=new Date(+now-unstartedOutdoorWaitMs);
+  const otherCutoff=new Date(+now-12*3600000);
   const rows=await db.course.findMany({where:{...publicCourse,id:{in:ids},monitoringMode:"AUTOMATIC",
     providerFamilyKey:"TEEITUP",detectedPlatform:"TEEITUP",bookingMethod:"PUBLIC_ONLINE",
     supportIncident:{...restored,status:"AUTO_INVESTIGATING",resolution:null,resolvedAt:null,
@@ -76,7 +77,10 @@ export async function unstartedCalendarChecks(db:DB,ids:string[],now:Date) {
   for(const {id,offerings,updatedAt,timeZone,supportIncident:i,monitoringStatus:m,preferences,...source} of rows) {
     const url=source.detectedBookingUrl,[p,other]=preferences,[o]=offerings,at=m?.stateChangedAt;
     if(!i || !at || !url || url!==i.bookingUrlSnapshot || !p || +p.teeSearch.createdAt!==+at ||
-        (other && other.teeSearch.createdAt>=at) || (m.lastFailureAt && m.lastFailureAt>=at) ||
+        // Only the marked, never-started test below gets the shorter delay.
+        // Even an older sibling test retains the full twelve-hour exclusion.
+        (other && (other.teeSearch.createdAt>=at || other.teeSearch.createdAt>otherCutoff)) ||
+        (m.lastFailureAt && m.lastFailureAt>=at) ||
         offerings.length!==1 || o.kind!=="OUTDOOR" || o.publicAccessStatus!=="PUBLIC" || o.id!==p.offeringId)continue;
     const searchId=p.teeSearchId;
     const audit:FirstLaunch={initial:true,courseId:id,offeringId:o.id,incidentId:i.id,cycle:i.cycle,

@@ -22,6 +22,8 @@ export function outdoorVerificationWindow(createdAt: Date) {
 }
 
 const expiredOutcome = "Expired outdoor verification stopped before launch.";
+// Do not leave the restart waiting past the incident's one-hour deadline.
+export const unstartedOutdoorWaitMs = 20 * 60000;
 const neverStarted = {
     ...outdoorVerificationWhere,
     alertGroupId: null, players: 2, startTime: "06:00", endTime: "17:00",
@@ -46,7 +48,7 @@ export async function retireUnstartedOutdoorTest(db: Prisma.TransactionClient, e
   const [{ now }] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS "now"`;
   const where = { ...neverStarted, status: "ACTIVE", checkStatus: "IDLE", scheduleVersion: 0, alertGeneration: 0 } as const;
   const pending = await db.teeSearch.findMany({
-    where: { ...where, createdAt: { lte: new Date(+now - 20 * 60000) } },
+    where: { ...where, createdAt: { lte: new Date(+now - unstartedOutdoorWaitMs) } },
     select: { id: true, createdAt: true, updatedAt: true }, take: 2,
   });
   if (pending.length !== 1 || !enabled()) return false;

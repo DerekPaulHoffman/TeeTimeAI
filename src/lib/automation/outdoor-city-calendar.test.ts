@@ -4,7 +4,7 @@ import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlter
   reviewCityAlternates,deferredCityTickets,cityOpeningNextTick} from "./outdoor-city-calendar";
 import {chooseOutdoorWork,sourceReviewDue} from "./outdoor-recovery";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
-import {restartHasOpenings} from "./outdoor-calendar-restart";
+import {restartBatchDate,restartHasOpenings} from "./outdoor-calendar-restart";
 
 const venue={id:"course",name:"Steve Hogan Golf Course",website:"https://parks.cityofomaha.org/steve-hogan-golf-course/",
   address:"6315 N 30th St, Omaha, NE 68111, USA"};
@@ -149,6 +149,19 @@ it.each(["directory","inventory"] as const)("shares one early retry after a prim
 const now=new Date("2027-01-01T15:00:00Z");
 const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
 const contact={...limits,offerings:[{...limits,kind:"OUTDOOR"}]};
+it("keeps a retry on local tomorrow after UTC midnight and never changes another test's date",()=>{
+  const chicago={id:"one",restart:{timeZone:"America/Chicago"}};
+  const evening=new Date("2027-01-02T01:00:00Z");
+  const morning=new Date("2027-01-02T06:00:00Z");
+  const selected=["one","two"];
+  expect(restartBatchDate([chicago],selected,evening)).toEqual(day);
+  expect(restartBatchDate([chicago,{...chicago,id:"two"}],selected,evening)).toEqual(day);
+  expect(restartBatchDate([chicago],selected,morning)?.toISOString()).toBe("2027-01-03T00:00:00.000Z");
+  expect(restartBatchDate([{id:"one"}],selected,evening)).toBeNull();
+  expect(()=>restartBatchDate([chicago,{id:"two"}],selected,evening)).toThrow();
+  expect(()=>restartBatchDate([chicago,{id:"two",restart:{timeZone:"America/Denver"}}],selected,evening)).toThrow();
+  expect(()=>restartBatchDate([chicago],["two"],evening)).toThrow();
+});
 it("rechecks an unstarted calendar against today's release, exact facility, provider course and openings",async()=>{
   const url="https://city-of-omaha.book.teeitup.com/?course="+facility.id;
   const metadata={aliases:["city-of-omaha"],facilityIds:[facility.id],bookingBaseUrl:url,
@@ -163,6 +176,9 @@ it("rechecks an unstarted calendar against today's release, exact facility, prov
         searchId:"previous",timeZone:current.timeZone,source:"a".repeat(64)}}} as const;
   const read=reader();
   expect(await restartHasOpenings(db,check,day,now,read.sweep)).toBe(true);
+  const evening=new Date("2027-01-02T01:00:00Z");
+  const local=restartBatchDate([check],[venue.id],evening)!;
+  expect(await restartHasOpenings(db,check,local,evening,reader().sweep)).toBe(true);
   expect(await restartHasOpenings(db,check,day,day,reader([facility],[{...inventory,teetimes:[]}]).sweep)).toBe(false);
   expect(await restartHasOpenings(db,check,day,now,reader([{...facility,courseId:"b".repeat(24)}]).sweep)).toBe(false);
   const delayed=reader();

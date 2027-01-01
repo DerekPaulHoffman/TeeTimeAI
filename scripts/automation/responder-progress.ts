@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { enrollReviewedCalendars } from "@/lib/automation/responder-calendar-enrollment";
 import { calendarRestorationOutcome, calendarRestorationVersion } from "@/lib/simulators/calendar-restoration";
 import { accountForVenues, canEnrollReviewedCalendars, countRecoveries, maxSampleGap, measure, nativeReaderProgress, overrunObservationAllowed,
-  originalCalendarEvidence, progressCalendarStatus, progressVersion, releaseObservationWindow, rosterSchema, sampleSchema, sampleWindow, scheduledObservationWindow,
+  originalCalendarEvidence, originalOutdoorTests, progressCalendarStatus, progressVersion, releaseObservationWindow, rosterSchema, sampleSchema, sampleWindow, scheduledObservationWindow,
   calendarHistoryLimit, calendarReturnWindow, verifiedCalendarReturns } from "@/lib/automation/responder-progress";
 import { completedDispatch, interveningDispatches } from "@/lib/automation/responder-dispatch-evidence";
 import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
@@ -142,7 +142,7 @@ async function main(){
     return evidence ? [[o.id,evidence] as const] : [];
   }));
   const rentalCoverageSince=previous?.checked??checked;
-  const [sheets,workers,confirmations,readerPairs,dated]=await Promise.all([
+  const [sheets,workers,confirmations,readerPairs,dated,outdoorTests]=await Promise.all([
     sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
@@ -158,6 +158,7 @@ async function main(){
     currentOpeningSearches(prisma,verifiedOutdoor.flatMap(o=>o.monitoringMode==="LOCAL_READER_ONLY" &&
       (o.providerFamilyKey==="TENFORE" || o.providerFamilyKey==="GOLFNOW") && o.detectedBookingUrl
         ? [{id:o.id,name:o.name,family:o.providerFamilyKey,url:o.detectedBookingUrl}]:[]),new Date(checked)),
+    outdoor.length===27 ? originalOutdoorTests(prisma,roster.outdoor,start,checked).catch(()=>undefined) : undefined,
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
@@ -191,6 +192,7 @@ async function main(){
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,
+    ...(outdoorTests?{outdoorTests}:{}),
     ...accountForVenues(roster,entries,[...calendarEvidence.values()].map(e=>e.read),checked,watchedLimits,rentals),
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerTransitionUnverified:readerGaps.unverifiedTransition,

@@ -232,7 +232,9 @@ async function main() {
   // for more links. Do not let a duplicate work item bypass its cooldown.
   const repairs=follow.filter(c=>c.incidentStatus!=="RESOLVED");
   // A scheduled diagnostic on another day must never move a sibling's date.
-  const group=repairs.length?(alternate.has(repairs[0].id)?repairs.slice(0,1):repairs.filter(c=>!alternate.has(c.id)).slice(0,5)):
+  const restartZone=repairs[0]?.restart?.timeZone;
+  const group=repairs.length?(alternate.has(repairs[0].id)?repairs.slice(0,1):
+    repairs.filter(c=>!alternate.has(c.id) && c.restart?.timeZone===restartZone).slice(0,5)):
     follow.length && !work.length?follow.slice(0,5):work.filter((c,i)=>c.rank===work[0].rank &&
     work.findIndex(v=>v.name===c.name)===i).slice(0,5);
   // Consume short-lived replies before another browser launch can outlast
