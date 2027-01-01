@@ -38,6 +38,7 @@ import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-cou
 import {activeScheduledCalendar,readerPageCalendar,type PublicReaderPage} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {recordOpeningLaunch} from "@/lib/automation/outdoor-opening-proof";
+import {availableRestartDate,restartHasOpenings} from "@/lib/automation/outdoor-calendar-restart";
 import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
 import { currentSignInRead,eligiblePublicDetails,readDetailsNoteefy,signInNavigation } from "@/lib/automation/outdoor-login-calendar";
@@ -52,6 +53,7 @@ import { inspectPage,officialNoteefyCalendar } from "@/lib/automation/outdoor-ca
 import {noteefyRechecks, readerResultTime, validDetachedNoteefy, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
 import {
   outdoorVerificationOwner as owner,
+  outdoorVerificationWindow,
   outdoorVerificationEmail as email,
 } from "@/lib/automation/outdoor-verification-owner";
 const args = process.argv.slice(2);
@@ -402,7 +404,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
   await tx.courseMonitoringStatus.update({where:{courseId:candidate.id,revision:state.revision},
     data:{state:"AUTO_INVESTIGATING",stateChangedAt:createdAt,nextAutomaticAttemptAt:createdAt,
       revalidationRequestedAt:source.observedAt,failureFingerprint,revision:{increment:1}}});
-  await tx.courseMonitoringEvent.create({data:{courseId:candidate.id,incidentId:incident.id,
+  await tx.courseMonitoringEvent.create({data:{courseId:candidate.id,incidentId:incident.id,occurredAt:createdAt,
     eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",fromState:state.state,
     toState:"AUTO_INVESTIGATING",evidenceUrl:source.url,
     message:source.signIn?"The official site and public provider confirmed the same calendar. Monitoring proof is pending.":
@@ -458,7 +460,10 @@ export async function verifyOutdoor() {
     for(const c of interrupted)if(names.includes(c.name))approved.add(c.id);
     if(!approved.size)return;
   }
-  const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected);
+  const restartIds=rotation && responder && apply && process.send && process.env.SCHEDULED_VERIFICATION==="1" &&
+    /^[a-f0-9]{40}$/.test(process.env.OUTDOOR_OPENING_RELEASE??"")?selected:[];
+  const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected,restartIds);
+  const restarted=new Map<string,string>();
   const alternateSignal=process.env.OUTDOOR_ALTERNATE_OPENING;
   if(cityDateOverride && (openingChecks.length || noteefyIds.length || interruptedRelease || alternateSignal))
     throw Error("Alternate municipal checks must run alone");
@@ -487,6 +492,13 @@ export async function verifyOutdoor() {
     const date = new Date(now.toISOString().slice(0, 10) + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + 1);
     for(const c of openingChecks) {
+      if(c.restart) {
+        updates.set(c.id,async()=>{
+          if(!await restartHasOpenings(prisma,c,date,new Date(),citySweep))throw Error("No confirmed public openings");
+          restarted.set(c.id,date.toISOString());
+        });
+        continue;
+      }
       if(!needsReceipt(c)) continue;
       updates.set(c.id,async()=>{
         const since=new Date();
@@ -1129,6 +1141,7 @@ export async function verifyOutdoor() {
   const run = await prisma.$transaction(
     async (tx) => {
       const [{ createdAt }] = await tx.$queryRaw<Array<{createdAt:Date}>>`SELECT clock_timestamp() AS "createdAt"`;
+      const changes:{id:string;incidentId:string;cycle:number;revision:number;url:string}[]=[];
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
       if(cityDateOverride) {
@@ -1158,13 +1171,22 @@ export async function verifyOutdoor() {
       } else if (responder) {
         const renewed=await noteefyRechecks(tx,[...noteefy.keys()],new Date(),dated);
         const ready = new Map((await reviewCandidates(tx,[...calendars.keys()],renewed)).map((c) => [c.id, c]));
-        const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id));
+        const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id),openingChecks.filter(c=>c.restart).map(c=>c.id));
         for (let i = courses.length - 1; i >= 0; i--) {
           const check=openingChecks.find(c=>c.id===courses[i].courseId);
           if(check) {
             if(!fresh.some(c=>c.id===check.id && c.cycle===check.cycle && c.url===check.url &&
                 c.revision===check.revision && c.incidentId===check.incidentId && c.incidentStatus===check.incidentStatus)) {
               courses.splice(i,1);
+              continue;
+            }
+            if(check.restart) {
+              const previous=check.restart;
+              const current=fresh.find(c=>c.id===check.id)?.restart;
+              if(!current || previous.audit.searchId!==current.audit.searchId || previous.audit.source!==current.audit.source ||
+                  +previous.updatedAt!==+current.updatedAt || previous.timeZone!==current.timeZone ||
+                  courses[i].id!==previous.audit.offeringId || restarted.get(check.id)!==date.toISOString() ||
+                  +createdAt-+now>300000 || !await availableRestartDate(tx,check,date,createdAt))courses.splice(i,1);
               continue;
             }
             if(needsReceipt(check)) {
@@ -1221,6 +1243,8 @@ export async function verifyOutdoor() {
                 bookingMetadata:sheet.metadata,bookingMethod:"PUBLIC_ONLINE",bookingAccessMode:"PUBLIC_SIGNED_OUT",
                 automationReason:"NONE",automationEligibility:"ALLOWED",intelligenceVerifiedAt:null,
                 intelligenceReviewAt:null,intelligenceConfidence:null}});
+            if(["TEEITUP","QUICK18","CHRONOGOLF"].includes(sheet.family))
+              changes.push({id:candidate.id,incidentId:candidate.incidentId,cycle:candidate.cycle,revision:candidate.revision,url});
             continue;
           }
           const calendar=calendars.get(courses[i].courseId);
@@ -1353,7 +1377,9 @@ export async function verifyOutdoor() {
             picks.find((p) => p.id === courses[i].courseId)?.name,
           );
           courses.splice(i, 1);
-          process.exitCode = 1;
+          // A rotation may still own other courses. A nonzero exit would
+          // discard their stopped search receipt in the parent.
+          if (!rotation) process.exitCode = 1;
         }
         if (!courses.length)
           throw Error("No eligible responder courses remain");
@@ -1383,12 +1409,7 @@ export async function verifyOutdoor() {
           syntheticMultiCycle: true,
           alertEmail: email,
           additionalEmails: [],
-          syntheticTestWindow: {
-            schemaVersion: 1,
-            alertGeneration: 0,
-            activatedAt: createdAt.toISOString(),
-            expiresAt: new Date(+createdAt + 15 * 60000).toISOString(),
-          },
+          syntheticTestWindow: outdoorVerificationWindow(createdAt),
           preferences: {
             create: courses.map((o, i) => ({
               courseId: o.courseId,
@@ -1403,7 +1424,7 @@ export async function verifyOutdoor() {
         for(const c of interrupted)if(courses.some(o=>o.courseId===c.id))
           await recordInterruptedCheck(tx,c,created,interruptedRelease);
       } else if(rotation && process.send && process.env.SCHEDULED_VERIFICATION==="1" && process.env.OUTDOOR_OPENING_RELEASE) {
-        await recordOpeningLaunch(tx,created,process.env.OUTDOOR_OPENING_RELEASE,courses,openingChecks);
+        await recordOpeningLaunch(tx,created,process.env.OUTDOOR_OPENING_RELEASE,courses,openingChecks,changes);
       }
       return created;
     },

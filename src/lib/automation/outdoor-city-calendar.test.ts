@@ -4,6 +4,7 @@ import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlter
   reviewCityAlternates,deferredCityTickets,cityOpeningNextTick} from "./outdoor-city-calendar";
 import {chooseOutdoorWork,sourceReviewDue} from "./outdoor-recovery";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
+import {restartHasOpenings} from "./outdoor-calendar-restart";
 
 const venue={id:"course",name:"Steve Hogan Golf Course",website:"https://parks.cityofomaha.org/steve-hogan-golf-course/",
   address:"6315 N 30th St, Omaha, NE 68111, USA"};
@@ -126,13 +127,50 @@ it.each([
 
 it("has no website fallback after an unavailable provider response",async()=>{
   const request=vi.fn(async()=>new Response(null,{status:403}));
-  expect(await cityCalendarSweep(request)(venue,day)).toMatchObject({status:"UNCONFIRMED"});
+  expect(await cityCalendarSweep(request)(venue,day)).toEqual({status:"UNCONFIRMED",day:"2027-01-02"});
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each(["directory","inventory"] as const)("shares one early retry after a primary %s timeout",async stage=>{
+  const first=reader();
+  if(stage==="inventory")first.request.mockResolvedValueOnce(Response.json([facility]));
+  first.request.mockRejectedValueOnce(new DOMException("Timed out","TimeoutError"));
+  const result=await first.sweep(venue,day);
+  expect(result).toEqual({status:"UNCONFIRMED",day:"2027-01-02",timedOut:true});
+  const next=+now+1800000;
+  const previous={sourceReview:1 as const,fingerprint:"city",outcome:"DIRECTORY_ACCESS_NOTICE",checked:next-86400000};
+  const proof={checked:previous.checked,next};
+  const retry=retryCityHandoff(previous,proof,0,"ENGINEERING_VERIFICATION_NEEDED",+now);
+  expect(retry).toMatchObject({cityRetry:1,checked:previous.checked,reviewRetryAt:+now+300000});
+  expect(retryCityHandoff(retry,proof,0,"ENGINEERING_VERIFICATION_NEEDED",+now+600000)).toBeUndefined();
+  expect(await reader().sweep(venue,day)).toMatchObject({status:"OPENINGS"});
 });
 
 const now=new Date("2027-01-01T15:00:00Z");
 const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
 const contact={...limits,offerings:[{...limits,kind:"OUTDOOR"}]};
+it("rechecks an unstarted calendar against today's release, exact facility, provider course and openings",async()=>{
+  const url="https://city-of-omaha.book.teeitup.com/?course="+facility.id;
+  const metadata={aliases:["city-of-omaha"],facilityIds:[facility.id],bookingBaseUrl:url,
+    publicDirectory:{alias:"city-of-omaha",courseId:facility.courseId}};
+  const current={...venue,...contact,offerings:[{...contact.offerings[0],id:"outdoor"}],timeZone:"America/Chicago",
+    bookingMetadata:metadata,detectedBookingUrl:url};
+  const findFirst=vi.fn().mockResolvedValue(current);
+  const db={course:{findFirst}} as unknown as Parameters<typeof restartHasOpenings>[0];
+  const check={id:venue.id,name:venue.name,url,incidentId:"incident",cycle:3,revision:5,
+    family:"TEEITUP",incidentStatus:"AUTO_INVESTIGATING",restart:{updatedAt:now,timeZone:current.timeZone,
+      audit:{initial:true,incidentId:"incident",courseId:venue.id,offeringId:"outdoor",cycle:3,revision:5,
+        searchId:"previous",source:"a".repeat(64)}}} as const;
+  const read=reader();
+  expect(await restartHasOpenings(db,check,day,now,read.sweep)).toBe(true);
+  expect(await restartHasOpenings(db,check,day,day,reader([facility],[{...inventory,teetimes:[]}]).sweep)).toBe(false);
+  expect(await restartHasOpenings(db,check,day,now,reader([{...facility,courseId:"b".repeat(24)}]).sweep)).toBe(false);
+  const delayed=reader();
+  findFirst.mockResolvedValueOnce({...current,offerings:[{...current.offerings[0],bookingWindowDaysAhead:0}]});
+  expect(await restartHasOpenings(db,check,day,now,delayed.sweep)).toBe(false);
+  expect(await restartHasOpenings(db,check,day,new Date("2027-01-02T06:00Z"),delayed.sweep)).toBe(false);
+  expect(delayed.request).not.toHaveBeenCalled();
+});
 const second={id:venue.id,incidentId:"incident",cycle:2,revision:4,job:"job1",priorJob:"job0",
   checked:+now-86400000,next:+now+60000,observed:+now-100,readAt:+now,facility:13485,
   emptyDay:"2027-01-02",day:"2027-01-03",providerCourse:facility.courseId};

@@ -57,7 +57,7 @@ export function cityBatchAlternate(rows:ReadonlyMap<string,CityTicket>,selected:
 }
 
 export function cityPrimaryDate(at:Date,contact:CityWindows) {
-  return releasedCityDate(cityTomorrow(at),at,contact);
+  return releasedOutdoorDate(cityTomorrow(at),at,contact,zone);
 }
 
 export function cityOpeningNextTick(at:Date,contact:CityWindows) {
@@ -66,16 +66,16 @@ export function cityOpeningNextTick(at:Date,contact:CityWindows) {
 }
 
 export function cityAlternateDate(emptyDay:string,at:Date,contact:CityWindows) {
-  return emptyDay===cityTomorrow(at) ? releasedCityDate(addIsoDateDays(emptyDay,1),at,contact) : null;
+  return emptyDay===cityTomorrow(at) ? releasedOutdoorDate(addIsoDateDays(emptyDay,1),at,contact,zone) : null;
 }
 
-function releasedCityDate(day:string,at:Date,contact:CityWindows) {
+export function releasedOutdoorDate(day:string,at:Date,contact:CityWindows,timeZone:string) {
   if(contact.offerings.length!==1 || contact.offerings[0].kind!=="OUTDOOR")return null;
-  const observed=getObservedInventoryReleaseForTargetDate(day,{...contact,timeZone:zone});
+  const observed=getObservedInventoryReleaseForTargetDate(day,{...contact,timeZone});
   if(observed && +observed.opensAt>+at)return null;
   for(const limits of [contact,contact.offerings[0]]) {
     if(limits.bookingWindowDaysAhead===null && limits.bookingReleaseTimeLocal===null)continue;
-    const window=getBookingWindowForTargetDate(day,{...limits,timeZone:zone});
+    const window=getBookingWindowForTargetDate(day,{...limits,timeZone});
     if(!window || +window.opensAt>+at || (limits.bookingReleaseTimeLocal!==null && !window.exactTime))return null;
   }
   return new Date(day+"T00:00:00Z");
@@ -276,6 +276,12 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
         return fail("NO_OPENINGS");
       return {status:"OPENINGS" as const,day,facility:facility.id,providerCourse:facility.courseId,
         sheet:{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}};
-    } catch {return fail("UNCONFIRMED");}
+    } catch(error) {
+      // A timed-out provider request is different from a denied request,
+      // a closed sheet or an ambiguous identity. Never retry in this sweep.
+      if(error instanceof Error && error.name==="TimeoutError")
+        return {...fail("UNCONFIRMED"),timedOut:true as const};
+      return fail("UNCONFIRMED");
+    }
   };
 }

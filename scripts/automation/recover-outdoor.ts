@@ -27,10 +27,10 @@ import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
 import {cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
   readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
   type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
-import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
+import {confirmScheduledOpenings,openingMarkerId,openingProofId} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
-import {outdoorVerificationWhere} from "@/lib/automation/outdoor-verification-owner";
+import {outdoorVerificationWhere,retireUnstartedOutdoorTest} from "@/lib/automation/outdoor-verification-owner";
 import {monitoringPair} from "@/lib/automation/monitoring-pairs";
 import {balloonFiestaSource,checkOutdoorSource,countyPortal,countyPortalSweep,publicPlayGuide} from "@/lib/automation/outdoor-followup";
 import {countyRosterReview} from "@/lib/automation/outdoor-county-roster";
@@ -52,6 +52,8 @@ async function main() {
   if (!enabled() || process.argv.slice(2).some(arg=>arg!=="--apply")) return;
   const ids:string[] = JSON.parse(read("outdoor-recovery-ids.json"));
   const roster:string[] = JSON.parse(read("outdoor-ids.json"));
+  if(!Array.isArray(roster) || roster.length>100 || new Set(roster).size!==roster.length ||
+      roster.some(id=>typeof id!=="string" || !/^c[a-z0-9]{20,32}$/.test(id)))throw Error("Invalid outdoor roster");
   if (!Array.isArray(ids) || ids.length>100 || ids.some(id=>!/^c[a-z0-9]{20,32}$/.test(id)||!roster.includes(id))) throw Error("Invalid outdoor list");
   const report:Review[]=JSON.parse(read("outdoor-sources.json"));
   const leads=[...currentOutdoorReviews(report.filter(r=>ids.includes(r.id))).leads.keys()];
@@ -65,8 +67,19 @@ async function main() {
         git("status","--porcelain") || !process.env.AUTOMATION_API_KEY) throw Error("Awaiting clean production runtime");
     const session=await prisma.localReaderAgent.findFirst({where:{lastSeenAt:{gt:new Date(Date.now()-120000)},
       buildId:"chrome-extension-"+manifest.version},select:{deviceId:true}});
-    if (!session || await prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
-      status:"ACTIVE",user:{clerkUserId:"synthetic-outdoor-verification-v1"}}})) {
+    const active=()=>prisma.teeSearch.count({where:{trafficClass:"TEST",mode:"OUTDOOR",syntheticMultiCycle:true,
+      status:"ACTIVE",user:{clerkUserId:"synthetic-outdoor-verification-v1"}}});
+    let pending=await active();
+    if(session && pending===1 && process.env.SCHEDULED_VERIFICATION==="1") {
+      const retired=await prisma.$transaction(tx=>retireUnstartedOutdoorTest(tx,
+        ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain")),
+        {isolationLevel:"Serializable",timeout:8000}).catch(()=>false);
+      if(retired) {
+        console.log("Stopped one expired outdoor test that never launched.");
+        pending=await active();
+      }
+    }
+    if (!session || pending) {
       if(process.env.SCHEDULED_VERIFICATION==="1") {
         const plan=await deferredSourceSchedule(prisma,new Date(),runtime).catch(()=>null);
         if(plan && enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
@@ -79,7 +92,7 @@ async function main() {
     }
   }
   if(apply && process.env.SCHEDULED_VERIFICATION==="1") {
-    await confirmScheduledOpenings(prisma,runtime,ids,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
+    await confirmScheduledOpenings(prisma,runtime,roster,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
       .catch(()=>console.warn("Scheduled opening proof will be checked on the next rotation."));
     await reconfirmLegacyOutdoorReaders(prisma,runtime,()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"))
       .catch(()=>console.warn("Detached reader reconfirmation deferred."));
@@ -134,7 +147,7 @@ async function main() {
     AND NOT EXISTS (SELECT FROM "AutomationRun" a WHERE a.status='RUNNING'
       AND a."promptVersion"='course-support-course-dispatch-v1' AND a.audit->'target'->>'courseId'=c.id)
   `;
-  const openings=await dueOpeningChecks(prisma,ids);
+  const openings=await dueOpeningChecks(prisma,ids,apply && process.env.SCHEDULED_VERIFICATION==="1"?roster:[]);
   const plannedAt = new Date();
   // Missing/stale discovery cannot supply a link. Still run independent
   // discovery against the current course, without reusing the expired URLs.
@@ -414,6 +427,10 @@ async function main() {
             }
             const primary=await citySweep(place,cityDate);
             await record(primary);
+            if("timedOut" in primary && primary.timedOut) {
+              reviewWindows.set(c.id,proof);
+              incompleteDates.add(c.id);
+            }
             if(primary.status==="NO_OPENINGS") {
               reviewWindows.set(c.id,proof);
               secondDates.push({id:c.id,emptyDay:primary.day,contact,read:async signal=>{
@@ -497,7 +514,7 @@ async function main() {
       console.warn("Outdoor verification failed. Retaining unresolved courses for retry.");
     }
   }
-  if(scheduled && verifiedSearch && runnable.some(c=>follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED"))) {
+  if(scheduled && verifiedSearch) {
     await confirmScheduledOpenings(prisma,runtime,runnable.map(c=>c.id),
       ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),verifiedSearch)
       .catch(()=>console.warn("Opening confirmation deferred to the next rotation."));
@@ -513,8 +530,8 @@ async function main() {
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const previous=review?.attempts[c.id]??prior[c.id];
-    // A timeout on the second day must not turn the first empty day into
-    // a full directory cooldown. Share the one retry with failed handoffs.
+    // Neither date's timeout should renew a full-day directory cooldown.
+    // Both share the one retry with failed handoffs.
     const timing=incompleteDates.has(c.id)?reviewWindows.get(c.id):cityTickets.find(row=>row.id===c.id);
     const retry=retryCityHandoff(previous,timing,probes.length,status?.state,Date.now());
     if(retry) {
@@ -538,17 +555,21 @@ async function main() {
     // monitoring, approve a source, or change the incident.
     let outcome=confirmed?(stillEmpty?"awaiting_openings":"verified"):probes.length?"incomplete":
       blockedSheets.has(c.id)?"READER_ACCESS_CHALLENGE":candidateFailed?"WORKER_FAILED":"READER_UNCONFIRMED";
-    if (outcome==="verified" && scheduled && !follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED")) {
+    // A scheduled source change must pass the same proof checks on the
+    // immediate and the interrupted path. Never fall through on a mismatch.
+    if (outcome==="verified" && scheduled && verifiedSearch && !follow.some(f=>f.id===c.id && f.incidentStatus==="RESOLVED") &&
+        !await prisma.automationRun.findUnique({where:{id:openingMarkerId(verifiedSearch,c.id)},select:{id:true}})) {
       const sha=git("rev-parse","HEAD");
       const incident=await prisma.courseSupportIncident.findUnique({where:{courseId:c.id}});
       if (incident?.status==="RESOLVED" && incident.resolution==="MONITORING_RESTORED" &&
           !incident.decisionActorId && !incident.decisionAt && !incident.activeBatchId && !incident.activeRealSearchCount &&
           incident.resolvedAt && incident.resolvedAt>=before && sha===runtime && enabled() &&
           probes.slice(0,2).every(p=>p.runtimeVersion===sha) && /^[a-f0-9]{40}$/.test(sha)) {
-        await prisma.automationRun.create({data:{promptVersion:outdoorProofVersion,
+        await prisma.automationRun.createMany({skipDuplicates:true,data:[{
+          id:openingProofId(verifiedSearch,c.id),promptVersion:outdoorProofVersion,
           runtimeVersion:sha,status:"COMPLETED",completedAt:new Date(),outcome:"outdoor_verified",
           audit:{courseId:c.id,cycle:incident.cycle,searchId:probes[0].teeSearchId,
-            observations:probes.map(p=>p.observedAt.toISOString()).sort().slice(-2)}}});
+            observations:probes.map(p=>p.observedAt.toISOString()).sort().slice(-2)}}]});
       }
     }
     let barrierChecked:number|undefined;

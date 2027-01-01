@@ -74,10 +74,11 @@ observation time. Each group has its own deadline. If a report is stale
 or the queue has changed, the tab shows one current list. A missed
 renewal deadline alone does not mean the original owner needs to act.
 The queue and current course readings can display while repair history
-loads. Missing history is reported separately. The live page uses the two
-latest outdoor readings in order, including failures, and verifies both
-before counting monitoring. The independent acceptance check retains its
-complete read and compares the same evidence.
+loads. Missing history is reported separately. The live page checks two
+readings from the same outdoor search. If dates alternate, it can read a
+third result to verify a pair around one successful intervening search.
+A failure still interrupts the pair. The independent acceptance check
+retains its complete read and compares the same evidence.
 
 The daily scan compares public tee time and private membership language
 even when the booking link stays the same. A new signal earns a fresh
@@ -195,11 +196,32 @@ Use Omaha's local tomorrow, including after UTC midnight. Check both the
 course and offering release windows before reading a date and again before
 starting verification. Keep the local date isolated if other checks use
 a different day. If tomorrow has no two-player openings between 6 a.m.
-and 5 p.m., check the following day when released. An inconclusive second
-read shares one early retry with failed handoffs and preserves the original
-deadline. When a course has openings tomorrow, verify that
+and 5 p.m., check the following day when released. A timeout on the first
+date, an inconclusive second read and a failed handoff share one early
+retry. Keep the original deadline. A refused request does not earn a
+timeout retry. When a course has openings tomorrow, verify that
 date first. Keep the other eligible courses due for a fresh review on the
 next rotation. Never move a different course's date or reuse a prior ticket.
+
+If one course loses eligibility before launch, retain the results from the
+courses that still qualify. Only the scheduled rotation can retire a test
+that is at least 20 minutes old and never started. Check the dedicated test
+owner, 15-minute window, original version and absence of work or deliveries
+again at the write. Leave paused, started and ambiguous work alone.
+
+When installing a public TeeItUp, Quick18 or Chronogolf calendar, record
+the source, incident, offering and scheduled test together. After a lost
+reply the same release has 45 minutes to confirm two independent readings
+with openings from that stopped test. If an opening vanished or the window
+expired, require a new pair after the normal 24-hour wait. Changed sources,
+active work and manual tests cannot supply the missing proof.
+
+Allow one new test for an installed TeeItUp calendar whose first test
+never launched. Wait at least 12 hours. Verify the stopped test, no later
+work, unchanged course, exact incident and offering, local date and
+release windows. Require a fresh public facility match and two-player
+openings. Save the new attempt with a reference to the old one. It still
+needs its own two monitoring checks.
 
 Noteefy can show a partially loaded account header. A missing public login
 label leaves the read unconfirmed. An explicit verification prompt stops it.

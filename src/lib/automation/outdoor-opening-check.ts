@@ -3,17 +3,18 @@ import {publicSheets} from "../local-reader/course-key";
 import {cityClubName} from "../local-reader/omaha-profile";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
 import {outdoorProofFields} from "./outdoor-monitoring-proof";
-import {latestOpeningPair,lostOpeningConfirmations} from "./outdoor-opening-proof";
+import {latestOpeningPair,lostOpeningConfirmations,unstartedCalendarChecks} from "./outdoor-opening-proof";
 import {tenForeOutdoorPair} from "./outdoor-tenfore-proof";
 import {lakesideOutdoorPair} from "./outdoor-lakeside-proof";
 import {outdoorVerificationWhere} from "./outdoor-verification-owner";
 
 // These sites first showed only empty calendars. Keep verifying the
 // ordinary production path until two observations confirm open times.
-export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[]) {
-  if(!ids.length) return [];
+export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[],restartIds:string[]=[]) {
+  const restarts=await unstartedCalendarChecks(db,restartIds,new Date());
+  if(!ids.length)return restarts;
   const rows=await db.$queryRaw<{id:string;name:string;url:string;cycle:number;incidentId:string;family:string;
-    revision:number;incidentStatus:"RESOLVED"|"AUTO_INVESTIGATING"|"NEEDS_HUMAN"}[]>`
+    revision:number;incidentStatus:"RESOLVED"|"AUTO_INVESTIGATING"|"NEEDS_HUMAN";restart?:undefined}[]>`
     SELECT c.id,c.name,c."providerFamilyKey" family,c."detectedBookingUrl" url,i.cycle,i.id "incidentId",i.revision,i.status "incidentStatus"
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
     JOIN "CourseMonitoringStatus" m ON m."courseId"=c.id
@@ -89,7 +90,7 @@ export async function dueOpeningChecks(db:Prisma.TransactionClient,ids:string[])
   const verified=await currentOpeningSearches(db,other,now);
   const searches=new Map([...openingSearches,...verified]);
   const lost=await lostOpeningConfirmations(db,searches,now);
-  return allowed.filter(c=>!searches.has(c.id) || lost.has(c.id));
+  return [...restarts,...allowed.filter(c=>!searches.has(c.id) || lost.has(c.id))];
 }
 
 // Select before checking outcomes. Filtering the history to matches first

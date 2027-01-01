@@ -16,6 +16,50 @@ export const outdoorVerificationWhere = {
   additionalEmails: { isEmpty: true },
 } as const satisfies Prisma.TeeSearchWhereInput;
 
+export function outdoorVerificationWindow(createdAt: Date) {
+  return { schemaVersion: 1, alertGeneration: 0, activatedAt: createdAt.toISOString(),
+    expiresAt: new Date(+createdAt + 15 * 60000).toISOString() };
+}
+
+const expiredOutcome = "Expired outdoor verification stopped before launch.";
+const neverStarted = {
+    ...outdoorVerificationWhere,
+    alertGroupId: null, players: 2, startTime: "06:00", endTime: "17:00",
+    setupStartedAt: null, workflowRunId: null, checkLeaseToken: null, checkLeaseExpiresAt: null,
+    nextCheckAt: null, lastCheckedAt: null, lastCheckOutcome: null, recheckRequestedAt: null,
+    remediationDispatchKey: null, remediationDispatchVersion: null, statusEmailSentAt: null,
+    localReaderJobs: { none: {} }, matches: { none: {} }, probes: { none: {} },
+    emailDeliveries: { none: {} }, operatorNotificationDeliveries: { none: {} }, courseSupportRechecks: { none: {} },
+  } as const satisfies Prisma.TeeSearchWhereInput;
+
+export function stoppedBeforeLaunch(createdAt: Date) {
+  return { ...neverStarted, createdAt, status: "CANCELLED", checkStatus: "STOPPED", scheduleVersion: 1,
+    alertGeneration: 1, lastCheckOutcome: { in: [expiredOutcome, "Outdoor verification stopped."] },
+    syntheticTestWindow: { equals: outdoorVerificationWindow(createdAt) } } satisfies Prisma.TeeSearchWhereInput;
+}
+
+// A crash between committing the fixture and starting its workflow leaves an
+// IDLE search that the normal scheduler may never see. Only the dedicated
+// scheduled rotation can retire that exact, unstarted fixture. Do not infer
+// abandonment from an old lease or stop a test that has ever launched.
+export async function retireUnstartedOutdoorTest(db: Prisma.TransactionClient, enabled: () => boolean) {
+  const [{ now }] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS "now"`;
+  const where = { ...neverStarted, status: "ACTIVE", checkStatus: "IDLE", scheduleVersion: 0, alertGeneration: 0 } as const;
+  const pending = await db.teeSearch.findMany({
+    where: { ...where, createdAt: { lte: new Date(+now - 20 * 60000) } },
+    select: { id: true, createdAt: true, updatedAt: true }, take: 2,
+  });
+  if (pending.length !== 1 || !enabled()) return false;
+  const { id, createdAt, updatedAt } = pending[0];
+  // The same row/version checks used at launch must still hold at the write.
+  const result = await db.teeSearch.updateMany({
+    where: { ...where, id, createdAt, updatedAt, syntheticTestWindow: { equals: outdoorVerificationWindow(createdAt) } },
+    data: { status: "CANCELLED", checkStatus: "STOPPED", scheduleVersion: { increment: 1 },
+      alertGeneration: { increment: 1 }, lastCheckOutcome: expiredOutcome },
+  });
+  return result.count === 1;
+}
+
 export function isOutdoorVerification(search: {
   mode: string;
   trafficClass: string;

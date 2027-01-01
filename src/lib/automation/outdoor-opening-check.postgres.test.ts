@@ -8,9 +8,49 @@ import {createLocalReaderCourseVerificationKey} from "../local-reader/course-ver
 import {dueOpeningChecks} from "./outdoor-opening-check";
 import {sheetRechecks} from "./outdoor-sheet-recheck";
 import {recordOpeningLaunch,confirmScheduledOpenings} from "./outdoor-opening-proof";
-import {outdoorVerificationEmail,outdoorVerificationOwner} from "./outdoor-verification-owner";
+import {outdoorVerificationEmail,outdoorVerificationOwner,outdoorVerificationWindow,retireUnstartedOutdoorTest} from "./outdoor-verification-owner";
 
 const database = process.env.OUTDOOR_TEST_DATABASE_URL;
+it.skipIf(!database)("releases only the exact expired unstarted outdoor test after an interrupted launch",async()=>{
+  const target=new URL(database!);
+  if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
+  const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
+  const rollback=new Error("roll back expired test fixture");
+  try {
+    await prisma.$transaction(async db=>{
+      const user=await db.user.create({data:{clerkUserId:outdoorVerificationOwner,email:outdoorVerificationEmail}});
+      const createdAt=new Date(Date.now()-3*86400000);
+      const data={userId:user.id,date:createdAt,createdAt,startTime:"06:00",endTime:"17:00",players:2,
+        trafficClass:"TEST" as const,mode:"OUTDOOR" as const,syntheticMultiCycle:true,
+        alertEmail:outdoorVerificationEmail,additionalEmails:[],syntheticTestWindow:outdoorVerificationWindow(createdAt)};
+      const retire=()=>retireUnstartedOutdoorTest(db,()=>true);
+      for(const change of [{createdAt:new Date()},{scheduleVersion:1},{alertGeneration:1},{checkStatus:"QUEUED" as const},
+        {workflowRunId:"existing"},{checkLeaseToken:"lease"},{lastCheckedAt:new Date()},{status:"PAUSED" as const},
+        {alertEmail:"different@example.org"},{additionalEmails:["extra@example.org"]},{trafficClass:"PUBLIC" as const},
+        {syntheticTestWindow:outdoorVerificationWindow(new Date())},{alertGroupId:"group"}]) {
+        const fixture=await db.teeSearch.create({data:{...data,...change}});
+        expect(await retire()).toBe(false);
+        expect((await db.teeSearch.findUniqueOrThrow({where:{id:fixture.id}})).status).toBe(fixture.status);
+        await db.teeSearch.delete({where:{id:fixture.id}});
+      }
+      const {id}=await db.teeSearch.create({data});
+      expect(await retireUnstartedOutdoorTest(db,()=>false)).toBe(false);
+      const second=await db.teeSearch.create({data});
+      expect(await retire()).toBe(false);
+      await db.teeSearch.delete({where:{id:second.id}});
+      expect(await retire()).toBe(true);
+      expect(await retire()).toBe(false);
+      expect(await db.teeSearch.findUniqueOrThrow({where:{id}})).toMatchObject({
+        status:"CANCELLED",checkStatus:"STOPPED",scheduleVersion:1,alertGeneration:1,nextCheckAt:null});
+      expect(await db.searchEmailDelivery.count({where:{teeSearchId:id}})).toBe(0);
+      expect(await db.automationRun.count({where:{outcome:"outdoor_verified"}})).toBe(0);
+      throw rollback;
+    },{timeout:20000});
+    throw Error("Fixture did not roll back");
+  }catch(error){if(error!==rollback)throw error;}
+  finally{await prisma.$disconnect();}
+},30000);
+
 it.skipIf(!database)("offers the Papillion calendar only for the same unowned public course and parser incident",async()=>{
   const target=new URL(database!);
   if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")
@@ -171,6 +211,121 @@ it.skipIf(!database)("reopens a retired calendar on the next eligible rotation w
   } finally {
     await prisma.$disconnect();
   }
+},30000);
+
+it.skipIf(!database).each(["lost reply","vanished opening","expired release","failed launch"] as const)(
+  "credits the scheduled installation after a %s only from a complete current pair",async scenario=>{
+  const target=new URL(database!);
+  if(target.hostname!=="127.0.0.1" || target.pathname!=="/outdoor_preview")throw Error("Isolated outdoor database required");
+  const prisma=new PrismaClient({adapter:new PrismaPg({connectionString:database!})});
+  const rollback=new Error("roll back calendar installation fixture");
+  try {
+    await prisma.$transaction(async db=>{
+      const reference=Date.now(),at=(minutes:number)=>new Date(reference+minutes*60000);
+      const url="https://course.example.org/public",name="Installation fixture",runtime="a".repeat(40);
+      let start=scenario==="lost reply"?-12:-1500;
+      const createdAt=at(start);
+      const course=await db.course.create({data:{name,latitude:40,longitude:-73,isPublic:true,
+        providerFamilyKey:"TEEITUP",detectedPlatform:"TEEITUP",monitoringMode:"AUTOMATIC",bookingMethod:"PUBLIC_ONLINE",automationEligibility:"ALLOWED",
+        bookingAccessMode:"PUBLIC_SIGNED_OUT",detectedBookingUrl:url,bookingMetadata:{bookingBaseUrl:url},
+        offerings:{create:{kind:"OUTDOOR",publicAccessStatus:"PUBLIC"}},
+        monitoringStatus:{create:{reference:randomUUID(),state:"AUTO_INVESTIGATING",stateChangedAt:createdAt}},
+        supportIncident:{create:{reference:randomUUID(),kind:"BLOCKED_TOOLING",courseNameSnapshot:name,cycle:4,revision:6,
+          platformSnapshot:"TEEITUP",providerFamilyKey:"TEEITUP",status:"AUTO_INVESTIGATING",nextAttemptAt:at(start+20),
+          bookingUrlSnapshot:url,engineeringOnly:true,activeRealSearchCount:0}}},include:{supportIncident:true,offerings:true}});
+      const courseId=course.id,offeringId=course.offerings[0].id,incidentId=course.supportIncident!.id;
+      const user=await db.user.create({data:{clerkUserId:outdoorVerificationOwner,email:outdoorVerificationEmail}});
+      const offerings=[{id:offeringId,courseId}];
+      async function search(minute:number) {
+        const day=at(minute+1440).toISOString().slice(0,10);
+        return db.teeSearch.create({data:{userId:user.id,status:"CANCELLED",checkStatus:"STOPPED",nextCheckAt:null,
+          date:new Date(day),players:2,startTime:"06:00",endTime:"17:00",mode:"OUTDOOR",trafficClass:"TEST",
+          alertEmail:outdoorVerificationEmail,additionalEmails:[],syntheticMultiCycle:true,createdAt:at(minute),
+          preferences:{create:{courseId,offeringId,rank:1}}}});
+      }
+      async function add(row:{id:string;date:Date},minute:number,open=true) {
+        const day=row.date.toISOString().slice(0,10);
+        const time=at(minute).toISOString(),run=await db.automationRun.create({data:{
+          status:"COMPLETED",promptVersion:"fixture",runtimeVersion:runtime,startedAt:at(minute),completedAt:at(minute+0.25)}});
+        await db.courseProbe.create({data:{teeSearchId:row.id,courseId,automationRunId:run.id,runtimeVersion:runtime,
+          outcome:open?"MATCH_FOUND":"NO_MATCH",observedAt:at(minute+0.1),
+          rawSummary:{providerExecution:"RUNNABLE_PROVIDER_CHECK",providerObservedAt:time,
+            publicAvailability:{confirmedAt:time,date:day,times:open?[{startsAt:day+"T14:00:00.000Z"}]:[]}}}});
+      }
+      let initial=await search(start);
+      const client={automationRun:db.automationRun,$transaction:(op:(tx:typeof db)=>unknown)=>op(db)} as unknown as PrismaClient;
+      const recover=()=>confirmScheduledOpenings(client,runtime,[courseId],()=>true);
+      const marker="outdoor-opening-"+initial.id+"-"+courseId;
+      const change={id:courseId,incidentId,cycle:3,revision:5,url};
+      await recordOpeningLaunch(db,initial,runtime,offerings,[],[{...change,cycle:2}]);
+      expect(await db.automationRun.findUnique({where:{id:marker}})).toBeNull();
+      await recordOpeningLaunch(db,initial,runtime,offerings,[],[change]);
+      expect(await db.automationRun.findUnique({where:{id:marker}})).toMatchObject({
+        audit:{initial:true,cycle:4,revision:6,incidentId,courseId,offeringId,searchId:initial.id}});
+      await db.courseMonitoringEvent.create({data:{
+          courseId,incidentId,occurredAt:createdAt,eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
+          toState:"AUTO_INVESTIGATING",evidenceUrl:url,message:"calendar confirmed",audit:{action:"verified_public_calendar",
+            cycle:4,priorCycle:3,monitoringProofRecorded:false}}});
+      if(scenario==="failed launch") {
+        const retry=()=>dueOpeningChecks(db,[],[courseId]);
+        expect(await retry()).toEqual([]);
+        await db.teeSearch.update({where:{id:initial.id},data:{scheduleVersion:1,alertGeneration:1,
+          syntheticTestWindow:outdoorVerificationWindow(createdAt),lastCheckOutcome:"Outdoor verification stopped."}});
+        expect(await dueOpeningChecks(db,[courseId])).toEqual([]);
+        await db.teeSearch.update({where:{id:initial.id},data:{workflowRunId:"launched"}});
+        expect(await retry()).toEqual([]);
+        await db.teeSearch.update({where:{id:initial.id},data:{workflowRunId:null}});
+        await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:7}});
+        expect(await retry()).toEqual([]);
+        await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:6}});
+        const next=await retry();
+        expect(next).toMatchObject([{id:courseId,restart:{audit:{searchId:initial.id,offeringId,cycle:4,revision:6}}}]);
+        start=-12;
+        initial=await search(start);
+        await recordOpeningLaunch(db,initial,runtime,offerings,next);
+        expect(await retry()).toEqual([]);
+        expect(await recover()).toEqual([]);
+      }
+      await db.courseMonitoringEvent.create({data:{
+          courseId,incidentId,occurredAt:at(start+1),eventType:"RECOVERED",source:"SEARCH_WORKFLOW",runtimeVersion:runtime,
+          toState:"HEALTHY",outcome:"MATCH_FOUND",message:"open",audit:{cycle:4,automatedFinal:true}}});
+      await db.courseSupportIncident.update({where:{id:incidentId},data:{status:"RESOLVED",revision:7,
+        resolution:"MONITORING_RESTORED",resolvedAt:at(start+1.001)}});
+      await db.courseMonitoringStatus.update({where:{courseId},data:{state:"HEALTHY"}});
+      await add(initial,start+1);
+      expect(await recover()).toEqual([]);
+      await add(initial,start+4,scenario!=="vanished opening");
+      let verified=initial;
+      if(start===-1500) {
+        expect(await recover()).toEqual([]);
+        expect(await db.automationRun.count({where:{outcome:"outdoor_verified",audit:{path:["courseId"],equals:courseId}}})).toBe(0);
+        const next=await dueOpeningChecks(db,[courseId]);
+        expect(next).toMatchObject([{id:courseId,cycle:4,revision:7}]);
+        verified=await search(-10);
+        await recordOpeningLaunch(db,verified,runtime,offerings,next);
+        await add(verified,-9);
+        expect(await recover()).toEqual([]);
+        await add(verified,-6);
+      }
+      await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:["invalid@example.invalid"]}});
+      expect(await recover()).toEqual([]);
+      await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:[]}});
+      await db.course.update({where:{id:courseId},data:{website:"https://changed.example.org/"}});
+      expect(await recover()).toEqual([]);
+      await db.course.update({where:{id:courseId},data:{website:null}});
+      expect(await confirmScheduledOpenings(client,"b".repeat(40),[courseId],()=>true)).toEqual([]);
+      expect(await recover()).toEqual([courseId]);
+      expect(await recover()).toEqual([]);
+      expect(await db.automationRun.findMany({where:{outcome:"outdoor_verified",audit:{path:["courseId"],equals:courseId}}}))
+        .toMatchObject([{runtimeVersion:runtime,audit:{cycle:4,courseId,searchId:verified.id,
+          ...(initial.id!==verified.id?{initialSearchId:initial.id}:{})}}]);
+      expect(await db.searchEmailDelivery.count({where:{teeSearchId:verified.id}})).toBe(0);
+      throw rollback;
+    },{timeout:20000});
+    throw Error("Fixture did not roll back");
+  } catch(error) {
+    if(error!==rollback)throw error;
+  } finally {await prisma.$disconnect();}
 },30000);
 
 it.skipIf(!database).each(["empty","open"] as const)(

@@ -117,6 +117,15 @@ async function matchFacility(c:Venue & {timeZone:string;address:string},url:stri
     (!strict || haveCompatibleOfficialPageCourseNames(c.name,match.facility.name)) ? sheet : null;
 }
 
+export async function sameScheduledFacility(c:Venue & {timeZone:string},metadata:unknown,fetchImpl:typeof fetch) {
+  if(!c.address || !c.detectedBookingUrl || !isTeeItUpMetadata(metadata) || metadata.publicDirectory ||
+      c.detectedBookingUrl!==metadata.bookingBaseUrl || metadata.facilityIds?.length!==1 || metadata.aliases.length!==1)
+    return false;
+  const sheet=await matchFacility({...c,address:c.address},c.detectedBookingUrl,fetchImpl,true);
+  return !!sheet && sheet.metadata.aliases[0]===metadata.aliases[0] &&
+    sheet.metadata.facilityIds[0]===metadata.facilityIds[0];
+}
+
 // A scheduled review can reach the queue before the verification worker.
 // It is still the same repair only when the live review names this exact
 // calendar in this incident cycle and no other actor has superseded it.
