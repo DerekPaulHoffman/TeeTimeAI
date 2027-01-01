@@ -1,6 +1,39 @@
 import {expect,it,vi} from "vitest";
 import {balloonFiestaReview,balloonFiestaSeasonClosed,balloonFiestaSource,checkOutdoorSource,identityNotice,outdoorReadTarget,publicPlayGuide,publicPlayGuideStrategy} from "./outdoor-followup";
 import {chooseOutdoorWork,recordOutdoorAttempt} from "./outdoor-recovery";
+import {findNamedReader} from "./outdoor-calendar-verification";
+
+const estates={name:"Tucson Estates Golf Course",address:"2500 S Western Way Cir, Tucson, AZ 85713, USA",
+  website:"https://www.tucsonestates.com/"};
+const association="https://engage.goenumerate.com/s/TucsonEstates/";
+const residents="Tucson Estates Property Owners Association for owner/residents";
+const publicButton='<a href="https://estates.cps.golf/">Book a Tee Time</a>';
+
+it("checks the current course home before renewing an owners association notice",async()=>{
+  const html="<h1>"+estates.name+"</h1> Public tee times available. Private lessons available. "+publicButton;
+  const read=vi.fn(async(url:string)=>url===estates.website?{html,finalUrl:url}:{html:residents,finalUrl:url});
+  const observe=vi.fn();
+  expect(await checkOutdoorSource(estates,async()=>false,{read,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(read.mock.calls).toEqual([[estates.website,estates.website]]);
+  expect(observe).not.toHaveBeenCalled();
+  expect(await findNamedReader(html,estates.website,estates.name,read)).toMatchObject({family:"CPS"});
+  for(const restriction of [" Private club."," Members only."," Access denied."," Sign in required."])
+    expect(await findNamedReader(html+restriction,estates.website,estates.name,read)).toBeNull();
+});
+it("accepts only the exact association redirect as evidence and never follows its provider",async()=>{
+  const run=async(finalUrl:string,html= residents)=>{
+    const observe=vi.fn(),read=vi.fn(async()=>({html,finalUrl}));
+    const result=await checkOutdoorSource(estates,async()=>false,{read,observe});
+    expect(read.mock.calls).toEqual([[estates.website,estates.website]]);
+    return {result,observations:observe.mock.calls.map(c=>c[0])};
+  };
+  expect(await run(association)).toEqual({result:"RESIDENT_ASSOCIATION",
+    observations:[{kind:"official",reason:"RESIDENT_ASSOCIATION",url:association}]});
+  for(const url of [association+"login",association+"?next=portal","https://other.example.org/"])
+    expect(await run(url)).toEqual({result:"SOURCE_UNAVAILABLE",observations:[]});
+  expect((await run(association,residents+" "+publicButton)).observations).toEqual([]);
+  expect((await run(estates.website,residents+" Public tee times available.")).observations).toEqual([]);
+});
 
 it("changes a municipal closure watch to walk-in play when only the restrooms remain closed",async()=>{
   const c={name:"Fort Snelling Golf Course",website:"https://www.minneapolisparks.org/golf/courses/fort_snelling_golf_club/",
@@ -174,6 +207,26 @@ it("does not renew practice-only evidence when the official page also describes 
       .toBe("PRACTICE_FACILITY");
     expect(observe).toHaveBeenCalledWith({kind:"official",reason:"PRACTICE_FACILITY",url:c.website});
   }
+});
+
+it.each(["book-tee-times","golf-reservations"])("checks a single course's named %s page before renewing a package listing",async path=>{
+  const c={...estates,website:"https://example.org/"};
+  const label="Golf packages • Lodging • 67 courses • Course guide";
+  const heading="<h1>"+c.name+"</h1>";
+  const offer=heading+" Public tee times available. ";
+  const next=c.website+path+"/";
+  const button='<a href="'+next+'">Book a Tee Time</a>';
+  const check=async(home:string,detail:string)=>{
+    const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:finalUrl===c.website?home:detail}));
+    const result=await checkOutdoorSource(c,async()=>false,{read});
+    expect(read.mock.calls.every(([url])=>url===c.website || url===next)).toBe(true);
+    return result;
+  };
+  expect(await check(offer+label+button,offer+publicButton)).toBe("CHECK_NEW_BOOKING_LINK");
+  for(const other of [publicButton,offer+publicButton+" Residents only",offer+publicButton.replace("<a ","<a hidden "),
+    offer+publicButton+publicButton.replace("estates","other"),offer+label+publicButton])
+    expect(await check(offer+label+button,other)).not.toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await check(label+button,offer+publicButton)).toBe("PACKAGE_DIRECTORY");
 });
 
 it("rechecks multi-course listings and practice sites when the same address changes purpose",async()=>{

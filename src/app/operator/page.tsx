@@ -6,6 +6,7 @@ import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
 import { SourceRechecks } from "./rechecks";
+import { Suspense, use } from "react";
 import "./health.css";
 import type { Metadata, Route } from "next";
 import Link from "next/link";
@@ -93,7 +94,7 @@ export default async function OperatorPage({ searchParams }: OperatorPageProps) 
   const now = new Date();
   const reports=tab==="overview" || tab==="responder"
     ? loadProgressReports(now,tab==="overview"?2:1).catch(()=>null) : undefined;
-  const [overview,coverage,history] = await Promise.all([loadOperatorOverview({ days,now,tab }),
+  const [overview,coverage,history] = await Promise.all([loadOperatorOverview({ days,now,tab,streamCampaign:tab==="responder" }),
     tab==="overview" || tab==="coverage" ? loadCoverage(now,reports) : null, reports]);
   const progress=history?.latest??null;
   const filters = {
@@ -268,9 +269,11 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
         <ResponderProgress sample={progress} now={checkedAt} />
         <CourseFleetSummary overview={overview} />
         <SourceRechecks incidents={overview.incidents} sample={progress} now={checkedAt} format={formatDateTime} />
-        <CourseSupportCampaignSummary
-          campaign={overview.operations.courseSupportCampaign}
-        />
+        {overview.operations.campaignHistory
+          ? <Suspense fallback={<p role="status">Loading repair history…</p>}>
+              <CampaignHistory result={overview.operations.campaignHistory} />
+            </Suspense>
+          : <CourseSupportCampaignSummary campaign={overview.operations.courseSupportCampaign} />}
         <CourseDiagnosticBreakdown
           courses={overview.courseFleet.courses}
           days={overview.range.days}
@@ -697,6 +700,15 @@ function CourseFleetSummary({ overview }: { overview: OperatorOverview }) {
       </div>
     </>
   );
+}
+
+function CampaignHistory({ result }: {
+  result: NonNullable<OperatorOverview["operations"]["campaignHistory"]>;
+}) {
+  const campaign = use(result);
+  return campaign === "unavailable"
+    ? <p role="status">Repair history is temporarily unavailable.</p>
+    : <CourseSupportCampaignSummary campaign={campaign} />;
 }
 
 function CourseSupportCampaignSummary({

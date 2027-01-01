@@ -33,6 +33,30 @@ beforeEach(() => {
 });
 
 describe("unconsumed official booking signals", () => {
+  it.each(["Members-only","Residents only","Private, member-owned club"])(
+    "distinguishes the removal of a %s restriction beside an unchanged public link",notice=>{
+      const observe=(text:string)=>outdoorSourceFacts({observedUrls:[url],visibleText:"Public tee times. "+text});
+      const prior=outdoorSemanticObservation([observe(notice)],undefined,changedAt);
+      const next=outdoorSemanticObservation([observe("")],prior,"2030-01-01T11:54:00.000Z");
+      expect(isUnprocessedOutdoorReviewSignal({...lead(),...next},[event({sourceSemanticKey:prior.semanticKey})],now)).toBe(true);
+    });
+  it.each(["Public tee times available.","Public welcome.","Daily-fee golf.","Non-members welcome."])(
+    "reopens a previously consumed destination once when the same site announces %s", claim=>{
+      const facts=(text:string)=>outdoorSourceFacts({visibleText:"Loblolly Golf Course "+text+" 7407 SE Hill Terrace.",
+        observedUrls:[url],linkCandidates:[{url,label:"Book a Tee Time"}]},"Loblolly Golf Course");
+      const former=facts("Loblolly is a private, member-owned Club.");
+      const next=facts(claim);
+      expect(former.privateMention).toBe(true);
+      expect(next.publicPlay).toBe(true);
+      const previous=outdoorSemanticObservation([former],undefined,changedAt);
+      const at="2030-01-01T11:53:00.000Z";
+      const updated={...lead(),...outdoorSemanticObservation([next],previous,at)};
+      const history=[event({sourceSemanticKey:previous.semanticKey})];
+      expect(isUnprocessedOutdoorReviewSignal(updated,history,now)).toBe(true);
+      const consumed={...event({sourceSemanticKey:updated.semanticKey}),occurredAt:new Date("2030-01-01T11:55:00Z")};
+      expect(isUnprocessedOutdoorReviewSignal(updated,[...history,consumed],now)).toBe(false);
+      expect(outdoorSemanticObservation([facts(claim+" News updated.")],updated,now.toISOString()).changedAt).toBeNull();
+    });
   it("requires a confirmed pause after consumption and before the fresh same-link opening", () => {
     const hint={...lead(),semanticKey:undefined,changedAt:"2030-01-01T11:59:00.000Z"};
     const before=event({cycle:2});

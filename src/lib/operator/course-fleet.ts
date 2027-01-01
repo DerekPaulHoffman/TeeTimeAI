@@ -144,7 +144,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   const signed = new Map<string,MonitoringPair>();
   const [
     reconfirmation,
-    allLatestProbes,
+    { latest: allLatestProbeByCourse, history },
     selectionCounts,
     activeAlertCounts,
     activeSyntheticAlertCounts,
@@ -152,20 +152,7 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
   ] = await Promise.all([
     currentReaderRechecks(prisma, recentRestorationIds(allCourses, now),
       allCourses.filter(c => c.providerFamilyKey === "PUBLIC_SHEET").map(c => c.id), now, signed),
-    allCourseIds.length > 0
-      ? prisma.$queryRaw<Pick<CourseProbe, "courseId" | "outcome" | "observedAt" | "message" | "evidenceUrl">[]>`
-          SELECT latest.*
-          FROM unnest(${allCourseIds}::text[]) AS course(id)
-          CROSS JOIN LATERAL (
-            SELECT p."courseId", p.outcome, p."observedAt", p.message, p."evidenceUrl"
-            FROM "CourseProbe" p
-            JOIN "TeeSearch" s ON s.id=p."teeSearchId" AND s.mode='OUTDOOR'
-            WHERE p."courseId"=course.id
-            ORDER BY p."observedAt" DESC, p.id DESC
-            LIMIT 1
-          ) latest
-        `
-      : [],
+    loadLiveProbeHistory(allCourseIds, now),
     prisma.coursePreference.groupBy({
       by: ["courseId"],
       where: {
@@ -207,10 +194,6 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
     }),
     loadLiveOperatorSourceWatches(prisma, now, allCourses).catch(() => new Map()),
   ]);
-  const history = await loadFleetPairs(prisma, allLatestProbes, now);
-  const allLatestProbeByCourse = new Map(
-    allLatestProbes.map((probe) => [probe.courseId, probe]),
-  );
   const selectionCountByCourse = new Map(
     selectionCounts.map((group) => [group.courseId, group._count._all]),
   );
@@ -299,7 +282,10 @@ export async function loadOperatorCourseFleet(input: { now?: Date } = {}) {
         incident: course.supportIncident ? { ...course.supportIncident, activeRealSearchCount: activeAlertCountByCourse.get(course.id) ?? 0 } : null,
         latestProbe: latestProbe
           ? {
-              ...latestProbe,
+              courseId: latestProbe.courseId,
+              outcome: latestProbe.outcome,
+              observedAt: latestProbe.observedAt,
+              message: latestProbe.message,
               evidenceUrl: sanitizeOperatorUrl(latestProbe.evidenceUrl),
             }
           : null,
@@ -331,6 +317,36 @@ export type OperatorCourseFleetCountsReadDatabase = Pick<
   "course" | "courseProbe" | "coursePreference" | "localReaderJob" | "courseMonitoringEvent" | "automationRun" | "courseSupportVerificationRequest"
 >;
 
+type ProbeKey = Pick<CourseProbe, "id" | "courseId" | "outcome" | "observedAt">;
+type LatestProbe = ProbeKey & Pick<CourseProbe, "message" | "evidenceUrl">;
+
+// Get the newest two readings without sorting or transferring a month of
+// keys. Never skip a failure or hide a stale newest reading from the UI.
+async function loadLiveProbeHistory(courseIds: string[], now: Date) {
+  const rows = courseIds.length ? await prisma.$queryRaw<LatestProbe[]>`
+    SELECT latest.id, latest."courseId", latest.outcome, latest."observedAt",
+      CASE WHEN row_number() OVER recent = 1 THEN latest.message END AS message,
+      CASE WHEN row_number() OVER recent = 1 THEN latest."evidenceUrl" END AS "evidenceUrl"
+    FROM unnest(${courseIds}::text[]) AS course(id)
+    CROSS JOIN LATERAL (
+      SELECT p.id, p."courseId", p.outcome, p."observedAt", p.message, p."evidenceUrl"
+      FROM "CourseProbe" p
+      JOIN "TeeSearch" s ON s.id=p."teeSearchId" AND s.mode='OUTDOOR'
+      WHERE p."courseId"=course.id
+      ORDER BY p."observedAt" DESC, p.id DESC
+      LIMIT 2
+    ) latest
+    WINDOW recent AS (PARTITION BY latest."courseId" ORDER BY latest."observedAt" DESC, latest.id DESC)
+    ORDER BY latest."courseId", latest."observedAt" DESC, latest.id DESC
+  ` : [];
+  const latest = new Map<string, LatestProbe>();
+  for (const row of rows) {
+    if (!latest.has(row.courseId)) latest.set(row.courseId, row);
+  }
+  const history = await loadFleetPairs(prisma, [...latest.values()], now, rows);
+  return { latest, history };
+}
+
 // The acceptance reader measures all matching rows before it runs a query.
 // Read compact keys only for recent successes, then hydrate at most two
 // observations per course. Keep intervening failures in the ordered history.
@@ -338,13 +354,16 @@ async function loadFleetPairs(
   db: Pick<Prisma.TransactionClient, "courseProbe">,
   latest: Pick<CourseProbe, "courseId" | "observedAt" | "outcome">[],
   now: Date,
+  liveKeys?: ProbeKey[],
 ) {
   const pairs = new Map<string, MonitoringPair>();
   const since = new Date(+now - 30 * 86400000);
   const courseIds = latest.filter(p => p.observedAt >= since && p.observedAt <= now &&
     (p.outcome === "MATCH_FOUND" || p.outcome === "NO_MATCH")).map(p => p.courseId);
   if (!courseIds.length) return pairs;
-  const keys = await db.courseProbe.findMany({
+  const eligible = new Set(courseIds);
+  const keys = liveKeys?.filter(p => eligible.has(p.courseId) && p.observedAt >= since && p.observedAt <= now)
+    ?? await db.courseProbe.findMany({
     where: { courseId: { in: courseIds }, teeSearch: { mode: "OUTDOOR" }, observedAt: { gte: since, lte: now } },
     orderBy: [{ observedAt: "desc" }, { id: "desc" }],
     select: { courseId: true, id: true, outcome: true, observedAt: true },

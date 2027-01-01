@@ -15,6 +15,15 @@ function readers(value:unknown=place(),official=html()){
   return {googleFetch:vi.fn(async()=>json(value)),publicFetch:vi.fn(async()=>page(official))};
 }
 describe("bounded exact outdoor place identity inspection",()=>{
+  it("corroborates explicit public tee times with the exact place, course and street",async()=>{
+    const check=(claim:string)=>inspectOutdoorPlaceIdentity(identity,readers(place(),
+      html().replace("A public golf course, open to the public.",claim)));
+    for(const claim of ["Public tee times available.","Daily-fee golf. Public welcome.","Private lessons available. Public tee times."])
+      expect(await check(claim)).toEqual({kind:"MATCHING_OFFICIAL_WEBSITE",website:place().websiteUri});
+    for(const claim of ["Private, member-owned Club. Open to the public.","Public tee times unavailable.",
+        "Daily fee for carts.","Public welcome. Residents only.","No public tee times.","Open to the public. Members-only."])
+      expect(await check(claim)).toEqual({kind:"NO_CORROBORATED_VENUE"});
+  });
   it("recognizes only a matching operating city listing and never loads the city site again",async()=>{
     const c={...identity,name:"Steve Hogan Golf Course",address:"6315 N 30th St, Omaha, NE 68111, USA"};
     const row={...place(),displayName:{text:c.name},formattedAddress:c.address,

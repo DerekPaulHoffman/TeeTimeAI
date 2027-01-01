@@ -196,11 +196,13 @@ export async function loadOperatorCourseSupportCampaign(
   const rollingSince = new Date(
     now.getTime() - ROLLING_HUMAN_REVIEW_DAYS * 24 * 60 * 60 * 1000
   );
-  const [storedAudit, rollingEvents] = await Promise.all([
+  const campaignCapturedAt = new Date(campaign.capturedAt);
+  const [storedAudit, rollingEvents, implementationBatches] = await Promise.all([
     input.campaignAudit !== undefined
       ? Promise.resolve(input.campaignAudit)
       : dependencies.loadCampaignAudit(campaign.runId),
-    dependencies.loadRollingEndpointEvents({ since: rollingSince, until: now })
+    dependencies.loadRollingEndpointEvents({ since: rollingSince, until: now }),
+    dependencies.loadImplementationBatches({ capturedAt: campaignCapturedAt, until: now })
   ]);
   const audit = parseParkedCourseCampaignAudit(storedAudit);
   const auditMatchesInspection = Boolean(
@@ -209,19 +211,12 @@ export async function loadOperatorCourseSupportCampaign(
       audit.expectedCount === campaign.expectedCount &&
       audit.membershipDigest === campaign.membershipDigest
   );
-  const campaignCapturedAt = new Date(campaign.capturedAt);
   const futureSince = new Date(
     Math.max(campaignCapturedAt.getTime(), rollingSince.getTime())
   );
-  const [futureIncidents, implementationBatches] = await Promise.all([
-    audit && auditMatchesInspection
-      ? dependencies.loadFutureUnfamiliarIncidents({
-          since: futureSince,
-          until: now
-        })
-      : Promise.resolve(null),
-    dependencies.loadImplementationBatches({ capturedAt: campaignCapturedAt, until: now })
-  ]);
+  const futureIncidents = audit && auditMatchesInspection
+    ? await dependencies.loadFutureUnfamiliarIncidents({ since: futureSince, until: now })
+    : null;
   const futureAutomaticWithin24Hours = futureIncidents
     ? summarizeFutureAutomaticResolution({
         campaignCapturedAt,
@@ -1251,6 +1246,28 @@ export function createOperatorCourseSupportCampaignDependencies(
   };
 }
 
-const defaultDependencies = createOperatorCourseSupportCampaignDependencies(prisma, {
-  batchHistoryReads: true,
-});
+// The live page needs only the two summary fields used by the classifier.
+// Keep inconsistent releases and every duplicate so UNKNOWN and FAIL retain
+// exactly the same meaning as the full acceptance inspection.
+export function loadOperatorImplementationBatches(
+  { capturedAt, until }: { capturedAt: Date; until: Date },
+  database: Pick<typeof prisma, "$queryRaw"> = prisma,
+) {
+  return database.$queryRaw<ImplementationBatch[]>`
+    SELECT "providerFamilyKey", "failureFingerprint", "baseSha", "releaseSha", "deployedAt",
+      jsonb_build_object(
+        'remediation', jsonb_build_object('requiresImplementationPath',
+          summary #> '{remediation,requiresImplementationPath}'),
+        'releaseProvenance', summary -> 'releaseProvenance'
+      ) AS summary
+    FROM "CourseSupportBatch"
+    WHERE "deployedAt" BETWEEN ${capturedAt} AND ${until}
+      AND (("releaseSha" <> '' AND "releaseSha" <> "baseSha")
+        OR summary #> '{remediation,requiresImplementationPath}' = 'true'::jsonb)
+  `;
+}
+
+const defaultDependencies = {
+  ...createOperatorCourseSupportCampaignDependencies(prisma, { batchHistoryReads: true }),
+  loadImplementationBatches: loadOperatorImplementationBatches,
+};

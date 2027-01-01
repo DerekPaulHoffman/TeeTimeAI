@@ -1,10 +1,14 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {calendarAccessNotice,competingCalendar,dailyRatesTeeTimes,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
-import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
+import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,dailyRatesTeeTimes,driverSignIn,
+  findNamedReader,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,
+  publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
+import {associationHome,associationNotice,createAddressPinnedPublicFetch,OfficialSiteHttpError,
+  readAssociationHome,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
 import {countyCoursePage} from "./outdoor-county-sites";
+import {mentionsPublicPlay} from "./outdoor-access";
 export {countyCoursePage};
 
 type Venue={name:string;website:string|null;address:string|null;detectedBookingUrl?:string|null};
@@ -12,7 +16,7 @@ type Venue={name:string;website:string|null;address:string|null;detectedBookingU
 // close an incident. A booking link or a public-play statement wins.
 export function identityNotice(course:Venue,text:string) {
   const body=text.replace(/\s+/gu," ").trim().toLowerCase();
-  if (/\b(?:open to (?:the )?public|public (?:play|tee times?|golf course)|non[- ]?members?|semi[- ]?private|daily[- ]fee|public welcome)\b/u.test(body)) return;
+  if (mentionsPublicPlay(body) || /\b(?:non[- ]?members?|semi[- ]?private|daily[- ]fee)\b/u.test(body)) return;
   const name=course.name.toLowerCase().replace(/ golf (?:course|club)$/u,"").trim();
   const street=course.address?.split(",")[0].toLowerCase().replace(/\./g,"");
   const parts=street?.match(/^(\d+) (?:[nswe]{1,2} )?([a-z ]+?) (?:rd|road|terrace|dr|drive|ave|avenue|st|street)$/u);
@@ -335,7 +339,22 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   const guide=publicPlayGuide(c);
   let url=new URL(seasonalSource??c.website);
   url.protocol="https:";
-  if(c.website==="https://www.tucsonestates.com/") url=new URL("https://engage.goenumerate.com/s/TucsonEstates/");
+  let homePage:Awaited<ReturnType<NonNullable<SourceReaders["read"]>>>|undefined;
+  if(c.website===associationHome && c.name==="Tucson Estates Golf Course" &&
+      c.address==="2500 S Western Way Cir, Tucson, AZ 85713, USA") {
+    const home=await (readers.read?read(associationHome,associationHome):readAssociationHome());
+    if(home.finalUrl===associationNotice) {
+      const info=inspectPublicCalendarPage(home.html,home.finalUrl,c.name);
+      if(!info || !/\btucson estates\b/iu.test(info.text) || mentionsPublicPlay(info.text) ||
+          teeTimeDestinations(info.links).length || info.frames.length ||
+          !/\bproperty owners association\b/iu.test(info.text) || !/\bowner\/residents\b/iu.test(info.text))
+        return "NEEDS_RENDERED_REVIEW";
+      readers.observe?.({kind:"official",reason:"RESIDENT_ASSOCIATION",url:associationNotice});
+      return "RESIDENT_ASSOCIATION";
+    }
+    if(home.finalUrl!==associationHome)return "SOURCE_UNAVAILABLE";
+    homePage=home;
+  }
   if(c.website==="https://firstteegreatercharlotte.org/" && c.address==="Pineville, NC 28134, USA") {
     const home=await read(url.href,url.href);
     if(home.finalUrl!==url.href)return "SOURCE_UNAVAILABLE";
@@ -351,7 +370,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   }
   const start=guide?await readPublicPlayStart(c,read):null;
   if(start && "reason" in start)return start.reason;
-  const page=start?.page??await read(url.href,url.href);
+  const page=homePage??start?.page??await read(url.href,url.href);
   const seasonal=seasonalSource ? balloonFiestaReview(c,page,readers.now?.()??new Date()) : null;
   if(seasonalSource && !seasonal)
     return [seasonalSource,seasonalSource+"/"].includes(page.finalUrl)?"NO_CORROBORATED_VENUE":"SOURCE_UNAVAILABLE";
@@ -414,7 +433,29 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
   const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:facts.frames,finalUrl:page.finalUrl});
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))
     return alternateSource(url.href,c.name,page.finalUrl,facts,read);
-  if(packageDirectory(facts.text))return official("PACKAGE_DIRECTORY",page.finalUrl,true);
+  if(packageDirectory(facts.text)) {
+    // A package site can add a named course page. A package booking or a
+    // directory redirect is never a course calendar. Only follow one exact
+    // same-site navigation tab, with a matching public course on both pages.
+    const path=teeTimeDestinations(facts.links);
+    const next=path.length===1 ? new URL(path[0]) : null;
+    if(sameSite && next?.origin===landing.origin && next.href!==page.finalUrl &&
+        !next.search && !next.hash && !next.username && !next.password &&
+        /^\/(?:book-tee-times|golf-reservations)\/?$/iu.test(next.pathname) &&
+        /\bgolf (?:course|club)$/iu.test(c.name) && facts.headings.length && advertisesPublicPlay(facts.text)) {
+      const found=await findNamedReader(page.html,page.finalUrl,c.name,async(target,site)=>{
+        if(target!==next.href || site!==page.finalUrl)throw Error("Unexpected course page");
+        const child=await read(target,site);
+        const visible=inspectTeeInstructions(child.html,child.finalUrl,c.name,"membership");
+        if(child.finalUrl!==target || visible.ambiguous || !visible.headings.length ||
+            packageDirectory(visible.text) || !advertisesPublicPlay(visible.text))
+          throw Error("Unconfirmed course page");
+        return child;
+      }).catch(()=>null);
+      return found?.family==="CPS"?"CHECK_NEW_BOOKING_LINK":"NEEDS_RENDERED_REVIEW";
+    }
+    return official("PACKAGE_DIRECTORY",page.finalUrl,true);
+  }
   const online=targets.filter(l=>!l.url.startsWith("tel:"));
   if(targets.length && !online.length) {
     const calendar=sameSite && await publicOverviewLead(c,page,facts,read);
@@ -460,7 +501,7 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
         matches || (url.href==="https://firstteegreatercharlotte.org/about-the-pine/" && c.address==="Pineville, NC 28134, USA" && /pineville/iu.test(facts.text)));
     }
     if(/\bproperty owners association\b/iu.test(facts.text) &&
-        /\bowner\/residents\b/iu.test(facts.text))return official("RESIDENT_ASSOCIATION");
+        /\bowner\/residents\b/iu.test(facts.text) && !mentionsPublicPlay(facts.text))return official("RESIDENT_ASSOCIATION");
     // Read, at most, the official site's single public membership overview.
     // Ignore member portals, application forms and third-party providers.
     const overview=publicMembershipOverview(landing,facts.links);

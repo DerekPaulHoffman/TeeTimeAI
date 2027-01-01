@@ -5,6 +5,7 @@ import {z} from "zod";
 import {getGooglePlacesApiKey,filterPublicGolfCoursePlaces} from "@/lib/places/google";
 import {completeUSAddress} from "@/lib/course-discovery/teeitup-official-identity";
 import {createAddressPinnedPublicFetchTransport} from "./address-pinned-public-fetch";
+import {mentionsPublicPlay,restrictedPlay} from "./outdoor-access";
 
 export type OutdoorPlaceIdentity={name:string;address:string|null;googlePlaceId:string|null;latitude:number;longitude:number};
 export type OutdoorPlaceIdentityResult={kind:"NO_CORROBORATED_VENUE"|"PLACE_WITHOUT_WEBSITE"|"SOURCE_UNAVAILABLE"|"PLACE_IDENTITY_CHANGED"|"PLACE_TEMPORARILY_CLOSED"}|
@@ -117,9 +118,9 @@ function officialMatches(html:string,identity:OutdoorPlaceIdentity){
   if(!address)return false;
   const expected=locationKey(`${address.street} ${address.locality} ${address.region} ${address.postalCode}`);
   return (` ${locationKey(visible)} `).includes(` ${expected} `)&&
-    /\b(?:public|municipal) golf (?:course|club)\b|\bopen to (?:the )?public\b/iu.test(visible)&&
+    (mentionsPublicPlay(visible)||/\bmunicipal golf (?:course|club)\b/iu.test(visible))&&
     /\bgolf (?:course|club)\b/iu.test(visible)&&
-    !/\b(?:members?[ -]only|private (?:golf )?(?:course|club)|(?:not open|closed) to (?:the )?public|no public (?:golf|access|play))\b/iu.test([visible,...titles].join(" "));
+    !restrictedPlay([visible,...titles].join(" "));
 }
 
 /** Research only: exact provider identity and an independently corroborated

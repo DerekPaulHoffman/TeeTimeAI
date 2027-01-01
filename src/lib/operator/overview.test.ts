@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-const { db, loadFleet } = vi.hoisted(() => ({
+const { db, loadFleet, loadCampaign } = vi.hoisted(() => ({
+  loadCampaign: vi.fn().mockResolvedValue({ status: "RUNNING" }),
   loadFleet: vi.fn(),
   db: {
     websiteEvent: { findMany: vi.fn().mockResolvedValue([]) },
@@ -26,7 +27,7 @@ vi.mock("./course-fleet", async importOriginal => ({
   ...await importOriginal<typeof import("./course-fleet")>(), loadOperatorCourseFleet: loadFleet
 }));
 vi.mock("./referrals", () => ({ loadReferralReport: async () => null }));
-vi.mock("./course-support-campaign", () => ({ loadOperatorCourseSupportCampaign: async () => ({ status: "RUNNING" }) }));
+vi.mock("./course-support-campaign", () => ({ loadOperatorCourseSupportCampaign: loadCampaign }));
 
 import {
   buildCourseSupportResponderAlert,
@@ -39,6 +40,19 @@ import {
 
 describe("operator responder reads", () => {
   const now = new Date("2026-12-01T15:00:00Z");
+
+  it("returns live data while the one independent history read is pending",async()=>{
+    vi.clearAllMocks();
+    let fail!:(error:Error)=>void;
+    loadCampaign.mockReturnValueOnce(new Promise((_,reject)=>{fail=reject;}));
+    loadFleet.mockResolvedValueOnce({courses:[],counts:{}});
+    const {operations}=await loadOperatorOverview({days:7,now,tab:"responder",streamCampaign:true});
+    expect(operations.workers).toHaveLength(1);
+    expect(loadCampaign).toHaveBeenCalledExactlyOnceWith({now});
+    expect(operations.courseSupportCampaign).toBeNull();
+    fail(Error("Campaign history unavailable"));
+    await expect(operations.campaignHistory).resolves.toBe("unavailable");
+  });
 
   it("starts worker checks alongside the fleet and skips customer reports and delivery details", async () => {
     vi.clearAllMocks();

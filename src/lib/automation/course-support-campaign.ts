@@ -1007,7 +1007,11 @@ export async function inspectLatestParkedCourseCampaign(
   }
   const dependencies: ParkedCourseCampaignProgressReadDependencies = {
     loadParkedMembers: () => loadParkedCourseCampaignMembers(database),
-    loadAllParkedMembers: () => loadAllParkedCourseCampaignMembers(database),
+    // The global total has its own count. Only captured incident IDs can
+    // match the campaign's course, incident and cycle in loadCampaignProgress.
+    loadAllParkedMembers: () => loadAllParkedCourseCampaignMembers(
+      database, audit.members.map(member => member.incidentId),
+    ),
     loadAdmissionMembers: (audit, campaignRunId, runtimeVersion, now) =>
       loadParkedCourseCampaignAdmissionMembers(
         audit,
@@ -1385,9 +1389,12 @@ export async function loadParkedCourseCampaignMembers(
 
 async function loadAllParkedCourseCampaignMembers(
   database: ParkedCourseCampaignDatabase = prisma,
+  incidentIds?: readonly string[],
 ) {
+  if (incidentIds?.length === 0) return [];
   const snapshots = await loadParkedCourseCampaignMemberSnapshots(database, {
     requireZeroDemand: false,
+    incidentIds,
   });
   return snapshots.map(({ zeroExecutionEvidence, readerCourse, ...member }) => {
     void zeroExecutionEvidence;

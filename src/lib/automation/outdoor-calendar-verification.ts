@@ -8,6 +8,7 @@ import { buildBrowserDiscovery, enrichClubCaddieDiscovery } from "./browser-disc
 import { createAddressPinnedPublicFetch, createClubCaddieIdentityPublicFetch, readOfficialOutdoorPage } from "./search-monitoring-discovery";
 import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/clubcaddie";
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
+import { restrictedPlay } from "./outdoor-access";
 import type { BrowserDiscovery } from "./browser-discovery";
 import { parsePublicUSBusinessAddress } from "../course-discovery/public-us-business-address";
 import { getLocalReaderCourseKey } from "../local-reader/course-key";
@@ -102,9 +103,6 @@ export function outdoorBookingPaused(text:string) {
 
 export const cpsTenantRoot=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cps\.golf\/$/;
 
-function restrictedPlay(text:string) {
-  return /\b(?:private|members?[- ]only|residents?[- ]only|(?:not|no|never)\b.{0,30}\bpublic|sign[- ]?in required|closed for (?:the )?season|(?:tee times?|booking|reservations?)\b.{0,35}\b(?:unavailable|closed|paused|suspended))\b/iu.test(text);
-}
 export function advertisesPublicPlay(text:string) {
   return /\b(?:open to (?:the )?public|public (?:play|golf course|tee times?)|public welcome|visitors? welcome)\b/iu.test(text) &&
     !restrictedPlay(text);

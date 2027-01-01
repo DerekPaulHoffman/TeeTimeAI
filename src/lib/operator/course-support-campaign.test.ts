@@ -11,6 +11,7 @@ import {
   loadCampaignAuditForAcceptance,
   loadFutureUnfamiliarIncidentsForAcceptance,
   loadImplementationBatchesForAcceptance,
+  loadOperatorImplementationBatches,
   loadOperatorCourseSupportCampaign,
   loadRollingEndpointEventsForAcceptance,
   summarizeFutureAutomaticResolution,
@@ -1239,6 +1240,23 @@ describe("transaction-bound native acceptance loaders", () => {
     const database = { courseMonitoringEvent: { findMany } } as unknown as NonNullable<Parameters<typeof loadRollingEndpointEventsForAcceptance>[1]>;
     expect(await loadRollingEndpointEventsForAcceptance({ since, until }, database)).toEqual([]);
     expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits the live implementation read without filtering contradictory or duplicate releases", async () => {
+    const batch=implementationBatch();
+    const incomplete=implementationBatch({releaseSha:null});
+    const raw=vi.fn().mockResolvedValue([batch,batch,incomplete]);
+    const rows=await loadOperatorImplementationBatches({capturedAt:since,until},{ $queryRaw:raw });
+    const [[parts,start,end]]=raw.mock.calls;
+    const sql=parts.join("?").replace(/\s+/g," ");
+    expect([start,end]).toEqual([since,until]);
+    expect(sql).toContain('"deployedAt" BETWEEN ? AND ?');
+    expect(sql).toContain('"releaseSha" <> \'\' AND "releaseSha" <> "baseSha"');
+    expect(sql).toContain("OR summary #> '{remediation,requiresImplementationPath}' = 'true'::jsonb");
+    expect(sql).toContain("summary -> 'releaseProvenance'");
+    expect(sql).not.toMatch(/DISTINCT|LIMIT|SELECT \*/i);
+    expect(summarizeRepeatProviderImplementations({batches:rows})).toMatchObject({status:"FAIL",implementationBatchCount:2});
+    expect(summarizeRepeatProviderImplementations({batches:[rows[2]]})).toMatchObject({status:"UNKNOWN"});
   });
 
   it("reads audit and implementation evidence through their injected clients", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { summarizeCourseInventory } from "@/lib/operator/course-status";
 import { loadOperatorOverview, type OperatorOverview } from "@/lib/operator/overview";
 import OperatorPage from "./page";
@@ -39,17 +39,20 @@ const watched=(id:number,name:string,minutes:number,checkedAt=prior)=>({
   id:"incident"+id,courseId:courseId(id),reference:"ref"+id,course:{name},
   sourceWatch:{message:"Call for tee times.",checkedAt,nextAt:new Date(+now+minutes*60000)}
 });
-async function show(patch: Partial<Worker> | null,tab="responder",incidents:ReturnType<typeof watched>[]=[],overdueRepairs=0) {
+async function show(patch: Partial<Worker> | null,tab="responder",incidents:ReturnType<typeof watched>[]=[],overdueRepairs=0,
+    campaignHistory?:OperatorOverview["operations"]["campaignHistory"]) {
   vi.mocked(loadOperatorOverview).mockResolvedValueOnce({
     generatedAt: now, range: { days: 7 }, dailyActivity: [], incidents, resolvedIncidents: [],
     courseFleet: { courses: [], counts: summarizeCourseInventory([]) },
     health: { unresolvedFeedbackCount: 0 }, today: {activeAlerts:0}, attention: {realDemandIncidents:0},
     operations: {
-      workers: patch ? [{ ...worker, ...patch }] : [], recentRuns: [], overdueRepairs,
+      workers: patch ? [{ ...worker, ...patch }] : [], recentRuns: [], overdueRepairs, campaignHistory,
       activeSearches: { public: 0, test: 0 }, pendingDeliveries: 0
     }
   } as unknown as OperatorOverview);
-  render(await OperatorPage({ searchParams: Promise.resolve({ tab }) }));
+  const content=await OperatorPage({ searchParams: Promise.resolve({ tab }) });
+  if(campaignHistory) await act(async()=>{render(content);});
+  else render(content);
   if (tab==="overview" || tab==="coverage") return;
   return screen.getByRole("link", { name: /^Responder / }).textContent;
 }
@@ -69,6 +72,18 @@ function originalReport(age=0) {
     venueCoverage:{outdoor:Array.from({length:25},(_,i)=>courseId(3+i)),simulators:[],calendarReads:[]},
     watchedLimits:[1,2].map(i=>"outdoor-source-observation-v1-"+courseId(i)+"-"+(+prior))}};
 }
+
+it.each([null,"unavailable"] as const)("shows the queue while history is still loading and distinguishes %s",async value=>{
+  let finish!:(result:null|"unavailable")=>void;
+  const pending=new Promise<null|"unavailable">(resolve=>{finish=resolve;});
+  await show({},"responder",[watched(1,"Oak",120)],0,pending);
+  expect(loadOperatorOverview).toHaveBeenCalledWith(expect.objectContaining({tab:"responder",streamCampaign:true}));
+  expect(screen.getByText("Loading repair history…")).toBeTruthy();
+  expect(document.querySelector(".ops-rechecks a")?.textContent).toBe("Oak");
+  await act(async()=>{finish(value); await pending;});
+  expect(await screen.findByText(value ? "Repair history is temporarily unavailable." : "No parked-course baseline has been captured.")).toBeTruthy();
+  expect(screen.queryByText("Loading repair history…")).toBeNull();
+});
 
 it("separates the original schedule from earlier outside rechecks with one report and one link per course",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);

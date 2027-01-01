@@ -73,6 +73,19 @@ rechecks only while the current queue matches every reported course and
 observation time. Each group has its own deadline. If a report is stale
 or the queue has changed, the tab shows one current list. A missed
 renewal deadline alone does not mean the original owner needs to act.
+The queue and current course readings can display while repair history
+loads. Missing history is reported separately. The live page uses the two
+latest outdoor readings in order, including failures, and verifies both
+before counting monitoring. The independent acceptance check retains its
+complete read and compares the same evidence.
+
+The daily scan compares public tee time and private membership language
+even when the booking link stays the same. A new signal earns a fresh
+review only. For Tucson Estates, start at the original course homepage.
+Only the exact association redirect can renew the resident notice. A
+package directory must independently identify a public course on both
+the landing page and the linked tee time page before a new calendar
+can go to verification.
 
 After the original reports, remaining reads on each page go to due
 Connecticut sites first. A phone button can coexist with a public calendar.

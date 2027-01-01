@@ -1071,11 +1071,14 @@ describe("parked course campaign", () => {
       automationRun: { findFirst: vi.fn().mockResolvedValue({
         id: "campaign-run-1", status: "RUNNING", completedAt: null, outcome: null, audit,
       }) },
-      courseSupportIncident: { findMany, count: vi.fn().mockResolvedValue(1) },
+      courseSupportIncident: { findMany, count: vi.fn().mockResolvedValue(5) },
       courseSupportBatchIncident: { findMany: vi.fn().mockResolvedValue([]) },
     } as never, { now: new Date("2026-08-20T13:00:00.000Z"), admissionRuntimeVersion: "a".repeat(40) });
 
-    expect(result).toMatchObject({ totalCount: 1, readyCount: 1, engineeringBlockerCount: 0, remainingGlobalParkedCount: 1 });
+    expect(result).toMatchObject({ totalCount: 1, readyCount: 1, engineeringBlockerCount: 0, remainingGlobalParkedCount: 5 });
+    expect(findMany).toHaveBeenNthCalledWith(1,expect.objectContaining({
+      where:expect.objectContaining({id:{in:["incident-1"]}}),
+    }));
     expect(findMany.mock.calls[0]?.[0].select).not.toHaveProperty("batchIncidents");
     expect(findMany.mock.calls[1]?.[0].select).not.toHaveProperty("batchIncidents");
     expect(findMany).toHaveBeenNthCalledWith(3, expect.objectContaining({

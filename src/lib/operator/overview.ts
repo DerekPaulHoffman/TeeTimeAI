@@ -142,7 +142,7 @@ function loadWorkerHealth(now: Date) {
   ]);
 }
 
-export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; tab?: string }) {
+export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; tab?: string; streamCampaign?: boolean }) {
   // The responder uses the current course queue and worker health. Keep the
   // full reports available to other tabs and callers requesting every section.
   const responderOnly = input.tab === "responder";
@@ -152,6 +152,11 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
   const range = getOperatorDateRange(input.days, now);
   const recentProbeSince = new Date(now.getTime() - RECENT_PROBE_HOURS * 60 * 60 * 1000);
   const overdueBefore = new Date(now.getTime() - OVERDUE_SEARCH_GRACE_MS);
+  // Only the authorized responder page streams the independent historical
+  // summary. All other consumers still receive the complete snapshot.
+  const campaignHistory = responderOnly && input.streamCampaign
+    ? loadOperatorCourseSupportCampaign({ now }).catch(() => "unavailable" as const)
+    : null;
 
   const [
     events,
@@ -483,7 +488,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       }
     }),
     responder ? loadOperatorCourseFleet({ now }) : { courses: [], counts: summarizeCourseInventory([]) },
-    responder ? loadOperatorCourseSupportCampaign({ now }) : null,
+    responder && !campaignHistory ? loadOperatorCourseSupportCampaign({ now }) : null,
     responder ? null : loadOutdoorQueue(now),
     responderOnly ? loadWorkerHealth(now) : null
   ]);
@@ -616,6 +621,7 @@ export async function loadOperatorOverview(input: { days: 7 | 30; now?: Date; ta
       delayedDiscovery,
       courseSupportAlert,
       courseSupportCampaign,
+      ...(campaignHistory ? { campaignHistory } : {}),
       recentRuns: recentAutomationRuns,
       activeSearches: {
         public: activePublicSearches,

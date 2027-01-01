@@ -3099,6 +3099,18 @@ export async function readOfficialOutdoorPage(url: string, website: string) {
   return page;
 }
 
+// One known course homepage currently redirects to its owners association.
+// A move back to the original site must be visible on the next review.
+// This exception is only for that source review, never a calendar read.
+export const associationHome = "https://www.tucsonestates.com/";
+export const associationNotice = "https://engage.goenumerate.com/s/TucsonEstates/";
+export async function readAssociationHome() {
+  const page = await fetchPublicHtmlFromUrl(associationHome, addressPinnedPublicFetch,
+    candidate => candidate.href === associationHome || candidate.href === associationNotice, "reject");
+  if (page.accessBarrier || page.status !== 200) throw Error("Association page unavailable");
+  return page;
+}
+
 async function fetchPublicHtmlFromUrl(
   sourceUrl: string,
   fetchImpl: typeof fetch,

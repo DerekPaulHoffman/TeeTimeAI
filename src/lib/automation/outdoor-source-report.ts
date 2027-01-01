@@ -1,4 +1,5 @@
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
+import { mentionsPrivatePlay, mentionsPublicPlay } from "./outdoor-access";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
@@ -21,8 +22,8 @@ function walkOnInstructions(text:string) {
 }
 export function outdoorSourceFacts(evidence:SourceEvidence,courseName="") {
   const text=(evidence.visibleText??"").replace(/\s+/gu," ").trim().toLowerCase();
-  return {paused:outdoorBookingPaused(text),publicPlay:/\b(?:public golf (?:course|club)|open to (?:the )?public|public play|visitors? welcome)\b/iu.test(text),
-    privateMention:/\b(?:members? only|private golf (?:course|club)|owner\/residents)\b/iu.test(text),
+  return {paused:outdoorBookingPaused(text),publicPlay:mentionsPublicPlay(text),
+    privateMention:mentionsPrivatePlay(text),
     trainingMention:/\b(?:learning center|youth development|golf academy|practice facility)\b/iu.test(text),
     nineHoles:/\b9[- ]hole\b/u.test(text),eighteenHoles:/\b18[- ]hole\b/u.test(text),
     walkIn:walkOnInstructions(text) || /(?:don't|do not|does not) (?:take|accept) tee times|first come,? first served|walk[- ]ins only/iu.test(text),

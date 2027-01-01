@@ -537,7 +537,11 @@ describe("operator course fleet loader", () => {
       expect(query).toContain("CROSS JOIN LATERAL");
       expect(query).toContain("s.mode='OUTDOOR'");
       expect(query).toContain('ORDER BY p."observedAt" DESC, p.id DESC');
-      expect(query).toContain("LIMIT 1");
+      expect(query).toContain("LIMIT 2");
+      expect(query).toContain("CASE WHEN row_number() OVER recent = 1 THEN latest.message");
+      expect(query).toContain('PARTITION BY latest."courseId" ORDER BY latest."observedAt" DESC, latest.id DESC');
+      expect(query).toContain('ORDER BY latest."courseId", latest."observedAt" DESC, latest.id DESC');
+      expect(prismaMocks.courseProbeFindMany.mock.calls.filter(([q])=>q.where.observedAt)).toHaveLength(1);
       expect(selectedIds).toEqual(rows.map((row) => row.id));
       const countsQuery = prismaMocks.courseProbeFindMany.mock.calls.find(([query]) => query.distinct)![0];
       expect(countsQuery.where).toEqual({courseId:{in:selectedIds},teeSearch:{mode:"OUTDOOR"}});
@@ -921,8 +925,8 @@ function installSelectedFleetReads(rows: Record<string, unknown>[], input: {
     ids.flatMap(id => matchingFleetRows(probes, {
       where: {courseId:id}, orderBy: [{observedAt:"desc"},{id:"desc"}],
       select: {},
-    }).slice(0,1).map(row => projectFleetRow(row, {
-      courseId:true, outcome:true, observedAt:true, message:true, evidenceUrl:true,
+    }).slice(0,2).map((row,index) => projectFleetRow(row, {
+      id:true, courseId:true, outcome:true, observedAt:true, ...(index===0?{message:true,evidenceUrl:true}:{}),
     }))));
   prismaMocks.courseProbeFindMany.mockImplementation(async (query: {
     where: { courseId: { in: string[] }; id?: { in: string[] }; observedAt?: {gte: Date; lte: Date} }; select: FleetTestSelect;
