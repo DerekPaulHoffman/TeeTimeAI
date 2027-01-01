@@ -12,6 +12,7 @@ import { tryBackgroundProviderRead } from "./provider-request-lease";
 import { HISTORY_LEASE_MS } from "./course-history-lease";
 import { historyCooldown, historyEligible as eligible, historyReaderDeadline, historyTimeoutDelay, matchesExpiredHistoryAttempt, queueHistoryRead } from "./course-history-reader";
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
+import { localReaderCapabilitiesSchema, readerSupportsCapability } from "@/lib/local-reader/capabilities";
 import { fetchSavedTeesnapHistory, isTeesnapMetadata } from "@/lib/adapters/teesnap";
 import { ReservationsPausedError } from "@/lib/adapters/fetch-with-timeout";
 import { fetchQuick18TeeSheet, isQuick18Metadata } from "@/lib/adapters/quick18";
@@ -222,6 +223,40 @@ async function allowCalendarToFinish(started: number) {
   if (pause > 0) await new Promise(resolve => setTimeout(resolve, pause));
 }
 
+// Calendar refreshes can occupy both polls after the normal 20s handoff.
+// Leave room for one earlier poll if a compatible reader has missed a full
+// tick. Its heartbeat predicts timing only. All callers still claim normally.
+async function allowWaitingReaderPoll(started: number) {
+  const handoff = started + directTurnWithReaderMs;
+  const now = Date.now();
+  if (!isSimulatorModeEnabled() || now >= handoff) return;
+  const jobs = await prisma.localReaderJob.findMany({
+    where: { purpose: "COURSE_HISTORY", teeSearchId: null, status: "PENDING", players: 2,
+      createdAt: { lte: new Date(now - minute) }, jobExpiresAt: { gt: new Date(now + HISTORY_LEASE_MS) } },
+    orderBy: { jobExpiresAt: "asc" }, take: 8,
+    select: { requiredCapabilityKey: true, requiredParserVersion: true, jobExpiresAt: true },
+  });
+  if (!jobs.length) return;
+  const pollMs = 30_000;
+  const agents = await prisma.localReaderAgent.findMany({
+    where: { lastSeenAt: { gte: new Date(now - pollMs), lte: new Date(now) } },
+    orderBy: { lastSeenAt: "desc" }, take: 20, select: { lastSeenAt: true, capabilities: true },
+  });
+  let resume = Infinity;
+  for (const agent of agents) {
+    const poll = +agent.lastSeenAt + pollMs;
+    if (poll >= handoff) continue;
+    const parsed = localReaderCapabilitiesSchema.safeParse(agent.capabilities);
+    if (parsed.success && jobs.some(job => +job.jobExpiresAt > poll + HISTORY_LEASE_MS &&
+      readerSupportsCapability(parsed.data, job.requiredCapabilityKey, job.requiredParserVersion))) {
+      resume = Math.min(resume, poll + 2_000);
+    }
+  }
+  if (resume === Infinity) return;
+  const wait = Math.min(resume, handoff) - Date.now();
+  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+}
+
 export async function collectCourseHistory() {
   const started = Date.now();
   const now = new Date(started);
@@ -256,9 +291,15 @@ export async function collectCourseHistory() {
   const readerFamilies = new Set<string>();
   let attempts = 0;
   let checkedHandoff = false;
+  let startedDirect = false;
   for (const task of tasks) {
     if (Date.now() - started > 45_000 || attempts >= 48) break;
     if (busy.has(task.family) || task.reader && readerFamilies.has(task.family)) { stats.skipped++; continue; }
+    if (!task.reader && !startedDirect) {
+      startedDirect = true;
+      await allowWaitingReaderPoll(started);
+      if (Date.now() - started > 45_000) break;
+    }
     // The plan puts browser publication first. Check once between direct
     // reads, outside the lease. Include work waiting from a previous tick.
     if (!task.reader && !checkedHandoff && Date.now() - started >= directTurnWithReaderMs) {

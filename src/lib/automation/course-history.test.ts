@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  simulatorCalendar: { findMany: vi.fn() }, claim: vi.fn(),
+  simulatorCalendar: { findMany: vi.fn() }, localReaderAgent: { findMany: vi.fn() }, claim: vi.fn(),
   course: { findMany: vi.fn(), findFirst: vi.fn() },
   courseAvailabilityDay: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
   localReaderJob: { findMany: vi.fn(), findFirst: vi.fn() }, queue: vi.fn(),
@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
   mocks.claim.mockImplementation(async (_: string, run: () => unknown) => ({ acquired: true, value: await run() }));
   mocks.simulatorCalendar.findMany.mockResolvedValue([]);
+  mocks.localReaderAgent.findMany.mockResolvedValue([]);
   mocks.course.findMany.mockResolvedValue([{ ...course, availabilityDays: [row] }]);
   mocks.course.findFirst.mockResolvedValue({ id: "a" });
   mocks.courseAvailabilityDay.findMany.mockResolvedValue([]);
@@ -117,6 +118,43 @@ it.each(["fresh", "earlier tick", "cleared", "slow planning"] as const)(
         jobExpiresAt: { gt: new Date(+now + (state === "slow planning" ? 22_000 : 20_000) + 65_000) } },
       select: { id: true },
     });
+  });
+
+it.each([
+  ["waiting", 21, 90, 1, 11_000],
+  ["just enough time", 21, 74.001, 1, 11_000],
+  ["too little time", 21, 74, 1, 0],
+  ["wrong parser", 21, 90, 2, 0],
+  ["poll after handoff", 6, 95, 1, 0],
+  ["bounded by handoff", 11, 95, 1, 20_000],
+] as const)("protects a prior tick's browser turn before direct reads (%s)",
+  async (_, seenSecondsAgo, remaining, parser, delay) => {
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    const start = +now + 37_000;
+    vi.setSystemTime(start);
+    vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    mocks.course.findMany.mockResolvedValue([{ ...course, monitoringMode: "SERVER_ONLY", availabilityDays: [] }]);
+    mocks.courseAvailabilityDay.findUnique.mockResolvedValue(null);
+    mocks.localReaderJob.findMany.mockResolvedValue([{
+      requiredCapabilityKey: "CHRONOGOLF_RENDERED", requiredParserVersion: parser, jobExpiresAt: new Date(start + remaining * 1000),
+    }]);
+    mocks.localReaderAgent.findMany.mockResolvedValue([{ lastSeenAt: new Date(start - seenSecondsAgo * 1000),
+      capabilities: [{ key: "CHRONOGOLF_RENDERED", parserVersion: 1 }] }]);
+    vi.mocked(fetchCourseTeeSheet).mockResolvedValue({ targetDateStatus: "OPEN", slots: [], bookingWindowEvidence: null });
+    const tick = collectCourseHistory();
+    if (delay) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(mocks.claim).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(await tick).toMatchObject({ checked: 1, queued: 0 });
+    expect(mocks.localReaderJob.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { purpose: "COURSE_HISTORY", teeSearchId: null, status: "PENDING", players: 2,
+        createdAt: { lte: new Date(start - 60_000) }, jobExpiresAt: { gt: new Date(start + 65_000) } },
+    }));
+    expect(mocks.claim).toHaveBeenCalledOnce();
+    expect(Date.now()).toBe(start + delay);
   });
 
 it.each([["true", 9], ["false", 6]] as const)(
