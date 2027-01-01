@@ -1,6 +1,6 @@
 import {setTimeout as wait} from "node:timers/promises";
 import type {LocalReaderJob,Prisma} from "@prisma/client";
-import {directories,directoryFor,directoryLink,directoryResult,latestOmahaDirectoryRead,omahaDirectoryHint,signedOmahaDirectory,type Directory} from "../local-reader/outdoor-directory";
+import {directories,directoryFor,directoryLink,directoryResult,latestOmahaDirectoryRead,omahaDirectoryHint,omahaDirectoryKeys,signedOmahaDirectory,type Directory} from "../local-reader/outdoor-directory";
 import {createAddressPinnedPublicFetch,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {outdoorReviewLeads,outdoorEvidenceKey} from "./outdoor-review-leads";
 import {inspectPage} from "./outdoor-calendar-verification";
@@ -201,7 +201,20 @@ async function readCity(db:Prisma.TransactionClient,city:Directory,group:Venue[]
   }
   if(!owner) return null;
   const now=new Date();
-  const verificationKey=key+":v2:"+Math.floor(+now/3600000);
+  let verificationKey=key+":v2:"+Math.floor(+now/cityHour);
+  if(city==="omaha" && recent && Math.floor(+recent.createdAt/cityHour)===Math.floor(+now/cityHour)) {
+    // An upsert on the original key returns the expired row until the top
+    // of the hour. Allow one new signed read after a lost reply. Concurrent
+    // workers share its key. Preserve both observations and every refusal.
+    const [original,replacement]=omahaDirectoryKeys(now);
+    if(recent.verificationKey!==original || recent.status!=="EXPIRED" || recent.result!==null ||
+        recent.leaseToken || recent.leaseExpiresAt || !recent.claimedAt || !recent.completedAt ||
+        !(recent.createdAt<=recent.claimedAt && recent.claimedAt<recent.jobExpiresAt &&
+          recent.jobExpiresAt<=recent.completedAt && recent.completedAt<=now && +now-+recent.createdAt>=600000) ||
+        recent.requiredCapabilityKey!=="OFFICIAL_SOURCE_RENDERED" || recent.requiredParserVersion!==3 ||
+        recent.players!==1)return null;
+    verificationKey=replacement;
+  }
   const job=await db.localReaderJob.upsert({where:{verificationKey},update:{},create:{
     courseId:owner.id,courseKey:key,purpose:"OFFICIAL_SOURCE_DISCOVERY",verificationKey,
     bookingUrl:directories[city],targetDate:now.toISOString().slice(0,10),players:1,

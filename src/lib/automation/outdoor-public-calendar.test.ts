@@ -394,6 +394,37 @@ it("requires the exact unique shared-tenant facility name, physical address, sel
   expect(await readCandidateCalendar(store as unknown as Store,sharedCourse,now,read,async()=>new Response("not JSON"))).toBeNull();
 });
 
+it("replaces a claimed but expired Omaha request only once in the same hour",async({onTestFinished})=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  onTestFinished(()=>{vi.useRealTimers();});
+  const at=new Date("2027-01-01T18:30:00Z");
+  vi.setSystemTime(at);
+  const {store}=scheduledReview(scheduled,calendar);
+  const old=directoryJob(new Date(+at-1200000));
+  const expired={...old,status:"EXPIRED",result:null,readerVersion:null,completedAt:old.jobExpiresAt,
+    leaseExpiresAt:null,leaseToken:null};
+  const next=old.verificationKey+":retry";
+  const enqueue=vi.fn(async({create}:{create:{verificationKey:string}})=>({id:"signed",...create}));
+  const recent=vi.fn().mockResolvedValue(expired);
+  const newResult={...directoryJob(at),verificationKey:next};
+  const client={...store,$queryRaw:async()=>[{now:at}],localReaderJob:{
+    findFirst:recent,upsert:enqueue,findUnique:async()=>newResult}} as unknown as Store;
+  const run=()=>inspectDirectories(client,[scheduled]);
+  await run();
+  expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({where:{verificationKey:next},
+    update:{},create:expect.objectContaining({verificationKey:next,courseId:scheduled.id,createdAt:at})}));
+  expect((await run()).get(scheduled.id)).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(enqueue.mock.calls.map(([c])=>c.create.verificationKey)).toEqual([next,next]);
+  for(const change of [{verificationKey:next},{status:"LEASED"},{status:"PENDING"},{result:old.result},
+    {leaseExpiresAt:new Date(+at+40000)},{claimedAt:null},{status:"COMPLETED"},{completedAt:null}]){
+    recent.mockResolvedValueOnce({...expired,...change});
+    await run();
+  }
+  expect(enqueue).toHaveBeenCalledTimes(2);
+  recent.mockResolvedValueOnce({...newResult,verificationKey:next+":retry"});
+  expect((await run()).get(scheduled.id)).toBe("DIRECTORY_UNAVAILABLE");
+});
+
 it("refreshes an expired Omaha directory only for a current unowned review and checks it again on handoff",async()=>{
   const {store,event,find,reserved}=scheduledReview(scheduled,calendar);
   const enqueue=vi.fn(async({create}:{create:object})=>({id:"signed",...create}));

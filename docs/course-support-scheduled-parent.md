@@ -199,7 +199,11 @@ a different day. If tomorrow has no two-player openings between 6 a.m.
 and 5 p.m., check the following day when released. A timeout on the first
 date, an inconclusive second read and a failed handoff share one early
 retry. Keep the original deadline. A refused request does not earn a
-timeout retry. When a course has openings tomorrow, verify that
+timeout retry. If Chrome claimed the shared Omaha directory request and
+it expired without a reply, the next eligible sweep can request one new
+read in the same hour after ten minutes. Check ownership again and share
+one replacement across the courses. Never reuse an expired result.
+When a course has openings tomorrow, verify that
 date first. Keep the other eligible courses due for a fresh review on the
 next rotation. Never move a different course's date or reuse a prior ticket.
 

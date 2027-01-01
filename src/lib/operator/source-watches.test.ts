@@ -143,7 +143,13 @@ it("uses one city history read for all verified refusals and discards superseded
   const load=()=>loadOperatorSourceWatches(db,now,venues);
   const display=await load();
   expect(history).toHaveBeenCalledTimes(1);
-  expect(history.mock.calls[0][0].where.verificationKey.in).toHaveLength(169);
+  // One indexed lookup covers the same week, including the single
+  // replacement allowed for an expired request in each hourly slot.
+  expect(history.mock.calls[0][0].where.verificationKey.in).toEqual(
+    Array.from({length:169},(_,i)=>{
+      const key="directory:omaha:v2:"+(Math.floor(+now/3600000)-i);
+      return [key,key+":retry"];
+    }).flat());
   for(const id of ["a","b"])expect(display.get(id)).toMatchObject({previousPauseAt:previous,checked,next,
     readDiagnostic:"STILL_LOADING"});
   expect(display.get("edited")).not.toHaveProperty("previousPauseAt");

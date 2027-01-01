@@ -38,6 +38,10 @@ export const directoryResult=z.object({
 export type DirectoryResult=z.infer<typeof directoryResult>;
 
 const cityHour=3600000;
+export function omahaDirectoryKeys(at:Date) {
+  const key="directory:omaha:v2:"+Math.floor(+at/cityHour);
+  return [key,key+":retry"] as const;
+}
 const omahaJobFields={
   id:true,courseKey:true,purpose:true,bookingUrl:true,teeSearchId:true,deviceId:true,status:true,
   verificationKey:true,requiredCapabilityKey:true,requiredParserVersion:true,readerVersion:true,players:true,
@@ -54,7 +58,7 @@ export function signedOmahaDirectory(job:OmahaJob|null,now:Date) {
       job.bookingUrl!==directories.omaha || job.requiredCapabilityKey!=="OFFICIAL_SOURCE_RENDERED" ||
       job.requiredParserVersion!==3 || job.readerVersion!=="directory-v1" || job.players!==1 ||
       !job.createdAt || !job.claimedAt || !job.completedAt || !job.jobExpiresAt || !job.resultExpiresAt ||
-      job.verificationKey!=="directory:omaha:v2:"+Math.floor(+job.createdAt/cityHour) ||
+      !job.verificationKey || !omahaDirectoryKeys(job.createdAt).includes(job.verificationKey) ||
       !(+job.createdAt>+now-cityHour && job.createdAt<=job.claimedAt && job.claimedAt<=job.completedAt &&
         job.completedAt<=now && job.completedAt<job.jobExpiresAt && +job.resultExpiresAt===+job.jobExpiresAt &&
         +job.jobExpiresAt-+job.createdAt<=300000)) return;
@@ -77,8 +81,7 @@ export async function latestOmahaDirectoryRead(db:Prisma.TransactionClient,now:D
 }
 
 function recentOmahaKeys(now:Date) {
-  const hour=Math.floor(+now/cityHour);
-  return Array.from({length:169},(_,i)=>"directory:omaha:v2:"+(hour-i));
+  return Array.from({length:169},(_,i)=>omahaDirectoryKeys(new Date(+now-i*cityHour))).flat();
 }
 
 // A prior pause can distinguish a reopening from another look at the same
