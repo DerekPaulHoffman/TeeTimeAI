@@ -81,8 +81,14 @@ it("keeps the five-minute limit and rejects missing, future or inconsistent hear
   expect(measure({...tick(),chrome:t+1},null).since).toBeNull();
 });
 it("shows owner review only with recent, attributable overdue evidence and keeps the interruption",()=>{
-  const report=sampleSchema.parse(measure({...tick(),overdueWorkers:1,ownerReviewCourses:["Town Course"]},null));
+  const prior=measure({...tick(t-600000),rentalCoverageSince:t-600000},null);
+  expect(prior.since).toBe(t-600000);
+  const report=sampleSchema.parse(measure({...tick(),overdueWorkers:1,ownerReviewCourses:["Town Course"]},prior));
   expect(report).toMatchObject({since:null,interruptions:["1 overdue assignment"]});
+  const again=measure({...tick(t+600000),overdueWorkers:1,ownerReviewCourses:["Town Course"]},report);
+  expect(again).toMatchObject({since:null,samples:0,interruptions:["1 overdue assignment"]});
+  expect(canEnrollReviewedCalendars(again,{overdue:1,intervention:false,independentOutdoorDelayAt:again.checked})).toBe(true);
+  expect(measure(tick(t+1200000),again)).toMatchObject({since:t+1200000,samples:1});
   expect(ownerReviewMessage(report,t)).toContain("Town Course");
   expect(ownerReviewMessage(report,t+maxSampleGap+1)).toBeNull();
   expect(ownerReviewMessage(report,t-1)).toBeNull();

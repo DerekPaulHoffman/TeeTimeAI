@@ -23,7 +23,19 @@ describe("scheduled source rechecks", () => {
     expect(currentSourceWatch({...row,revision:10},course,0)).toBeUndefined();
     expect(currentSourceWatch(row,course,1)).toBeUndefined();
   });
-  it("distinguishes an unreadable directory, a mismatched listing, empty dates and an opening",()=>{
+    it("distinguishes an empty provider from times that do not match the check",()=>{
+      const row={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const};
+      const calendar={day:"2027-01-03",emptyDay:"2027-01-02",status:"NO_OPENINGS" as const,firstReason:"NO_TIMES" as const};
+      const current=(reason:"NO_TIMES"|"OTHER_PARTIES"|"OUTSIDE_HOURS")=>
+        currentSourceWatch({...row,calendar:{...calendar,reason}},course,0)!;
+      expect(current("NO_TIMES").message).toContain("No tee times listed on 2027-01-02 or 2027-01-03");
+      expect(current("OTHER_PARTIES").message).toMatch(/No tee times listed on 2027-01-02.*other party sizes on 2027-01-03/);
+      expect(current("OUTSIDE_HOURS").message).toMatch(/No tee times listed on 2027-01-02.*outside.*2027-01-03/);
+      expect(current("OTHER_PARTIES").lookupGroup).toBe("empty");
+      expect(currentSourceWatch({...row,calendar:{...calendar,status:"OPENINGS"}},course,0)?.message)
+        .toMatch(/No tee times listed on 2027-01-02.*openings for 2027-01-03/);
+    });
+    it("distinguishes an unreadable directory, a mismatched listing, empty dates and an opening",()=>{
     const row={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const};
     expect(currentSourceWatch(row,course,0)?.lookupGroup).toBe("online");
     for(const [status,expected] of [["IDENTITY_UNCONFIRMED","listing"],["UNCONFIRMED","online"],

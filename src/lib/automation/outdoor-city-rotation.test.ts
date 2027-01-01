@@ -132,7 +132,8 @@ it.each(["ready","new primary openings","second day emptied","changed facility",
       expect(dates).toEqual(first || change==="new primary openings"?[emptyDay]:[emptyDay,day]);
       if(change==="new primary openings" || change==="second day emptied") {
         expect(notify).toHaveBeenCalledWith({type:"city-calendar-recheck",ticket,
-          result:change==="new primary openings"?"PRIMARY_OPENINGS":"NO_OPENINGS"});
+          ...(change==="new primary openings"?{result:"PRIMARY_OPENINGS"}:
+            {result:"NO_OPENINGS",reason:"NO_TIMES",firstReason:"NO_TIMES"})});
       }
       if(change==="changed facility")expect(notify).not.toHaveBeenCalled();
     }finally{

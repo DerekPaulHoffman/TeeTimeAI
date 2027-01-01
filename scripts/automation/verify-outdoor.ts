@@ -569,7 +569,9 @@ export async function verifyOutdoor() {
           if((latest.status==="OPENINGS" || latest.status==="NO_OPENINGS") &&
               latest.facility===ticket.facility && latest.providerCourse===ticket.providerCourse) {
             if(latest.day===ticket.day)
-              process.send?.({type:"city-calendar-recheck",ticket,result:latest.status});
+              process.send?.({type:"city-calendar-recheck",ticket,result:latest.status,
+                ...(latest.status==="NO_OPENINGS"?{reason:latest.reason}:{}),
+                ...(ticket.emptyDay && primary.status==="NO_OPENINGS"?{firstReason:primary.reason}:{})});
             else if(latest.day===ticket.emptyDay && latest.status==="OPENINGS")
               process.send?.({type:"city-calendar-recheck",ticket,result:"PRIMARY_OPENINGS"});
           }

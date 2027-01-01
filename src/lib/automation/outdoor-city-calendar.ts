@@ -9,6 +9,7 @@ import {addIsoDateDays,getCourseLocalDate,getObservedInventoryReleaseForTargetDa
 import {getBookingWindowForTargetDate} from "../courses/booking-window";
 import {directoryFor} from "../local-reader/outdoor-directory";
 import {publicFacilities} from "./teeitup-public-directory";
+import {cityNoMatch,type CityNoMatch,type CityCalendarObservation} from "./outdoor-city-evidence";
 import type {Attempt} from "./outdoor-recovery";
 
 // This is the municipal booking tenant. Never construct a hostname from a
@@ -28,9 +29,12 @@ export type CityTicket=z.infer<typeof ticket>;
 // This channel only corrects the source note. It cannot launch a different
 // date, identify a search, reset a retry or establish monitoring.
 const recheck=z.object({type:z.literal("city-calendar-recheck"),ticket,
-  result:z.enum(["PRIMARY_OPENINGS","OPENINGS","NO_OPENINGS"])}).strict();
+  result:z.enum(["PRIMARY_OPENINGS","OPENINGS","NO_OPENINGS"]),
+  reason:cityNoMatch.optional(),firstReason:cityNoMatch.optional()}).strict()
+  .refine(r=>(!r.reason || r.result==="NO_OPENINGS") &&
+    (!r.firstReason || (!!r.ticket.emptyDay && r.result!=="PRIMARY_OPENINGS")));
 export function cityCalendarRechecks() {
-  const replies=new Map<CityTicket,z.infer<typeof recheck>["result"]|null>();
+  const replies=new Map<CityTicket,z.infer<typeof recheck>|null>();
   return {
     receive(message:unknown,dispatched:CityTicket[],at:Date) {
       if(!message || typeof message!=="object" || !("type" in message) ||
@@ -41,14 +45,16 @@ export function cityCalendarRechecks() {
       const original=dispatched.find(t=>isDeepStrictEqual(t,review));
       if(original && !deferredCityTickets([original],1,at).length &&
           (result!=="PRIMARY_OPENINGS" || original.emptyDay))
-        replies.set(original,replies.has(original)?null:result);
+        replies.set(original,replies.has(original)?null:parsed.data);
       return true;
     },
-    calendar(review:CityTicket) {
-      const result=replies.get(review);
+    calendar(review:CityTicket):CityCalendarObservation {
+      const reply=replies.get(review);
+      const result=reply?.result;
       if(result==="PRIMARY_OPENINGS" && review.emptyDay)return {day:review.emptyDay,status:"OPENINGS" as const};
       if(result==="OPENINGS" || result==="NO_OPENINGS")
-        return {day:review.day,status:result,...(review.emptyDay?{emptyDay:review.emptyDay}:{})};
+        return {day:review.day,status:result,...(review.emptyDay?{emptyDay:review.emptyDay}:{}),
+          ...(reply?.reason?{reason:reply.reason}:{}),...(reply?.firstReason?{firstReason:reply.firstReason}:{})};
       return {day:review.day,status:"UNCONFIRMED" as const};
     }
   };
@@ -310,8 +316,11 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
         },alias);
       if(result.targetDateStatus!=="OPEN")return fail("UNCONFIRMED");
       if(!result.slots.some(slot=>slot.courseId===c.id && slot.availableSpots>=2 && slot.startsAt.startsWith(day+"T") &&
-          slot.startsAt.slice(11,16)>="06:00" && slot.startsAt.slice(11,16)<"17:00"))
-        return {day,status:"NO_OPENINGS" as const,facility:facility.id,providerCourse:facility.courseId};
+          slot.startsAt.slice(11,16)>="06:00" && slot.startsAt.slice(11,16)<"17:00")) {
+        const reason:CityNoMatch|undefined=result.slots.length ? "OUTSIDE_HOURS" :
+          result.municipalTimesListed===false ? "NO_TIMES" : result.municipalTimesListed ? "OTHER_PARTIES" : undefined;
+        return {day,status:"NO_OPENINGS" as const,facility:facility.id,providerCourse:facility.courseId,reason};
+      }
       return {status:"OPENINGS" as const,day,facility:facility.id,providerCourse:facility.courseId,
         sheet:{family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata}};
     } catch(error) {

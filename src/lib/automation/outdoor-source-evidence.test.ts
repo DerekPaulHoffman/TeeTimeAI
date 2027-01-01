@@ -615,6 +615,13 @@ it("shares a signed city access notice without probing the server or treating it
   const both=sourceObservation(courses[0],{...finding,calendar},observed,next,sha)!;
   expect(both?.audit.source).toMatchObject({calendar});
   expect(matchesObservation(both,plan,city.updatedAt)).toBe(true);
+  const detail={...calendar,reason:"OTHER_PARTIES" as const,firstReason:"NO_TIMES" as const};
+  const detailed=sourceObservation(courses[0],{...finding,calendar:detail},observed,next,sha)!;
+  expect(detailed?.audit.source).toMatchObject({calendar:detail});
+  expect(matchesObservation(detailed,plan,city.updatedAt)).toBe(true);
+  for(const change of [{emptyDay:undefined},{status:"OPENINGS" as const},{status:"UNCONFIRMED" as const}]){
+    expect(sourceObservation(courses[0],{...finding,calendar:{...detail,...change}},observed,next,sha)).toBeNull();
+  }
   for(const patch of [{emptyDay:"2027-01-03"},{emptyDay:"2027-01-01"},{emptyDay:"2027-01-04"},
     {emptyDay:"2027-02-29"},{status:"UNCONFIRMED" as const},{status:"IDENTITY_UNCONFIRMED" as const}]) {
     expect(sourceObservation(courses[0],{...finding,calendar:{...calendar,...patch}},observed,next,sha)).toBeNull();

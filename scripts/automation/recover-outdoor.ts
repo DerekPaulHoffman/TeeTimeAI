@@ -405,8 +405,12 @@ async function main() {
             const contact=await cityContact(prisma,venue);
             if(!contact)return;
             const place={...venue,...contact};
-            const record=async(found:Awaited<ReturnType<typeof citySweep>>,emptyDay?:string)=>{
-              evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status,...(emptyDay?{emptyDay}:{})}});
+            type Read=Awaited<ReturnType<typeof citySweep>>;
+            const record=async(found:Read,first?:Extract<Read,{status:"NO_OPENINGS"}>)=>{
+              const emptyDay=first?.day;
+              evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status,
+                ...(first?{emptyDay:first.day,firstReason:first.reason}:{}),
+                ...(found.status==="NO_OPENINGS"?{reason:found.reason}:{})}});
               if(found.status!=="OPENINGS")return;
               // Up to eight reviews can share a directory. Only five can
               // start checks. Leave overflow due for the next rotation.
@@ -439,7 +443,7 @@ async function main() {
               reviewWindows.set(c.id,proof);
               secondDates.push({id:c.id,emptyDay:primary.day,contact,read:async signal=>{
                 const next=await readCityAlternate(citySweep,place,contact,primary,new Date(),signal);
-                if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary.day);
+                if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary);
                 return next?.status;
               }});
             }

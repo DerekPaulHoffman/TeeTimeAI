@@ -125,7 +125,18 @@ describe("scheduled implementation follow-through", () => {
       expect(await observe(incident,patch)).toEqual({overdue:1,intervention:false});
     for(const change of [{cycle:2},{activeBatchId:"other"}])
       expect(await observe({...incident,incident:{...incident.incident,...change}})).toEqual({overdue:1,intervention:false});
-    expect(await observe(incident,{leaseExpiresAt:now})).toEqual({overdue:0,intervention:false});
+    const exhausted={overdue:1,intervention:false,ownerReviewCourses:["Town Golf Course"]};
+    expect(await observe(incident,{leaseExpiresAt:now})).toEqual(exhausted);
+    expect(await observe(incident,{leaseExpiresAt:new Date(+now-600000)})).toEqual(exhausted);
+    const grace={overdue:0,intervention:false};
+    expect(await observe(incident,{leaseExpiresAt:new Date(+now+1)})).toEqual(grace);
+    for(const change of [{summary:batch.summary},{ownerThreadId:"other"},{releaseSha:"a".repeat(40)},
+      {verificationRuntimeHold:{unknown:true}}])
+      expect(await observe(incident,{leaseExpiresAt:now,...change})).toEqual(grace);
+    for(const change of [{activeBatchId:"other"},{cycle:2}])
+      expect(await observe({...incident,incident:{...incident.incident,...change}},{leaseExpiresAt:now})).toEqual(grace);
+    expect(await observe(incident,{leaseExpiresAt:now,incidents:[incident,{...incident,courseId:"sibling",
+      result:"RESOLVED",course:{name:"Resolved Golf Course"}}]})).toEqual(exhausted);
   });
 
   it("keeps a recovered original owner visible after expiry without issuing a second wake", async () => {

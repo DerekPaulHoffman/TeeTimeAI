@@ -201,6 +201,10 @@ starting verification. Keep the local date isolated if other checks use
 a different day. If tomorrow has no two-player openings between 6 a.m.
 and 5 p.m., check the following day when released. Preserve both dates
 when a second read confirms times or returns another empty calendar.
+For each confirmed date distinguish a provider that lists no times from
+one that lists only other party sizes or two-player times outside the
+test hours. A prior receipt with no such detail establishes only the
+outcome of the two-player check. Never infer a closure from an empty date.
 If availability changes during verification, report the latest dates for
 that exact course. A newly open first date supersedes the earlier pair.
 Missing or conflicting replies leave availability unconfirmed. Keep the
@@ -339,6 +343,9 @@ commit is the key, so a later shared runtime cannot repeat that intent.
 For an ordinary contract implementation, the plan can wake only the original
 claim. Once that worker recovers the lease, a second expiry stays visible in
 `attention.expiredRecoveredImplementationCount`, a subset of `expiredBatchCount`.
+When the same pending incident, batch, cycle and recovered owner still
+match, the next health check reports the second expiry immediately.
+Ordinary recoverable assignments retain their usual grace period.
 The owner keeps its slot and claimed files. A stale plan that finds a previous
 request must leave it alone, even if the worker has since edited a file.
 Neither this count nor a request receipt proves monitoring, authorizes cleanup,

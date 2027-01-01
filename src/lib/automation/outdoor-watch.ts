@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sampleWindow } from "./responder-progress";
+import {cityCalendarMessage,type CityCalendarObservation} from "./outdoor-city-evidence";
 import type { DirectoryDiagnostic } from "../local-reader/outdoor-directory";
 
 export const outdoorWatchVersion = "outdoor-source-watch-v1";
@@ -36,7 +37,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
   countyPortalMissing?: true;
-  calendar?: {day:string;emptyDay?:string;status:"IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS"|"OPENINGS"};
+  calendar?: CityCalendarObservation;
   seasonRetry?: "CAPACITY_BUSY" | "UNREAD";
   seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number; springYear?:number };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
@@ -176,14 +177,7 @@ export function currentSourceWatch(
   if(row.reason==="COUNTY_PAGE_DENIED" && row.countyPortalMissing)
     message="The county site denied the course page request (403). The shared booking page returned 404. Tee times remain unverified.";
   if(row.reason==="DIRECTORY_ACCESS_NOTICE" && row.calendar) {
-    const {day,status,emptyDay}=row.calendar;
-    const emptyDates=emptyDay ? emptyDay+" or "+day : day;
-    message="The city directory requested verification. "+({
-      IDENTITY_UNCONFIRMED:"The provider listing could not be matched to this course.",
-      UNCONFIRMED:"The provider could not confirm a calendar for "+day+".",
-      NO_OPENINGS:"No two-player openings from 6 a.m. to 5 p.m. local time on "+emptyDates+".",
-      OPENINGS:(emptyDay?"No matching times on "+emptyDay+". ":"")+"The provider listed openings for "+day+". Monitoring still needs verification.",
-    })[status];
+    message="The city directory requested verification. "+cityCalendarMessage(row.calendar);
   }
   if(row.providerPause && row.springYear)
     message="Closed for the season. The booking page says the course expects to reopen in spring "+row.springYear+".";

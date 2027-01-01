@@ -89,24 +89,27 @@ export async function assessWorkerHealth(database:Database, input:{outdoor:strin
       const batch=batchSchema.parse(value);
       if(+batch.heartbeatAt>scope.checked+clockTolerance || +batch.leaseExpiresAt>scope.checked+leaseMs+clockTolerance) throw unavailable();
       if(runtimeHeld(batch,scope.checked)) continue;
-      if(!late(+batch.leaseExpiresAt)) continue;
-      for(const entry of batch.incidents) {
+      if(+batch.leaseExpiresAt>scope.checked) continue;
+      // Only recoverable owners get a recovery window. A proven second
+      // expiry already needs attention at the next scheduled observation.
+      const pending=batch.status==="IMPLEMENTING" && batch.releaseSha===null && batch.summary &&
+          batch.verificationRuntimeHold===null ? value.incidents.filter(entry=>entry.result==="PENDING" &&
+            entry.incident?.activeBatchId===value.id && entry.incident.cycle===entry.cycle) : [];
+      const exhausted=pending.length>0 && (await import("./course-support-course-dispatch"))
+        .countExpiredRecoveredImplementations([value],new Date(scope.checked))===1;
+      const pastGrace=late(+batch.leaseExpiresAt);
+      if(!exhausted && !pastGrace) continue;
+      for(const entry of pastGrace?batch.incidents:pending) {
         overdue.add(targetKey(entry.courseId));
         if(simulatorParents.has(entry.courseId)) independentOutdoorOnly=false;
       }
       // Use the planner's exact replay veto. The public-facing report carries
       // course names only, never thread ids, paths or private batch summaries.
-      if(batch.status==="IMPLEMENTING" && !batch.releaseSha && batch.summary && ownerReviewCourses.size<3) {
-        const pending=value.incidents.filter(entry=>entry.result==="PENDING" &&
-          entry.incident?.activeBatchId===value.id && entry.incident.cycle===entry.cycle);
-        if(!pending.length) continue;
-        const {countExpiredRecoveredImplementations}=await import("./course-support-course-dispatch");
-        if(countExpiredRecoveredImplementations([value],new Date(scope.checked))) {
-          for(const entry of pending) {
-            const name=entry.course?.name?.replace(/\s+/gu," ").trim();
-            if(name) ownerReviewCourses.add(name.slice(0,120));
-            if(ownerReviewCourses.size===3) break;
-          }
+      if(exhausted && ownerReviewCourses.size<3) {
+        for(const entry of pending) {
+          const name=entry.course?.name?.replace(/\s+/gu," ").trim();
+          if(name) ownerReviewCourses.add(name.slice(0,120));
+          if(ownerReviewCourses.size===3) break;
         }
       }
     }

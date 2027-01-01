@@ -52,6 +52,8 @@ type TeeItUpApiDay = {
 
 export type TeeItUpTeeSheetResult = {
   slots: TeeTimeSlot[];
+  /** Raw inventory for one confirmed municipal course and date, before party filtering. */
+  municipalTimesListed?: boolean;
   targetDateStatus: "OPEN" | "NOT_OPEN" | "UNKNOWN";
   bookingWindowEvidence: BookingWindowEvidence | null;
 };
@@ -165,6 +167,7 @@ export async function fetchTeeItUpTeeSheet(input: {
   const targetDate = formatDate(input.date);
   const directory = input.metadata.publicDirectory;
   const municipal = directory?.alias==="city-of-omaha" && input.metadata.aliases[0]===directory.alias;
+  let municipalTimesListed: boolean | undefined;
   const read:typeof fetch=municipal
     ? (url,init)=>fetchImpl(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"})
     : fetchImpl;
@@ -224,6 +227,7 @@ export async function fetchTeeItUpTeeSheet(input: {
     if(municipal && (daySlots.length!==1 || daySlots[0]?.courseId!==directory.courseId ||
         !Array.isArray(daySlots[0].teetimes) || daySlots[0].teetimes.some(slot=>slot?.courseId!==directory.courseId)))
       throw Error("TeeItUp municipal inventory does not match the verified course");
+    if (municipal) municipalTimesListed = daySlots[0].teetimes!.length > 0;
     const facilityByCourseId = new Map(
       facilities
         .filter((facility) => facility.courseId)
@@ -326,6 +330,7 @@ export async function fetchTeeItUpTeeSheet(input: {
     // A city pause can accompany stale slot rows. Slot-only consumers
     // must not be able to use those rows after an initial verification.
     slots:municipal && targetDateStatus!=="OPEN" ? [] : slots,
+    ...(targetDateStatus==="OPEN" && municipalTimesListed!==undefined ? {municipalTimesListed} : {}),
     targetDateStatus,
     bookingWindowEvidence
   };
