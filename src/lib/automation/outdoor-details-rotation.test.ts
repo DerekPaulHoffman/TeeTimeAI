@@ -84,6 +84,38 @@ it("hands one unambiguous public calendar to the dated reader and only starts a 
     alertEmail:outdoorVerificationEmail,additionalEmails:[],preferences:{create:[{courseId:id,offeringId:"offering",rank:1}]}});
 },15000);
 
+it.each([["https://www.course.example.org/",website],[website,"https://www.course.example.org/"]])(
+  "verifies the exact canonical course pages twice when %s lands on %s",async (saved,landing)=>{
+    const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+    const course={...c,website:saved};
+    const child=landing+"course-details/";
+    db.$queryRaw.mockResolvedValue([course]);
+    tx.$queryRaw.mockResolvedValue([course]);
+    page.mockImplementation(async(url:string)=>url===saved
+      ?{finalUrl:landing,html:home.replace(details,child)}:{finalUrl:url,html:common});
+    await expect(verifyOutdoor()).rejects.toThrow("Test boundary");
+    expect(page.mock.calls).toEqual([[saved,saved],[child,landing],[saved,saved],[child,landing]]);
+    expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:id,bookingUrl:calendar}));
+    expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({trafficClass:"TEST",syntheticMultiCycle:true});
+  });
+
+it.each(["https://other.example.org/","http://course.example.org/","https://www.course.example.org/wrong/",
+  website+"?club=2",website+"#login","https://admin@course.example.org/","new root on second check","redirected child"])(
+  "rejects unsafe or changing official navigation (%s)",async change=>{
+    const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+    let roots=0;
+    const www="https://www.course.example.org/";
+    page.mockImplementation(async(url:string)=>{
+      if(url!==website)return {finalUrl:change==="redirected child"?www+"course-details/":url,html:common};
+      const landing=change==="new root on second check"?(++roots===1?website:www):change==="redirected child"?website:change;
+      return {finalUrl:landing,html:home.replace(details,landing+"course-details/")};
+    });
+    await verifyOutdoor();
+    expect(queue).not.toHaveBeenCalled();
+    expect(tx.course.update).not.toHaveBeenCalled();
+    expect(tx.teeSearch.create).not.toHaveBeenCalled();
+  });
+
 it.each(["login","wrong address","second link","hidden","pause","changed before dispatch","other review",
   "Verify you are not a robot","Verify you are a human","Login required","Please sign in to continue",
   "Restricted to residents only",'<a href="https://portal.example/#/signin">Sign In</a>',

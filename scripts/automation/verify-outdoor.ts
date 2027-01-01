@@ -561,7 +561,7 @@ export async function verifyOutdoor() {
         const page=await readPage(seasonal,seasonal).catch(()=>null);
         if(!page || balloonFiestaReview(c,page,observedAt)?.kind!=="review")continue;
       }
-      let detailsUrl:string|null=null;
+      let detailsReader:Awaited<ReturnType<typeof readDetailsNoteefy>>=null;
       if(rotation && !m && (c.loginReview || (c.bookingMethod==="UNKNOWN" &&
           (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")))) {
         let exclusiveReview=false;
@@ -582,8 +582,8 @@ export async function verifyOutdoor() {
         // pages. Never release a failed review into generic discovery.
         if(c.family==="www.driverpos.io")continue;
         if(exclusiveReview) {
-          detailsUrl=await readDetailsNoteefy(c,readPage).catch(()=>null);
-          if(!detailsUrl)continue;
+          detailsReader=await readDetailsNoteefy(c,readPage).catch(()=>null);
+          if(!detailsReader)continue;
         }
       }
       const reviewKey=sourceReviewKey(c);
@@ -601,8 +601,8 @@ export async function verifyOutdoor() {
       // independently select it twice, including immediately before dispatch.
       const guide=rotation && c.family==="SOURCE_MISSING" && publicPlayGuide(c);
       const guideReader=guide ? await readPlayGuideReader(c,readPage).catch(()=>null) : null;
-      if(detailsUrl) {
-        if(guide || exact || website || (lead && lead!==detailsUrl))continue;
+      if(detailsReader) {
+        if(guide || exact || website || (lead && lead!==detailsReader.url))continue;
       } else if(guide) {
         if(!guideReader || exact || website || (lead && lead!==guideReader.url))continue;
         if(guideReader.family!=="NOTEEFY")
@@ -616,7 +616,7 @@ export async function verifyOutdoor() {
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
-      const known=detailsUrl??guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact;
+      const known=detailsReader?.url??guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact;
       const checkNoteefy=rotation && !known && officialSite &&
         ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY");
       const direct=checkNoteefy ? await officialNoteefyCalendar(officialSite,c.name,readPage).catch(()=>null) : null;
@@ -648,9 +648,10 @@ export async function verifyOutdoor() {
               throw Error("Unconfirmed public calendar");
             }
           }
-          if(detailsUrl) {
+          if(detailsReader) {
             const at=new Date();
-            if(await readDetailsNoteefy(c,readOfficialOutdoorPage)!==bookingUrl)throw Error("Public course details changed");
+            const fresh=await readDetailsNoteefy(c,readOfficialOutdoorPage,detailsReader.source);
+            if(fresh?.url!==bookingUrl)throw Error("Public course details changed");
             detailsReads.set(c.id,{candidate:c,url:bookingUrl,at});
           } else if(membership) {
             if(!await readMembershipNoteefy(c,readOfficialOutdoorPage,membership))

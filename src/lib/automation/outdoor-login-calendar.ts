@@ -73,6 +73,9 @@ function ratesNavigation(links:Facts["links"],url:string) {
 // The initial parse also includes screen-reader notes and hidden navigation.
 // Use that only to select the stricter review, never as booking evidence.
 export function signInNavigation(links:Facts["links"],origin:string) {
+  // A malformed Course Details tab alongside a public Noteefy button
+  // must not fall through to the less restrictive single-page check.
+  if(links.some(l=>/^course details$/i.test(l.label)) && noteefyCalendarLink(links))return true;
   return links.some(l=>(driverSignIn.test(l.url) && (button.test(l.label) || /\btee times?\b/i.test(l.label))) ||
     (l.url===origin+"/course-details/" && /\bcourse details\b/i.test(l.label)));
 }
@@ -109,7 +112,9 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
     const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
     observe?.(evidence);
     const hints=outdoorSourceHints(evidence);
-    if(hints.reason==="RESERVATIONS_PAUSED" || /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(page.text))return false;
+    const providers=hints.urls.filter(url=>!ratesTabUrl(url,root.origin));
+    if(hints.reason==="RESERVATIONS_PAUSED" || calendarAccessNotice(page.text) ||
+        providers.length>1 || competingCalendar(page,providers[0]))return false;
     const targets=new Set([...teeTimeDestinations(page.links), ...hints.urls]);
     for(const link of page.links) {
       if(shortRatesTab.test(link.label)) {
@@ -174,24 +179,32 @@ export function eligiblePublicDetails(c:DetailsCourse) {
 // A Course Details tab alone can trigger the sign-in review. Only hand off
 // a public calendar when both named, located pages independently
 // advertise the same Noteefy link. A saved or visible login stays fenced.
-export async function readDetailsNoteefy(c:DetailsCourse,read:Read) {
+export async function readDetailsNoteefy(c:DetailsCourse,read:Read,expectedSource?:string) {
   if(!eligiblePublicDetails(c) || !c.website || !URL.canParse(c.website))return null;
   const root=new URL(c.website);
   if(!["http:","https:"].includes(root.protocol) || root.href!==root.origin+"/")return null;
   root.protocol="https:";
-  const details=root.href+"course-details/";
+  let source=root.href;
   const calendars:string[]=[];
   // Replay the original inspection against the caller's read cache or a
   // fresh pair before dispatch. Its exact lead is required in both cases.
   const report=await signInSourceReport(c,()=>{},async(url,site)=>{
-    if(site!==root.href || url!==[root.href,details][calendars.length])
+    const child=calendars.length===1;
+    if(calendars.length>1 || site!==source || url!==(child?source+"course-details/":source))
       throw Error("Unexpected details route");
     const page=await read(url,site);
-    if(page.finalUrl!==url)throw Error("Changed details route");
-    const raw=inspectPage(page.html,url,c.name);
-    const visible=inspectSignInPage(page.html,url,c.name);
+    // The official homepage can normalize www. Both reads must then
+    // agree on the same exact HTTPS root and its one details page.
+    if(!child) {
+      const bare=root.hostname.replace(/^www\./,"");
+      if(!["https://"+bare+"/","https://www."+bare+"/"].includes(page.finalUrl) ||
+          (expectedSource && page.finalUrl!==expectedSource))throw Error("Changed official root");
+      source=page.finalUrl;
+    } else if(page.finalUrl!==url)throw Error("Changed details route");
+    const raw=inspectPage(page.html,page.finalUrl,c.name);
+    const visible=inspectSignInPage(page.html,page.finalUrl,c.name);
     const target=noteefyCalendarLink(visible.links);
-    if(!target || visible.ambiguous || namedPage(c,visible,url===details)!=="located" ||
+    if(!target || visible.ambiguous || namedPage(c,visible,child)!=="located" ||
         raw.frames.length || calendarAccessNotice(visible.text) || competingCalendar(raw,target) ||
         !visible.links.some(l=>l.url===target && /^book (?:a )?tee times?$/iu.test(l.label)) ||
         raw.links.some(l=>/\b(?:log|sign)[ -]?in\b/iu.test(l.label) ||
@@ -202,7 +215,7 @@ export async function readDetailsNoteefy(c:DetailsCourse,read:Read) {
     return page;
   }).catch(()=>null);
   return report?.reason==="CHECK_COURSE_IDENTITY" && report.urls.length===1 && calendars.length===2 &&
-    calendars.every(url=>url===report.urls[0]) ? report.urls[0] : null;
+    calendars.every(url=>url===report.urls[0]) ? {url:report.urls[0],source} : null;
 }
 
 // Use the same public navigation for the scheduled handoff as for verification.

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { createServer } from "node:net";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectPinnedWorkerCli, pinnedWorkerCliSetupRequiredResult } from "./course-support-worker-cli.mjs";
 
@@ -409,7 +410,7 @@ export function prepareResponderPool(approvedCheckouts, requestedCheckout, {
     try {
       return prepare(path, currentMain);
     } catch (error) {
-      if (!["EACCES", "EBUSY", "ENOENT", "ENOTDIR", "EPERM", "EISDIR"].includes(error?.code)) throw error;
+      if (!["EACCES", "EBUSY", "EEXIST", "ENOENT", "ENOSPC", "ENOTDIR", "EPERM", "EISDIR"].includes(error?.code)) throw error;
       return false;
     }
   }) : [];
@@ -518,7 +519,23 @@ function main() {
   }
 }
 
-function prepareApprovedResponderCheckout(candidate, currentMain) {
+// Named pipes (abstract sockets in Linux tests) release their name when
+// the process exits. A pending refresh by itself cannot prove that npm
+// stopped. Never time out a live installer or block a different checkout.
+export function checkoutSetupGuard(checkout, phase) {
+  const path = process.platform === "win32" ? checkout.toLowerCase() : checkout;
+  const key = createHash("sha256").update(path).digest("hex").slice(0, 32);
+  const prefix = process.platform === "win32" ? "\\\\.\\pipe\\" : "\0";
+  const guard = createServer(socket => socket.destroy());
+  // Local pipe binding is synchronous. Node reports a failed bind again
+  // through the error event on the next turn.
+  guard.on("error", () => {});
+  guard.listen(prefix + "tts-setup-" + phase + "-" + key);
+  if (!guard.listening) return null;
+  return guard.unref();
+}
+
+export function prepareApprovedResponderCheckout(candidate, currentMain, options) {
   if (
     !existsSync(resolve(candidate, "package.json")) ||
     !existsSync(resolve(candidate, "node_modules")) ||
@@ -527,15 +544,29 @@ function prepareApprovedResponderCheckout(candidate, currentMain) {
     return false;
   }
   const checkout = realpathSync(candidate);
-  const clean = git(["status", "--porcelain"], checkout) === "";
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], checkout);
-  const head = git(["rev-parse", "HEAD"], checkout);
-  const counts = git(["rev-list", "--left-right", "--count", "HEAD...origin/main"], checkout)
+  const guard = checkoutSetupGuard(checkout, "prepare");
+  if (!guard) return false;
+  try {
+    const idle = checkoutSetupGuard(checkout, "install");
+    if (!idle) return false;
+    idle.close();
+    return refreshApprovedCheckout(checkout, currentMain, options);
+  } finally {
+    guard.close();
+  }
+}
+
+function refreshApprovedCheckout(checkout, currentMain, { runGit = git, npm = runNpm, inspect } = {}) {
+  const clean = runGit(["status", "--porcelain"], checkout) === "";
+  const branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"], checkout);
+  const head = runGit(["rev-parse", "HEAD"], checkout);
+  if (!head || !currentMain || runGit(["rev-parse", "origin/main"], checkout) !== currentMain) return false;
+  const counts = runGit(["rev-list", "--left-right", "--count", `${head}...${currentMain}`], checkout)
     ?.split(/\s+/u)
     .map(Number);
-  const lockfileChanged = Boolean(
-    git(["diff", "--name-only", "HEAD..origin/main", "--", "package-lock.json"], checkout)
-  );
+  const diff = head === currentMain ? "" :
+    runGit(["diff", "--name-only", `${head}..${currentMain}`, "--", "package-lock.json"], checkout);
+  if (diff === null) return false;
   const plan = getResponderCheckoutRefreshPlan({
     prepared: isApprovedCourseSupportResponderBranch(branch),
     clean,
@@ -543,25 +574,40 @@ function prepareApprovedResponderCheckout(candidate, currentMain) {
     head,
     aheadCount: counts?.[0],
     behindCount: counts?.[1],
-    lockfileChanged
+    lockfileChanged: diff !== ""
   });
   if (plan.outcome === "unavailable") {
     return false;
   }
-  if (plan.outcome === "fast_forward") {
-    if (git(["merge", "--ff-only", "origin/main"], checkout) === null) {
-      return false;
-    }
+  // npm ci clears node_modules. Retain intent outside it, before advancing
+  // HEAD loses the diff that identified a new lockfile. The scheduled
+  // dispatcher serializes preparation. This file grants no ownership.
+  const dir = resolve(checkout, ".codex-artifacts");
+  const pending = resolve(dir, "responder-dependency-refresh.pending");
+  const parent = lstatSync(dir, { throwIfNoEntry: false });
+  if (parent && !parent.isDirectory()) return false;
+  const interrupted = lstatSync(pending, { throwIfNoEntry: false });
+  if (interrupted && !interrupted.isFile()) return false;
+  function markPending() {
+    if (!parent) mkdirSync(dir, { recursive: true });
+    writeFileSync(pending, "refresh-required\n", { flag: "wx", flush: true });
   }
-  if (dependenciesNeedRefresh(checkout, plan.refreshDependencies)) {
-    markDependencyRefreshRequired(checkout);
-    if (!runNpm(["ci", "--include=dev", "--include=optional"], checkout)) return false;
-    markDependenciesCurrent(checkout);
-  }
-  return (
-    git(["status", "--porcelain"], checkout) === "" &&
-    git(["rev-parse", "HEAD"], checkout) === currentMain
-  );
+  if (plan.refreshDependencies && !interrupted) markPending();
+  if (plan.outcome === "fast_forward" && runGit(["merge", "--ff-only", currentMain], checkout) === null) return false;
+  const current = () =>
+    runGit(["status", "--porcelain"], checkout) === "" &&
+    runGit(["rev-parse", "--abbrev-ref", "HEAD"], checkout) === branch &&
+    runGit(["rev-parse", "origin/main"], checkout) === currentMain &&
+    runGit(["rev-parse", "HEAD"], checkout) === currentMain;
+  if (!current()) return false;
+  if (!interrupted && !dependenciesNeedRefresh(checkout, plan.refreshDependencies, { inspect })) return true;
+  if (!interrupted && !plan.refreshDependencies) markPending();
+  const hash = packageLockHash(checkout);
+  if (!npm(["ci", "--include=dev", "--include=optional"], checkout) ||
+      !current() || packageLockHash(checkout) !== hash) return false;
+  writeFileSync(dependencyMarkerPath(checkout), `${hash}\n`, { flush: true });
+  unlinkSync(pending);
+  return true;
 }
 
 export function dependenciesNeedRefresh(checkout, forced, {
@@ -578,14 +624,6 @@ export function dependenciesNeedRefresh(checkout, forced, {
   return ["PACKAGE", "NATIVE_PACKAGE", "NATIVE_EXECUTABLE"].includes(inspect(checkout).missingLockedArtifact);
 }
 
-function markDependencyRefreshRequired(checkout) {
-  writeFileSync(dependencyMarkerPath(checkout), "refresh-required\n", "utf8");
-}
-
-function markDependenciesCurrent(checkout) {
-  writeFileSync(dependencyMarkerPath(checkout), `${packageLockHash(checkout)}\n`, "utf8");
-}
-
 function dependencyMarkerPath(checkout) {
   return resolve(checkout, "node_modules", ".tee-time-spot-package-lock.sha256");
 }
@@ -597,9 +635,16 @@ function packageLockHash(checkout) {
 }
 
 function runNpm(args, cwd) {
-  const invocation = npmInvocation(args);
+  // Keep the install guard in the npm process itself. If its parent
+  // disappears during ci, a new preflight will still leave this tree alone.
+  const invocation = args[0] === "ci" && process.platform === "win32"
+    ? { command: process.execPath, args: ["--import",
+        new URL("./course-support-install-lock.mjs", import.meta.url).href,
+        resolve(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"), ...args] }
+    : npmInvocation(args);
   return spawnSync(invocation.command, invocation.args, {
     cwd,
+    windowsHide: true,
     encoding: "utf8",
     shell: false,
     stdio: ["ignore", "pipe", "ignore"]

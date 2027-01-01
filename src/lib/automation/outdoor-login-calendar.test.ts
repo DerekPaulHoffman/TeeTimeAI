@@ -35,6 +35,21 @@ function publicPages(home:string,child:string,prices:string,finalRates=rates) {
   return vi.fn(async(url:string)=>url===rates?{finalUrl:finalRates,html:prices}:source(url));
 }
 
+it.each(["Please verify you are a human","Security verification","Request blocked","Login required",
+  "Members only",button("https://other.example/reserve","Reserve Now"),button("https://other.example","Book Online Here")])(
+  "stops public replacement at the first visible conflict on any page (%s)",async conflict=>{
+    for(const stop of [0,1,2]){
+      const html=[homepage+button(login),details+ratesLink,details+button(sheet)];
+      html[stop]+=" "+conflict;
+      const read=publicPages(html[0],html[1],html[2]),provider=directory();
+      expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+      expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("NEEDS_RENDERED_REVIEW");
+      expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+      expect(read.mock.calls.map(([url])=>url)).toEqual(Array(3).fill([c.website,detail,rates].slice(0,stop+1)).flat());
+      expect(provider).not.toHaveBeenCalled();
+    }
+  });
+
 it.each(["Rates &amp; Tee Times","Rates and Online Tee Times"])("follows the official %s tab next to sign-in",async label=>{
   const tab=button(rates,label);
   const unrelated='<a href="/members/" aria-label="Member sign in">Members</a>';

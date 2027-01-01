@@ -138,6 +138,11 @@ stops on conflicting courses, addresses, calendars or access notices.
 If a booking button appears beside the rates link, that public page
 must repeat the exact same destination. The reader independently checks
 the venue with the provider before testing availability.
+Check each visible page for access notices and competing booking controls
+before following any further navigation. When the homepage and Course Details
+both advertise the same public Noteefy calendar, the site's HTTPS homepage
+may add or remove `www`. Both passes must reach the same root, follow its
+exact details link without a redirect, and agree on the course and calendar.
 After two signed Omaha directory access notices, a changed website on the
 same Google Place can trigger a source review. The new site must independently
 confirm the public course and full address. Keep the prior URL as evidence.
@@ -271,6 +276,17 @@ generated client and browser checks must still pass before production planning;
 permission errors, version mismatches and unknown runtime failures retain their
 setup stops. A healthy installation is not reinstalled merely because its local
 lock marker is absent.
+
+Before advancing a checkout with a changed lockfile or starting an install,
+the preflight records a pending refresh in that checkout's ignored
+`.codex-artifacts` directory. This survives the clearing of `node_modules`.
+On the next scheduled tick a pending refresh still requires the original
+clean checkout checks. Clear it only after a successful install, a second
+check of the branch, release and lockfile, and a saved lockfile hash. A
+failed lockfile comparison skips the affected checkout before any merge.
+The setup process and its Windows installer each hold a separate lock for
+that checkout. If the parent stops first, the next run skips the checkout
+while the installer is still running and can use a healthy standby.
 
 Stop on a nonzero exit from the preflight, setup failure, or unavailable
 production evidence. Use

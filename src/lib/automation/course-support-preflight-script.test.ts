@@ -1,11 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   approvedCourseSupportResponderCheckout,
   approvedCourseSupportResponderCheckouts,
+  prepareApprovedResponderCheckout,
   prepareResponderPool,
   dependenciesNeedRefresh,
   generatedPrismaSetupRequiredResult,
@@ -73,6 +77,178 @@ describe("restore a positively missing locked dispatcher dependency", () => {
     const deps = fixture({ status: "unavailable" }, "old-lock");
     expect(dependenciesNeedRefresh("approved", false, deps)).toBe(true);
     expect(deps.inspect).not.toHaveBeenCalled();
+  });
+});
+
+describe("resume a scheduled dependency refresh after interruption", () => {
+  const target = "a".repeat(40);
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), "responder-install-"));
+    mkdirSync(join(dir, ".vercel"));
+    mkdirSync(join(dir, "node_modules"));
+    for (const file of ["package.json", "package-lock.json", ".vercel/project.json"]) {
+      writeFileSync(join(dir, file), "{}");
+    }
+    const state = { head: "b".repeat(40), branch: "automation/course-support-test", dirty: false,
+      diff: "package-lock.json" as string | null, interruptMerge: false, main: target };
+    const runGit = vi.fn(([cmd, arg, to]: string[]) => {
+      if (cmd === "status") return state.dirty ? " M file" : "";
+      if (cmd === "rev-parse") return arg === "--abbrev-ref" ? state.branch : arg === "origin/main" ? state.main : state.head;
+      if (cmd === "rev-list") return state.head === target ? "0 0" : "0 1";
+      if (cmd === "diff") return state.head === target ? "" : state.diff;
+      if (cmd === "merge" && arg === "--ff-only") {
+        state.head = to === "origin/main" ? state.main : to;
+        if (state.interruptMerge) throw Error("process stopped after merge");
+        return "";
+      }
+      throw Error("Unknown Git operation in fixture");
+    });
+    const npm = vi.fn<(args: string[], path: string) => boolean>(() => true);
+    const inspect = vi.fn(() => ({status: "artifacts_present"}));
+    const prepare = () => prepareApprovedResponderCheckout(dir, target, { runGit, npm, inspect });
+    return { dir, state, runGit, npm, prepare, inspect };
+  }
+  function withInstall(run: (f: ReturnType<typeof fixture>) => void) {
+    const f = fixture();
+    try {
+      run(f);
+    } finally {
+      rmSync(f.dir, {recursive: true, force: true});
+    }
+  }
+  it("retries once even when npm removed the old marker and restored just the pinned launcher", () => {
+    withInstall(({ dir, npm, prepare, state }) => {
+      const stamp = join(dir, "node_modules", ".tee-time-spot-package-lock.sha256");
+      writeFileSync(stamp, "previous-lock");
+      npm.mockImplementationOnce(() => {
+        unlinkSync(stamp);
+        return false;
+      });
+      expect(prepare()).toBe(false);
+      expect(state.head).toBe(target);
+      expect(prepare()).toBe(true);
+      expect(npm).toHaveBeenCalledTimes(2);
+      expect(npm.mock.calls[1][0]).toEqual(["ci", "--include=dev", "--include=optional"]);
+      expect(prepare()).toBe(true);
+      expect(npm).toHaveBeenCalledTimes(2);
+    });
+  });
+  it("remembers a changed lock on a markerless checkout even if the process dies immediately after merge", () => {
+    withInstall(({ state, prepare, npm }) => {
+      state.interruptMerge = true;
+      expect(prepare).toThrow("process stopped after merge");
+      expect(state.head).toBe(target);
+      expect(npm).not.toHaveBeenCalled();
+      expect(prepare()).toBe(true);
+      expect(prepare()).toBe(true);
+      expect(npm).toHaveBeenCalledOnce();
+    });
+  });
+  it("restores an interrupted missing-package repair after the installing process exits", () => {
+    withInstall(({ dir, state, prepare, npm }) => {
+      state.head = target;
+      // Only the isolated child exits. It never runs git, npm or a worker.
+      const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+        import {prepareApprovedResponderCheckout} from "./scripts/automation/course-support-preflight.mjs";
+        const [dir, target] = process.argv.slice(1);
+        prepareApprovedResponderCheckout(dir, target, {
+          runGit: ([cmd, arg]) => {
+            if (cmd === "status") return "";
+            if (cmd === "rev-list") return "0 0";
+            if (cmd === "rev-parse") return arg === "--abbrev-ref" ? "automation/course-support-test" : target;
+            throw Error("Unexpected git operation");
+          },
+          inspect: () => ({missingLockedArtifact:"NATIVE_PACKAGE"}),
+          npm: () => process.exit(86)
+        });
+      `, dir, target], {timeout: 10000, windowsHide: true});
+      expect(child.status).toBe(86);
+      expect(prepare()).toBe(true);
+      expect(prepare()).toBe(true);
+      expect(npm).toHaveBeenCalledOnce();
+    });
+  }, 15000);
+  it("retains the pending repair if the release changes during installation", () => {
+    withInstall(({ state, prepare, npm }) => {
+      npm.mockImplementationOnce(() => {
+        state.main = "c".repeat(40);
+        return true;
+      });
+      expect(prepare()).toBe(false);
+      expect(prepare()).toBe(false);
+      expect(npm).toHaveBeenCalledOnce();
+      state.main = target;
+      expect(prepare()).toBe(true);
+      expect(prepare()).toBe(true);
+      expect(npm).toHaveBeenCalledTimes(2);
+    });
+  });
+  it("skips overlapping preparations while allowing an independent checkout to advance", () => {
+    withInstall(first => withInstall(second => {
+      first.npm.mockImplementationOnce(() => {
+        expect(first.prepare()).toBe(false);
+        expect(second.prepare()).toBe(true);
+        return true;
+      });
+      expect(first.prepare()).toBe(true);
+      expect(first.npm).toHaveBeenCalledOnce();
+      expect(second.npm).toHaveBeenCalledOnce();
+    }));
+  });
+  it("leaves a surviving installer alone until its OS guard actually closes", async () => {
+    const f = fixture();
+    const preload = pathToFileURL(join(process.cwd(), "scripts/automation/course-support-install-lock.mjs"));
+    const child = spawn(process.execPath, ["--import", preload.href, "-e",
+      'process.once("disconnect", () => process.exit(0)); process.send("ready")'], {
+      cwd: f.dir, stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true, timeout: 10000
+    });
+    const exited = once(child, "exit");
+    try {
+      const [state] = await Promise.race([once(child, "message"), exited]);
+      expect(state).toBe("ready");
+      expect(f.prepare()).toBe(false);
+      expect(f.runGit).not.toHaveBeenCalled();
+      expect(f.npm).not.toHaveBeenCalled();
+      child.disconnect();
+      expect((await exited)[0]).toBe(0);
+      expect(f.prepare()).toBe(true);
+      expect(f.npm).toHaveBeenCalledOnce();
+    } finally {
+      if (child.connected) child.disconnect();
+      await exited;
+      rmSync(f.dir, {recursive: true, force: true});
+    }
+  }, 15000);
+  it("preserves a healthy markerless installation on an unrelated advance", () => {
+    withInstall(({ state, prepare, npm }) => {
+      state.diff = "";
+      expect(prepare()).toBe(true);
+      expect(prepare()).toBe(true);
+      expect(npm).not.toHaveBeenCalled();
+    });
+  });
+  it("leaves the checkout alone if the lockfile comparison failed", () => {
+    withInstall(({ state, prepare, npm }) => {
+      state.diff = null;
+      expect(prepare()).toBe(false);
+      expect(state.head).toBe("b".repeat(40));
+      expect(npm).not.toHaveBeenCalled();
+    });
+  });
+  it("does not let a pending repair authorize a dirty, reassigned or superseded checkout", () => {
+    withInstall(({ state, prepare, npm }) => {
+      npm.mockReturnValueOnce(false);
+      expect(prepare()).toBe(false);
+      state.dirty = true;
+      expect(prepare()).toBe(false);
+      state.dirty = false;
+      state.branch = "main";
+      expect(prepare()).toBe(false);
+      state.branch = "automation/course-support-test";
+      state.main = "c".repeat(40);
+      expect(prepare()).toBe(false);
+      expect(npm).toHaveBeenCalledOnce();
+    });
   });
 });
 
