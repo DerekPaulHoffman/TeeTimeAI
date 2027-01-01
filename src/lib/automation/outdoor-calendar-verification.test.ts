@@ -14,6 +14,35 @@ describe("public calendars beside a telephone button",()=>{
   const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
   const heading="<h1>Town Golf Course</h1>",phone='<a href="tel:+15555551212">Book Tee Times</a>';
   const button='<a href="'+url+'">Book a Tee Time</a>';
+  it.each(["/Tee Times.html","/Tee%20Times.html"])("rechecks the exact named instructions at %s",async path=>{
+    const nav='<a href="'+path+'">Tee Times</a>';
+    const instructions=site+"Tee%20Times.html";
+    const html=heading+nav+"Please call the golf shop to reserve a tee time."+button;
+    const check=(child=html,finalUrl=instructions,parent=heading+nav)=>
+      findNamedReader(parent,site,name,async target=>{
+        expect(target).toBe(instructions);
+        return {finalUrl,html:child};
+      });
+    expect(await check()).toEqual({family:"CPS",url,instructions});
+    expect(await findNamedReader(html,instructions,name,read)).toBeNull();
+    expect(await check(html,site+"tee-times/")).toBeNull();
+    expect(await check(html,instructions,heading+nav.replace("<a ","<a onclick='go()' "))).toBeNull();
+    for(const child of [html.replace("Town","Other"),html.replace(button,""),html+" Members only",
+      html+" Online booking is not currently available.",html+" Walk-ins only.",html+" We do not take tee times.",
+      html.replace(button,"<div hidden>"+button+"</div>"),html+'<a href="/other">Reserve Tee Times</a>'])
+      expect(await check(child)).toBeNull();
+  });
+  it("requires a visible, unrestricted calendar even when no telephone button is present",async()=>{
+    const read=vi.fn(async()=>{throw Error("Unexpected navigation");});
+    for(const body of ['<div hidden>'+button+'</div>','<dialog>'+button+'</dialog>','<div popover>'+button+'</div>',
+      '<div style="content-visibility:hidden">'+button+'</div>',button+" Online reservations are paused.",
+      button+" Members only",button+" Login required",button+'<a href="https://other.cps.golf/">Reserve Tee Times</a>',
+      button+'<a href="https://other.cps.golf/">Book Now</a>',button.replace("<a ","<a disabled ")]) {
+      expect(await findNamedReader(heading+body,site,name,read),body).toBeNull();
+      expect(namedPublicCalendar(heading+body,site,name,url),body).toBe(false);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
   it("rediscovers a unique public tenant on the initial read and checks it again before dispatch",async()=>{
     const read=vi.fn(async()=>{throw Error("Unexpected navigation");});
     const html=heading+phone+button;

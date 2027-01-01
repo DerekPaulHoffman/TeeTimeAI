@@ -172,10 +172,26 @@ describe("bounded official booking navigation", () => {
     expect(result).toEqual({ reason: "CHECK_COURSE_IDENTITY", urls: [calendar] });
   });
 
-  it("checks a new facility link from collected phone instructions on the named page",async()=>{
-    const detail=home+"Tee%20Times.html",sheet="https://town.book.teeitup.com/?course=41";
+  it("keeps a single CPS lead through its own public search redirect, never a second menu choice",async()=>{
+    const detail=home+"Tee%20Times.html",tenant="https://town.cps.golf/",search=tenant+"onlineresweb/search-teetime";
     const name="Town Golf Course",menu='<h1>Town Golf Course</h1><a href="/Tee Times.html">Tee Times</a>';
-    const html=menu+'Please call the pro shop to reserve tee times.<a href="'+sheet+'">Find Tee Times</a>';
+    const html=menu+'<a href="'+tenant+'">Book a Tee Time</a>';
+    const initial=await collectOfficialSiteEvidence(home,async input=>String(input)===tenant?
+      new Response(null,{status:302,headers:{Location:search}}):new Response(
+        String(input)===home?menu:String(input)===detail?html:"",{headers:{"Content-Type":"text/html"}}),name);
+    expect(initial.finalUrl).toBe(search);
+    const read=async(finalUrl:string)=>({html,finalUrl});
+    expect(await followOutdoorSourceHints(home,name,initial,read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[tenant]});
+    for(const other of [{finalUrl:search+"?account=1"},{finalUrl:search.replace("town.","other.")},
+      {linkCandidates:[...initial.linkCandidates??[],{url:search,label:"Reserve Tee Times"}]}])
+      expect((await followOutdoorSourceHints(home,name,{...initial,...other},read)).urls).toEqual([]);
+  });
+
+  it.each([["https://town.book.teeitup.com/?course=41","Find Tee Times"],
+    ["https://town.cps.golf/","Book a Tee Time"]])("checks the collected phone instructions for %s on the named page",async(sheet,label)=>{
+    const detail=home+"Tee%20Times.html";
+    const name="Town Golf Course",menu='<h1>Town Golf Course</h1><a href="/Tee Times.html">Tee Times</a>';
+    const html=menu+'Please call the pro shop to reserve tee times.<a href="'+sheet+'">'+label+'</a>';
     const initial=await collectOfficialSiteEvidence(home,async input=>new Response(
       String(input)===home?menu:String(input)===detail?html:"",{headers:{"Content-Type":"text/html"}}),name);
     const reads:string[]=[];
@@ -185,7 +201,7 @@ describe("bounded official booking navigation", () => {
     expect(reads).toEqual([detail]);
     expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
     for(const page of [html.replace("<a href=\"https:","<a hidden href=\"https:"),html.replace("Town Golf","Other Golf"),
-      html.replace("course=41","course=42"),html+"Closed for the season.",
+      html.replace("town.","other."),html+"Closed for the season.",
       html+'<a href="https://other.example/times">Tee Times</a>']) {
       const stale=await followOutdoorSourceHints(home,name,initial,async finalUrl=>({html:page,finalUrl}));
       expect(stale.urls,page).toEqual([]);

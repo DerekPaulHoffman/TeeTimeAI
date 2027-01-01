@@ -31,7 +31,9 @@ export function outdoorReviewStrategy(c:Venue,prior:Attempt|undefined,noteefy:bo
   if(outcome==="SIGN_IN_LINK")return calendarVersion+"-public-details-rates-v5";
   if(outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
     return calendarVersion+"-public-details-v4";
-  if(outcome==="PHONE")return calendarVersion+"-tee-instructions-v1";
+  if(outcome==="CHECK_NEW_BOOKING_LINK" && driverSignIn.test(c.detectedBookingUrl??""))
+    return calendarVersion+"-retired-login-v1";
+  if(outcome==="PHONE")return calendarVersion+"-tee-instructions-v2";
   if(c.family==="CPS")return cpsVersion+"-calendar-v5";
   if(!c.identityReview)return;
   if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY"].includes(outcome))return calendarVersion+"-identity-public-v3";

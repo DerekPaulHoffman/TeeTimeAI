@@ -72,8 +72,10 @@ reads that result without querying the intervening plans.
 After the original reports, remaining reads on each page go to due
 Connecticut sites first. A phone button can coexist with a public calendar.
 Check the named course and any explicitly linked public membership or rates
-page before renewing a phone-only finding. A second online destination still
-requires review. For a challenged EZLinks calendar, an official booking page
+page before renewing a phone-only finding. A public CPS link on the exact
+same-site `Tee Times.html` page requires both named pages twice, with the
+same visible calendar. Ignore only the exact self-link on that tab. A
+second online destination still requires review. For a challenged EZLinks calendar, an official booking page
 that points back to the same tenant records only the known link. A genuinely
 new public provider can enter ordinary review. Neither the old link nor a
 replacement clears the access challenge or proves monitoring.
@@ -154,6 +156,11 @@ before following any further navigation. When the homepage and Course Details
 both advertise the same public Noteefy calendar, the site's HTTPS homepage
 may add or remove `www`. Both passes must reach the same root, follow its
 exact details link without a redirect, and agree on the course and calendar.
+An old DriverPOS sign-in may be replaced only after it disappears from
+both pages. Never open the login. Check the scheduled review against its
+exact public link before dispatch and again when saving either replacement.
+The dated signed reader check starts verification. Only two independent
+monitoring checks can establish recovery.
 After two signed Omaha directory access notices, a changed website on the
 same Google Place can trigger a source review. The new site must independently
 confirm the public course and full address. Keep the prior URL as evidence.

@@ -172,13 +172,17 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
 
 type DetailsCourse=Candidate & {incidentStatus:string;humanReviewReason:string|null};
 export function eligiblePublicDetails(c:DetailsCourse) {
-  return c.loginReview && c.family==="SOURCE_MISSING" && c.detectedBookingUrl===null &&
-    c.incidentStatus==="NEEDS_HUMAN" && c.humanReviewReason==="AUTOMATION_STALLED";
+  const retained=c.family==="www.driverpos.io" && driverSignIn.test(c.detectedBookingUrl??"");
+  return c.loginReview && (retained || (c.family==="SOURCE_MISSING" && c.detectedBookingUrl===null)) &&
+    ((c.incidentStatus==="AUTO_INVESTIGATING" && c.humanReviewReason===null) ||
+      (c.incidentStatus==="NEEDS_HUMAN" && (c.humanReviewReason==="AUTOMATION_STALLED" ||
+        (retained && c.humanReviewReason==="SOURCE_UNVERIFIED"))));
 }
 
 // A Course Details tab alone can trigger the sign-in review. Only hand off
 // a public calendar when both named, located pages independently
-// advertise the same Noteefy link. A saved or visible login stays fenced.
+// advertise the same Noteefy link. Never follow the saved login. Even a
+// hidden login in the current markup prevents replacing it.
 export async function readDetailsNoteefy(c:DetailsCourse,read:Read,expectedSource?:string) {
   if(!eligiblePublicDetails(c) || !c.website || !URL.canParse(c.website))return null;
   const root=new URL(c.website);

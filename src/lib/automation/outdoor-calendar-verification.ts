@@ -89,6 +89,19 @@ export function publicMembershipOverview(root:URL, links:{url:string;label:strin
      [root.origin+"/membership",root.origin+"/membership/"].includes(targets[0])) return targets[0];
 }
 
+export function outdoorBookingPaused(text:string) {
+  const visible=text.replace(/\s+/gu," ").trim();
+  if (/online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)/iu.test(visible))
+    return true;
+  // A parks department can append the same restroom bulletin to every
+  // course. Exclude only that explicit subject at a sentence boundary.
+  // Keep joint closures, separate course hours and every booking notice.
+  const play=visible.replace(/(^|[.!?] )restrooms (?:at regional park facilities )?are closed for (?:the |this )?(?:\d{4} )?(?:season|winter)\b/giu,"$1");
+  return /\bclosed for (?:the |this )?(?:\d{4} )?(?:season|winter)/iu.test(play);
+}
+
+export const cpsTenantRoot=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cps\.golf\/$/;
+
 function restrictedPlay(text:string) {
   return /\b(?:private|members?[- ]only|residents?[- ]only|(?:not|no|never)\b.{0,30}\bpublic|sign[- ]?in required|closed for (?:the )?season|(?:tee times?|booking|reservations?)\b.{0,35}\b(?:unavailable|closed|paused|suspended))\b/iu.test(text);
 }
@@ -136,15 +149,17 @@ export async function readPublicOverviewCalendar(root:URL,facts:Pick<ReturnType<
   return null;
 }
 
-// A phone button cannot select a calendar. When it sits beside one, require
-// visible controls and retain competing destinations from the entire page.
+// Require the same visible evidence with or without a telephone button.
+// Raw markup can veto a choice, never select a hidden calendar.
 function namedReaderPage(html:string,page:string,name:string) {
   const raw=inspectPage(html,page,name);
-  if(!raw.links.some(l=>l.url.startsWith("tel:") && /\btee times?\b/iu.test(l.label)))return raw;
   const visible=inspectTeeInstructions(html,page,name,"membership");
   const root=new URL(page);
-  if(visible.ambiguous || restrictedPlay(visible.text) || raw.frames.length ||
-      teeTimeDestinations(raw.links).length!==teeTimeDestinations(visible.links).length ||
+  const targets=teeTimeDestinations(visible.links);
+  if(visible.ambiguous || restrictedPlay(visible.text) || calendarAccessNotice(visible.text) || raw.frames.length ||
+      outdoorBookingPaused(visible.text) || /\b(?:walk[- ]ins only|(?:don['’]t|do not|does not) (?:take|accept) tee times?)\b/iu.test(visible.text) ||
+      teeTimeDestinations(withoutInstructionTab(raw.links,page)).some(url=>!targets.includes(url)) ||
+      competingCalendar(raw,targets[0]) || raw.links.some(l=>driverSignIn.test(l.url)) ||
       publicMembershipOverview(root,raw.links)!==publicMembershipOverview(root,visible.links))return null;
   return {...visible,links:visible.links.filter(l=>!l.url.startsWith("tel:"))};
 }
@@ -153,6 +168,9 @@ function namedReaderPage(html:string,page:string,name:string) {
 // facility a directory means or expand to arbitrary off-site links.
 export async function findNamedReader(html:string,page:string,name:string,
   read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>=readOfficialOutdoorPage) {
+  // An instruction page reached directly or by redirect cannot supply
+  // both the official homepage and its independently named second page.
+  if(teeTimeInstructions(new URL(page)))return null;
   const direct=discoverNamedReader(html,page,name);
   if(direct) return direct;
   const facts=namedReaderPage(html,page,name);
@@ -165,6 +183,14 @@ export async function findNamedReader(html:string,page:string,name:string,
   }
   if(targets.length!==1) return null;
   const next=new URL(targets[0]);
+  if(teeTimeInstructions(next)) {
+    if(next.origin!==new URL(page).origin || next.href===page ||
+        !links.every(l=>/^tee times$/iu.test(l.label)))return null;
+    const linked=await read(next.href,page);
+    if(linked.finalUrl!==next.href || !namedReaderPage(linked.html,next.href,name)?.headings.length)return null;
+    const calendar=discoverNamedReader(linked.html,next.href,name);
+    return calendar?.family==="CPS" ? {...calendar,instructions:next.href} : null;
+  }
   const safe=(u:URL)=>u.protocol==="https:" && u.origin===new URL(page).origin &&
     !/(?:checkout|log[-_]?in|sign[-_]?in|members?|payment|account|cart|cancel|purchase|delete|register)/i.test(u.pathname) &&
     !u.hash && !u.search && !u.username && !u.password && u.href!==page &&
@@ -283,8 +309,8 @@ function inspectMarkup(html: string, base: string, name: string,
     if(controls && "tagName" in node) {
       const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
       if((controls.county || controls.instructions || controls.signIn) && (/(?:^|\s)(?:disabled|is-disabled|is-hidden)(?:\s|$)/iu.test(attr("class")??"") ||
-          /(?:^|;)\s*pointer-events\s*:\s*none/iu.test(attr("style")??"") ||
-          (node.tagName==="details" && attr("open")===undefined)))return "";
+          /(?:^|;)\s*(?:pointer-events\s*:\s*none|content-visibility\s*:\s*hidden)/iu.test(attr("style")??"") ||
+          attr("popover")!==undefined || (["details","dialog"].includes(node.tagName) && attr("open")===undefined)))return "";
       if(["head","title","form"].includes(node.tagName) || attr("disabled")!==undefined ||
           ["aria-disabled","aria-hidden"].some(key=>attr(key)?.trim().toLowerCase()==="true") ||
           /(?:^|\s)(?:hidden|d-none|invisible|visually-hidden|sr-only|screen-reader-only|screen-reader-text|hide)(?:\s|$)/iu.test(attr("class")??"") ||
@@ -329,7 +355,9 @@ function inspectMarkup(html: string, base: string, name: string,
           controls.ambiguous=true;
         if(controls?.guide && (/\btee[- ]?times?\b|^book online here$/iu.test(text) ||
             (controls.membership && /^membership$/iu.test(text))) &&
-            ((href!==url && new URL(base).origin+href!==url) ||
+            ((href!==url && new URL(base).origin+href!==url &&
+              !(controls.membership && /^tee times$/iu.test(text) && /^\/tee times\.html$/iu.test(href) &&
+                new URL(base).origin+href.replace(" ","%20")===url)) ||
               node.attrs.some(a=>a.name==="download" || a.name.startsWith("on") ||
                 (["aria-label","title"].includes(a.name) &&
                   /\b(?:members?|private|residents?|login|sign[- ]?in|account|indoor|waitlist|lessons?)\b/iu.test(a.value)))))
@@ -383,7 +411,9 @@ export function facilitySheets(provider:string, landing:URL, course:Venue, offic
 }
 
 export function discoverNamedReader(html:string,page:string,name:string) {
-  const links=inspectPage(html,page,name).links.filter(l=>!l.url.startsWith("tel:") && /^(?:book (?:a )?)?tee times?$/i.test(l.label));
+  const facts=namedReaderPage(html,page,name);
+  if(!facts)return null;
+  const links=facts.links.filter(l=>/^(?:book (?:a )?)?tee times?$/i.test(l.label));
   const urls=[...new Set(links.map(l=>l.url))];
   if(urls.length!==1 || !namedPublicCalendar(html,page,name,urls[0])) return null;
   const url=urls[0];
@@ -399,7 +429,7 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
     return title===name && links.length>0 && links.every(l=>l.url===url);
   }
   const course = name.replace(/ golf (course|club)$/i,"");
-  if (!course || !/^https:\/\/[a-z0-9-]+\.cps\.golf\/$/.test(url)) return false;
+  if (!course || !cpsTenantRoot.test(url)) return false;
   const facts=namedReaderPage(html,page,name.replace(/ golf course$/i," Golf Club"));
   if(!facts)return false;
   const links=facts.links.filter(l=>/^book (?:a )?tee times?$/i.test(l.label));

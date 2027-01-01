@@ -35,12 +35,12 @@ import {balloonFiestaReview,balloonFiestaSource,countyCoursePage,outdoorReadTarg
 import {currentOutdoorReviews,currentSourceKey,sourceReviewKey} from "@/lib/automation/outdoor-current-reviews";
 import {readMembershipNoteefy,readPlayGuideReader} from "@/lib/automation/outdoor-play-guide-reader";
 import {countyTeeQuestRead,currentCountyRead} from "@/lib/automation/outdoor-county-calendar";
-import {activeScheduledCalendar} from "@/lib/automation/outdoor-directory-authority";
+import {activeScheduledCalendar,readerPageCalendar,type PublicReaderPage} from "@/lib/automation/outdoor-directory-authority";
 import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {recordOpeningLaunch} from "@/lib/automation/outdoor-opening-proof";
 import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
-import { currentSignInRead,eligiblePublicDetails,readDetailsNoteefy } from "@/lib/automation/outdoor-login-calendar";
+import { currentSignInRead,eligiblePublicDetails,readDetailsNoteefy,signInNavigation } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
 import { tenForeReopening, sameReopening, type Reopening } from "@/lib/automation/outdoor-tenfore-reopening";
 import { clubReview, deferClub, inspectClub } from "@/lib/automation/outdoor-club-admission";
@@ -48,7 +48,7 @@ import { clubBinding,confirmedClubCalendar } from "@/lib/automation/outdoor-club
 import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
-import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
+import { inspectPage,officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
 import {noteefyRechecks, readerResultTime, validDetachedNoteefy, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
 import {
   outdoorVerificationOwner as owner,
@@ -266,10 +266,20 @@ export async function reviewCandidates(
 
 type CalendarCandidate=Awaited<ReturnType<typeof reviewCandidates>>[number];
 
+async function readerPageAuthorized(c:CalendarCandidate,reader:PublicReaderPage,at:Date,url?:string) {
+  if(!eligiblePublicDetails(c) || (reader==="instructions" && c.detectedBookingUrl!==null))return false;
+  if(c.incidentStatus!=="AUTO_INVESTIGATING")return true;
+  const current=await activeScheduledCalendar(prisma,c,{login:c.detectedBookingUrl,reader,at});
+  return !!current && current.website===c.website && current.address===c.address && (!url || current.url===url);
+}
+
 // Only a new, independently verified public source can reopen a stalled review.
 // The monitoring workflow owns every success or failure that follows.
 export async function requestCalendarCheck(tx: Prisma.TransactionClient, candidate:Pick<CalendarCandidate,"id"|"incidentId"|"revision"|"cycle"|"incidentStatus"> & Partial<Pick<CalendarCandidate,"updatedAt"|"cpsReview"|"missingCps"|"detectedBookingUrl"|"club">>,
-  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cityReview?:CityTicket;cpsUrl?:string;signIn?:{prior:string|null};noteefy?:NoteefyReview}) {
+  createdAt:Date, source:{family:"TEEITUP"|"TEEQUEST"|"QUICK18"|"NOTEEFY"|"GOLF_WITH_ACCESS"|"CPS"|"TENFORE"|"PUBLIC_SHEET"|"CHRONOGOLF"|"WEBTRAC";url:string; observedAt:Date;jobId:string|null;repair?:boolean;municipal?:boolean;cityReview?:CityTicket;cpsUrl?:string;signIn?:{prior:string|null};noteefy?:NoteefyReview;reader?:PublicReaderPage}) {
+  if(source.reader && (!source.jobId || source.cpsUrl || source.signIn || source.noteefy ||
+      source.family!==(source.reader==="details"?"NOTEEFY":"CPS") ||
+      !readerPageCalendar(source.reader,source.url) || (source.reader==="instructions" && candidate.detectedBookingUrl!==null)))return false;
   if(source.cityReview && (source.family!=="TEEITUP" || !source.municipal ||
       candidate.incidentStatus!=="NEEDS_HUMAN" || !candidate.updatedAt ||
       source.url!=="https://city-of-omaha.book.teeitup.com/?course="+source.cityReview.facility ||
@@ -290,7 +300,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
       !candidate.updatedAt || !(source.observedAt>candidate.updatedAt && source.observedAt<=createdAt) ||
       +createdAt-+source.observedAt>=3600000 ||
       !["NEEDS_HUMAN","AUTO_INVESTIGATING"].includes(candidate.incidentStatus)))return false;
-  const scheduled=(source.family==="TEEITUP" || source.family==="TEEQUEST" || cityClub || !!source.cpsUrl) &&
+  const scheduled=(source.family==="TEEITUP" || source.family==="TEEQUEST" || cityClub || !!source.cpsUrl || !!source.reader) &&
     candidate.incidentStatus==="AUTO_INVESTIGATING";
   const resumeClub=!!candidate.club && candidate.incidentStatus==="AUTO_INVESTIGATING";
   if (candidate.incidentStatus!=="NEEDS_HUMAN" && !repair && !scheduled && !resumeClub) return true;
@@ -342,7 +352,8 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
       incident.decisionActorId || incident.status!==candidate.incidentStatus || incident.failureClass!=="MISSING_SOURCE" ||
       !state || state.stateChangedAt>source.observedAt || incident.resolvedAt || incident.decisionAt ||
       (incident.nextAttemptAt && incident.nextAttemptAt>source.observedAt)))return false;
-  if(source.signIn && (!state || state.stateChangedAt>source.observedAt || source.family!=="TEEITUP" ||
+  if((source.signIn || source.reader) && (!state || state.stateChangedAt>source.observedAt ||
+      (source.signIn && source.family!=="TEEITUP") ||
       incident?.courseId!==candidate.id || incident.status!==candidate.incidentStatus ||
       incident.failureClass!=="MISSING_SOURCE" || incident.decisionActorId))return false;
   if (!state || !incident || (scheduled ?
@@ -350,6 +361,7 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
         incident.humanReviewReason!==null ||
         !await matchesScheduledCalendar(tx,candidate,source.cpsUrl??source.url,state.stateChangedAt,
           source.cpsUrl ? {login:null,at:source.observedAt,cpsUrl:source.cpsUrl} :
+          source.reader ? {login:candidate.detectedBookingUrl??null,at:source.observedAt,reader:source.reader} :
           source.family==="TEEQUEST" ? {login:null,at:source.observedAt,countyUrl:source.url} :
           source.signIn ? {login:source.signIn.prior,at:source.observedAt} : undefined) :
       repair ?
@@ -363,7 +375,8 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
           !["AUTO_INVESTIGATING","DEGRADED_RETRYING"].includes(state.state)) :
       state.state!=="ENGINEERING_VERIFICATION_NEEDED" ||
         (incident.humanReviewReason!=="AUTOMATION_STALLED" &&
-          !((source.family==="QUICK18" || source.signIn || candidate.cpsReview || source.cityReview || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
+          !((source.family==="QUICK18" || source.signIn || (source.reader==="details" && candidate.detectedBookingUrl) ||
+            candidate.cpsReview || source.cityReview || (source.municipal && incident.failureClass==="MISSING_SOURCE")) &&
             incident.humanReviewReason==="SOURCE_UNVERIFIED") &&
           !(source.family==="CPS" && source.jobId && incident.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
             incident.failureClass==="MISSING_METADATA" && incident.status==="NEEDS_HUMAN" &&
@@ -397,6 +410,8 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
     audit:{...(source.family==="QUICK18" || source.family==="TEEITUP" || cityClub?
         {action:"verified_public_calendar",cycle:incident.cycle+1}:{}),priorCycle:incident.cycle,priorEngineeringOnly:incident.engineeringOnly,jobId:source.jobId,
       ...(source.signIn?{priorBookingUrl:source.signIn.prior,officialReadAt:source.observedAt.toISOString()}:{}),
+      ...(source.reader?{officialPage:source.reader,priorBookingUrl:candidate.detectedBookingUrl??null,
+        officialReadAt:source.observedAt.toISOString()}:{}),
       ...(source.cityReview?{cityDirectoryJob:source.cityReview.job,providerDay:source.cityReview.day}:{}),
       monitoringProofRecorded:false}}});
   return true;
@@ -421,7 +436,7 @@ export async function verifyOutdoor() {
     return;
   }
   const approved = new Set<string>();
-  const detailsReads=new Map<string,{candidate:CalendarCandidate;url:string;at:Date}>();
+  const pageReads=new Map<string,{candidate:CalendarCandidate;url:string;at:Date;reader:PublicReaderPage}>();
   const reviews=cityTickets(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1"
     ? process.env.OUTDOOR_CITY_REVIEWS : undefined,selected);
   const secondCityDate=cityBatchAlternate(reviews,selected,now);
@@ -461,7 +476,7 @@ export async function verifyOutdoor() {
   const calendarWrites=new Set<string>();
   const cpsReaders=new Set<string>();
   const cityPages=new Map<string,{url:string;website:string}>();
-  const namedPages=new Map<string,{url:string;family:"TENFORE"|"CPS";cpsUrl?:string}>();
+  const namedPages=new Map<string,{url:string;family:"TENFORE"|"CPS";cpsUrl?:string;instructions?:string}>();
   const reopened=new Map<string,CalendarCandidate>();
   const sharedClubs=new Map<string,string>();
   const calendars=new Map<string,{url:string;updatedAt:Date;cycle:number;revision:number;incidentId:string}>();
@@ -580,15 +595,26 @@ export async function verifyOutdoor() {
         }
         // An exclusive review may proceed only on the same two public
         // pages. Never release a failed review into generic discovery.
-        if(c.family==="www.driverpos.io")continue;
+        if(!exclusiveReview && c.incidentStatus==="AUTO_INVESTIGATING" && c.loginReview)
+          exclusiveReview=await readerPageAuthorized(c,"details",observedAt).catch(()=>false);
+        if(c.family==="www.driverpos.io" && !exclusiveReview)continue;
         if(exclusiveReview) {
           detailsReader=await readDetailsNoteefy(c,readPage).catch(()=>null);
           if(!detailsReader)continue;
+        } else if(c.loginReview && c.incidentStatus==="AUTO_INVESTIGATING" && officialSite===c.website && officialSite) {
+          // A stale or mismatched scheduled event can reject the request
+          // before the exclusive callback. Never downgrade that review to
+          // a single homepage button, even when a lead was already cached.
+          const home=new URL(officialSite);
+          home.protocol="https:";
+          const page=await readPage(home.href,home.href).catch(()=>null);
+          if(!page || signInNavigation(inspectPage(page.html,page.finalUrl,c.name).links,
+              new URL(page.finalUrl).origin))continue;
         }
       }
       const reviewKey=sourceReviewKey(c);
-      const lead=c.family==="SOURCE_MISSING" ? leads.get(reviewKey) : undefined;
-      if (lead && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
+      const lead=c.family==="SOURCE_MISSING" || detailsReader ? leads.get(reviewKey) : undefined;
+      if (lead && !detailsReader && (c.detectedBookingUrl || c.bookingMethod!=="UNKNOWN")) continue;
       const exact=c.family==="SOURCE_MISSING" && !c.detectedBookingUrl?
         reviewedSheet(c,sheetReports.get(reviewKey)??[]):null;
       const website=rotation && c.family==="SOURCE_MISSING" && !c.detectedBookingUrl && !lead ? movedCityPage(c):null;
@@ -613,6 +639,7 @@ export async function verifyOutdoor() {
           home.protocol="https:";
           const page=await readPage(home.href,officialSite);
           const named=(c.missingCps && discoveredCpsCalendar(c,page)) || await findNamedReader(page.html,page.finalUrl,c.name,readPage);
+          if(named && "instructions" in named && page.finalUrl!==home.href)continue;
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
@@ -651,8 +678,9 @@ export async function verifyOutdoor() {
           if(detailsReader) {
             const at=new Date();
             const fresh=await readDetailsNoteefy(c,readOfficialOutdoorPage,detailsReader.source);
-            if(fresh?.url!==bookingUrl)throw Error("Public course details changed");
-            detailsReads.set(c.id,{candidate:c,url:bookingUrl,at});
+            if(fresh?.url!==bookingUrl || !await readerPageAuthorized(c,"details",at,bookingUrl))
+              throw Error("Public course details changed");
+            pageReads.set(c.id,{candidate:c,url:bookingUrl,at,reader:"details"});
           } else if(membership) {
             if(!await readMembershipNoteefy(c,readOfficialOutdoorPage,membership))
               throw Error("Public membership calendar changed");
@@ -661,6 +689,7 @@ export async function verifyOutdoor() {
             if(!fresh || fresh.source!==guideReader.source || fresh.family!==guideReader.family ||
                 fresh.url!==bookingUrl)throw Error("Official play guide changed");
           } else if (c.family === "CPS" || c.family==="TENFORE" || namedPages.has(c.id)) {
+            const at=new Date();
             const home=new URL(officialSite!);
             home.protocol="https:";
             const page = await readOfficialOutdoorPage(home.href, officialSite!);
@@ -670,9 +699,18 @@ export async function verifyOutdoor() {
               const current=await activeScheduledCalendar(prisma,c,{login:null,at:observedAt,cpsUrl});
               if(!c.missingCps || current?.url!==cpsUrl || current.website!==c.website || current.address!==c.address ||
                   discoveredCpsCalendar(c,page)?.cpsUrl!==cpsUrl)throw Error("Public calendar changed");
+            } else if(namedPages.has(c.id)) {
+              const fresh=await findNamedReader(page.html,page.finalUrl,c.name);
+              const instructions=namedPages.get(c.id)?.instructions;
+              if(fresh?.url!==bookingUrl || ("instructions" in fresh ? fresh.instructions : undefined)!==instructions)
+                throw Error("Official navigation changed");
+              if(instructions) {
+                if(page.finalUrl!==home.href || !await readerPageAuthorized(c,"instructions",at,bookingUrl))
+                  throw Error("Public instructions changed");
+                pageReads.set(c.id,{candidate:c,url:bookingUrl,at,reader:"instructions"});
+              }
             } else if (c.cpsReview ? bookingUrl!==c.detectedBookingUrl || !confirmedCpsLink(c,page) :
                 c.outdoor ? !namedTenForeOutdoorPage(c,page) :
-                namedPages.has(c.id) ? (await findNamedReader(page.html,page.finalUrl,c.name))?.url!==bookingUrl :
                 !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
           }
           const since = new Date();
@@ -1198,7 +1236,9 @@ export async function verifyOutdoor() {
               continue;
             }
             const named=namedPages.get(courses[i].courseId);
-            const learned=candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
+            const pageRead=pageReads.get(courses[i].courseId);
+            const learned=pageRead?.reader==="details" ? pageRead.url :
+              candidate?.family==="SOURCE_MISSING" && !candidate.detectedBookingUrl ?
               city?.url??named?.url??(key.startsWith("noteefy:") ? receipt.url.slice(0,-16):isPublicSheet(key)?
                 reviewedSheet(candidate,sheetReports.get(sourceReviewKey(candidate))??[]):null):null;
             if (!candidate || (!learned && !readerCandidate(candidate)) || candidate.revision !== receipt.revision ||
@@ -1214,11 +1254,13 @@ export async function verifyOutdoor() {
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
             const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
-            const details=detailsReads.get(candidate.id);
-            if(details && (!job || !eligiblePublicDetails(candidate) || !currentSignInRead(details.candidate,candidate,details.at,createdAt) ||
-                sheet.family!=="NOTEEFY" || learned!==details.url || job.createdAt<=candidate.updatedAt ||
-                !validDetachedNoteefy({id:candidate.id,name:candidate.name,url:details.url},job,
-                  date.toISOString().slice(0,10),receipt.since,createdAt))) {
+            if(pageRead && (!job || !eligiblePublicDetails(candidate) ||
+                !currentSignInRead(pageRead.candidate,candidate,pageRead.at,createdAt) ||
+                pageRead.candidate.incidentStatus!==candidate.incidentStatus ||
+                pageRead.candidate.humanReviewReason!==candidate.humanReviewReason ||
+                learned!==pageRead.url || job.createdAt<=candidate.updatedAt || job.createdAt<pageRead.at ||
+                (pageRead.reader==="details" && !validDetachedNoteefy({id:candidate.id,name:candidate.name,url:pageRead.url},job,
+                  date.toISOString().slice(0,10),receipt.since,createdAt)))) {
               courses.splice(i,1);
               continue;
             }
@@ -1232,7 +1274,8 @@ export async function verifyOutdoor() {
                 !verifiedSheetIdentity(sheet, receipt.url, job.result)) ||
                 (noteefy.has(candidate.id) && (!recheck || recheck.device!==noteefy.get(candidate.id)?.device ||
                   !validNoteefyRecheck(recheck,job,date.toISOString().slice(0,10),receipt.since,await readerResultTime(tx)))) ||
-                ((candidate.cpsReview || named?.cpsUrl) && !signedCpsCalendar(sheet,job,date.toISOString().slice(0,10),receipt.since,createdAt)) ||
+                ((candidate.cpsReview || named?.cpsUrl || named?.instructions) &&
+                  !signedCpsCalendar(sheet,job,date.toISOString().slice(0,10),receipt.since,createdAt)) ||
                 (sheet.family==="WEBTRAC" && (!key || !candidate.detectedBookingUrl ||
                   job.createdAt<receipt.since || job.createdAt<=candidate.updatedAt ||
                   job.courseKey!==key || job.requiredCapabilityKey!=="WEBTRAC_RENDERED" ||
@@ -1246,7 +1289,8 @@ export async function verifyOutdoor() {
             }
             if ((sheet.family==="WEBTRAC" || sheet.family==="CHRONOGOLF" || sheet.family==="PUBLIC_SHEET" || sheet.family==="NOTEEFY" || sheet.family==="CPS" || sheet.family==="TENFORE") &&
                 !await requestCalendarCheck(tx,candidate,createdAt,{
-              family:sheet.family,url:sheet.detectedBookingUrl!,cpsUrl:named?.cpsUrl,observedAt:job.createdAt,jobId:job.id,
+              family:sheet.family,url:sheet.detectedBookingUrl!,cpsUrl:named?.cpsUrl,reader:pageRead?.reader,
+              observedAt:pageRead?.at??job.createdAt,jobId:job.id,
               noteefy:recheck,municipal:!!countyCoursePage(candidate)})) {
               courses.splice(i,1);
               continue;
@@ -1273,7 +1317,7 @@ export async function verifyOutdoor() {
                 ...(candidate.cpsReview || named?.cpsUrl?{detachedCps:cpsFollowup?"followup":"initial",website:candidate.website,address:candidate.address}:{}),
                 ...(named?.cpsUrl?{sourceUrl:named.cpsUrl}:{}),
                 ...(original||club?{verificationStartedAt:createdAt.toISOString(),offeringId:courses[i].id}:{}),cycle:candidate.cycle+
-                (named?.cpsUrl || (candidate.incidentStatus==="NEEDS_HUMAN" && (club || candidate.cpsReview || sheet.family==="TENFORE" ||
+                (pageRead || named?.cpsUrl || (candidate.incidentStatus==="NEEDS_HUMAN" && (club || candidate.cpsReview || sheet.family==="TENFORE" ||
                   sheet.family==="WEBTRAC" || sheet.family==="NOTEEFY"))?1:0),jobId:receipt.id}}});
             continue;
           }

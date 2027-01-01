@@ -1,17 +1,24 @@
 import type { Prisma } from "@prisma/client";
-import { driverSignIn } from "./outdoor-calendar-verification";
+import { cpsTenantRoot,driverSignIn } from "./outdoor-calendar-verification";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { cityClubName, omahaDirectorySite } from "../local-reader/omaha-profile";
 
 type Review = {id:string; incidentId:string; cycle:number};
-export type CalendarReplacement = {login:string|null;at:Date;countyUrl?:never;cpsUrl?:never} |
-  {login:null;at:Date;countyUrl:string;cpsUrl?:never} |
-  {login:null;at:Date;countyUrl?:never;cpsUrl:string};
+export type PublicReaderPage="details"|"instructions";
+export type CalendarReplacement = {login:string|null;at:Date;reader?:PublicReaderPage;countyUrl?:never;cpsUrl?:never} |
+  {login:null;at:Date;countyUrl:string;cpsUrl?:never;reader?:never} |
+  {login:null;at:Date;countyUrl?:never;cpsUrl:string;reader?:never};
+
+export function readerPageCalendar(reader:PublicReaderPage,url:string) {
+  return reader==="details" ?
+    /^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(url) :
+    cpsTenantRoot.test(url);
+}
 
 // A scheduled review is permission to investigate this exact URL. A generic
 // recheck, a sibling's calendar or a superseding state transition cannot grant it.
 export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,stateChangedAt:Date,
-  replacementAt?:Date,countyUrl?:string,cpsUrl?:string,omaha=false) {
+  replacementAt?:Date,countyUrl?:string,cpsUrl?:string,omaha=false,reader?:PublicReaderPage) {
   const event=await db.courseMonitoringEvent.findUnique({
     where:{idempotencyKey:"outdoor-review-"+c.incidentId+"-"+c.cycle},
     select:{courseId:true,incidentId:true,source:true,eventType:true,fromState:true,toState:true,occurredAt:true,evidenceUrl:true,audit:true},
@@ -22,7 +29,9 @@ export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,
     event.toState!=="AUTO_INVESTIGATING" || +event.occurredAt!==+stateChangedAt ||
     !audit || typeof audit!=="object" || Array.isArray(audit) || audit.action!=="outdoor_scheduled_review_v1" ||
     audit.cycle!==c.cycle ||
-    !event.evidenceUrl || (cpsUrl!==undefined ?
+    !event.evidenceUrl || (reader ?
+      !replacementAt || !!countyUrl || !!cpsUrl || !readerPageCalendar(reader,event.evidenceUrl) :
+      cpsUrl!==undefined ?
       !replacementAt || countyUrl!==undefined || event.evidenceUrl!==cpsUrl || !cpsSearchRoot(cpsUrl) :
       countyUrl!==undefined ?
       !replacementAt || event.evidenceUrl!==countyUrl ||
@@ -50,7 +59,8 @@ export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,
 // Never transfer an assigned worker's rights to the background review.
 export async function activeScheduledCalendar(db:Prisma.TransactionClient,
   c:Review & {revision:number;updatedAt:Date}, replacement?:CalendarReplacement) {
-  if(replacement && replacement.login!==null && !driverSignIn.test(replacement.login))return null;
+  if(replacement && replacement.login!==null &&
+      (replacement.reader==="instructions" || !driverSignIn.test(replacement.login)))return null;
   const current=await db.course.findFirst({
     where:{id:c.id,updatedAt:c.updatedAt,isPublic:true,activeAccessRecipeId:null,
       monitoringMode:"AUTOMATIC",
@@ -73,6 +83,6 @@ export async function activeScheduledCalendar(db:Prisma.TransactionClient,
     await db.automationRun.findFirst({where:{promptVersion:"course-support-course-dispatch-v1",status:"RUNNING",
       audit:{path:["target","courseId"],equals:c.id}},select:{id:true}}))return null;
   const url=await scheduledCalendarUrl(db,c,stamp,replacement?.at,replacement?.countyUrl,replacement?.cpsUrl,
-    !replacement && omahaDirectorySite(current));
+    !replacement && omahaDirectorySite(current),replacement?.reader);
   return url ? {url,website:current.website,address:current.address,stateChangedAt:stamp} : null;
 }

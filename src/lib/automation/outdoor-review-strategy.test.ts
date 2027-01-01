@@ -51,6 +51,11 @@ it("preserves independent calendar, directory and access delays across reader up
   const old={checked:now,fingerprint:"prior",outcome:"SIGN_IN_LINK"};
   expect(calendarBuild).toBe("1.13.48-calendar-v3");
   expect(outdoorReviewStrategy(c,old,false)).toBe("1.13.48-public-details-rates-v5");
+  expect(outdoorReviewStrategy(c,{...old,outcome:"PHONE"},false)).toBe("1.13.48-tee-instructions-v2");
+  const lead={...old,outcome:"CHECK_NEW_BOOKING_LINK"};
+  expect(outdoorReviewStrategy({...c,detectedBookingUrl:"https://www.driverpos.io/abc/sign-in"},lead,false))
+    .toBe("1.13.48-retired-login-v1");
+  expect(outdoorReviewStrategy(c,lead,false)).toBeUndefined();
   expect(outdoorReviewStrategy({...c,family:"CPS"},undefined,false)).toBe("1.13.50-calendar-v5");
   expect(outdoorReviewStrategy({...c,address:"1 Park Dr, Albuquerque, NM 87110, USA"},undefined,false))
     .toBe("1.13.49-calendar-v3");

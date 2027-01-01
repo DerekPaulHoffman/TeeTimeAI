@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createLocalReaderCourseVerificationKey } from "@/lib/local-reader/course-verification-key";
+import { getLocalReaderJobUrl } from "@/lib/local-reader/course-key";
 import { outdoorVerificationEmail } from "./outdoor-verification-owner";
 
 const {db,tx,queue,read,page,id,name}=vi.hoisted(()=>{
   const tx={
-    $queryRaw:vi.fn(),course:{update:vi.fn()},courseMonitoringEvent:{create:vi.fn()},
+    $queryRaw:vi.fn(),course:{update:vi.fn(),findFirst:vi.fn()},courseMonitoringEvent:{create:vi.fn(),findUnique:vi.fn()},
+    automationRun:{findFirst:vi.fn()},
     courseMonitoringStatus:{findUnique:vi.fn(),update:vi.fn()},courseSupportIncident:{findUnique:vi.fn(),update:vi.fn()},
     localReaderJob:{findFirst:vi.fn()},user:{upsert:vi.fn()},teeSearch:{count:vi.fn(),create:vi.fn()},
   };
   const db={$queryRaw:vi.fn(),teeSearch:{count:vi.fn()},courseOffering:{findMany:vi.fn()},
+    course:tx.course,courseMonitoringEvent:tx.courseMonitoringEvent,automationRun:tx.automationRun,
     $transaction:vi.fn((op:(t:typeof tx)=>Promise<unknown>)=>op(tx))};
   return {db,tx,queue:vi.fn(),read:vi.fn(),page:vi.fn(),id:"c"+"p".repeat(24),name:"Parkland Golf Course"};
 });
@@ -72,6 +75,90 @@ beforeEach(()=>{
   tx.teeSearch.create.mockRejectedValue(Error("Test boundary"));
 });
 afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
+
+const login="https://www.driverpos.io/abc/sign-in";
+const old={...c,family:"www.driverpos.io",detectedBookingUrl:login,bookingMethod:"PUBLIC_ONLINE",automationEligibility:"NEEDS_REVIEW"};
+const tenant="https://parkland.cps.golf/",instructions=website+"Tee%20Times.html";
+function scheduled(reader:"details"|"instructions") {
+  const url=reader==="details"?calendar:tenant;
+  const course={...(reader==="details"?old:c),incidentStatus:"AUTO_INVESTIGATING",humanReviewReason:null};
+  const stateChangedAt=new Date(+now-60000);
+  const event={courseId:id,incidentId:c.incidentId,eventType:"REVALIDATION_REQUESTED",source:"COURSE_SUPPORT_RESPONDER",
+    occurredAt:stateChangedAt,evidenceUrl:url,fromState:"ENGINEERING_VERIFICATION_NEEDED",toState:"AUTO_INVESTIGATING",
+    audit:{action:"outdoor_scheduled_review_v1",cycle:c.cycle,priorCycle:c.cycle-1,priorReason:"AUTOMATION_STALLED",
+      sourceEvidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[url]])}};
+  db.$queryRaw.mockResolvedValue([course]);
+  tx.$queryRaw.mockResolvedValue([course]);
+  tx.course.findFirst.mockResolvedValue({...course,monitoringStatus:{stateChangedAt}});
+  tx.automationRun.findFirst.mockResolvedValue(null);
+  tx.courseMonitoringEvent.findUnique.mockResolvedValue(event);
+  tx.courseMonitoringStatus.findUnique.mockResolvedValue({state:"AUTO_INVESTIGATING",stateChangedAt,revision:34});
+  tx.courseSupportIncident.findUnique.mockResolvedValue({id:c.incidentId,courseId:id,status:course.incidentStatus,
+    cycle:c.cycle,revision:c.revision,humanReviewReason:null,failureClass:"MISSING_SOURCE"});
+  if(reader==="instructions") {
+    const nav="<h1>"+name+'</h1><a href="/Tee Times.html">Tee Times</a>';
+    page.mockImplementation(async(finalUrl:string)=>({finalUrl,html:finalUrl===website?nav:nav+button.replace(calendar,url)}));
+    const courseKey="cps:parkland.cps.golf",readerVersion="cps-rendered-v2",bookingUrl=getLocalReaderJobUrl(courseKey,day,2);
+    const cps={...job,courseKey,bookingUrl,readerVersion,scheduleVersion:null,leaseToken:null,leaseExpiresAt:null,
+      requiredCapabilityKey:"CPS_RENDERED",result:{...job.result,courseKey,readerVersion,pageUrl:bookingUrl}};
+    queue.mockResolvedValue(cps);
+    tx.localReaderJob.findFirst.mockResolvedValue(cps);
+  }
+  return {course,event,url};
+}
+it.each(["details","instructions"] as const)("binds the scheduled %s calendar once, with proof still pending",async reader=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  const {url}=scheduled(reader);
+  await expect(verifyOutdoor()).rejects.toThrow("Test boundary");
+  const child=reader==="details"?details:instructions;
+  expect(page.mock.calls.map(([u])=>u)).toEqual([website,child,website,child]);
+  expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:id,bookingUrl:url,targetDate:day}));
+  expect(tx.courseSupportIncident.update.mock.calls[0][0].data).toMatchObject({bookingUrlSnapshot:url,cycle:{increment:1}});
+  expect(tx.course.update.mock.calls[0][0].data).toMatchObject({detectedBookingUrl:url,bookingAccessMode:"PUBLIC_SIGNED_OUT",
+    automationEligibility:"NEEDS_REVIEW",monitoringMode:"LOCAL_READER_ONLY"});
+  expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data.audit).toMatchObject({monitoringProofRecorded:false,jobId:job.id});
+  expect(tx.courseMonitoringEvent.create.mock.calls[1][0].data.audit).toMatchObject({cycle:c.cycle+1});
+  expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({trafficClass:"TEST",alertEmail:outdoorVerificationEmail});
+},15000);
+it.each(["details","instructions"] as const)("stops a changed %s review before dispatch and again after dispatch",async reader=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  const {event}=scheduled(reader);
+  tx.courseMonitoringEvent.findUnique.mockResolvedValue({...event,audit:{...event.audit,priorCycle:0}});
+  await verifyOutdoor();
+  expect(queue).not.toHaveBeenCalled();
+  scheduled(reader);
+  queue.mockImplementationOnce(async()=>{
+    tx.automationRun.findFirst.mockResolvedValue({id:"new-owner"});
+    return tx.localReaderJob.findFirst();
+  });
+  await expect(verifyOutdoor()).rejects.toThrow("No eligible responder courses remain");
+  expect(queue).toHaveBeenCalledOnce();
+  expect(tx.course.update).not.toHaveBeenCalled();
+  expect(tx.teeSearch.create).not.toHaveBeenCalled();
+});
+it("does not fall back to a single public button when an active details review is stale",async()=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  const {course}=scheduled("details");
+  const missing={...course,family:"SOURCE_MISSING",detectedBookingUrl:null,bookingMethod:"UNKNOWN",automationEligibility:"UNKNOWN"};
+  db.$queryRaw.mockResolvedValue([missing]);
+  tx.$queryRaw.mockResolvedValue([missing]);
+  tx.courseMonitoringEvent.findUnique.mockResolvedValue(null);
+  await verifyOutdoor();
+  expect(queue).not.toHaveBeenCalled();
+  expect(tx.course.update).not.toHaveBeenCalled();
+});
+it("requires a retired login on both fresh pages, then binds only the named dated public result",async()=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  db.$queryRaw.mockResolvedValue([old]);
+  tx.$queryRaw.mockResolvedValue([old]);
+  page.mockResolvedValueOnce({finalUrl:website,html:home+'<a href="'+login+'">Member Login</a>'});
+  await verifyOutdoor();
+  expect(queue).not.toHaveBeenCalled();
+  await expect(verifyOutdoor()).rejects.toThrow("Test boundary");
+  expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data.audit).toMatchObject({priorBookingUrl:login,
+    officialReadAt:now.toISOString(),monitoringProofRecorded:false});
+  expect(page.mock.calls.every(([url])=>url===website || url===details)).toBe(true);
+});
 
 it("hands one unambiguous public calendar to the dated reader and only starts a no-send test",async()=>{
   const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");

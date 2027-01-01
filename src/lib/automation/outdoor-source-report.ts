@@ -2,7 +2,7 @@ import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { dailyRatesTeeTimes, inspectPublicCalendarPage, inspectTeeInstructions, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
+import { cpsTenantRoot, dailyRatesTeeTimes, inspectPublicCalendarPage, inspectTeeInstructions, namedPublicCalendar, outdoorBookingPaused, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -11,16 +11,7 @@ export type SourceEvidence = {
   finalUrl?: string;
 };
 
-export function outdoorBookingPaused(text:string) {
-  const visible=text.replace(/\s+/gu," ").trim();
-  if (/online (?:booking|reservations?).{0,35}(?:paused|temporarily (?:unavailable|suspended)|not (?:currently )?available)|tee times?.{0,25}(?:paused|temporarily suspended)/iu.test(visible))
-    return true;
-  // A parks department can append the same restroom bulletin to every
-  // course. Exclude only that explicit subject at a sentence boundary.
-  // Keep joint closures, separate course hours and every booking notice.
-  const play=visible.replace(/(^|[.!?] )restrooms (?:at regional park facilities )?are closed for (?:the |this )?(?:\d{4} )?(?:season|winter)\b/giu,"$1");
-  return /\bclosed for (?:the |this )?(?:\d{4} )?(?:season|winter)/iu.test(play);
-}
+export {outdoorBookingPaused};
 // A walk-on facility can still offer reservations. Require the explicit
 // no-tee-time instruction too. A public calendar link keeps priority.
 function walkOnInstructions(text:string) {
@@ -234,16 +225,20 @@ export async function followOutdoorSourceHints(
   // The collector can combine the menu, its instructions and a facility
   // into one result ending at the provider. Re-read only the exact official
   // instructions. The combined result cannot prove a visible booking link.
-  const facility=first.urls.find(url=>teeItUpFacilityUrl.test(url));
+  const facility=first.urls.find(url=>teeItUpFacilityUrl.test(url) || cpsTenantRoot.test(url));
   const destinations=teeTimeDestinations(initial.linkCandidates??[]);
   const instruction=teeTimeInstructions(home)?home.href:destinations.find(url=>URL.canParse(url) && teeTimeInstructions(new URL(url)));
   if(facility && instruction) {
     const unknown={reason:"NEEDS_RENDERED_REVIEW",urls:[]};
     const detail=new URL(instruction);
+    // The collector records the tenant's search redirect as an observation.
+    // A separately advertised search URL is still a second destination.
+    const search=cpsTenantRoot.test(facility) && root.href===facility+"onlineresweb/search-teetime" &&
+      initial.observedUrls.includes(root.href) && !initial.linkCandidates?.some(link=>link.url===root.href);
     if(!publicSourceHost(home) || home.port || home.username || home.password || home.origin!==detail.origin ||
-        publicSourcePath(website,home)===null || ![home.href,instruction,facility].includes(root.href) ||
+        publicSourcePath(website,home)===null || (!search && ![home.href,instruction,facility].includes(root.href)) ||
         (instruction!==home.href && !initial.observedUrls.includes(instruction)) ||
-        [...destinations,...first.urls].some(url=>url!==instruction && url!==facility))return unknown;
+        [...destinations,...first.urls].some(url=>url!==instruction && url!==facility && !(search && url===root.href)))return unknown;
     const page=await read(instruction,home.href).catch(()=>null);
     if(!page || page.finalUrl!==instruction)return unknown;
     const facts=inspectTeeInstructions(page.html,instruction,courseName);
@@ -252,6 +247,7 @@ export async function followOutdoorSourceHints(
     observe?.(evidence);
     const current=outdoorSourceHints(evidence);
     if(current.reason==="RESERVATIONS_PAUSED")return {reason:current.reason,urls:[]};
+    if(cpsTenantRoot.test(facility) && !namedPublicCalendar(page.html,instruction,courseName,facility))return unknown;
     return current.urls.length===1 && current.urls[0]===facility?current:unknown;
   }
   if (!publicSourceHost(home) || !publicSourceHost(root) || home.username || home.password || home.port ||
