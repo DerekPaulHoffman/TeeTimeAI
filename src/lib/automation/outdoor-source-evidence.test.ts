@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { dueReaderRefreshes, matchesObservation, observedSourceLimits, planScheduledSources, reconcileSourceWatches, sourceObservation, sourceWatchSnapshot, type SourceEvidence } from "./outdoor-source-evidence";
+import { dueReaderRefreshes, matchesObservation, observedSourceInterval, observedSourceLimits, planScheduledSources, reconcileSourceWatches, sourceObservation, sourceWatchSnapshot, type SourceEvidence } from "./outdoor-source-evidence";
 import { chooseOutdoorWork, outdoorFinding, outdoorRetryDelay, recordSourceReview, sourceReviewDue, sourceReviewResult, unchangedOutdoorSource } from "./outdoor-recovery";
 import { checkedSourceWatches, type WatchPlan } from "./outdoor-watch";
 import { checkOutdoorSource, countyCoursePage } from "./outdoor-followup";
@@ -224,6 +224,54 @@ it("keeps the last eligible schedule when another worker writes 330 ms after the
   expect(await observedSourceLimits(db,[course],current)).toBeNull();
   expect(await observedSourceLimits(db,[course],plans[0].startedAt)).toEqual([]);
 });
+it("proves each deadline between reports, including a renewal with a different receipt",async()=>{
+  const minute=60000, start=+current+20*minute, end=new Date(start+10*minute);
+  const renewal={...watch,checked:start+8*minute};
+  const fresh=sourceObservation(venue,evidence,renewal.checked,renewal.next,sha)!;
+  const snapshot=(time:number,rows:WatchPlan[])=>({startedAt:new Date(time),completedAt:new Date(time),
+    runtimeVersion:sha,audit:{rows}});
+  const last=snapshot(start+9*minute,[renewal]);
+  const run=async(nextAt:number,planned=start,between:ReturnType<typeof snapshot>[]=[],lost=false)=>{
+    const old=sourceObservation(venue,evidence,watch.checked,nextAt,sha)!;
+    const history=[last,...between,snapshot(planned,[{...watch,next:nextAt}])];
+    const findMany=vi.fn().mockResolvedValueOnce(history).mockResolvedValueOnce(lost?[fresh]:[old,fresh]);
+    const db={automationRun:{findMany}} as unknown as Parameters<typeof observedSourceInterval>[0];
+    return observedSourceInterval(db,[course],{checked:start,watchedLimits:[old.id]},[fresh.id],end);
+  };
+  expect(await run(next)).toBe(true);
+  expect(await run(start+9*minute)).toBe(true);
+  expect(await run(start+9*minute-1)).toBe(false);
+  expect(await run(start+minute)).toBe(false);
+  expect(await run(next,start-8*minute)).toBe(false);
+  expect(await run(next,start-7*minute)).toBe(true);
+  expect(await run(next,start,[],true)).toBe(false);
+  for(const rows of [[],[watch,watch],[{...watch,revision:watch.revision+1}],
+      [{...watch,next:next+1}],[{...watch,checked:watch.checked+1}],[{...watch,reason:"WALK_IN" as const}]])
+    expect(await run(next,start,[snapshot(start+5*minute,rows)])).toBe(false);
+  expect(await run(next,start,[snapshot(start+5*minute,[watch])])).toBe(true);
+});
+
+it("never extends a streak on a truncated, ambiguous or mismatched series of plans",async()=>{
+  const plan={startedAt:current,completedAt:current,runtimeVersion:sha,audit:{rows:[watch]}};
+  const now=new Date(+current+600000);
+  const test=async(rows:unknown[],prior=receipt.id,latest=receipt.id)=>{
+    const findMany=vi.fn().mockResolvedValueOnce(rows).mockResolvedValueOnce([receipt]);
+    const db={automationRun:{findMany}} as unknown as Parameters<typeof observedSourceInterval>[0];
+    return observedSourceInterval(db,[course],{checked:+current,watchedLimits:[prior]},[latest],now);
+  };
+  expect(await test([plan])).toBe(true);
+  const crowded=Array.from({length:16},(_,index)=>{
+    const at=new Date(+current+(15-index)*1000);
+    return {...plan,startedAt:at,completedAt:at};
+  });
+  expect(await test(crowded.slice(1))).toBe(true);
+  for(const history of [[],[plan,plan],crowded,[{...plan,runtimeVersion:null}],
+    [{...plan,completedAt:now}],[{...plan,startedAt:now,completedAt:now}]])
+    expect(await test(history)).toBe(false);
+  expect(await test([plan],"different")).toBe(false);
+  expect(await test([plan],receipt.id,"different")).toBe(false);
+});
+
 it("requires both a durable observation and a fresh watch without customer or worker ownership",async()=>{
   const report={completedAt:current,audit:{rows:[watch]}};
   const findFirst=vi.fn().mockResolvedValue(report),findMany=vi.fn().mockResolvedValue([receipt]);

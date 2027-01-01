@@ -10,7 +10,7 @@ export function sourceWatchRunId(time: number, pending: boolean) {
   return outdoorWatchVersion + "-" + sampleWindow(time) + (pending ? "-running" : "-settled");
 }
 
-const maxAge = 16 * 60_000;
+export const sourcePlanMaxAge = 16 * 60_000;
 const maxDelay = 7 * 86_400_000;
 const reason = z.enum([
   "CITY_BOOKING_PAUSED", "DIRECTORY_READ_DENIED", "DIRECTORY_SERVER_DENIED", "DIRECTORY_ACCESS_NOTICE",
@@ -98,7 +98,7 @@ export function readSourceWatches(report: { completedAt: Date | null; audit: unk
 export function checkedSourceWatches(report: { completedAt: Date | null; audit: unknown } | null, now: Date) {
   const watches = new Map<string, WatchPlan>();
   const stamp = report?.completedAt;
-  if (!stamp || !(+stamp <= +now && +stamp > +now - maxAge)) return null;
+  if (!stamp || !(+stamp <= +now && +stamp > +now - sourcePlanMaxAge)) return null;
   const parsed = z.object({ rows: z.array(plan).max(100) }).strict().safeParse(report.audit);
   if (!parsed.success) return null;
   const seen = new Set<string>();

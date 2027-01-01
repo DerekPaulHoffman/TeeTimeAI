@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getSimulatorOfferingSourceFingerprint } from "@/lib/simulators/source-fingerprint";
-import { confirmedOutdoorReadTime, independentOutdoorChecks, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
+import { confirmedOutdoorReadTime, independentOutdoorReadTimes, type OutdoorProofProbe } from "./outdoor-monitoring-proof";
 
 // last binds the proof to the newest row. A delayed database write must
 // never make the provider's actual read look fresher for an active alert.
@@ -35,11 +35,9 @@ export function monitoringPair(older: Observation, newer: Observation, now: Date
       !older.automationRunId || !newer.automationRunId || older.automationRunId === newer.automationRunId ||
       !(older.observedAt < newer.observedAt && newer.observedAt <= now)) return;
   if (newer.mode === "OUTDOOR") {
-    if (!independentOutdoorChecks(older,newer)) return;
-    const a = older.rawSummary as { providerObservedAt: string; providerExecution: string; publicAvailability: { date: string } };
-    const b = newer.rawSummary as typeof a;
-    if (a.providerExecution !== b.providerExecution || a.publicAvailability.date !== b.publicAvailability.date) return;
-    return { first: new Date(a.providerObservedAt), last: newer.observedAt, readAt: new Date(b.providerObservedAt) };
+    const times = independentOutdoorReadTimes(older, newer);
+    if (!times) return;
+    return { first: new Date(times.firstAt), last: newer.observedAt, readAt: new Date(times.secondAt) };
   }
   if (!newer.offeringId || !source || source.courseId !== newer.courseId ||
       source.lastFailureAt && source.lastFailureAt >= older.observedAt) return;

@@ -230,6 +230,8 @@ describe("outdoor recovery",()=>{
     expect(repeatOutdoorProof([c,a,b],"a")).toBe(true);
     for(const change of [{message:"Booking for tomorrow"},{courseId:"b"},{outcome:"FETCH_FAILED"},
       {teeSearchId:"other"},{automationRunId:b.automationRunId},{automationRun:{...c.automationRun,status:"RUNNING"}},
+      {rawSummary:{...c.rawSummary,providerExecution:"RUNNABLE_PROVIDER_CHECK"}},
+      {rawSummary:{...c.rawSummary,publicAvailability:{...c.rawSummary.publicAvailability,date:"2026-12-28"}}},
       {rawSummary:b.rawSummary},{rawSummary:null},{rawSummary:{...c.rawSummary,reservationsPaused:true}},
       {rawSummary:{...c.rawSummary,providerObservedAt:new Date(now+3000).toISOString()}},
       {rawSummary:{...c.rawSummary,bookingWindow:{opensAt:"2026-12-27T15:00:00Z"}}},{outcome:"MATCH_FOUND"}])

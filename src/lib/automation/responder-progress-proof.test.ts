@@ -98,7 +98,10 @@ it("corroborates legacy outdoor timestamp receipts with distinct completed produ
     providerObservedAt:p.observedAt.toISOString(),publicAvailability:{date:"2026-12-27",
       confirmedAt:p.observedAt.toISOString(),times:[{startsAt:"2026-12-27T15:00:00.000Z"}]}}}));
   expect(verifyRecoveryReceipt(record,t,reader)?.signedOpeningSearch).toBe("search");
-  expect(verifyRecoveryReceipt(record,t,[reader[0],probes[1]])?.signedOpeningSearch).toBeUndefined();
+  expect(verifyRecoveryReceipt(record,t,[reader[0],probes[1]])).toBeNull();
+  const changedDay={...reader[1],rawSummary:{...reader[1].rawSummary,
+    publicAvailability:{...reader[1].rawSummary.publicAvailability,date:"2026-12-28",times:[{startsAt:"2026-12-28T15:00:00.000Z"}]}}};
+  expect(verifyRecoveryReceipt(record,t,[reader[0],changedDay])).toBeNull();
   expect(verifyRecoveryReceipt({...record,startedAt:new Date(t+10)},t,probes)?.courseId).toBe("course");
   expect(verifyRecoveryReceipt(record,t)).toBeNull();
   for(const patch of [{automationRunId:"check0"},{runtimeVersion:"old"},{outcome:"FETCH_FAILED"},

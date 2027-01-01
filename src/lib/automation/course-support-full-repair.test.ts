@@ -10,6 +10,15 @@ it("shows a claimed calendar reader to its live owner without expanding eligibil
   const input={directive,actionPlan,paths};
   expect(retainedContractImplementationPaths(input)).toBeNull();
   expect(retainedContractImplementationPaths({...input,ownedPacket:true})).toEqual([...paths].sort());
+  const note="docs/course-support-provider-notes/foreup.md";
+  const claimed={...input,paths:[...paths,note],ownedRuntimeFamily:"FOREUP" as const};
+  expect(retainedContractImplementationPaths({...claimed,ownedPacket:true})).toEqual([...claimed.paths].sort());
+  const adapter=["src/lib/adapters/foreup.ts"];
+  expect(retainedContractImplementationPaths({...claimed,paths:[...adapter,note]})).toBeNull();
+  for(const extra of [note,"docs/course-support-provider-notes/FOREUP.md","docs/course-support-provider-notes/teequest.md",
+    "docs/course-support-provider-notes/../foreup.md","docs/course-support-provider-notes/README.md"]) {
+    expect(retainedContractImplementationPaths({...claimed,ownedPacket:true,paths:[...adapter,note,extra]})).toBeNull();
+  }
   for(const path of ["../content.js","options.js","config.json","nested/public-sheet-reader.js","manifest.json/other.js"]) {
     expect(retainedContractImplementationPaths({...input,ownedPacket:true,paths:[...paths,"tools/local-chrome-reader/"+path]})).toBeNull();
   }

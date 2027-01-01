@@ -1,9 +1,9 @@
 import { Prisma } from "@prisma/client";
 import {countySites} from "./outdoor-county-sites";
-import { inOverrunWindow } from "./responder-progress";
+import { inOverrunWindow, maxSampleGap } from "./responder-progress";
 import { sourceReviewDue, watchDuringSourceRefresh, type Attempt, type Review } from "./outdoor-recovery";
 import { z } from "zod";
-import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
+import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourcePlanMaxAge, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
 
 // A dated observation of the public source. This is never a monitoring proof,
 // a change of access rights or permission to close the underlying incident.
@@ -274,4 +274,61 @@ export async function observedSourceLimits(db:Store, courses:Current[], now:Date
   if(!plan)return null;
   const verified=await observedWatchPlans(db,currentPlans(plan,courses),courses);
   return Array.from(verified.values(),w=>idFor(w.courseId,w.checked));
+}
+
+// Two good endpoints can hide an expired watch or a sweep that dropped a
+// course. Only the scheduled observer reads the intervening plans. Keep
+// today's coverage independent of whether this interval can be proved.
+export async function observedSourceInterval(db:Store,courses:Current[],
+    previous:{checked:number;watchedLimits?:string[]},limits:string[],now:Date) {
+  const from=previous.checked, prior=previous.watchedLimits;
+  if(!prior || !Number.isSafeInteger(from) || !(from<+now && +now-from<=maxSampleGap) ||
+      prior.length!==limits.length || limits.length>27 ||
+      new Set(prior).size!==prior.length || new Set(limits).size!==limits.length)return false;
+  if(!limits.length)return true;
+  // A 32-minute lookback can touch five ten-minute slots. Each can have
+  // a running, settled and deferred plan. Do not truncate a longer history.
+  const limit=15;
+  const history=await db.automationRun.findMany({where:{promptVersion:outdoorWatchVersion,
+    status:"COMPLETED",outcome:"source_watch_planned",startedAt:{gt:new Date(from-sourcePlanMaxAge),lte:now}},
+    orderBy:[{startedAt:"desc"},{id:"desc"}],take:limit+1,
+    select:{startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
+  if(history.length>limit)return false;
+  const anchor=history.findIndex(r=>+r.startedAt<=from);
+  if(anchor<0 || +history[anchor].startedAt===history[anchor+1]?.startedAt.getTime())return false;
+  const versions=new Map(courses.map(c=>[c.id,c.updatedAt]));
+  const required=new Map<string,WatchPlan[]>();
+  let ids:Set<string>|undefined;
+  for(let i=0;i<=anchor;i++) {
+    const row=history[i];
+    // A replacement takes effect at its own timestamp. The prior schedule
+    // must cover every millisecond up to, but excluding, that instant.
+    const through=i===0 ? +now : +history[i-1].startedAt-1;
+    if(!row.completedAt || +row.completedAt!==+row.startedAt || !release.test(row.runtimeVersion??""))return false;
+    const plan=checkedSourceWatches(row,new Date(through));
+    if(!plan)return false;
+    const covered=currentPlans(plan,courses);
+    ids??=new Set(covered.keys());
+    if(covered.size!==limits.length)return false;
+    for(const watch of covered.values()) {
+      const key=idFor(watch.courseId,watch.checked);
+      if(!ids.has(watch.courseId) || (i===0 && !limits.includes(key)) || (i===anchor && !prior.includes(key)))return false;
+      const checks=required.get(key)??[];
+      checks.push(watch);
+      required.set(key,checks);
+    }
+  }
+  // Repeated schedules can share a receipt, never a changed expiry or
+  // revision. Revalidate every reference with one indexed read.
+  const rows=await db.automationRun.findMany({where:{id:{in:[...required.keys()]},promptVersion:sourceEvidenceVersion,
+    status:"COMPLETED",outcome:"source_observed"},select:{id:true,startedAt:true,completedAt:true,runtimeVersion:true,audit:true}});
+  for(const row of rows) {
+    const checks=required.get(row.id);
+    if(!checks || !checks.every(w=>{
+      const updated=versions.get(w.courseId);
+      return updated && matchesObservation(row,w,updated);
+    }))return false;
+    required.delete(row.id);
+  }
+  return !required.size;
 }

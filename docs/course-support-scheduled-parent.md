@@ -61,6 +61,14 @@ An unavailable evidence store cannot publish an empty schedule. The previous
 schedule still ages out after 16 minutes. None of these checks earns
 monitoring credit.
 
+Before extending the seven-day record, the scheduled observer checks the
+source plan active at the last report and every replacement through this
+report. Each watched course needs a matching observation and an unexpired
+deadline until the next plan takes over. If a course drops out, evidence is
+missing or coverage changes without a proven overlap, keep today's counts
+and start a new interval at the current healthy report. The operator page
+reads that result without querying the intervening plans.
+
 After the original reports, remaining reads on each page go to due
 Connecticut sites first. A phone button can coexist with a public calendar.
 Check the named course and any explicitly linked public membership or rates
@@ -171,6 +179,9 @@ the stopped responder test and its linked expired check only. A previous
 calendar can guide research, but the official course link must match again.
 Require a new signed, dated read before starting a delivery-free test.
 Only two independent successful monitoring checks count as a repair.
+Both outdoor checks must cover the same course, search, release, play
+date and reader type. A switch between the server and Chrome needs a
+fresh pair before the operator can credit that repair.
 When a new, signed Noteefy check reports an access notice, the operator
 page shows the next review 12 hours after the reader claimed the job.
 The scheduler verifies the latest job against the database clock and can

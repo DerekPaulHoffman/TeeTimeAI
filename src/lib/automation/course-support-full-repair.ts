@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import type { KnownProviderFamily } from "./provider-capabilities";
 import { readPersistedCourseSupportSearchExecutionFence } from "./course-support-search-execution-fence";
 
 /** A failed reader is an engineering mission, not a succession of verifier
@@ -97,8 +98,13 @@ export function retainedContractImplementationPaths(input: {
   // Only the live owner's packet can include its already-claimed reader
   // files. Keep stopped-worker continuation on the original path policy.
   ownedPacket?: boolean;
+  // Supplied only for a live owner with a claimed runtime implementation.
+  ownedRuntimeFamily?: KnownProviderFamily;
 }) {
   const { directive, actionPlan, paths } = input;
+  const familyNote = input.ownedPacket === true && input.ownedRuntimeFamily
+    ? `docs/course-support-provider-notes/${input.ownedRuntimeFamily.toLowerCase().replaceAll("_", "-")}.md`
+    : null;
   if (directive?.reason !== "IMPLEMENTATION_REQUIRED" || directive.workMode !== "IMPLEMENT_REUSABLE_SUPPORT" ||
       directive.playbookStage !== "OFFICIAL_IDENTITY" || directive.requiresImplementationPath !== true ||
       directive.allowUnchangedRuntime !== false || actionPlan?.primaryAction !== "IMPLEMENT_REUSABLE_SUPPORT" ||
@@ -109,7 +115,8 @@ export function retainedContractImplementationPaths(input: {
       !Array.isArray(paths) || paths.length < 1 || paths.length > 32 ||
       !paths.every((path): path is string => typeof path === "string" && path.length <= 300 &&
         (/^(?:src|scripts|tests)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:ts|tsx|mjs|js)$/u.test(path) ||
-          (input.ownedPacket===true && /^tools\/local-chrome-reader\/(?:[a-z]+(?:-[a-z]+)*-reader\.js|(?:official-source-)?content\.js|background\.js|manifest\.json)$/u.test(path)))) ||
+          (input.ownedPacket===true && /^tools\/local-chrome-reader\/(?:[a-z]+(?:-[a-z]+)*-reader\.js|(?:official-source-)?content\.js|background\.js|manifest\.json)$/u.test(path)) ||
+          (paths.length > 1 && path === familyNote))) ||
       new Set(paths.map(path => path.toLowerCase())).size !== paths.length) return null;
   return paths.slice().sort();
 }

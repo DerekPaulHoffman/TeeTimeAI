@@ -209,6 +209,22 @@ it("interrupts unattended acceptance while never-repaired venues remain unverifi
   expect(countRecoveries([{kind:"outdoor",proof:null,healthy:false}],t).regressions).toBe(0);
   expect(countRecoveries([{kind:"outdoor",proof:null,firstRepair:t-1000,healthy:true}],t).regressions).toBe(1);
 });
+it("restarts a healthy report after an unproved source interval without losing verified counts",()=>{
+  const at=(checked:number,sourceCoverageSince?:number)=>({...tick(checked),sourceCoverageSince,outdoor:26,
+    venueCoverage:{...roster,outdoor:roster.outdoor.slice(1),calendarReads:[]},
+    watchedLimits:["outdoor-source-observation-v1-"+roster.outdoor[0]+"-"+(checked-60000)]});
+  const first=sampleSchema.parse(measure(at(t,t),null));
+  const second=t+600000;
+  expect(measure(at(second,t),first)).toMatchObject({since:t,samples:2});
+  for(const from of [undefined,second,t-1,t+1]) {
+    const restart=sampleSchema.parse(measure(at(second,from),first));
+    expect(restart).toMatchObject({outdoor:26,simulators:8,interruptions:[],since:second,samples:1,
+      restartReason:"Outdoor source coverage unconfirmed between reports"});
+  }
+  expect(measure(at(second,t),{...first,sourceCoverageSince:undefined}).since).toBe(second);
+  const renewed=measure(at(second,second),first);
+  expect(measure(at(second+600000,second),renewed)).toMatchObject({since:second,samples:2});
+});
 it("requires exact roster membership and accepts each watched limit once without counting it as a repair",()=>{
   const watch=(id:string,at=t-60000)=>"outdoor-source-observation-v1-"+id+"-"+at;
   const entries=[
@@ -216,7 +232,8 @@ it("requires exact roster membership and accepts each watched limit once without
     ...roster.simulators.map(id=>({id,kind:"simulator" as const,proof:t-1000,healthy:true})),
   ];
   const watchedLimits=roster.outdoor.map(id=>watch(id));
-  const input={...tick(),...countRecoveries(entries,t),watchedLimits,...accountForVenues(roster,entries,[],t,watchedLimits)};
+  const input={...tick(),...countRecoveries(entries,t),watchedLimits,sourceCoverageSince:t,
+    ...accountForVenues(roster,entries,[],t,watchedLimits)};
   const venue={id:roster.simulators[0],kind:"SIMULATOR",active:true,publicAccessStatus:"PUBLIC",monitoringMode:"AUTOMATIC",
     publicCalendar:null,supportedDurationsMinutes:[60],monitoringRevision:5} as unknown as CourseOffering & {publicCalendar:null};
   const rechecking=entries.map(e=>e.id===venue.id?{...e,pendingValidation:true}:e);

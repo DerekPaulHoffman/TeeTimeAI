@@ -86,7 +86,8 @@ export const sampleSchema = z.object({
   cohort:z.string(), checked:z.number(), since:z.number().nullable(), samples:z.number().int(),
   dispatch:z.number(), chrome:z.number(), calendars:z.number(),
   interveningDispatches:z.array(z.number().int().positive()).max(4).optional(),
-  restartReason:z.enum(["Missing dispatch evidence","Missed progress report","Chrome reader build changed"]).optional(),
+  restartReason:z.enum(["Missing dispatch evidence","Missed progress report","Chrome reader build changed",
+    "Outdoor source coverage unconfirmed between reports"]).optional(),
   worktrees:z.number().int(), freeGB:z.number(), removed:z.number().int(),
   interruptions:z.array(z.string()), outdoor:z.number(), simulators:z.number(), today:z.number(), week:z.number(),
   reviewedOutdoor:z.number(), reviewedSimulators:z.number(), regressions:z.number(),
@@ -113,6 +114,7 @@ export const sampleSchema = z.object({
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
+  sourceCoverageSince:z.number().int().positive().optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),
   venueCoverage:venueCoverage.optional(),
   // Prior repairs waiting on fresh proof. These are never part of the
@@ -305,9 +307,15 @@ export function measure(input: Omit<Progress,"since"|"samples"|"interruptions"|"
     previous.readerDeviceDigest===sample.readerDeviceDigest && !!previous.readerBuildId && !!sample.readerBuildId &&
     (previous.readerBuildId===sample.readerBuildId ||
       !!sample.readerUpgradeId && previous.readerUpgradeId!==sample.readerUpgradeId);
-  const continuous=comparable && reportCovered && dispatchCovered && sameReader;
+  // A fresh schedule can restore coverage now without proving the time
+  // before it. Older reports never checked for gaps between source plans.
+  const sourcesCovered=(!previous?.watchedLimits?.length && !sample.watchedLimits?.length) ||
+    (previous?.sourceCoverageSince!==undefined && previous.sourceCoverageSince<=previous.checked &&
+      sample.sourceCoverageSince===previous.checked);
+  const continuous=comparable && reportCovered && dispatchCovered && sameReader && sourcesCovered;
   const restartReason:Progress["restartReason"]=!interruptions.length && comparable && !continuous
-    ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" : "Chrome reader build changed"
+    ? !reportCovered ? "Missed progress report" : !dispatchCovered ? "Missing dispatch evidence" :
+      !sameReader ? "Chrome reader build changed" : "Outdoor source coverage unconfirmed between reports"
     : undefined;
   const since = interruptions.length ? null : continuous ? previous.since : checked;
   const priorObservation=previous?.evidenceVersion===6 && (attested || !previous.since)?previous.priorObservation:

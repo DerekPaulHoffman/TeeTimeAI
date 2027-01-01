@@ -154,6 +154,7 @@ import {
   classifyProviderFailure,
   getProviderReadinessFailure,
   isExactSourceMissingProviderState,
+  KNOWN_PROVIDER_FAMILIES,
   resolveProviderCapability,
   resolveProviderDiscoveryIdentity,
   SOURCE_CONFLICT_PROVIDER_FAMILY,
@@ -7405,7 +7406,7 @@ export async function getCourseSupportBatchPacket(input: {
   // original lease. This projection cannot add paths or grant source access.
   const contractEntry = batch.incidents.length === 1 ? batch.incidents[0] : null;
   const contractSummary = asJsonObject(batch.summary);
-  const contractClaim = batch.status === "IMPLEMENTING" && batch.releaseSha === null && !contractSummary.releaseProvenance &&
+  const contractClaim = batch.leaseExpiresAt > now && batch.status === "IMPLEMENTING" && batch.releaseSha === null && !contractSummary.releaseProvenance &&
     remediationDirective?.reason === "IMPLEMENTATION_REQUIRED" && contractEntry?.result === "PENDING" &&
     contractEntry.postProbeId === null && contractEntry.verifiedAt === null && contractEntry.verificationRequests.length === 0 &&
     hasNoRepairExecution({ ...batch, result: contractEntry.result, summary: contractSummary }) &&
@@ -7417,7 +7418,9 @@ export async function getCourseSupportBatchPacket(input: {
   const retainedContractPaths = contractClaim && contractClaim.failureFingerprint === batch.failureFingerprint &&
     contractEntry && contractClaim.providerSnapshotFingerprint === buildCourseSupportProviderSnapshotFingerprint(contractEntry.course)
     ? retainedContractImplementationPaths({ directive: remediationDirective, actionPlan: contractClaim.actionPlan,
-        paths: contractSummary.plannedPaths, ownedPacket:true }) : null;
+        paths: contractSummary.plannedPaths, ownedPacket: true,
+        ownedRuntimeFamily: hasRuntimeBearingCourseSupportPath(readBatchPlannedPaths(batch.summary))
+          ? KNOWN_PROVIDER_FAMILIES.find(family => family === batch.providerFamilyKey) : undefined }) : null;
   const { discoveryEngineeringContext } = await import("@/lib/course-discovery/engineering-repair");
   const discoveryEngineeringContexts = new Map(await Promise.all(batch.incidents.map(async entry => [entry.id,
     await discoveryEngineeringContext(prisma, { courseId: entry.course.id }, entry.incident.id, now)] as const)));

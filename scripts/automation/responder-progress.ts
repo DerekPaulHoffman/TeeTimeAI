@@ -14,7 +14,7 @@ import { assessWorkerHealth } from "@/lib/automation/responder-worker-health";
 import { recentSimulatorChecks, restoredRevalidation, revalidationVersion } from "@/lib/automation/simulator-revalidation-observation";
 import {loadRecurringHistory,recurringHistorySince,recurringIntervalCovered} from "@/lib/automation/responder-progress-recurring";
 import {readOwnerGapsSince} from "@/lib/automation/responder-progress-owner-gaps";
-import { deferredSourceSchedule, observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
+import { deferredSourceSchedule, observedSourceInterval, observedSourceLimits, waitForOutdoorSchedule } from "@/lib/automation/outdoor-source-evidence";
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { currentOpeningSearches } from "@/lib/automation/outdoor-opening-check";
 import { outdoorVerificationWhere } from "@/lib/automation/outdoor-verification-owner";
@@ -184,6 +184,9 @@ async function main(){
     return ids.filter(id=>rows.some(r=>r.id===id && Date.parse(r.checked)>=+start && Date.parse(r.checked)<=checked)).length;
   };
   const watchedLimits=await observedSourceLimits(prisma,outdoor,new Date(checked)).catch(()=>null);
+  const sourceCoverageSince=previous && watchedLimits &&
+    await observedSourceInterval(prisma,outdoor,previous,watchedLimits,new Date(checked)).catch(()=>false)
+      ? previous.checked : checked;
   const classifiedOutdoor=outdoor.filter(o=>o.supportIncident?.status==="RESOLVED" &&
     ["DIRECT_BOOKING_CLASSIFIED","IDENTITY_CLASSIFIED","TECHNICAL_LIMITATION_CLASSIFIED","HUMAN_VERIFIED_TECHNICAL_LIMITATION"]
       .includes(o.supportIncident.resolution??"")).length;
@@ -195,7 +198,7 @@ async function main(){
     readerDeviceDigest:readerGaps.readerDeviceDigest,readerUpgradeId:readerGaps.readerUpgradeId,
     readerTransitionIds:readerGaps.readerTransitionIds,
     ...(readerGaps.gapId?{readerGapLastId:readerGaps.gapId}:{}),
-    classifiedOutdoor,...(watchedLimits ? {watchedLimits,
+    classifiedOutdoor,...(watchedLimits ? {watchedLimits,sourceCoverageSince,
       unverifiedOutdoor:outdoor.length-totals.outdoor-classifiedOutdoor-watchedLimits.length} : {}),
     workerEvidenceAvailable:!!workers,...(workers?{overdueWorkers:workers.overdue}:{}),
     ...(workers?.ownerReviewCourses?{ownerReviewCourses:workers.ownerReviewCourses}:{}),

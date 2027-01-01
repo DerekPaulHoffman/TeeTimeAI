@@ -74,6 +74,11 @@ Open the official page and inspect its visible navigation and safe booking contr
 
 ### Keep the first implementation lease current
 
+Claim the runtime source before adding a provider note to an implementation.
+For reusable findings, claim only the exact filename for the registered
+provider family. The live packet includes this note with the source paths.
+A note alone cannot extend a lease or restart a stopped assignment.
+
 For an ordinary outdoor `IMPLEMENTATION_REQUIRED` assignment at `OFFICIAL_IDENTITY` with exactly `IMPLEMENT_REUSABLE_SUPPORT` and `INSPECT_PROVIDER_CONTRACT`, use the following steps from the first edit. Follow the existing production wrapper with your original native identity. After the final successful path claim, after each added path and after every renewal, read `packet --batch-ref <batch-ref>`. Require `ready`, the same batch, source, cycle and action plan, and `retainedContractPaths` matching exactly the files you successfully claimed. Require a future `ownedLeaseSnapshotAt` equal to the latest successful claim or heartbeat's `leaseExpiresAt`. Check these again before committing. This grants no further inspection.
 
 Before each edit and each offline test wait, compare UTC now to `renewal.checkAt`. Bound the initial yield and every poll of the same test handle to the smaller of `renewal.nextPollMs` and the time left to that check. At the check, while actively working under a live lease, use a single `heartbeat --batch-ref <batch-ref> --status IMPLEMENTING` and validate the new packet as above. Require `ready`, `heartbeatRecorded=true`, `status=IMPLEMENTING`, `releaseSha=null` and a new future expiry. These two sequential maintenance commands are the only exception to the waiting rule during a credential-free offline test. Never overlap protected commands or restart the test, and never renew while idle. Stop work on `STOP`, expired or uncertain timing, missing evidence, any mismatch or an ambiguous operation. Preserve the existing handles and ownership. Do not repeat a heartbeat or attempt recovery to resolve uncertainty.

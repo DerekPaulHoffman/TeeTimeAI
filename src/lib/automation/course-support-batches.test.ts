@@ -114,6 +114,7 @@ import {
   parseAutomationPlaybookLedger,
 } from "./course-monitoring-playbook";
 import { buildProviderFailureFingerprint } from "./provider-capabilities";
+import { contractRenewalTiming } from "./course-support-lease-watch";
 import { runCourseSupportVerificationWatch } from "./course-support-verification-watch";
 import { persistOwnedCourseSupportBrowserPlaybookStages } from "./course-support-browser-stages";
 import { buildCourseSupportClaimActionPlan } from "./course-support-action-plan";
@@ -22100,9 +22101,10 @@ describe("course-support batch ordinals", () => {
     };
   }
 
-  it("returns only the retained contract paths under the current owner, lease, plan and source", async () => {
+  function ownedContractPacket(family = "SOURCE_MISSING") {
     const batch = sourceSearchBatch();
     const entry = batch.incidents[0];
+    entry.incident.providerFamilyKey = entry.course.providerFamilyKey = family;
     const route = { workMode: "IMPLEMENT_REUSABLE_SUPPORT", strategyAction: "REPAIR_PROVIDER_ADAPTER", playbookStage: "OFFICIAL_IDENTITY" };
     Object.assign(batch, { reference: "batch-ref", createdAt: now, status: "IMPLEMENTING", releaseSha: null, deployedAt: null,
       recheckDispatchStartedAt: null, providerFamilyKey: entry.incident.providerFamilyKey, failureFingerprint: entry.incident.failureFingerprint });
@@ -22116,7 +22118,51 @@ describe("course-support batch ordinals", () => {
     Object.assign(directive.attempts[0], { reason: directive.reason, approach: route, actionPlan: { schemaVersion: 1, route,
       primaryAction: route.workMode, allowedActions: [route.workMode, "INSPECT_PROVIDER_CONTRACT"] } });
     prismaMocks.batchFindFirst.mockResolvedValue(batch);
-    const read = () => getCourseSupportBatchPacket({ batchId: "batch-1", leaseToken: "lease-1", ownerThreadId: "owner-thread", now });
+    const read = (at = now) => getCourseSupportBatchPacket({ batchId: "batch-1", leaseToken: "lease-1", ownerThreadId: "owner-thread", now: at });
+    return { batch, paths, verificationRequests, read };
+  }
+
+  it("keeps a claimed provider note in the live contract packet through renewal", async () => {
+    const { batch, paths, read } = ownedContractPacket("GOLF_WITH_ACCESS");
+    const note = "docs/course-support-provider-notes/golf-with-access.md";
+    paths.push(note);
+    const check = async (at: number) => {
+      const packet = await read(new Date(at));
+      expect(packet).toMatchObject({ outcome: "ready", retainedContractPaths: [note, paths[0]],
+        ownedLeaseSnapshotAt: batch.leaseExpiresAt.toISOString() });
+      if (packet.outcome !== "ready" || !packet.retainedContractPaths?.length) throw Error("Missing owned paths");
+      expect(contractRenewalTiming(packet.ownedLeaseSnapshotAt, at)).toMatchObject({
+        action: "CHECK_BEFORE_WAIT", checkAt: new Date(at + 180_000).toISOString(),
+      });
+    };
+    await check(+now);
+    batch.leaseExpiresAt = new Date(+batch.leaseExpiresAt + 180_000);
+    await check(+now + 180_000);
+    expect(prismaMocks.batchUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not project other notes, expired claims or notes without an implementation", async () => {
+    const note = "docs/course-support-provider-notes/foreup.md";
+    for (const family of ["SOURCE_MISSING", "SOURCE_CONFLICT", "foreup.example", "TEEQUEST"]) {
+      const { paths, read } = ownedContractPacket(family);
+      paths.push(note);
+      expect(await read()).not.toHaveProperty("retainedContractPaths");
+    }
+    const { batch, paths, read } = ownedContractPacket("FOREUP");
+    paths.push(note);
+    batch.leaseExpiresAt = now;
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+    batch.leaseExpiresAt = new Date(+now + 900_000);
+    paths[0] = "src/lib/adapters/foreup.test.ts";
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+    paths.shift();
+    expect(await read()).not.toHaveProperty("retainedContractPaths");
+    prismaMocks.batchFindFirst.mockResolvedValue(null);
+    expect(await read()).toMatchObject({ outcome: "recovery_required" });
+  });
+
+  it("returns only the retained contract paths under the current owner, lease, plan and source", async () => {
+    const { paths, verificationRequests, read } = ownedContractPacket();
     expect(await read()).toMatchObject({ outcome: "ready", retainedContractPaths: paths });
     expect(prismaMocks.batchFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
       leaseToken: "lease-1", ownerThreadId: "owner-thread", leaseExpiresAt: { gte: now } }) }));
