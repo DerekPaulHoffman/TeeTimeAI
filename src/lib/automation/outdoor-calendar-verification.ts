@@ -337,7 +337,7 @@ function inspectMarkup(html: string, base: string, name: string,
         if(controls?.instructions && teeItUpFacilityUrl.test(url) &&
             node.attrs.some(a=>a.name==="onclick" || a.name==="download"))controls.ambiguous=true;
         if(controls?.county && (teeQuestCalendar.test(url) || countyBookingButton.test(text)) &&
-            ((teeQuestCalendar.test(url) && href!==url) || node.attrs.some(a=>a.name==="onclick" || a.name==="download" ||
+            ((teeQuestCalendar.test(url) && href!==url) || node.attrs.some(a=>a.name.startsWith("on") || a.name==="download" ||
               ((a.name==="aria-label" || a.name==="title") && !countyBookingButton.test(a.value.trim())))))
           controls.ambiguous=true;
         if(controls && (teeItUpFacilityUrl.test(url) || /\btee times?\b/iu.test(text)) &&
@@ -586,7 +586,7 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
 }
 
 const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
-const countyBookingButton = /^(?:(?:book|reserve) (?:a )?tee times?|tee times)$/i;
+const countyBookingButton = /^(?:(?:book|reserve|find|view) (?:a |your |online )?|online )?tee times?$/i;
 type OfficialPage = { html: string; finalUrl: string };
 
 function reviewedCountyPath(value: string) {
@@ -607,7 +607,8 @@ async function countyTeeQuestSource(course: Venue, initial: OfficialPage, initia
     const facts = inspectMarkup(page.html, page.finalUrl, course.name, controls);
     if (controls.ambiguous || facts.headings.length !== 1 ||
         facts.titles.some(t => /\bgolf (?:course|club)$/i.test(t) && normalize(t) !== normalize(course.name)) ||
-        restrictedPlay(facts.text) || /\b(?:sign[- ]?in|log[- ]?in|account required|captcha|verify you are human)\b/i.test(facts.text) ||
+        restrictedPlay(facts.text) || calendarAccessNotice(facts.text) ||
+        /\b(?:sign[- ]?in|log[- ]?in|account required)\b/i.test(facts.text) ||
         facts.links.some(l => driverSignIn.test(l.url))) return;
     const hints = outdoorSourceHints({
       linkCandidates: facts.links, observedUrls: facts.frames, finalUrl: page.finalUrl, visibleText: facts.text,
@@ -617,12 +618,16 @@ async function countyTeeQuestSource(course: Venue, initial: OfficialPage, initia
     // Hidden or disabled alternatives can veto this page, but only an
     // enabled, visible control can attest to the selected destination.
     const all = depth ? inspectPage(page.html,page.finalUrl,course.name) : initialFacts;
+    if (competingCalendar(all,url)) return;
     const destinations = new Set(teeTimeDestinations(all.links));
     const links = all.links.filter(link => destinations.has(link.url) ||
       /^(?:book|reserve) (?:now|online)$/i.test(link.label) ||
       ["bookateetime.teequest.com","spokanecounty.szenconnect.com"].includes(new URL(link.url).hostname));
-    const button = links.length===1 && links[0].url===url && countyBookingButton.test(links[0].label) &&
-      facts.links.some(l => l.url===url && countyBookingButton.test(l.label));
+    // Header and footer links may repeat. Match every raw control to its
+    // visible counterpart so one good link cannot mask a disabled copy.
+    const visible = facts.links.filter(link => link.url===url && countyBookingButton.test(link.label));
+    const button = links.length>0 && links.length===visible.length &&
+      links.every((link,i) => link.url===url && link.label===visible[i].label);
     // Ignore static assets only. Unknown frames, even when filtered out as
     // discovery hints, must not compete with a verified calendar.
     const frames = all.frames.filter(src => !/^https:\/\/[^/?#@]+\/(?:[^/?#]+\/)*(?:script|[^/?#]+\.(?:js|css))$/i.test(src));

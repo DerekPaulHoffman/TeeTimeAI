@@ -125,6 +125,32 @@ export async function readCityAlternate(sweep:Sweep,venue:Venue,contact:CityWind
   if(date && !signal?.aborted)return sweep(venue,date,signal);
 }
 
+export type CityAlternateReview={
+  id:string; emptyDay:string; contact:CityWindows; read:(signal:AbortSignal)=>Promise<void>;
+};
+
+// A search has one date. Keep a sibling's original deadline when tomorrow
+// already has a batch, so the next rotation can check it afresh. A failed
+// ticket write by itself does not occupy that batch. Never carry a ticket,
+// a provider response, or permission to read across rotations.
+export async function reviewCityAlternates(reviews:CityAlternateReview[],primaryScheduled:boolean,
+    enabled:()=>boolean) {
+  const pending:string[]=[];
+  if(!reviews.length)return pending;
+  const deadline=AbortSignal.timeout(20000);
+  for(const review of reviews) {
+    if(!cityAlternateDate(review.emptyDay,new Date(),review.contact))continue;
+    if(primaryScheduled || deadline.aborted || !enabled()) {
+      pending.push(review.id);
+      continue;
+    }
+    // Eight courses can share the directory. Give each one a turn.
+    try { await review.read(AbortSignal.any([deadline,AbortSignal.timeout(2300)])); }
+    catch { console.warn("Second municipal date unconfirmed."); }
+  }
+  return pending;
+}
+
 function telephone(value:unknown) {
   if(typeof value!=="string" || !/^\+?[\d ().-]{10,28}$/.test(value))return;
   const digits=value.replace(/\D/g,"").replace(/^1(?=\d{10}$)/,"");

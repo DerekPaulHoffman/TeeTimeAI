@@ -24,7 +24,8 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,readCityAlternate,retryCityHandoff,saveCityObservation,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {cityCalendarSweep,cityContact,readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
+  type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
@@ -361,7 +362,7 @@ async function main() {
   const runnable=[...direct];
   const countyRead=countyPortalSweep();
   const citySweep=cityCalendarSweep();
-  const secondDates:Array<(signal:AbortSignal)=>Promise<void>>=[];
+  const secondDates:CityAlternateReview[]=[];
   const cityDate=new Date(plannedAt.toISOString().slice(0,10)+"T00:00:00Z");
   cityDate.setUTCDate(cityDate.getUTCDate()+1);
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
@@ -404,10 +405,10 @@ async function main() {
             };
             const primary=await citySweep(place,cityDate);
             await record(primary);
-            if(primary.status==="NO_OPENINGS")secondDates.push(async signal=>{
+            if(primary.status==="NO_OPENINGS")secondDates.push({id:c.id,emptyDay:primary.day,contact,read:async signal=>{
               const next=await readCityAlternate(citySweep,place,contact,primary,new Date(),signal);
               if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary.day);
-            });
+            }});
           }).catch(()=>{
             console.warn("Alternate course website unconfirmed",venue.name);
             return false;
@@ -466,18 +467,9 @@ async function main() {
     }
     if(!confirming)runnable.push(c);
   }
-  // Only spare capacity can look beyond tomorrow. Never mix dates, change
-  // another venue's target, or replace a successful primary observation
-  // with a transport failure. The provider directory is reused for this tick.
-  if(!runnable.length && !cityWaiting.size && secondDates.length) {
-    const deadline=AbortSignal.timeout(20000);
-    for(const read of secondDates) {
-      if(!enabled() || deadline.aborted)break;
-      // Even eight sibling courses can each get a turn within the budget.
-      await read(AbortSignal.any([deadline,AbortSignal.timeout(2300)]))
-        .catch(()=>console.warn("Second municipal date unconfirmed."));
-    }
-  }
+  // Only a completed review can renew the directory cooldown. Carry over
+  // uninspected courses just like overflow from the five-course limit.
+  for(const id of await reviewCityAlternates(secondDates,runnable.length>0,enabled))cityWaiting.add(id);
   let failed=false;
   let verifiedSearch:string|null=null;
   if(runnable.length) {

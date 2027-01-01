@@ -207,7 +207,8 @@ describe("county TeeQuest calendars", () => {
   }
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it.each(["Reserve a Tee Time","Reserve Tee Times","Tee Times"])("requires fresh named evidence behind %s",async label=>{
+  it.each(["Reserve a Tee Time","Reserve Tee Times","Tee Times","Book Your Tee Time","Find Tee Times","View Tee Times",
+    "Online Tee Times"])("requires fresh named evidence behind %s",async label=>{
     const link=direct.replace("Book Tee Times",label);
     for(const first of [heading+link,heading+button.replace("Book Tee Times",label)]) {
       const providerPage=provider.replace("2210 E Hangman","2210 East Hangman");
@@ -219,6 +220,32 @@ describe("county TeeQuest calendars", () => {
     expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
     expect(conflict).not.toHaveBeenCalled();
   });
+
+  it("accepts repeated visible county buttons for one destination and verifies the provider only once", async () => {
+    const controls = heading + direct + direct + direct.replace("Book Tee Times","View Tee Times");
+    for (const linked of [false,true]) {
+      const transport = stub(linked ? heading + button + button : controls,controls);
+      expect(await proveOutdoorCalendar(course,date)).toMatchObject({
+        sourceUrl: linked ? child : course.website, bookingUrl:url, apiMetadata:{sheet:"42-1"},
+      });
+      expect(read).toHaveBeenCalledTimes(linked ? 2 : 1);
+      expect(transport.mock.calls.map(([request])=>request)).toEqual([url,search]);
+    }
+  });
+
+  it.each(["Access denied","Verify you are a human","Request blocked","Security verification","Waiting room"])(
+    "stops at a visible county notice before following the calendar or child page (%s)", async notice => {
+      for (const controls of [button,direct,frame]) {
+        const transport = stub(heading + controls + "<p>" + notice + "</p>");
+        expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(transport).not.toHaveBeenCalled();
+      }
+      const transport = stub(heading + button,heading + direct + "<p>" + notice + "</p>");
+      expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(transport).not.toHaveBeenCalled();
+    });
 
   it.each([[false,page],[true,page],[false,heading+direct],[true,heading+direct]] as const)(
     "proves the exact named, signed-out sheet on the current or linked page %#", async (linked,landing) => {
@@ -264,6 +291,11 @@ describe("county TeeQuest calendars", () => {
     direct.replace("Book Tee Times","Members Only"), direct.replace("https:",""),
     direct.replace("/42","/42?token=secret"), direct.replace("/42","/42#login"),
     direct+frame, direct+button, direct+direct.replace("/42","/43"),
+    direct+'<div hidden>'+direct+'</div>', direct+direct.replace("<a ","<a disabled "),
+    direct+direct.replace("<a ",'<a onmousedown="return false" '),
+    direct+direct.replace("Book Tee Times","Book Liberty Lake"), direct+direct.replace("<a ",'<a aria-label="Book Liberty Lake" '),
+    direct+direct.replace("Book Tee Times","Book <span hidden>Your</span> Tee Times"),
+    direct+'<a href="https://other.example/">Reserve Online Here</a>',
     direct+'<a href="https://spokanecounty.szenconnect.com/">Book Tee Times</a>',
     direct+'<a href="/other">Book Now</a>', direct+'<div hidden>'+direct.replace("/42","/43")+'</div>',
     direct+'<a href="https://other.example/tee-times" disabled>Book Tee Times</a>',
@@ -289,6 +321,8 @@ describe("county TeeQuest calendars", () => {
     page.replace("/42", "/42?token=invalid"), page.replace("https:", "http:"),
     page.replace("https://", "https://user:pass@"),
     heading + button.replace("/tee-times","https://other.example/tee-times"),
+    heading + button + '<div hidden>' + button + '</div>',
+    heading + button + button.replace("Book Tee Times","Book Liberty Lake"),
     heading + button.replace("/tee-times","/account/tee-times"), heading + button.replace("/tee-times","/tee-times?login=1"),
     heading + '<a href="/teetimes">Book a Tee Time</a>',
   ])("never follows an unsafe, hidden or competing source %#", async first => {

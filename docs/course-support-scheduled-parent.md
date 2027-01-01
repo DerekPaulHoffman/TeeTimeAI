@@ -124,6 +124,9 @@ responder checks each named course independently, including MeadowWood
 when it is present only on the larger outdoor roster. Within one sweep,
 the portal status can be shared for 30 seconds. A refusal on one course
 page never describes a sibling. A shared page alone cannot verify times.
+If a county page links to TeeQuest, several visible booking buttons may
+point to the same calendar. A hidden, disabled or conflicting button, or a
+visible access notice, stops that check before it follows the link.
 
 When more courses rotate through the daily scan than fit in its 100 rows,
 the responder keeps up to 720 comparison hashes for seven days in one
@@ -155,6 +158,10 @@ Only dated two-player openings can start verification. The verifier checks
 identity, ownership and availability again before accepting up to five
 courses. Leave excess courses due and retry a missed handoff once on the
 next rotation. Credit still requires two independent production checks.
+If tomorrow is empty, check the following day only within the course and
+offering release windows. When a course has openings tomorrow, verify that
+date first. Keep the other eligible courses due for a fresh review on the
+next rotation. Never move a different course's date or reuse a prior ticket.
 
 Noteefy can show a partially loaded account header. A missing public login
 label leaves the read unconfirmed. An explicit verification prompt stops it.

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
-import {cityCalendarSweep,cityTickets,retryCityHandoff,cityAlternateDate,cityBatchAlternate,readCityAlternate} from "./outdoor-city-calendar";
+import {cityCalendarSweep,cityTickets,retryCityHandoff,cityAlternateDate,cityBatchAlternate,readCityAlternate,
+  reviewCityAlternates} from "./outdoor-city-calendar";
 import {sourceReviewDue} from "./outdoor-recovery";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 
@@ -153,6 +154,44 @@ it("looks one day farther only after matching empty inventory and reuses the pub
     expect(await read({day:second.emptyDay,status})).toBeUndefined();
   expect(await read({day:"2027-01-01",status:"NO_OPENINGS"})).toBeUndefined();
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("keeps empty siblings due when tomorrow has openings, then checks only released dates on the next rotation",async({onTestFinished})=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  onTestFinished(()=>vi.useRealTimers());
+  vi.setSystemTime(now);
+  const next=+now+30*60000;
+  const previous={sourceReview:1 as const,fingerprint:"city",outcome:"DIRECTORY_ACCESS_NOTICE",checked:next-86400000};
+  const check=vi.fn(async(signal:AbortSignal)=>{
+    expect(signal.aborted).toBe(false);
+  });
+  const review={id:"empty",emptyDay:second.emptyDay,contact,read:check};
+  const siblings=[review,{...review,id:"sibling"},
+    {...review,id:"unreleased",contact:{...contact,bookingWindowDaysAhead:1}},
+    {...review,id:"stale",emptyDay:"2027-01-01"}];
+  const waiting=await reviewCityAlternates(siblings,true,()=>true);
+  expect(waiting).toEqual(["empty","sibling"]);
+  expect(check).not.toHaveBeenCalled();
+
+  vi.setSystemTime(+now+600000);
+  expect(sourceReviewDue(previous,next,Date.now())).toBe(true);
+  const pending=siblings.filter(r=>waiting.includes(r.id));
+  expect(await reviewCityAlternates(pending,false,()=>true)).toEqual([]);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("does not renew unvisited dates after a pause or carry their eligibility past midnight",async({onTestFinished})=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  onTestFinished(()=>vi.useRealTimers());
+  vi.setSystemTime(now);
+  const read=vi.fn(async()=>{});
+  const reviews=Array.from({length:8},(_,i)=>({id:String(i),emptyDay:second.emptyDay,contact,read}));
+  const pending=await reviewCityAlternates(reviews,false,()=>read.mock.calls.length<5);
+  expect(read).toHaveBeenCalledTimes(5);
+  expect(pending).toEqual(["5","6","7"]);
+  vi.setSystemTime(+now+86400000);
+  expect(await reviewCityAlternates(reviews,false,()=>true)).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(5);
 });
 
 it("cancels a slow second date without blocking a sibling or invalidating the directory",async()=>{
