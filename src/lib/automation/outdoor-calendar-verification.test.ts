@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { exactPublicSheet, findNamedReader, linkedClubPage, namedPublicCalendar, namedTenForeOutdoorPage, proveOutdoorCalendar } from "./outdoor-calendar-verification";
+import { exactPublicSheet, findNamedReader, linkedClubPage, namedPublicCalendar, namedTenForeOutdoorPage, noteefyCalendarLink, proveOutdoorCalendar } from "./outdoor-calendar-verification";
 
 const { read } = vi.hoisted(() => ({
   read: vi.fn<(url: string, website: string) => Promise<{finalUrl: string; html: string}>>(),
@@ -10,10 +10,40 @@ vi.mock("./search-monitoring-discovery", async importOriginal => ({
   createAddressPinnedPublicFetch: () => { throw Error("Unexpected public navigation"); },
 }));
 
+it("requires one public calendar across all dated Noteefy booking buttons",()=>{
+  const url="https://booking.noteefy.app/e/00000000-0000-4000-a000-000000000002";
+  const button=(href:string)=>({url:href,label:"Book a Tee Time"});
+  expect(noteefyCalendarLink([button(url),button(url+"?date=2024-02-29")])).toBe(url);
+  for(const other of [url+"?date=2025-02-29",url+"?date=2024-02-29&x=1",url+"#account",
+      url.slice(0,-1)+"3?date=2024-02-29"])
+    expect(noteefyCalendarLink([button(url),button(other)])).toBeNull();
+});
+
 describe("public calendars beside a telephone button",()=>{
   const site="https://town.example/",name="Town Golf Course",url="https://town.cps.golf/";
   const heading="<h1>Town Golf Course</h1>",phone='<a href="tel:+15555551212">Book Tee Times</a>';
   const button='<a href="'+url+'">Book a Tee Time</a>';
+  it.each(["Reserve a Tee Time","Reserve Tee Times"])("confirms a visible %s button for the same public CPS tenant",async label=>{
+    const reserve=button.replace("Book a Tee Time",label);
+    const html=heading+phone+reserve;
+    expect(await findNamedReader(html,site,name,read)).toEqual({family:"CPS",url});
+    expect(namedPublicCalendar(html,site,name,url)).toBe(true);
+    for(const body of [html+" Members only",html+" Online reservations are paused.",heading+phone+"<div hidden>"+reserve+"</div>",
+      html.replace(url,"https://fox.tenfore.golf/town"),html.replace(url,url+"?course=2"),
+      html.replace(label,"Member "+label),html+button.replace(url,"https://other.cps.golf/"),
+      html.replace("Town Golf","Different Golf"),html+'<a href="/elsewhere">Tee Times</a>']){
+      expect(await findNamedReader(body,site,name,read),body).toBeNull();
+      expect(namedPublicCalendar(body,site,name,url),body).toBe(false);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+  it.each(["tee-times/","membership/"])("accepts Reserve on the verified %s child only",async path=>{
+    const label=path==="membership/"?"Membership":"Tee Times";
+    const home=heading+phone+'<a href="/'+path+'">'+label+'</a>';
+    const linked=vi.fn(async(finalUrl:string)=>({finalUrl,html:heading+" Public play "+phone+button.replace("Book","Reserve")}));
+    expect(await findNamedReader(home,site,name,linked)).toEqual({family:"CPS",url});
+    expect(linked).toHaveBeenCalledExactlyOnceWith(site+path,site);
+  });
   it.each(["/Tee Times.html","/Tee%20Times.html"])("rechecks the exact named instructions at %s",async path=>{
     const nav='<a href="'+path+'">Tee Times</a>';
     const instructions=site+"Tee%20Times.html";

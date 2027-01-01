@@ -1,10 +1,15 @@
-import { calendarAccessNotice, competingCalendar, dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, noteefyCalendarLink, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { calendarAccessNotice, competingCalendar, dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, noteefyCalendarLink, publicNoteefyCalendar, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 
 type Site = { name:string; address:string|null; website:string|null; detectedBookingUrl?:string|null };
 type Facts = ReturnType<typeof inspectPage>;
+// Normalize only comparisons. Keep every original control, including any
+// hidden competing calendar, and leave the source evidence untouched.
+function calendarIdentities<T extends Facts>(page:T) {
+  return {...page,links:page.links.map(link=>({...link,url:publicNoteefyCalendar(link.url)??link.url}))};
+}
 type Read = (url:string, home:string)=>Promise<{html:string; finalUrl:string}>;
 
 type Candidate = Site & { family:string; timeZone:string; updatedAt:Date; loginReview:boolean };
@@ -107,10 +112,11 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
   let loginButton=false;
   let rates:string|undefined;
   let requireRatesConfirmation=false;
-  function inspect(page:ReturnType<typeof inspectSignInPage>, current:string) {
-    if(page.ambiguous)return false;
-    const evidence={visibleText:page.text,linkCandidates:page.links,observedUrls:page.frames};
+  function inspect(original:ReturnType<typeof inspectSignInPage>, current:string) {
+    if(original.ambiguous)return false;
+    const evidence={visibleText:original.text,linkCandidates:original.links,observedUrls:original.frames};
     observe?.(evidence);
+    const page=calendarIdentities(original);
     const hints=outdoorSourceHints(evidence);
     const providers=hints.urls.filter(url=>!ratesTabUrl(url,root.origin));
     if(hints.reason==="RESERVATIONS_PAUSED" || calendarAccessNotice(page.text) ||
@@ -205,8 +211,8 @@ export async function readDetailsNoteefy(c:DetailsCourse,read:Read,expectedSourc
           (expectedSource && page.finalUrl!==expectedSource))throw Error("Changed official root");
       source=page.finalUrl;
     } else if(page.finalUrl!==url)throw Error("Changed details route");
-    const raw=inspectPage(page.html,page.finalUrl,c.name);
-    const visible=inspectSignInPage(page.html,page.finalUrl,c.name);
+    const raw=calendarIdentities(inspectPage(page.html,page.finalUrl,c.name));
+    const visible=calendarIdentities(inspectSignInPage(page.html,page.finalUrl,c.name));
     const target=noteefyCalendarLink(visible.links);
     if(!target || visible.ambiguous || namedPage(c,visible,child)!=="located" ||
         raw.frames.length || calendarAccessNotice(visible.text) || competingCalendar(raw,target) ||

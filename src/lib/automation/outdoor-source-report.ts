@@ -3,7 +3,7 @@ import { mentionsPrivatePlay, mentionsPublicPlay } from "./outdoor-access";
 import { cpsSearchRoot } from "./outdoor-cps-link";
 import { unrelatedBookingLink } from "./search-monitoring-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
-import { cpsTenantRoot, dailyRatesTeeTimes, inspectPublicCalendarPage, inspectTeeInstructions, namedPublicCalendar, outdoorBookingPaused, publicMembershipOverview, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
+import { cpsTenantRoot, dailyRatesTeeTimes, inspectPublicCalendarPage, inspectTeeInstructions, namedPublicCalendar, outdoorBookingPaused, publicMembershipOverview, publicNoteefyCalendar, readPublicOverviewCalendar, isFacilityOpeningsLink, teeItUpFacilityUrl, teeTimeDestinations, teeTimeInstructions } from "./outdoor-calendar-verification";
 
 export type SourceEvidence = {
   linkCandidates?: { url: string; label: string }[];
@@ -105,9 +105,9 @@ export function outdoorSourceHints(evidence: SourceEvidence) {
     const publicPath = publicSourcePath(link.url, u);
     // An explicitly linked booking calendar is distinct from a waitlist.
     // Discard an old day embedded in the website's button.
-    if (/^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(link.url) &&
-        /^book (?:a )?tee times?$/i.test(link.label.trim())) {
-      candidates.set(u.origin + u.pathname, 3);
+    const calendar=publicNoteefyCalendar(link.url);
+    if (calendar && /^book (?:a )?tee times?$/i.test(link.label.trim())) {
+      candidates.set(calendar, 3);
       continue;
     }
     if (

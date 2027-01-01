@@ -128,8 +128,9 @@ it("drops a changed route, destination, denial or redirect on the independent co
 it.each([
   ["NOTEEFY",note,branded+button(note+"?date=2023-01-04")],
   ["CPS",cps,heading+button(cps)],
+  ["CPS",cps,heading+button(cps,"Reserve a Tee Time")],
   ["TENFORE",ten,title+heading+button(ten,"Tee Times")],
-])("hands the same %s guide calendar to the named reader without opening the provider",async(family,url,detail)=>{
+])("hands the same %s guide calendar to the named reader without opening the provider %#",async(family,url,detail)=>{
   const read=reader(landing,detail);
   expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
   read.mockClear();

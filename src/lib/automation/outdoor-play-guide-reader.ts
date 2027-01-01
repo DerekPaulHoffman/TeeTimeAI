@@ -1,5 +1,5 @@
 import { getLocalReaderCourseKey } from "@/lib/local-reader/course-key";
-import { advertisesPublicPlay, inspectPage, inspectTeeInstructions, namedPublicCalendar, noteefyCalendarLink,
+import { advertisesPublicPlay, inspectPage, inspectTeeInstructions, namedPublicCalendar, namedReaderBookingButton, noteefyCalendarLink,
   publicMembershipOverview, publicRatesPage, readMembershipCalendar, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { namedPublicPlayPage, publicPlayGuide, readPublicPlayStart } from "./outdoor-followup";
 import { outdoorSourceFacts, outdoorSourceHints } from "./outdoor-source-report";
@@ -106,7 +106,7 @@ export async function readPlayGuideReader(c:Venue,read:Read):Promise<PlayGuideRe
     return {family:"NOTEEFY",url:noteefy,source};
   const key=getLocalReaderCourseKey(url);
   if(!key || !namedPublicCalendar(page.html,source,c.name,url))return null;
-  if(key.startsWith("cps:") && links.some(l=>/^book (?:a )?tee times?$/iu.test(l.label)))
+  if(key.startsWith("cps:") && links.some(namedReaderBookingButton))
     return {family:"CPS",url,source};
   if(key.startsWith("tenfore:") && links.some(l=>/^tee times$/iu.test(l.label)))
     return {family:"TENFORE",url,source};

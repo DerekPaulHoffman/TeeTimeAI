@@ -12,6 +12,7 @@ import { restrictedPlay } from "./outdoor-access";
 import type { BrowserDiscovery } from "./browser-discovery";
 import { parsePublicUSBusinessAddress } from "../course-discovery/public-us-business-address";
 import { getLocalReaderCourseKey } from "../local-reader/course-key";
+import { isValidSearchCalendarDate } from "../validation/search-date";
 
 // Discovery and independent verification must agree on the exact facility
 // link. Its presence alone proves neither course identity nor availability.
@@ -408,10 +409,17 @@ export function facilitySheets(provider:string, landing:URL, course:Venue, offic
   return isGolfWithAccessMetadata(metadata)?metadata:null;
 }
 
+// The same tenant must qualify on discovery and again on the fresh read.
+// Reserve is only a supported provider button for a public CPS root here.
+export function namedReaderBookingButton(link:{url:string;label:string}) {
+  return /^book (?:a )?tee times?$/i.test(link.label) ||
+    (cpsTenantRoot.test(link.url) && /^reserve (?:a )?tee times?$/i.test(link.label));
+}
+
 export function discoverNamedReader(html:string,page:string,name:string) {
   const facts=namedReaderPage(html,page,name);
   if(!facts)return null;
-  const links=facts.links.filter(l=>/^(?:book (?:a )?)?tee times?$/i.test(l.label));
+  const links=facts.links.filter(l=>/^tee times?$/i.test(l.label) || namedReaderBookingButton(l));
   const urls=[...new Set(links.map(l=>l.url))];
   if(urls.length!==1 || !namedPublicCalendar(html,page,name,urls[0])) return null;
   const url=urls[0];
@@ -430,7 +438,7 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
   if (!course || !cpsTenantRoot.test(url)) return false;
   const facts=namedReaderPage(html,page,name.replace(/ golf course$/i," Golf Club"));
   if(!facts)return false;
-  const links=facts.links.filter(l=>/^book (?:a )?tee times?$/i.test(l.label));
+  const links=facts.links.filter(namedReaderBookingButton);
   return (facts.headings.length>0 || !!namedReaderPage(html,page,name)?.headings.length) &&
     links.length>0 && links.every(l=>l.url===url);
 }
@@ -532,11 +540,17 @@ export async function officialNoteefyCalendar(website:string,name:string,read=re
   return noteefyCalendarLink(inspectPage(target.html,target.finalUrl,name).links);
 }
 
+// A website can leave a previous play date on its public button. Compare
+// calendar identities only. The scheduled reader supplies its own play date.
+export function publicNoteefyCalendar(url:string) {
+  const match=/^(https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:\?date=(\d{4}-\d{2}-\d{2}))?$/.exec(url);
+  return match && (!match[2] || isValidSearchCalendarDate(match[2])) ? match[1] : null;
+}
+
 export function noteefyCalendarLink(links:{label:string;url:string}[]) {
-  const matches=links.filter(l=>
-    /^book (?:a tee time|tee times?|online here)$/i.test(l.label) &&
-    /^https:\/\/booking\.noteefy\.app\/e\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\?date=\d{4}-\d{2}-\d{2})?$/.test(l.url));
-  const calendars=[...new Set(matches.map(l=>l.url.split("?")[0]))];
+  const calendars=[...new Set(links
+    .filter(l=>l.url.startsWith("https://booking.noteefy.app/e/") && /^book (?:a tee time|tee times?|online here)$/i.test(l.label))
+    .map(l=>publicNoteefyCalendar(l.url)))];
   return calendars.length===1?calendars[0]:null;
 }
 

@@ -280,6 +280,19 @@ it("requires full, unambiguous identity and safe public evidence on the details 
   expect(provider).not.toHaveBeenCalled();
 });
 
+it("identifies a dated public replacement without altering the evidence or treating day changes as a new lead",async()=>{
+  const target="https://booking.noteefy.app/e/00000000-0000-4000-a000-000000000002";
+  const observe=vi.fn();
+  const dated=(day:string)=>pages(homepage+button(target+"?date="+day),details+button(target));
+  const first=await signInSourceReport(c,observe,dated("2024-02-29"));
+  expect(first).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[target]});
+  expect(observe.mock.calls[0][0].linkCandidates).toContainEqual({label:"Book a Tee Time",url:target+"?date=2024-02-29"});
+  const later=await signInSourceReport(c,observe,dated("2026-07-31"));
+  expect(later).toEqual(first);
+  expect(outdoorEvidenceObservation(later!,first!,now.toISOString()).changedAt).toBeNull();
+  expect(await signInSourceReport(c,observe,dated("2026-02-29"))).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
+});
+
 it("reports a details-only change as one exact new lead, never the old account URL",async()=>{
   const observe=vi.fn();
   const report=await signInSourceReport(c,observe,pages());

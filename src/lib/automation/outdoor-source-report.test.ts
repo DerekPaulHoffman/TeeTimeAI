@@ -188,7 +188,8 @@ describe("bounded official booking navigation", () => {
   });
 
   it.each([["https://town.book.teeitup.com/?course=41","Find Tee Times"],
-    ["https://town.cps.golf/","Book a Tee Time"]])("checks the collected phone instructions for %s on the named page",async(sheet,label)=>{
+    ["https://town.cps.golf/","Book a Tee Time"],
+    ["https://town.cps.golf/","Reserve a Tee Time"]])("checks collected phone instructions for %s labelled %s",async(sheet,label)=>{
     const detail=home+"Tee%20Times.html";
     const name="Town Golf Course",menu='<h1>Town Golf Course</h1><a href="/Tee Times.html">Tee Times</a>';
     const html=menu+'Please call the pro shop to reserve tee times.<a href="'+sheet+'">'+label+'</a>';

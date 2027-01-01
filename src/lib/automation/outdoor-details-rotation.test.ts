@@ -106,6 +106,43 @@ function scheduled(reader:"details"|"instructions") {
   }
   return {course,event,url};
 }
+it.each(["details","instructions"] as const)("uses the scheduled date after the %s booking button changes",async reader=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  const {url}=scheduled(reader);
+  const child=reader==="details"?details:instructions;
+  const nav="<h1>"+name+'</h1><a href="/Tee Times.html">Tee Times</a>';
+  page.mockImplementation(async(finalUrl:string)=>({finalUrl,html:reader==="details"
+    ? (finalUrl===website?home:common).replace(calendar,calendar+(finalUrl===website?"?date=2026-06-01":"?date=2026-06-02"))
+    : finalUrl===website?nav:nav+"Call for tee times. "+button.replace(calendar,url).replace("Book","Reserve")}));
+  await expect(verifyOutdoor()).rejects.toThrow("Test boundary");
+  expect(page.mock.calls.map(([u])=>u)).toEqual([website,child,website,child]);
+  expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:id,bookingUrl:url,targetDate:day,players:2}));
+  expect(tx.course.update.mock.calls[0][0].data).toMatchObject({detectedBookingUrl:url,automationEligibility:"NEEDS_REVIEW"});
+  expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data.audit).toMatchObject({monitoringProofRecorded:false});
+  expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({trafficClass:"TEST",alertEmail:outdoorVerificationEmail,additionalEmails:[]});
+},15000);
+it.each(["?date=2026-02-30","?date=2026-02-28&date=2026-02-28","?date=2026-02-28&account=abc",
+  "?date=2026-02-28#login","wrong calendar","hidden calendar","prior login","switched before dispatch","challenge"])(
+  "rejects an invalid or conflicting dated calendar (%s)",async mode=>{
+    const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+    scheduled("details");
+    let children=0;
+    page.mockImplementation(async(finalUrl:string)=>{
+      const dated=calendar+"?date=2026-02-28";
+      if(finalUrl===website)return {finalUrl,html:home.replace(calendar,dated)};
+      children++;
+      const other=dated.replace(guid,guid.slice(0,-1)+"3");
+      const target=mode.startsWith("?")?calendar+mode:mode==="wrong calendar" ||
+        (mode==="switched before dispatch" && children===2)?other:dated;
+      const html=common.replace(calendar,target)+(mode==="hidden calendar"?'<div hidden>'+button.replace(calendar,other)+'</div>':
+        mode==="prior login"?'<a href="'+login+'">Member Login</a>':mode==="challenge"?"Verify you are human":"");
+      return {finalUrl,html};
+    });
+    await verifyOutdoor();
+    expect(queue).not.toHaveBeenCalled();
+    expect(tx.course.update).not.toHaveBeenCalled();
+    expect(tx.teeSearch.create).not.toHaveBeenCalled();
+  });
 it.each(["details","instructions"] as const)("binds the scheduled %s calendar once, with proof still pending",async reader=>{
   const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
   const {url}=scheduled(reader);
