@@ -275,6 +275,9 @@ it.skipIf(!database).each(["lost reply","vanished opening","expired release","fa
         await db.teeSearch.update({where:{id:initial.id},data:{workflowRunId:"launched"}});
         expect(await retry()).toEqual([]);
         await db.teeSearch.update({where:{id:initial.id},data:{workflowRunId:null}});
+        await db.course.update({where:{id:courseId},data:{timeZone:"America/Denver"}});
+        expect(await retry()).toEqual([]);
+        await db.course.update({where:{id:courseId},data:{timeZone:course.timeZone}});
         await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:7}});
         expect(await retry()).toEqual([]);
         await db.courseSupportIncident.update({where:{id:incidentId},data:{revision:6}});
@@ -310,6 +313,9 @@ it.skipIf(!database).each(["lost reply","vanished opening","expired release","fa
       await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:["invalid@example.invalid"]}});
       expect(await recover()).toEqual([]);
       await db.teeSearch.update({where:{id:initial.id},data:{additionalEmails:[]}});
+      await db.course.update({where:{id:courseId},data:{timeZone:"America/Denver"}});
+      expect(await recover()).toEqual([]);
+      await db.course.update({where:{id:courseId},data:{timeZone:course.timeZone}});
       await db.course.update({where:{id:courseId},data:{website:"https://changed.example.org/"}});
       expect(await recover()).toEqual([]);
       await db.course.update({where:{id:courseId},data:{website:null}});

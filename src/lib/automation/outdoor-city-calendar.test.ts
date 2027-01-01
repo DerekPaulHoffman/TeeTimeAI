@@ -160,7 +160,7 @@ it("rechecks an unstarted calendar against today's release, exact facility, prov
   const check={id:venue.id,name:venue.name,url,incidentId:"incident",cycle:3,revision:5,
     family:"TEEITUP",incidentStatus:"AUTO_INVESTIGATING",restart:{updatedAt:now,timeZone:current.timeZone,
       audit:{initial:true,incidentId:"incident",courseId:venue.id,offeringId:"outdoor",cycle:3,revision:5,
-        searchId:"previous",source:"a".repeat(64)}}} as const;
+        searchId:"previous",timeZone:current.timeZone,source:"a".repeat(64)}}} as const;
   const read=reader();
   expect(await restartHasOpenings(db,check,day,now,read.sweep)).toBe(true);
   expect(await restartHasOpenings(db,check,day,day,reader([facility],[{...inventory,teetimes:[]}]).sweep)).toBe(false);
@@ -188,15 +188,16 @@ it("looks one day farther only after matching empty inventory and reuses the pub
   expect(await read(first)).toMatchObject({status:"OPENINGS",day:second.day,facility:second.facility});
   expect(request).toHaveBeenCalledTimes(3);
   expect(new URL(String(request.mock.calls[2][0])).searchParams.get("date")).toBe(second.day);
-  for(const status of ["IDENTITY_UNCONFIRMED","UNCONFIRMED"] as const)
-    expect(await read({day:second.emptyDay,status})).toBeUndefined();
+  expect(await read({day:second.emptyDay,status:"IDENTITY_UNCONFIRMED"})).toBeUndefined();
+  expect(await read({day:second.emptyDay,status:"UNCONFIRMED"})).toBeUndefined();
+  expect(await read({day:second.emptyDay,status:"UNCONFIRMED",timedOut:true})).toBeUndefined();
   expect(await read({day:"2027-01-01",status:"NO_OPENINGS"})).toBeUndefined();
   expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("keeps empty siblings due when tomorrow has openings, then checks only released dates on the next rotation",async({onTestFinished})=>{
   vi.useFakeTimers({toFake:["Date"]});
-  onTestFinished(()=>vi.useRealTimers());
+  onTestFinished(()=>{vi.useRealTimers();});
   vi.setSystemTime(now);
   const next=+now+30*60000;
   const previous={sourceReview:1 as const,fingerprint:"city",outcome:"DIRECTORY_ACCESS_NOTICE",checked:next-86400000};
@@ -220,7 +221,7 @@ it("keeps empty siblings due when tomorrow has openings, then checks only releas
 
 it("does not renew unvisited dates after a pause or carry their eligibility past midnight",async({onTestFinished})=>{
   vi.useFakeTimers({toFake:["Date"]});
-  onTestFinished(()=>vi.useRealTimers());
+  onTestFinished(()=>{vi.useRealTimers();});
   vi.setSystemTime(now);
   const read=vi.fn(async()=>{});
   const reviews=Array.from({length:8},(_,i)=>({id:String(i),emptyDay:second.emptyDay,contact,read}));
@@ -301,7 +302,7 @@ it("keeps a newly opening day due only when it will be released on the next rota
 
 it("keeps an incomplete second date due for one fresh sweep without retrying other courses",async({onTestFinished})=>{
   vi.useFakeTimers({toFake:["Date"]});
-  onTestFinished(()=>vi.useRealTimers());
+  onTestFinished(()=>{vi.useRealTimers();});
   vi.setSystemTime(now);
   const retry=vi.fn(),checked=+now-23.5*3600000;
   const prior={sourceReview:1 as const,checked,outcome:"DIRECTORY_ACCESS_NOTICE",fingerprint:"city"};

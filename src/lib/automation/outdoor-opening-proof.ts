@@ -15,9 +15,10 @@ const launchVersion="responder-opening-check-v1";
 export const openingMarkerId=(search:string,course:string)=>"outdoor-opening-"+search+"-"+course;
 export const openingProofId=(search:string,course:string)=>"outdoor-openings-confirmed-"+search+"-"+course;
 const launch=z.object({courseId:z.string(),offeringId:z.string(),incidentId:z.string(),cycle:z.number().int().positive(),
-  revision:z.number().int(),resolved:z.iso.datetime(),searchId:z.string(),source:z.string().regex(/^[a-f0-9]{64}$/)});
+  revision:z.number().int(),resolved:z.iso.datetime(),searchId:z.string(),timeZone:z.string().min(1).optional(),
+  source:z.string().regex(/^[a-f0-9]{64}$/)});
 type Launch=z.infer<typeof launch>;
-const firstLaunch=launch.omit({resolved:true}).extend({initial:z.literal(true)}).strict();
+const firstLaunch=launch.omit({resolved:true}).extend({initial:z.literal(true),timeZone:z.string().min(1)}).strict();
 type FirstLaunch=z.infer<typeof firstLaunch>;
 type CalendarChange={id:string;cycle:number;revision:number;incidentId:string;url:string};
 const markerSchema=z.union([firstLaunch,launch.strict()]);
@@ -79,7 +80,7 @@ export async function unstartedCalendarChecks(db:DB,ids:string[],now:Date) {
         offerings.length!==1 || o.kind!=="OUTDOOR" || o.publicAccessStatus!=="PUBLIC" || o.id!==p.offeringId)continue;
     const searchId=p.teeSearchId;
     const audit:FirstLaunch={initial:true,courseId:id,offeringId:o.id,incidentId:i.id,cycle:i.cycle,
-      revision:i.revision,searchId,source:hash(source)};
+      revision:i.revision,searchId,timeZone,source:hash(source)};
     const mark=await db.automationRun.findFirst({where:{id:openingMarkerId(searchId,id),promptVersion:launchVersion,
       outcome:"opening_scheduled",status:"COMPLETED",startedAt:at,completedAt:at,audit:{equals:audit}},
       select:{runtimeVersion:true}});
@@ -129,13 +130,13 @@ export async function recordOpeningLaunch(db:DB,search:{id:string;createdAt:Date
       providerFamilyKey:{in:["TEEITUP","QUICK18","CHRONOGOLF"]},bookingMethod:"PUBLIC_ONLINE",
       monitoringStatus:{state:"AUTO_INVESTIGATING",stateChangedAt:search.createdAt},
       supportIncident:{...restored,status:"AUTO_INVESTIGATING",resolution:null,resolvedAt:null}},
-      select:{...sourceFields,id:true,supportIncident:{select:{id:true,cycle:true,revision:true,bookingUrlSnapshot:true}}}});
-    const markers=rows.flatMap(({supportIncident:i,id,...source})=>{
+      select:{...sourceFields,id:true,timeZone:true,supportIncident:{select:{id:true,cycle:true,revision:true,bookingUrlSnapshot:true}}}});
+    const markers=rows.flatMap(({supportIncident:i,id,timeZone,...source})=>{
       const c=first.find(c=>c.id===id);
       if(!c || !i || i.id!==c.incidentId || i.cycle!==c.cycle+1 || i.revision!==c.revision+1 ||
           c.url!==source.detectedBookingUrl || c.url!==i.bookingUrlSnapshot)return [];
       const audit:FirstLaunch={initial:true,courseId:id,offeringId:courses.find(o=>o.courseId===id)!.id,
-        incidentId:i.id,cycle:i.cycle,revision:i.revision,searchId:search.id,source:hash(source)};
+        incidentId:i.id,cycle:i.cycle,revision:i.revision,searchId:search.id,timeZone,source:hash(source)};
       return [{id:openingMarkerId(search.id,id),promptVersion:launchVersion,status:"COMPLETED" as const,
         startedAt:search.createdAt,completedAt:search.createdAt,runtimeVersion:runtime,outcome:"opening_scheduled",audit}];
     });
@@ -144,13 +145,13 @@ export async function recordOpeningLaunch(db:DB,search:{id:string;createdAt:Date
   const resolved=checks.filter(c=>c.incidentStatus==="RESOLVED" && courses.some(o=>o.courseId===c.id));
   if(!resolved.length)return;
   const records=await db.course.findMany({where:{...publicCourse,id:{in:resolved.map(c=>c.id)},supportIncident:restored},
-    select:{...sourceFields,id:true,supportIncident:{select:{id:true,cycle:true,revision:true,resolvedAt:true,bookingUrlSnapshot:true}}}});
-  const data=records.flatMap(({supportIncident:i,id,...source})=>{
+    select:{...sourceFields,id:true,timeZone:true,supportIncident:{select:{id:true,cycle:true,revision:true,resolvedAt:true,bookingUrlSnapshot:true}}}});
+  const data=records.flatMap(({supportIncident:i,id,timeZone,...source})=>{
     const c=resolved.find(c=>c.id===id);
     if(!c || !i?.resolvedAt || i.resolvedAt>=search.createdAt || i.id!==c.incidentId || i.cycle!==c.cycle ||
         i.revision!==c.revision || c.url!==source.detectedBookingUrl || c.url!==i.bookingUrlSnapshot)return [];
     const audit:Launch={courseId:id,offeringId:courses.find(o=>o.courseId===id)!.id,incidentId:i.id,
-      cycle:i.cycle,revision:i.revision,resolved:i.resolvedAt.toISOString(),searchId:search.id,source:hash(source)};
+      cycle:i.cycle,revision:i.revision,resolved:i.resolvedAt.toISOString(),searchId:search.id,timeZone,source:hash(source)};
     return [{id:openingMarkerId(search.id,id),promptVersion:launchVersion,status:"COMPLETED" as const,
       startedAt:search.createdAt,completedAt:search.createdAt,runtimeVersion:runtime,outcome:"opening_scheduled",audit}];
   });
@@ -196,7 +197,7 @@ export async function originalRecovery(db:DB,a:Launch,url:string,before:Date) {
     // A first opening can disappear before the second read, or its parent
     // can stop before saving proof. Require the original scheduled marker
     // and actual recovery observation. Only the NEW pair earns credit.
-    if(+change.occurredAt===+row.createdAt && row.probes.some(p=>
+    if(a.timeZone && +change.occurredAt===+row.createdAt && row.probes.some(p=>
         p.outcome==="MATCH_FOUND" && p.teeSearchId===row.id && p.courseId===a.courseId &&
         (p.offeringId===null || p.offeringId===a.offeringId) && p.runtimeVersion===runtime &&
         p.observedAt<before && +p.observedAt<=+row.createdAt+15*60000 &&
@@ -205,7 +206,7 @@ export async function originalRecovery(db:DB,a:Launch,url:string,before:Date) {
           id:openingMarkerId(row.id,a.courseId),promptVersion:launchVersion,status:"COMPLETED",
           startedAt:row.createdAt,completedAt:row.createdAt,runtimeVersion:runtime,outcome:"opening_scheduled",
           audit:{equals:{initial:true,courseId:a.courseId,offeringId:a.offeringId,incidentId:a.incidentId,
-            cycle:a.cycle,revision:a.revision-1,searchId:row.id,source:a.source}}},select:{id:true}}))
+            cycle:a.cycle,revision:a.revision-1,searchId:row.id,timeZone:a.timeZone,source:a.source}}},select:{id:true}}))
       return {initialSearchId:row.id,changeId:change.id,recoveryId:recovery.id};
     if(!pair || !pair.some(p=>confirmedOutdoorReadTime(p)===+recovery.occurredAt))return null;
     const receipt=await db.automationRun.findFirst({where:{
@@ -246,7 +247,7 @@ function isServerRead(p:Probe,date:Date) {
 }
 
 async function initialEvidence(db:DB,a:FirstLaunch,createdAt:Date,runtime:string,now:Date) {
-  const row=await db.course.findFirst({where:{...publicCourse,id:a.courseId,monitoringMode:"AUTOMATIC",
+  const row=await db.course.findFirst({where:{...publicCourse,id:a.courseId,timeZone:a.timeZone,monitoringMode:"AUTOMATIC",
     providerFamilyKey:{in:["TEEITUP","QUICK18","CHRONOGOLF"]},bookingMethod:"PUBLIC_ONLINE",
     supportIncident:{...restored,id:a.incidentId,cycle:a.cycle,revision:a.revision+1,
       resolvedAt:{gt:createdAt,lte:new Date(Math.min(+now,+createdAt+15*60000))}},
@@ -276,7 +277,7 @@ async function initialEvidence(db:DB,a:FirstLaunch,createdAt:Date,runtime:string
 async function openingEvidence(db:DB,a:Launch|FirstLaunch,createdAt:Date,runtime:string,now:Date) {
   if("initial" in a)return initialEvidence(db,a,createdAt,runtime,now);
   const resolvedAt=new Date(a.resolved);
-  const source=await db.course.findFirst({where:{...publicCourse,id:a.courseId,
+  const source=await db.course.findFirst({where:{...publicCourse,id:a.courseId,timeZone:a.timeZone,
     supportIncident:{...restored,id:a.incidentId,cycle:a.cycle,revision:a.revision,resolvedAt},
     monitoringStatus:{state:"HEALTHY",OR:[{lastFailureAt:null},{lastFailureAt:{lt:resolvedAt}}]},
     offerings:{some:{id:a.offeringId,kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"}},

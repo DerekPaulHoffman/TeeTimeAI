@@ -218,7 +218,7 @@ active work and manual tests cannot supply the missing proof.
 
 Allow one new test for an installed TeeItUp calendar whose first test
 never launched. Wait at least 12 hours. Verify the stopped test, no later
-work, unchanged course, exact incident and offering, local date and
+work, unchanged course and time zone, exact incident and offering, local date and
 release windows. Require a fresh public facility match and two-player
 openings. Save the new attempt with a reference to the old one. It still
 needs its own two monitoring checks.
