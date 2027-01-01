@@ -2,12 +2,16 @@
 import {randomUUID} from "node:crypto";
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {getSimulatorOfferingSourceFingerprint} from "@/lib/simulators/source-fingerprint";
-const m=vi.hoisted(()=>({landing:vi.fn(),offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
+const m=vi.hoisted(()=>({committed:vi.fn(),landing:vi.fn(),offerList:vi.fn(),offer:vi.fn(),offerUpdate:vi.fn(),run:vi.fn(),create:vi.fn(),update:vi.fn(),
   raw:vi.fn(),recipe:vi.fn(),owned:vi.fn(),reconcile:vi.fn(),incidentUpdate:vi.fn(),availability:vi.fn(),configuration:vi.fn(),lease:vi.fn()}));
 vi.mock("@/lib/prisma",()=>{
   const tx={courseOffering:{findMany:m.offerList,findFirst:m.offer,update:m.offerUpdate},
     automationRun:{findFirst:m.run,create:m.create,update:m.update},simulatorSupportIncident:{update:m.incidentUpdate},$queryRaw:m.raw};
-  return {prisma:{...tx,$transaction:(callback:(db:unknown)=>unknown)=>callback(tx)}};
+  return {prisma:{...tx,$transaction:async(callback:(db:unknown)=>unknown)=>{
+    const result=await callback(tx);
+    m.committed();
+    return result;
+  }}};
 });
 vi.mock("@/lib/course-discovery/service",()=>({getActiveAccessRecipeInTransaction:m.recipe,isRetryableDiscoveryTransactionError:()=>false}));
 vi.mock("./simulator-support-incidents",()=>({hasSimulatorSupportOwnership:m.owned,reconcileSimulatorSupportIncidentFailure:m.reconcile}));
@@ -160,6 +164,47 @@ function abandoned(minutesAgo:number, failureCount=0) {
   return {id:audit.reservationId,status:"RUNNING",audit,startedAt:new Date(deadline-300000),
     completedAt:null,runtimeVersion:audit.runtime,outcome:"revalidation_reserved"};
 }
+it.each(["before insert","during insert","probe failed","out of time"])("rejects the whole claim transaction if the checkout changes (%s)",async phase=>{
+  let elapsed=5000;
+  const local=vi.fn((expected:string)=>{
+    expect(expected).toBe(runtime);
+    if(phase==="probe failed")throw Error("Git unavailable");
+    if(phase==="out of time")elapsed=45001;
+    return phase==="out of time" || (phase==="during insert" && !m.create.mock.calls.length);
+  });
+  await expect(reserveScheduledSimulatorRevalidation([id],runtime,async()=>runtime,local,()=>elapsed))
+    .rejects.toThrow(phase==="probe failed"?"Git unavailable":"Revalidation claim changed");
+  expect(m.create).toHaveBeenCalledTimes(phase==="during insert"?1:0);
+  expect(m.committed).not.toHaveBeenCalled();
+  expect(m.offerUpdate).not.toHaveBeenCalled();
+  expect(m.availability).not.toHaveBeenCalled();
+});
+it("commits one claim only after checking the same local release on both sides of the insert",async()=>{
+  const local=vi.fn((expected:string)=>expected===runtime);
+  const result=await reserveScheduledSimulatorRevalidation([id],runtime,async()=>runtime,local,()=>1500);
+  expect(result?.reservation.runtime).toBe(runtime);
+  expect(local).toHaveBeenCalledTimes(2);
+  const [before,after]=local.mock.invocationCallOrder;
+  expect(before).toBeLessThan(m.create.mock.invocationCallOrder[0]);
+  expect(m.create.mock.invocationCallOrder[0]).toBeLessThan(after);
+  expect(after).toBeLessThan(m.committed.mock.invocationCallOrder[0]);
+});
+it("rechecks the checkout under the lock when a timed second scan becomes eligible",async()=>{
+  const old=abandoned(15-22/60);
+  m.run.mockResolvedValue(old);
+  let elapsed=5000;
+  const wait=vi.fn(async(ms:number)=>{
+    elapsed+=ms;
+    m.run.mockResolvedValue({...old,...m.update.mock.calls[0][0].data});
+    m.raw.mockResolvedValue([{now:new Date(+now+ms)}]);
+  });
+  const release=vi.fn(async()=>runtime);
+  await expect(reserveScheduledSimulatorRevalidation([id],runtime,release,()=>false,()=>elapsed,wait))
+    .rejects.toThrow("Revalidation claim changed");
+  expect(wait).toHaveBeenCalledExactlyOnceWith(22000);
+  expect(release).toHaveBeenCalledOnce();
+  expect(m.create).not.toHaveBeenCalled();
+});
 it("waits only for the remaining cooldown after finding an abandoned reservation",async()=>{
   m.run.mockResolvedValue(abandoned(5));
   expect(await reserveSimulatorRevalidation([id],runtime)).toBeNull();
@@ -185,7 +230,7 @@ it("wakes for a cooldown missed by 22 seconds and requires a fresh claim on the 
     m.run.mockResolvedValue({...old,...data});
     m.raw.mockResolvedValue([{now:new Date(+now+ms)}]);
   });
-  const fresh=await reserveScheduledSimulatorRevalidation([id],next,release,()=>elapsed,wait);
+  const fresh=await reserveScheduledSimulatorRevalidation([id],next,release,sha=>sha===next,()=>elapsed,wait);
   expect(wait).toHaveBeenCalledExactlyOnceWith(22000);
   expect(release).toHaveBeenCalledOnce();
   expect(fresh?.reservation).toMatchObject({runtime:next,failureCount:1,transport:"LOCAL_RECIPE",adjacentDays:true,
@@ -199,7 +244,7 @@ it("takes another eligible venue before waiting and leaves its check budget inta
   m.raw.mockResolvedValueOnce([]);
   m.run.mockResolvedValueOnce(abandoned(15-22/60));
   m.offer.mockResolvedValueOnce(fixture().offering).mockResolvedValueOnce({...fixture().offering,id:second});
-  const fresh=await reserveScheduledSimulatorRevalidation([id,second],runtime,async()=>runtime,()=>5000,wait);
+  const fresh=await reserveScheduledSimulatorRevalidation([id,second],runtime,async()=>runtime,sha=>sha===runtime,()=>5000,wait);
   expect(fresh?.reservation.offeringId).toBe(second);
   expect(wait).not.toHaveBeenCalled();
   expect(m.create).toHaveBeenCalledOnce();
@@ -219,7 +264,7 @@ it.each(["too late","overslept","release changed","new owner","early timer","bud
     if(reason==="budget spent checking release") elapsed=45001;
     return reason==="release changed"?"b".repeat(40):runtime;
   });
-  expect(await reserveScheduledSimulatorRevalidation([id],runtime,release,()=>elapsed,wait)).toBeNull();
+  expect(await reserveScheduledSimulatorRevalidation([id],runtime,release,()=>true,()=>elapsed,wait)).toBeNull();
   expect(wait).toHaveBeenCalledTimes(reason==="too late"?0:1);
   expect(m.create).not.toHaveBeenCalled();
   expect(m.offerUpdate).not.toHaveBeenCalled();

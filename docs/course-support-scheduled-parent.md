@@ -123,6 +123,17 @@ Scheduled simulator checks can run alongside repairs for different venues.
 One loop can start at most two pairs in the first 45 seconds. Venues in a
 repair group wait until the repairs finish and must still qualify under the
 database lock. All reads use the existing provider and browser limits.
+The verifier checks the active schedule, local HEAD and tracked origin/main
+before and after inserting a claim inside the same transaction. A change
+or an exhausted start window rolls back that transaction. A committed job
+still requires full release checks before each read and settlement. Never
+reuse an expired claim or turn an empty result into coverage.
+
+When publishing from the shared repository, allow the scheduled verifier
+and its simulator checks to finish first. A saved outdoor report can precede
+the end of the simulator checks. Check that the scheduled task has exited
+and its latest simulator checks have settled before pushing.
+
 For Mindbody, only a verified first read can lend up to 40 unused seconds
 to an independent second read of the same date, venue and method. Both
 must finish within the original four minutes and the worker's time limit.

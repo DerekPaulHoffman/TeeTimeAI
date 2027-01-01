@@ -33,10 +33,19 @@ const profile=z.object({tenant:z.string().regex(/^[a-z0-9_-]{3,100}$/),serviceNa
   serviceId:z.string().regex(/^[1-9]\d{0,9}$/),venueName:z.string().min(2).max(150)}).strict();
 const origin="https://teetimespot.com";
 const git=(...args:string[])=>execFileSync("git",args,{encoding:"utf8",windowsHide:true,timeout:10000}).trim();
-async function release(){
+function requireSchedule(){
   const config=join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder","automation.toml");
   const schedule=readFileSync(config,"utf8");
   if (!/^status = "ACTIVE"\r?$/m.test(schedule) || !schedule.includes("--all-courses")) throw Error("Schedule disabled");
+}
+function sameLocalRelease(runtime:string) {
+  requireSchedule();
+  const refs=execFileSync("git",["rev-parse","HEAD","refs/remotes/origin/main"],
+    {encoding:"utf8",windowsHide:true,timeout:1000}).trim().split(/\r?\n/);
+  return refs.length===2 && refs[0]===runtime && refs[1]===runtime;
+}
+async function release(){
+  requireSchedule();
   const sha=git("rev-parse","HEAD");
   const current=await (await fetch(origin+"/api/local-reader/release",{redirect:"error",signal:AbortSignal.timeout(12000)})).json();
   if(!process.env.AUTOMATION_API_KEY || current.commit!==sha || sha!==git("rev-parse","origin/main") ||
@@ -137,7 +146,7 @@ async function revalidateHealthySimulators(ids:string[],runtime:string,limit:num
     if(!canStartSimulatorRevalidation(process.uptime()*1000)) break;
     if(await release()!==runtime) throw Error("Revalidation release changed");
     if(!canStartSimulatorRevalidation(process.uptime()*1000)) break;
-    const current=await reserveScheduledSimulatorRevalidation(ids,runtime,release);
+    const current=await reserveScheduledSimulatorRevalidation(ids,runtime,release,sameLocalRelease);
     if(!current) break;
     const r=current.reservation,observations:RevalidationObservation[]=[];
     for(let n=0;n<2;n++) {

@@ -209,7 +209,7 @@ async function nextGridDate(tx:Prisma.TransactionClient,current:SimulatorRevalid
 }
 
 export async function reserveSimulatorRevalidation(ids:readonly string[],runtime:string,mayStart=()=>true,
-  upcoming?:(delayMs:number)=>void) {
+  upcoming?:(delayMs:number)=>void,localRelease?:(runtime:string)=>boolean) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw Error("SIMULATOR_REVALIDATION_RUNTIME");
   const candidates=await prisma.courseOffering.findMany({where:familyScope(ids,new Date()),orderBy:[{updatedAt:"asc"},{id:"asc"}],
     select:{id:true,course:{select:{stateCode:true}}},take:8});
@@ -265,8 +265,16 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
         deadlineAt:new Date(+now+revalidationLeaseMs).toISOString(),nextCheckAt:new Date(+now+revalidationIntervalMs).toISOString(),
         transport:active?"LOCAL_RECIPE":"DIRECT_PUBLIC",adjacentDays:active?.recipe.engine==="EXISTING_ADAPTER" && active.recipe.adapter.family==="PLAYBYPOINT",
         failureCount:receipt?.failureCount??0});
+      // A push can advance origin/main during candidate selection or the
+      // insert. Reject inside this transaction so no unstarted claim survives.
+      // Only bounded local checks belong here. Never fetch under the lock.
+      const guard=()=>{
+        if((localRelease && !localRelease(runtime)) || !mayStart()) throw Error("Revalidation claim changed");
+      };
+      guard();
       await tx.automationRun.create({data:{id,promptVersion:revalidationVersion,runtimeVersion:runtime,auditSchemaVersion:1,
         status:"RUNNING",outcome:reserved,startedAt:now,heartbeatAt:now,audit}});
+      guard();
       return {reservation:audit,...current};
     },{timeout:10000,isolationLevel:"Serializable"});
     if (claimed?.delayMs!==undefined) upcoming?.(claimed.delayMs);
@@ -280,17 +288,18 @@ export async function reserveSimulatorRevalidation(ids:readonly string[],runtime
 // Treat the timer as a hint. The second scan rechecks the database clock,
 // source, customer demand and ownership, and may issue only a fresh claim.
 export async function reserveScheduledSimulatorRevalidation(ids:readonly string[],runtime:string,release:()=>Promise<string>,
-  elapsed=()=>process.uptime()*1000,wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))) {
+  localRelease:(runtime:string)=>boolean,elapsed=()=>process.uptime()*1000,
+  wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))) {
   const mayStart=()=>canStartSimulatorRevalidation(elapsed());
   let earliest=Infinity;
   const current=await reserveSimulatorRevalidation(ids,runtime,mayStart,delay=>{
     earliest=Math.min(earliest,elapsed()+delay);
-  });
+  },localRelease);
   if(current || !canStartSimulatorRevalidation(earliest) || !mayStart()) return current;
   const delay=Math.ceil(earliest-elapsed());
   if(delay>0) await wait(delay);
   if(!mayStart() || await release()!==runtime || !mayStart()) return null;
-  return reserveSimulatorRevalidation(ids,runtime,mayStart);
+  return reserveSimulatorRevalidation(ids,runtime,mayStart,undefined,localRelease);
 }
 
 /** Exact current reservation only. No body-supplied URL, catalog or identity. */
