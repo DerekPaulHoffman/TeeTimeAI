@@ -40,7 +40,7 @@ import {dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {recordOpeningLaunch} from "@/lib/automation/outdoor-opening-proof";
 import {challengeHandedOff,interruptedCheckHandedOff,interruptedOutdoorChecks,recordInterruptedCheck,sameInterruptedSource} from "@/lib/automation/outdoor-interrupted-checks";
 import { outdoorProofFields } from "@/lib/automation/outdoor-monitoring-proof";
-import { currentSignInRead } from "@/lib/automation/outdoor-login-calendar";
+import { currentSignInRead,eligiblePublicDetails,readDetailsNoteefy } from "@/lib/automation/outdoor-login-calendar";
 import { namedTenForeOutdoorPage } from "@/lib/automation/outdoor-calendar-verification";
 import { tenForeReopening, sameReopening, type Reopening } from "@/lib/automation/outdoor-tenfore-reopening";
 import { clubReview, deferClub, inspectClub } from "@/lib/automation/outdoor-club-admission";
@@ -49,7 +49,7 @@ import { validTenForeReading } from "@/lib/automation/outdoor-tenfore-proof";
 
 import { buildProviderFailureFingerprint } from "@/lib/automation/provider-capabilities";
 import { officialNoteefyCalendar } from "@/lib/automation/outdoor-calendar-verification";
-import {noteefyRechecks, readerResultTime, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
+import {noteefyRechecks, readerResultTime, validDetachedNoteefy, validNoteefyRecheck, type NoteefyReview} from "@/lib/automation/outdoor-noteefy-recheck";
 import {
   outdoorVerificationOwner as owner,
   outdoorVerificationEmail as email,
@@ -146,6 +146,7 @@ export async function reviewCandidates(
       bookingMethod: string;
       automationEligibility: string;
       loginReview: boolean;
+      humanReviewReason: string | null;
       cpsReview: boolean;
       missingCps: boolean;
       incidentId: string;
@@ -157,7 +158,7 @@ export async function reviewCandidates(
   >`
     SELECT c.id,c.name,c."timeZone",c."bookingMetadata",c.website,c.address,c."updatedAt",c."detectedBookingUrl",
       c."bookingMethod",c."automationEligibility",i.id "incidentId",i.cycle,i.revision,c."providerFamilyKey" as family,i.status as "incidentStatus",
-      scope."loginReview", scope."cpsReview", scope.club,
+      scope."loginReview", i."humanReviewReason", scope."cpsReview", scope.club,
       coalesce(${missingCpsReview(rotation && process.env.SCHEDULED_VERIFICATION==="1")},false) AS "missingCps",
       reopening.outdoor, reopening.binding, reopening.previous, reopening.latest
     FROM "Course" c JOIN "CourseSupportIncident" i ON i."courseId"=c.id
@@ -420,6 +421,7 @@ export async function verifyOutdoor() {
     return;
   }
   const approved = new Set<string>();
+  const detailsReads=new Map<string,{candidate:CalendarCandidate;url:string;at:Date}>();
   const reviews=cityTickets(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1"
     ? process.env.OUTDOOR_CITY_REVIEWS : undefined,selected);
   const secondCityDate=cityBatchAlternate(reviews,selected,now);
@@ -559,6 +561,7 @@ export async function verifyOutdoor() {
         const page=await readPage(seasonal,seasonal).catch(()=>null);
         if(!page || balloonFiestaReview(c,page,observedAt)?.kind!=="review")continue;
       }
+      let detailsUrl:string|null=null;
       if(rotation && !m && (c.loginReview || (c.bookingMethod==="UNKNOWN" &&
           (c.family==="SOURCE_MISSING" || c.family==="mountsnow.quick18.com")))) {
         let exclusiveReview=false;
@@ -575,8 +578,13 @@ export async function verifyOutdoor() {
           }
           continue;
         }
-        // Never pass a saved sign-in or failed city profile to generic discovery.
-        if(exclusiveReview || c.family==="www.driverpos.io")continue;
+        // An exclusive review may proceed only on the same two public
+        // pages. Never release a failed review into generic discovery.
+        if(c.family==="www.driverpos.io")continue;
+        if(exclusiveReview) {
+          detailsUrl=await readDetailsNoteefy(c,readPage).catch(()=>null);
+          if(!detailsUrl)continue;
+        }
       }
       const reviewKey=sourceReviewKey(c);
       const lead=c.family==="SOURCE_MISSING" ? leads.get(reviewKey) : undefined;
@@ -593,7 +601,9 @@ export async function verifyOutdoor() {
       // independently select it twice, including immediately before dispatch.
       const guide=rotation && c.family==="SOURCE_MISSING" && publicPlayGuide(c);
       const guideReader=guide ? await readPlayGuideReader(c,readPage).catch(()=>null) : null;
-      if(guide) {
+      if(detailsUrl) {
+        if(guide || exact || website || (lead && lead!==detailsUrl))continue;
+      } else if(guide) {
         if(!guideReader || exact || website || (lead && lead!==guideReader.url))continue;
         if(guideReader.family!=="NOTEEFY")
           namedPages.set(c.id,{family:guideReader.family,url:guideReader.url});
@@ -606,7 +616,7 @@ export async function verifyOutdoor() {
           if(named) namedPages.set(c.id,named);
         } catch { /* Other supported calendars have separate proof paths. */ }
       }
-      const known=guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact;
+      const known=detailsUrl??guideReader?.url??cityPages.get(c.id)?.url??namedPages.get(c.id)?.url??exact;
       const checkNoteefy=rotation && !known && officialSite &&
         ((c.family==="SOURCE_MISSING" && !c.detectedBookingUrl) || c.family==="NOTEEFY");
       const direct=checkNoteefy ? await officialNoteefyCalendar(officialSite,c.name,readPage).catch(()=>null) : null;
@@ -638,7 +648,11 @@ export async function verifyOutdoor() {
               throw Error("Unconfirmed public calendar");
             }
           }
-          if(membership) {
+          if(detailsUrl) {
+            const at=new Date();
+            if(await readDetailsNoteefy(c,readOfficialOutdoorPage)!==bookingUrl)throw Error("Public course details changed");
+            detailsReads.set(c.id,{candidate:c,url:bookingUrl,at});
+          } else if(membership) {
             if(!await readMembershipNoteefy(c,readOfficialOutdoorPage,membership))
               throw Error("Public membership calendar changed");
           } else if(guideReader) {
@@ -1199,6 +1213,14 @@ export async function verifyOutdoor() {
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)
             }});
             const sheet=learned?{...candidate, family:named?.family??(city?"CHRONOGOLF":isPublicSheet(key)?"PUBLIC_SHEET":"NOTEEFY"),detectedBookingUrl:learned}:candidate;
+            const details=detailsReads.get(candidate.id);
+            if(details && (!job || !eligiblePublicDetails(candidate) || !currentSignInRead(details.candidate,candidate,details.at,createdAt) ||
+                sheet.family!=="NOTEEFY" || learned!==details.url || job.createdAt<=candidate.updatedAt ||
+                !validDetachedNoteefy({id:candidate.id,name:candidate.name,url:details.url},job,
+                  date.toISOString().slice(0,10),receipt.since,createdAt))) {
+              courses.splice(i,1);
+              continue;
+            }
             const original=reopened.get(candidate.id);
             const recheck=renewed.get(candidate.id);
             const club=sharedClubs.get(candidate.id);

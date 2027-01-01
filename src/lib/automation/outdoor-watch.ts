@@ -35,6 +35,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
   return reason === "DIRECTORY_ACCESS_NOTICE" || reason === "DIRECTORY_READ_DENIED" || reason === "DIRECTORY_SERVER_DENIED";
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
+  countyPortalMissing?: true;
   calendar?: {day:string;status:"IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS"|"OPENINGS"};
   seasonRetry?: "CAPACITY_BUSY" | "UNREAD";
   seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number; springYear?:number };
@@ -147,6 +148,8 @@ export function currentSourceWatch(
       !(i.humanReviewReason==="OTHER_TECHNICAL_LIMITATION" &&
         ["EMAIL_VERIFICATION_REQUIRED","READER_ACCESS_CHALLENGE","PLACE_TEMPORARILY_CLOSED","PLACE_WITHOUT_WEBSITE"].includes(row.reason))) return;
   let message = messages[row.reason];
+  if(row.reason==="COUNTY_PAGE_DENIED" && row.countyPortalMissing)
+    message="The county site denied the course page request (403). The shared booking page returned 404. Tee times remain unverified.";
   if(row.reason==="DIRECTORY_ACCESS_NOTICE" && row.calendar) {
     const {day,status}=row.calendar;
     message="The city directory requested verification. "+({

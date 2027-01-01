@@ -42,13 +42,17 @@ export function noteefyObservation(c:Source,j:Job,day:string,since:Date,now:Date
 
 // This fresh, detached job only authorizes the ordinary monitoring test.
 // Never recycle one of the failed alert checks as a confirmation.
-export function validNoteefyRecheck(c:NoteefyReview,j:Job,day:string,since:Date,now:Date) {
+export function validDetachedNoteefy(c:Source,j:Job,day:string,since:Date,now:Date) {
   const r=noteefyObservation(c,j,day,since,now);
-  return !!r && j.purpose==="COURSE_VERIFICATION" && j.deviceId===c.device &&
-    j.teeSearchId===null && j.sourceContext===null && j.createdAt>c.changed && j.createdAt>c.updated &&
+  return !!r && j.purpose==="COURSE_VERIFICATION" && j.teeSearchId===null && j.sourceContext===null &&
     j.verificationKey===createLocalReaderCourseVerificationKey(c.id,day,2) &&
     !!j.resultExpiresAt && j.resultExpiresAt>now &&
     verifiedSheetIdentity({name:c.name,family:"NOTEEFY",detectedBookingUrl:c.url},j.bookingUrl,r);
+}
+
+export function validNoteefyRecheck(c:NoteefyReview,j:Job,day:string,since:Date,now:Date) {
+  return j.deviceId===c.device && j.createdAt>c.changed && j.createdAt>c.updated &&
+    validDetachedNoteefy(c,j,day,since,now);
 }
 
 // A signed notice remains useful as history after the result expires. It

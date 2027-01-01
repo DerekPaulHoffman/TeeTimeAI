@@ -14,6 +14,74 @@ const pierce={...venue,name:"Pierce Park Greens",address:"5812 N Pierce Park Ln,
   website:"https://www.pierceparkgreens.com/"};
 const pierceGuide=pierce.website+"play-a-round";
 const pierceCalendar="https://pierce-park-greens.book.teeitup.com/?course=41";
+it.each(["Find Tee Times","Find a Tee Time","Find Your Tee Times","Available Tee Times","Golf Reservations"])(
+  "carries a visible %s facility button from discovery through independent scheduled verification",async label=>{
+    const course={...scheduled,...pierce,loginReview:true,timeZone:"America/Boise"};
+    const facility={id:41,name:course.name,address:course.address,timeZone:course.timeZone};
+    for(const destination of [pierce.website,pierceGuide,pierce.website+"tee-times/"]) {
+      const {store,event}=scheduledReview(course,pierceCalendar);
+      const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:"<h1>"+course.name+"</h1>"+
+        (finalUrl===destination?'<a href="'+pierceCalendar+'">'+label+'</a>':
+          destination===pierceGuide?"No tee time required.":'<a href="/tee-times/">Tee Times</a>')}));
+      expect(await checkOutdoorSource(course,async()=>false,{read}),destination).toBe("CHECK_NEW_BOOKING_LINK");
+      const provider=vi.fn(async()=>Response.json([facility]));
+      const verify=()=>readCandidateCalendar(store as unknown as Store,course,now,read,provider);
+      expect(await verify(),destination).toMatchObject({sheet:{metadata:{bookingBaseUrl:pierceCalendar}}});
+      provider.mockResolvedValueOnce(Response.json([{...facility,address:"10 Other St, Boise, ID 83714, USA"}]));
+      expect(await verify()).toBeNull();
+      event.evidenceUrl=pierceCalendar+"2";
+      expect(await verify()).toBeNull();
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(read.mock.calls.every(([url])=>url===pierce.website || url===destination)).toBe(true);
+    }
+  });
+
+it.each(["Book a Tee Time","Find Your Tee Time","Golf Reservations"])(
+  "rejects an ambiguous or unavailable course page before using its %s button",async label=>{
+    const course={...scheduled,...pierce,timeZone:"America/Boise"};
+    const {store}=scheduledReview(course,pierceCalendar);
+    const provider=vi.fn(async()=>Response.json([{id:41,name:course.name,address:course.address,timeZone:course.timeZone}]));
+    const heading="<h1>"+course.name+"</h1>";
+    const button='<a href="'+pierceCalendar+'">'+label+'</a>';
+    for(const extra of [
+      "Verify you are human","Access denied","Security verification","Online reservations temporarily suspended",
+      "Verify you are a human","Please sign in to continue","Login required","Members only","Residents only",
+      '<iframe src="https://other.cps.golf/"></iframe>','<a href="https://other.cps.golf/">Book Now</a>',
+      '<a hidden href="https://other.cps.golf/">View Schedule</a>','<a href="/reserve">Reserve Online</a>',
+      '<iframe src="https://booking.noteefy.app/e/00000000-0000-4000-a000-000000000002"></iframe>',
+      '<a href="https://other.cps.golf/">View schedule</a>','<a href="/unverified">Golf Reservations</a>',
+      '<a href="'+pierceCalendar+'">Book a Simulator</a>',
+      '<a href="https://other.example/">Reserve now</a>', '<a href="'+pierceCalendar+'2">Check Openings</a>',
+    ]) {
+      for(const rates of [false,true]) {
+        const read=async(finalUrl:string)=>({finalUrl,html:heading+(rates && finalUrl===pierce.website ?
+          '<a href="/tee-times/">Tee Times</a>':button+extra)});
+        expect(await readCandidateCalendar(store as unknown as Store,course,now,read,provider),extra).toBeNull();
+      }
+    }
+    for(const bad of [button.replace("<a ","<a hidden "),button.replace("<a ","<a aria-disabled='true' "),
+      button.replace(label,"Members Only "+label),button.replace("course=41","course=41&account=2"),
+      button.replace(pierceCalendar,"https://other.example/"),button.replace("<a ","<a onclick='return false' ")]) {
+      const read=async(finalUrl:string)=>({finalUrl,html:heading+bad});
+      expect(await readCandidateCalendar(store as unknown as Store,course,now,read,provider),bad).toBeNull();
+    }
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+it.each(["Access denied","Captcha","Online reservations paused",'<a href="/reserve">Book now</a>',
+  '<a href="https://other.cps.golf/">View schedule</a>'])(
+  "never follows an ambiguous intermediate page (%s) to a different calendar",async extra=>{
+    const guide=vi.fn(async(finalUrl:string)=>({finalUrl,html:"<h1>"+pierce.name+"</h1>"+
+      (finalUrl===pierce.website?extra:'<a href="'+pierceCalendar+'">Golf Reservations</a>')}));
+    expect(await findPublicCalendar(pierce,guide)).toBeNull();
+    expect(guide).toHaveBeenCalledOnce();
+    const membership=vi.fn(async(finalUrl:string)=>({finalUrl,html:"<h1>"+venue.name+"</h1>Public play. "+
+      (finalUrl===venue.website?'<a href="/membership/">Membership</a>':finalUrl.endsWith("/membership/")?
+        extra+'<a href="/tee-times/">Tee Times</a>':'<a href="https://green-valley.book.teeitup.com/?course=41">Golf Reservations</a>')}));
+    expect(await findPublicCalendar(venue,membership)).toBeNull();
+    expect(membership).toHaveBeenCalledTimes(2);
+  });
+
 it.each(["home","guide","current walk-in"])("checks the canonical homepage before the reviewed play guide (%s)",async mode=>{
   const observe=vi.fn();
   const read=vi.fn(async(finalUrl:string)=>({finalUrl,html:'<h1>Pierce Park Greens</h1>'+

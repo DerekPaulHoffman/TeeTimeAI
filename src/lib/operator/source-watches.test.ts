@@ -1,8 +1,37 @@
 import { expect, it, vi } from "vitest";
 import { loadLiveOperatorSourceWatches, loadOperatorSourceWatches } from "./source-watches";
-import { outdoorWatchVersion } from "../automation/outdoor-watch";
+import { currentSourceWatch, outdoorWatchVersion } from "../automation/outdoor-watch";
 import { sourceObservation, sourceEvidenceVersion } from "../automation/outdoor-source-evidence";
 import { directories } from "../local-reader/outdoor-directory";
+
+it("shows both county responses only from this course's saved check without reading city history",async()=>{
+  const now=new Date("2027-01-01T06:00:00Z");
+  const venue={id:"liberty",name:"Liberty Lake Golf Course",updatedAt:new Date(+now-3600000),
+    incidentId:"incident",cycle:3,revision:7,isPublic:true,monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
+    supportIncident:{id:"incident",status:"NEEDS_HUMAN",cycle:3,revision:7,failureClass:"MISSING_SOURCE",
+      humanReviewReason:"SOURCE_UNVERIFIED",nextAttemptAt:null,activeRealSearchCount:0,decisionAt:null,
+      resolvedAt:null,resolution:null,activeBatchId:null}};
+  const watch={courseId:venue.id,incidentId:venue.incidentId,cycle:3,revision:7,
+    reason:"COUNTY_PAGE_DENIED" as const,checked:+now-300000,next:+now+86400000};
+  const record=sourceObservation(venue,{kind:"countyProbe",reason:watch.reason,pageStatus:403,httpStatus:404,
+    page:"https://www.spokanecounty.gov/1210/Liberty-Lake",url:"https://spokanecounty.szenconnect.com/"},
+    watch.checked,watch.next,"a".repeat(40))!;
+  const findMany=vi.fn().mockResolvedValue([record]);
+  const history=vi.fn();
+  const db={automationRun:{findFirst:async()=>({completedAt:now,audit:{rows:[watch]}}),findMany},
+    localReaderJob:{findMany:history}} as unknown as Parameters<typeof loadOperatorSourceWatches>[0];
+  const read=async()=>(await loadOperatorSourceWatches(db,now,[venue])).get(venue.id);
+  const row=await read();
+  expect(currentSourceWatch(row,venue,0)?.message).toMatch(/403.*booking.*404/iu);
+  expect(currentSourceWatch(watch,venue,0)?.message).not.toContain("404");
+  expect(currentSourceWatch(row,venue,1)).toBeUndefined();
+  expect(currentSourceWatch(row,{...venue,supportIncident:{...venue.supportIncident,revision:8}},0)).toBeUndefined();
+  findMany.mockResolvedValueOnce([{...record,audit:{...record.audit,source:{...record.audit.source,httpStatus:503}}}]);
+  expect(await read()).toBeUndefined();
+  findMany.mockResolvedValueOnce([]);
+  expect(await read()).toBeUndefined();
+  expect(history).not.toHaveBeenCalled();
+});
 
 it("keeps the independently observed pause beside an annual schedule only on the same incident",async()=>{
   const now=new Date("2026-12-31T12:00:00Z"),updated=new Date(+now-86400000);

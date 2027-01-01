@@ -28,11 +28,18 @@ export async function loadOperatorSourceWatches(
     return watch && +course.updatedAt <= watch.checked && isDirectoryBarrier(watch.reason);
   });
   const evidence = new Map<string, SourceEvidence>();
+  const county = courses.filter(course => plan.get(course.id)?.reason==="COUNTY_PAGE_DENIED");
   const [verified, history] = await Promise.all([
-    observedWatchPlans(database, plan, courses, denied.length ? evidence : undefined),
+    observedWatchPlans(database, plan, courses, denied.length || county.length ? evidence : undefined),
     denied.length ? omahaReaderHistory(database, now).catch(() => undefined) : undefined,
   ]);
   const display = new Map<string, DisplayWatch>(verified);
+  // Only the combined observation proves a missing booking page. A
+  // failed portal read may leave the same course-page diagnostic alone.
+  for(const {id} of county) {
+    const watch=verified.get(id);
+    if(watch && evidence.get(id)?.kind==="countyProbe")display.set(id,{...watch,countyPortalMissing:true});
+  }
   for (const course of denied) {
     const watch = verified.get(course.id);
     if (!watch) continue;

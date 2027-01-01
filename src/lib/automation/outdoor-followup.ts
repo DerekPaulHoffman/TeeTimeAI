@@ -1,5 +1,5 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {dailyRatesTeeTimes,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
+import {calendarAccessNotice,competingCalendar,dailyRatesTeeTimes,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {createAddressPinnedPublicFetch,OfficialSiteHttpError,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
@@ -128,6 +128,8 @@ export async function readPublicPlayStart(c:Venue,read:NonNullable<SourceReaders
   const booking=teeTimeDestinations(facts.links).length || hints.urls.length ||
     facts.links.some(l=>!l.url.startsWith("tel:") && /^(?:(?:book|reserve|find|view|online) )?(?:a |your |online )?tee times?$/iu.test(l.label));
   if(booking)return {page:home};
+  if(calendarAccessNotice(facts.text) || outdoorBookingPaused(facts.text) || competingCalendar(facts))
+    return {reason:"SOURCE_UNAVAILABLE"};
   const detail=await read(guide,home.finalUrl);
   if(detail.finalUrl!==guide)return {reason:"SOURCE_UNAVAILABLE" as const};
   if(!namedPublicPlayPage(c,detail))

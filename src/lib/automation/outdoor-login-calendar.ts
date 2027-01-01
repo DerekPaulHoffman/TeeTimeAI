@@ -1,4 +1,4 @@
-import { dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { calendarAccessNotice, competingCalendar, dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, noteefyCalendarLink, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
@@ -163,6 +163,46 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
   }
   if(candidates.size===0 && loginButton && located)return {kind:"login" as const};
   return review;
+}
+
+type DetailsCourse=Candidate & {incidentStatus:string;humanReviewReason:string|null};
+export function eligiblePublicDetails(c:DetailsCourse) {
+  return c.loginReview && c.family==="SOURCE_MISSING" && c.detectedBookingUrl===null &&
+    c.incidentStatus==="NEEDS_HUMAN" && c.humanReviewReason==="AUTOMATION_STALLED";
+}
+
+// A Course Details tab alone can trigger the sign-in review. Only hand off
+// a public calendar when both named, located pages independently
+// advertise the same Noteefy link. A saved or visible login stays fenced.
+export async function readDetailsNoteefy(c:DetailsCourse,read:Read) {
+  if(!eligiblePublicDetails(c) || !c.website || !URL.canParse(c.website))return null;
+  const root=new URL(c.website);
+  if(!["http:","https:"].includes(root.protocol) || root.href!==root.origin+"/")return null;
+  root.protocol="https:";
+  const details=root.href+"course-details/";
+  const calendars:string[]=[];
+  // Replay the original inspection against the caller's read cache or a
+  // fresh pair before dispatch. Its exact lead is required in both cases.
+  const report=await signInSourceReport(c,()=>{},async(url,site)=>{
+    if(site!==root.href || url!==[root.href,details][calendars.length])
+      throw Error("Unexpected details route");
+    const page=await read(url,site);
+    if(page.finalUrl!==url)throw Error("Changed details route");
+    const raw=inspectPage(page.html,url,c.name);
+    const visible=inspectSignInPage(page.html,url,c.name);
+    const target=noteefyCalendarLink(visible.links);
+    if(!target || visible.ambiguous || namedPage(c,visible,url===details)!=="located" ||
+        raw.frames.length || calendarAccessNotice(visible.text) || competingCalendar(raw,target) ||
+        !visible.links.some(l=>l.url===target && /^book (?:a )?tee times?$/iu.test(l.label)) ||
+        raw.links.some(l=>/\b(?:log|sign)[ -]?in\b/iu.test(l.label) ||
+          /(?:^|[\/#])(?:sign[-_]?in|log[-_]?in|account)(?:[\/?#]|$)/iu.test(l.url) ||
+          (l.url!==target && l.url.startsWith("https://booking.noteefy.app/"))) ||
+        teeTimeDestinations(raw.links).some(value=>value!==target))throw Error("Unconfirmed public details");
+    calendars.push(target);
+    return page;
+  }).catch(()=>null);
+  return report?.reason==="CHECK_COURSE_IDENTITY" && report.urls.length===1 && calendars.length===2 &&
+    calendars.every(url=>url===report.urls[0]) ? report.urls[0] : null;
 }
 
 // Use the same public navigation for the scheduled handoff as for verification.

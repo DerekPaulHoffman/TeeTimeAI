@@ -10,6 +10,7 @@ import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/cl
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
 import { parsePublicUSBusinessAddress } from "../course-discovery/public-us-business-address";
+import { getLocalReaderCourseKey } from "../local-reader/course-key";
 
 // Discovery and independent verification must agree on the exact facility
 // link. Its presence alone proves neither course identity nor availability.
@@ -39,11 +40,13 @@ export function withoutInstructionTab<T extends {url:string;label:string}>(links
     ? links.filter(l=>l.url!==page || !/^tee times$/iu.test(l.label.trim())) : links;
 }
 
-export function publicCalendarButton(link:{url:string;label:string},instructions:boolean) {
+// The same facility button can appear on the home page, play guide or rates
+// page. These additional labels never authorize a new navigation destination.
+export function publicCalendarButton(link:{url:string;label:string}) {
   return /^(?:(?:book|reserve|view|online) )?(?:(?:your|a) )?tee times?$/iu.test(link.label) ||
     dailyRatesTeeTimes.test(link.label) || isFacilityOpeningsLink(link) ||
-    (instructions && teeItUpFacilityUrl.test(link.url) &&
-      /^(?:find (?:a |your )?|available )tee times?$/iu.test(link.label));
+    (teeItUpFacilityUrl.test(link.url) &&
+      /^(?:(?:find (?:a |your )?|available )tee times?|golf reservations)$/iu.test(link.label));
 }
 
 // Count unknown destinations as competitors too. Never discard a previously
@@ -55,6 +58,24 @@ function teeTimeDestination(l:{url:string;label:string}) {
 }
 export function teeTimeDestinations(links:{url:string;label:string}[]) {
   return [...new Set(links.filter(teeTimeDestination).map(l=>l.url))];
+}
+
+// These observations veto this particular navigation. They never change a
+// course's access classification or treat booking terms as a permanent ban.
+export function calendarAccessNotice(text:string) {
+  return /\b(?:captcha|recaptcha|verify (?:that )?you(?:['’]re| are) (?:an? )?(?:human|not a robot)|security (?:verification|check)|human verification|checking your browser|access denied|waiting room|request blocked|(?:log|sign)[- ]?in (?:is )?(?:required|to (?:continue|view|access))|(?:members?|residents?)[- ]only|private golf (?:club|course))\b/iu.test(text);
+}
+
+// A second calendar can use a generic label or a frame. Raw markup may
+// veto the choice but only a visible, enabled control can establish it.
+export function competingCalendar(page:{links:{url:string;label:string}[];frames?:string[]},target?:string) {
+  return page.frames?.some(url=>url!==target && !!getLocalReaderCourseKey(url)) ||
+    page.links.some(({label,url})=>{
+      if(url===target)return /\b(?:simulators?|indoor|lessons?|outings?|tournaments?|leagues?|waitlist|gift cards?|members?[- ]only|cancel)\b/iu.test(label);
+      if(url.startsWith("tel:") || driverSignIn.test(url))return false;
+      return /^(?:book now|(?:book|reserve) online(?: here)?|reserve now)$/iu.test(label) ||
+        (!!getLocalReaderCourseKey(url) && !/\b(?:lessons?|gift cards?|waitlist|outings?|tournaments?)\b/iu.test(label));
+    });
 }
 
 // Only the public overview already reviewed by the identity check. Never
@@ -88,7 +109,7 @@ export async function readMembershipCalendar(root:URL, facts:ReturnType<typeof i
 // requires the actual named homepage heading and rules out competing frames.
 export async function readPublicOverviewCalendar(root:URL,facts:Pick<ReturnType<typeof inspectPage>,"links"|"text">,
   name:string,read:(url:string,site:string)=>Promise<{html:string;finalUrl:string}>,onConflict?:()=>void) {
-  if(root.pathname!=="/" || root.hash || root.search ||
+  if(root.pathname!=="/" || root.hash || root.search || calendarAccessNotice(facts.text) || competingCalendar(facts) ||
       teeTimeDestinations(facts.links).length || restrictedPlay(facts.text)) return null;
   const overview=publicMembershipOverview(root,facts.links);
   if(!overview)return null;
@@ -100,6 +121,11 @@ export async function readPublicOverviewCalendar(root:URL,facts:Pick<ReturnType<
     if(current.ambiguous){onConflict?.();return null;}
     if(!current.headings.length || !advertisesPublicPlay(current.text))return null;
     const links=teeTimeDestinations(current.links);
+    if(!links.length && !current.frames.length)return null;
+    if(calendarAccessNotice(current.text) || competingCalendar(inspectPage(page.html,target,name),links[0]??current.frames[0])){
+      onConflict?.();
+      return null;
+    }
     if(links.length===0 && current.frames.length===1 && teeItUpFacilityUrl.test(current.frames[0]))return page;
     if(links.length!==1 || current.frames.length)return null;
     const next=new URL(links[0]);
@@ -221,7 +247,7 @@ export function inspectTeeInstructions(html:string,base:string,name:string,guide
   const targets=teeTimeDestinations(withoutInstructionTab(raw.links,base));
   const frames=raw.frames.filter(url=>teeItUpFacilityUrl.test(url));
   const ambiguous=state.ambiguous || targets.length>1 || (frames.length>0 && (targets.length>0 || raw.frames.length>1)) ||
-    raw.links.some(link=>teeItUpFacilityUrl.test(link.url) && !publicCalendarButton(link,true));
+    raw.links.some(link=>teeItUpFacilityUrl.test(link.url) && !publicCalendarButton(link));
   return {...visible,links,ambiguous};
 }
 

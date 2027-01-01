@@ -1,7 +1,7 @@
 import {isTeeItUpMetadata} from "../adapters/teeitup";
 import {haveCompatibleOfficialPageCourseNames} from "../places/course-identity";
-import {advertisesPublicPlay,readMembershipCalendar,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicCalendarButton,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
-import {outdoorSourceFacts} from "./outdoor-source-report";
+import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,readMembershipCalendar,driverSignIn,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicCalendarButton,publicRatesPage,teeItUpFacilityUrl,teeTimeDestinations,teeTimeInstructions,withoutInstructionTab} from "./outdoor-calendar-verification";
+import {outdoorBookingPaused,outdoorSourceHints} from "./outdoor-source-report";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
@@ -41,7 +41,6 @@ function teeItUp(bookingBaseUrl:string) {
 
 function enabledTeeLink(html:string,page:string,url:string) {
   let found=false;
-  const instructions=teeTimeInstructions(new URL(page));
   function visit(node:DefaultTreeAdapterMap["node"],blocked=false):string {
     if("value" in node)return blocked?"":node.value;
     if(!("childNodes" in node))return "";
@@ -57,7 +56,7 @@ function enabledTeeLink(html:string,page:string,url:string) {
     if("tagName" in node && node.tagName==="a" && !blocked) {
       const href=node.attrs.find(value=>value.name==="href")?.value;
       if(href && URL.canParse(href,page) && new URL(href,page).href===url &&
-          publicCalendarButton({url,label},instructions))found=true;
+          publicCalendarButton({url,label}))found=true;
     }
     return label;
   }
@@ -181,7 +180,6 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
   let verifiedAlternate:string|undefined;
   const sheet=await livePublicCalendar(target,read,now,async(page,facts,url)=>{
     if(!c.address || !target.website || facts.frames.length || !advertisesPublicPlay(facts.text) ||
-        /\b(?:captcha|verify (?:that )?you(?:'re| are) human|checking your browser|access denied|waiting room)\b/iu.test(facts.text) ||
         authority && authority.url!==url)return false;
     const official=new URL(target.website),current=new URL(page.finalUrl);
     official.protocol="https:";
@@ -213,6 +211,19 @@ export async function findPublicCalendar(c:Venue,read:Read=readOfficialOutdoorPa
   return livePublicCalendar(outdoorReadTarget(c),read,new Date());
 }
 
+// A matching tenant name does not disambiguate a page with two calendars.
+// Inspect the same links and embedded providers as discovery, even when
+// their controls have generic labels. Never fetch the competing destination.
+function safeCalendarPage(facts:ReturnType<typeof inspectPage>,page:{html:string;finalUrl:string}) {
+  if(outdoorBookingPaused(facts.text) || calendarAccessNotice(facts.text))return false;
+  const links=withoutInstructionTab(facts.links,page.finalUrl);
+  const targets=new Set(teeTimeDestinations(links));
+  for(const url of facts.frames)if(teeItUpFacilityUrl.test(url))targets.add(url);
+  const hints=outdoorSourceHints({linkCandidates:links,observedUrls:facts.frames});
+  return targets.size<=1 && hints.urls.every(url=>targets.has(url)) &&
+    !competingCalendar(inspectPage(page.html,page.finalUrl,""),[...targets][0]);
+}
+
 async function livePublicCalendar(c:Venue,read:Read,now:Date,
   verifyAlternate?:(page:{html:string;finalUrl:string},facts:ReturnType<typeof inspectPage>,url:string)=>Promise<boolean>) {
   if(!c.website || c.family!=="SOURCE_MISSING" || c.detectedBookingUrl) return null;
@@ -238,11 +249,10 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
     const review=seasonal ? balloonFiestaReview(c,result,now) : null;
     if(seasonal && review?.kind!=="review")return null;
     const instructions=teeTimeInstructions(landing)?inspectTeeInstructions(result.html,result.finalUrl,c.name):null;
-    if(instructions && (instructions.ambiguous || !instructions.headings.length ||
-        outdoorSourceFacts({observedUrls:[],visibleText:instructions.text}).paused))return null;
+    if(instructions && (instructions.ambiguous || !instructions.headings.length))return null;
     let facts=review?.kind==="review"?review.facts:instructions??
       inspectPublicCalendarPage(result.html,result.finalUrl,c.name,{linkedFrom:depth===1?home:undefined});
-    if(!facts)return null;
+    if(!facts || !safeCalendarPage(facts,result))return null;
     // The seasonal page and play guide check their own headings. A linked
     // page must still establish its own identity.
     if(!facts.headings.length && !seasonal && !(depth===0 && result===initial)) return null;
@@ -250,7 +260,7 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
       ? await readMembershipCalendar(landing,facts,c.name,read) : null;
     if(overview) {
       facts=inspectPublicCalendarPage(overview.html,overview.finalUrl,c.name);
-      if(!facts)return null;
+      if(!facts || !safeCalendarPage(facts,overview))return null;
     }
     // Phone and DriverPOS sign-in buttons cannot be public calendars. Keep
     // every other booking destination in the ambiguity check, even unknown ones.
@@ -261,7 +271,7 @@ async function livePublicCalendar(c:Venue,read:Read,now:Date,
     const frames=facts.frames.filter(url=>teeItUpFacilityUrl.test(url));
     if(frames.length) {
       if(facts.frames.length!==1 || urls.length || !advertisesPublicPlay(facts.text))return null;
-    } else if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] && publicCalendarButton(l,!!instructions))) return null;
+    } else if(urls.length!==1 || !facts.links.some(l=>l.url===urls[0] && publicCalendarButton(l))) return null;
     const target=teeItUp(frames[0]??urls[0]);
     if(target) {
       if(seasonal && !enabledTeeLink(result.html,result.finalUrl,target.metadata.bookingBaseUrl).enabled)return null;
