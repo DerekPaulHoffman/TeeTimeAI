@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -12,7 +12,17 @@ const CHILD = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const REF = "course-assignment-12345678-1234-4234-8234-123456789abc";
 
 function fixture(mode?: "SIMULATOR") {
-  const root = mkdtempSync(join(tmpdir(), "course-supervisor-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "course-supervisor-"));
+  const created = lstatSync(root, { bigint: true });
+  // Register before setup can fail. Parallel runs own separate roots and
+  // must never sweep the temp directory or remove a replacement folder.
+  onTestFinished(() => {
+    const current = lstatSync(root, { bigint: true });
+    if (!current.isDirectory() || current.isSymbolicLink() || realpathSync(root) !== root ||
+        current.dev !== created.dev || current.ino !== created.ino)
+      throw new Error("Supervisor test directory changed before cleanup");
+    rmSync(root, { recursive: true, maxRetries: 3, retryDelay: 100 });
+  });
   const selected = join(root, "selected"), worker = join(root, "worker"), output = join(root, "private");
   for (const dir of [selected, worker, output]) mkdirSync(dir);
   mkdirSync(join(selected, ".vercel"));
