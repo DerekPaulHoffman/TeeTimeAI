@@ -26,30 +26,51 @@ export type CityTicket=z.infer<typeof ticket>;
 type WindowFields={bookingWindowDaysAhead:number|null;bookingReleaseTimeLocal:string|null};
 type CityWindows=WindowFields & CourseObservedInventoryHorizonFields & {offerings:(WindowFields & {kind:string})[]};
 
-function followingDay(emptyDay:string,at:Date) {
-  const today=at.toISOString().slice(0,10);
-  return getCourseLocalDate(at,zone)===today && emptyDay===addIsoDateDays(today,1)
-    ? addIsoDateDays(today,2) : null;
+const cityTomorrow=(at:Date)=>addIsoDateDays(getCourseLocalDate(at,zone),1);
+
+// The ordinary rotation can mix cities. Leave any expired or incompatible
+// municipal ticket due for a new observation and let the other checks run.
+export function deferredCityTickets(tickets:CityTicket[],batchSize:number,at:Date) {
+  if(!tickets.length)return [];
+  const tomorrow=cityTomorrow(at);
+  const ordinary=addIsoDateDays(at.toISOString().slice(0,10),1);
+  return tickets.filter(t=>t.readAt>+at || +at-t.readAt>300000 ||
+    cityTomorrow(new Date(t.readAt))!==tomorrow ||
+    (tickets.length!==batchSize && (t.emptyDay || t.day!==ordinary)) ||
+    (t.emptyDay ? t.emptyDay!==tomorrow || t.day!==addIsoDateDays(tomorrow,1) : t.day!==tomorrow))
+    .map(t=>t.id);
 }
 
 // A single scheduled date applies to the entire detached search. Do not
 // retarget other checks, cross midnight, or extend the receipt's lifetime.
 export function cityBatchAlternate(rows:ReadonlyMap<string,CityTicket>,selected:string[],at:Date) {
   const second=[...rows.values()].find(r=>r.emptyDay);
-  if(!second?.emptyDay)return null;
-  const day=followingDay(second.emptyDay,at);
-  if(!day || rows.size!==selected.length || new Set(selected).size!==selected.length ||
-      selected.some(id=>{
-        const r=rows.get(id);
-        return !r?.emptyDay || r.id!==id || r.emptyDay!==second.emptyDay || r.day!==day ||
-          r.readAt>+at || +at-r.readAt>300000 || followingDay(r.emptyDay,new Date(r.readAt))!==day;
-      }))throw Error("Alternate municipal calendar selection changed");
-  return new Date(day+"T00:00:00Z");
+  // Mixed primary reads must use the default date. The verifier checks
+  // each receipt independently, even if UTC midnight passed in transit.
+  if(!rows.size || (!second && rows.size!==selected.length))return null;
+  const tickets=[...rows.values()];
+  if(rows.size!==selected.length || new Set(selected).size!==selected.length ||
+      selected.some(id=>rows.get(id)?.id!==id) || tickets.some(t=>t.emptyDay!==second?.emptyDay) ||
+      deferredCityTickets(tickets,selected.length,at).length)
+    throw Error("Alternate municipal calendar selection changed");
+  return new Date(tickets[0].day+"T00:00:00Z");
+}
+
+export function cityPrimaryDate(at:Date,contact:CityWindows) {
+  return releasedCityDate(cityTomorrow(at),at,contact);
+}
+
+export function cityOpeningNextTick(at:Date,contact:CityWindows) {
+  const next=new Date(+at+600000);
+  return cityTomorrow(at)===cityTomorrow(next) && !cityPrimaryDate(at,contact) && !!cityPrimaryDate(next,contact);
 }
 
 export function cityAlternateDate(emptyDay:string,at:Date,contact:CityWindows) {
-  const day=followingDay(emptyDay,at);
-  if(!day || contact.offerings.length!==1 || contact.offerings[0].kind!=="OUTDOOR")return null;
+  return emptyDay===cityTomorrow(at) ? releasedCityDate(addIsoDateDays(emptyDay,1),at,contact) : null;
+}
+
+function releasedCityDate(day:string,at:Date,contact:CityWindows) {
+  if(contact.offerings.length!==1 || contact.offerings[0].kind!=="OUTDOOR")return null;
   const observed=getObservedInventoryReleaseForTargetDate(day,{...contact,timeZone:zone});
   if(observed && +observed.opensAt>+at)return null;
   for(const limits of [contact,contact.offerings[0]]) {
@@ -63,12 +84,14 @@ export function cityAlternateDate(emptyDay:string,at:Date,contact:CityWindows) {
 // A child can finish without accepting a particular course (even if it
 // produced a search for a sibling). Allow one new read on the next tick.
 // Preserve the old watch's check time and deadline, never extend them.
-export function retryCityHandoff(previous:Attempt|undefined,proof:CityTicket|undefined,
+export function retryCityHandoff(previous:Attempt|undefined,proof:Pick<CityTicket,"checked"|"next">|undefined,
     probeCount:number,state:string|undefined,now:number):Attempt|undefined {
   if(!proof || probeCount || state!=="ENGINEERING_VERIFICATION_NEEDED" ||
       previous?.sourceReview!==1 || previous.outcome!=="DIRECTORY_ACCESS_NOTICE" ||
-      previous.checked!==proof.checked || previous.cityRetry)return;
-  return {...previous,cityRetry:1,reviewRetryAt:now+300000};
+      previous.checked!==proof.checked || previous.cityRetry || !(proof.checked<=now && proof.checked<proof.next))return;
+  // An expired observation stays expired. The ordinary queue will select
+  // it for one fresh read, without ever displaying it as a current watch.
+  return {...previous,cityRetry:1,reviewRetryAt:Math.min(proof.next,now+300000)};
 }
 
 const observationVersion="outdoor-city-calendar-v1";
@@ -126,7 +149,8 @@ export async function readCityAlternate(sweep:Sweep,venue:Venue,contact:CityWind
 }
 
 export type CityAlternateReview={
-  id:string; emptyDay:string; contact:CityWindows; read:(signal:AbortSignal)=>Promise<void>;
+  id:string; emptyDay:string; contact:CityWindows;
+  read:(signal:AbortSignal)=>Promise<Awaited<ReturnType<Sweep>>["status"]|void>;
 };
 
 // A search has one date. Keep a sibling's original deadline when tomorrow
@@ -134,7 +158,7 @@ export type CityAlternateReview={
 // ticket write by itself does not occupy that batch. Never carry a ticket,
 // a provider response, or permission to read across rotations.
 export async function reviewCityAlternates(reviews:CityAlternateReview[],primaryScheduled:boolean,
-    enabled:()=>boolean) {
+    enabled:()=>boolean,onIncomplete?:(id:string)=>void) {
   const pending:string[]=[];
   if(!reviews.length)return pending;
   const deadline=AbortSignal.timeout(20000);
@@ -145,8 +169,14 @@ export async function reviewCityAlternates(reviews:CityAlternateReview[],primary
       continue;
     }
     // Eight courses can share the directory. Give each one a turn.
-    try { await review.read(AbortSignal.any([deadline,AbortSignal.timeout(2300)])); }
-    catch { console.warn("Second municipal date unconfirmed."); }
+    const signal=AbortSignal.any([deadline,AbortSignal.timeout(2300)]);
+    try {
+      const status=await review.read(signal);
+      if(status==="UNCONFIRMED" || (!status && signal.aborted))onIncomplete?.(review.id);
+    } catch {
+      onIncomplete?.(review.id);
+      console.warn("Second municipal date unconfirmed.");
+    }
   }
   return pending;
 }

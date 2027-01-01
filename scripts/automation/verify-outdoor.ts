@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,cityTickets,hasCityObservation,cityBatchAlternate,cityAlternateDate,readCityAlternate,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {cityCalendarSweep,cityContact,cityTickets,hasCityObservation,cityBatchAlternate,cityPrimaryDate,cityAlternateDate,readCityAlternate,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {currentCityReview} from "@/lib/automation/outdoor-directory-website";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
@@ -286,11 +286,12 @@ export async function requestCalendarCheck(tx: Prisma.TransactionClient, candida
       candidate.id!==source.cityReview.id || candidate.incidentId!==source.cityReview.incidentId ||
       candidate.cycle!==source.cityReview.cycle || candidate.revision!==source.cityReview.revision ||
       !await hasCityObservation(tx,source.cityReview,candidate.updatedAt,process.env.OUTDOOR_OPENING_RELEASE,createdAt)))return false;
-  if(source.cityReview?.emptyDay) {
+  if(source.cityReview) {
     if(!candidate.updatedAt)return false;
     const contact=await cityContact(tx,{id:candidate.id,updatedAt:candidate.updatedAt});
-    if(!contact || cityAlternateDate(source.cityReview.emptyDay,createdAt,contact)?.toISOString().slice(0,10)!==source.cityReview.day)
-      return false;
+    const primary=contact && cityPrimaryDate(createdAt,contact);
+    if(!primary || primary.toISOString().slice(0,10)!==(source.cityReview.emptyDay??source.cityReview.day) ||
+        (source.cityReview.emptyDay && cityAlternateDate(source.cityReview.emptyDay,createdAt,contact)?.toISOString().slice(0,10)!==source.cityReview.day))return false;
   }
   if(source.cpsUrl!==undefined && (!candidate.missingCps || candidate.incidentStatus!=="AUTO_INVESTIGATING" ||
     source.family!=="CPS" || !source.jobId || cpsSearchRoot(source.cpsUrl)!==source.url))return false;
@@ -439,7 +440,7 @@ export async function verifyOutdoor() {
   const pageReads=new Map<string,{candidate:CalendarCandidate;url:string;at:Date;reader:PublicReaderPage}>();
   const reviews=cityTickets(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1"
     ? process.env.OUTDOOR_CITY_REVIEWS : undefined,selected);
-  const secondCityDate=cityBatchAlternate(reviews,selected,now);
+  const cityDateOverride=cityBatchAlternate(reviews,selected,now);
   const citySweep=cityCalendarSweep();
   const publicReads=new Map<string,{candidate:CalendarCandidate;
     sheet:NonNullable<Awaited<ReturnType<typeof readCandidateCalendar>>>["sheet"]|NonNullable<ReturnType<typeof countyTeeQuestRead>>;
@@ -459,7 +460,7 @@ export async function verifyOutdoor() {
   }
   const openingChecks=interruptedRelease?[]:await dueOpeningChecks(prisma,selected);
   const alternateSignal=process.env.OUTDOOR_ALTERNATE_OPENING;
-  if(secondCityDate && (openingChecks.length || noteefyIds.length || interruptedRelease || alternateSignal))
+  if(cityDateOverride && (openingChecks.length || noteefyIds.length || interruptedRelease || alternateSignal))
     throw Error("Alternate municipal checks must run alone");
   const only=openingChecks.length===1 ? openingChecks[0] : null;
   const alternate=alternateSignal && only && rotation && responder && apply && process.send &&
@@ -539,17 +540,19 @@ export async function verifyOutdoor() {
         // A city outage is never permission to attach a saved booking URL.
         // Re-read both the public facility and dated openings independently.
         if(c.incidentId===ticket.incidentId && c.cycle===ticket.cycle && c.revision===ticket.revision &&
-            ticket.day===(secondCityDate??date).toISOString().slice(0,10) && c.timeZone==="America/Chicago" &&
+            ticket.day===(cityDateOverride??date).toISOString().slice(0,10) && c.timeZone==="America/Chicago" &&
             await hasCityObservation(prisma,ticket,c.updatedAt,process.env.OUTDOOR_OPENING_RELEASE,now).catch(()=>false) &&
             await currentCityReview(prisma,c,ticket).catch(()=>false)) {
           const contact=await cityContact(prisma,c);
           if(!contact)continue;
           const place={...c,...contact};
-          const primary=await citySweep(place,date);
-          const found=secondCityDate ? await readCityAlternate(citySweep,place,contact,primary,new Date()) : primary;
+          const primaryDay=cityPrimaryDate(now,contact);
+          if(!primaryDay || primaryDay.toISOString().slice(0,10)!==(ticket.emptyDay??ticket.day))continue;
+          const primary=await citySweep(place,primaryDay);
+          const found=ticket.emptyDay ? await readCityAlternate(citySweep,place,contact,primary,new Date()) : primary;
           if(found?.status==="OPENINGS" && found.day===ticket.day &&
               found.facility===ticket.facility && found.providerCourse===ticket.providerCourse) {
-            publicReads.set(c.id,{candidate:c,sheet:found.sheet,city:null,cityReview:ticket,day:(secondCityDate??date).toISOString()});
+            publicReads.set(c.id,{candidate:c,sheet:found.sheet,city:null,cityReview:ticket,day:(cityDateOverride??date).toISOString()});
             approved.add(c.id);
           }
         }
@@ -1128,10 +1131,10 @@ export async function verifyOutdoor() {
       const [{ createdAt }] = await tx.$queryRaw<Array<{createdAt:Date}>>`SELECT clock_timestamp() AS "createdAt"`;
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
-      if(secondCityDate) {
+      if(cityDateOverride) {
         const checked=cityBatchAlternate(reviews,selected,createdAt);
-        if(!checked || +checked!==+secondCityDate ||
-            courses.some(c=>!publicReads.get(c.courseId)?.cityReview?.emptyDay))
+        if(!checked || +checked!==+cityDateOverride ||
+            courses.some(c=>!publicReads.get(c.courseId)?.cityReview))
           throw Error("Municipal calendar date changed");
         date.setTime(+checked);
       }

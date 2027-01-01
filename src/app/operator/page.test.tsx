@@ -34,13 +34,18 @@ const worker: Worker = {
   overdueSince: null,
   runtimeVersion: null
 };
-async function show(patch: Partial<Worker> | null,tab="responder") {
+const courseId=(n:number)=>"c"+String(n).padStart(24,"0");
+const watched=(id:number,name:string,minutes:number,checkedAt=prior)=>({
+  id:"incident"+id,courseId:courseId(id),reference:"ref"+id,course:{name},
+  sourceWatch:{message:"Call for tee times.",checkedAt,nextAt:new Date(+now+minutes*60000)}
+});
+async function show(patch: Partial<Worker> | null,tab="responder",incidents:ReturnType<typeof watched>[]=[],overdueRepairs=0) {
   vi.mocked(loadOperatorOverview).mockResolvedValueOnce({
-    generatedAt: now, range: { days: 7 }, dailyActivity: [], incidents: [], resolvedIncidents: [],
+    generatedAt: now, range: { days: 7 }, dailyActivity: [], incidents, resolvedIncidents: [],
     courseFleet: { courses: [], counts: summarizeCourseInventory([]) },
     health: { unresolvedFeedbackCount: 0 }, today: {activeAlerts:0}, attention: {realDemandIncidents:0},
     operations: {
-      workers: patch ? [{ ...worker, ...patch }] : [], recentRuns: [],
+      workers: patch ? [{ ...worker, ...patch }] : [], recentRuns: [], overdueRepairs,
       activeSearches: { public: 0, test: 0 }, pendingDeliveries: 0
     }
   } as unknown as OperatorOverview);
@@ -58,6 +63,63 @@ function receipt(age:number) {
     calendars:checked,worktrees:6,freeGB:540,removed:0,interruptions:["1 overdue assignment"],
     outdoor:0,simulators:8,today:0,week:8,reviewedOutdoor:27,reviewedSimulators:8,regressions:0}};
 }
+function originalReport(age=0) {
+  const row=receipt(age);
+  return {...row,audit:{...row.audit,outdoor:25,unverifiedOutdoor:0,classifiedOutdoor:0,
+    venueCoverage:{outdoor:Array.from({length:25},(_,i)=>courseId(3+i)),simulators:[],calendarReads:[]},
+    watchedLimits:[1,2].map(i=>"outdoor-source-observation-v1-"+courseId(i)+"-"+(+prior))}};
+}
+
+it("separates the original schedule from earlier outside rechecks with one report and one link per course",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  report.mockClear().mockResolvedValueOnce(originalReport());
+  await show({},"responder",[watched(1,"Oak",120),watched(28,"West",15),watched(2,"Pine",120)]);
+  const groups=Array.from(document.querySelectorAll(".ops-rechecks details"));
+  expect(groups).toHaveLength(2);
+  expect(groups[0].querySelector("summary")?.textContent).toMatch(/Original outdoor courses.*2.*5:00 PM/);
+  expect(groups[1].querySelector("summary")?.textContent).toMatch(/Other courses.*1.*3:15 PM/);
+  expect(groups[0].querySelectorAll("li")).toHaveLength(1);
+  expect([...groups[0].querySelectorAll("a")].map(e=>e.textContent)).toEqual(["Oak","Pine"]);
+  expect(groups[1].querySelector("a")?.getAttribute("href")).toBe("/operator/courses/ref28");
+  expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(3);
+  expect(report).toHaveBeenCalledTimes(1);
+});
+it.each(["missing","changed","stale","malformed","duplicate","incomplete","monitored"])(
+  "shows one current list without guessing group membership for a %s report",async mode=>{
+    vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+    const row=originalReport(mode==="stale"?17*60000:0);
+    if(mode==="malformed")row.audit.watchedLimits[0]="invalid";
+    if(mode==="duplicate")row.audit.watchedLimits[1]=row.audit.watchedLimits[0];
+    report.mockResolvedValueOnce(mode==="missing"?null:row);
+    const list=[watched(1,"Oak",120,mode==="changed"?now:prior),watched(mode==="monitored"?3:28,"West",15)];
+    if(mode!=="incomplete")list.push(watched(2,"Pine",120));
+    await show({},"responder",list);
+    expect(document.querySelectorAll(".ops-rechecks details")).toHaveLength(1);
+    expect(document.querySelector(".ops-rechecks summary")?.textContent).toMatch(/All courses.*3:15 PM/);
+    expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(list.length);
+    expect(!!screen.queryByText(/Showing all current rechecks/)).toBe(!["missing","stale"].includes(mode));
+  });
+it("explains when the last report lists rechecks but none are still confirmed",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  report.mockResolvedValueOnce(originalReport());
+  await show({});
+  expect(screen.getByText("No current rechecks could be confirmed.")).toBeTruthy();
+  expect(document.querySelector(".ops-rechecks details")).toBeNull();
+});
+it.each(["fresh","expired","grace"])("limits the owner action to confirmed recovery exhaustion (%s)",async mode=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(mode==="expired"?17*60000:0);
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,workerEvidenceAvailable:true,overdueWorkers:mode==="grace"?0:1,
+    ownerReviewCourses:["Town Golf Course"]}});
+  await show({},"responder",[],1);
+  const message=screen.getByRole("alert").textContent;
+  expect(message).toContain("1 assignment passed its renewal deadline");
+  if(mode==="fresh")expect(message).toMatch(/Town Golf Course.*original owner/);
+  else {
+    expect(message).not.toMatch(/original owner|Town Golf Course/);
+    expect(message).toContain("Check whether the responder is running.");
+  }
+});
 it("shows failed calendars and pending updates without implying a stale reader is active",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
   const row=receipt(0), expected="b".repeat(40);

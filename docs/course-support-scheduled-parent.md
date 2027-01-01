@@ -68,6 +68,11 @@ deadline until the next plan takes over. If a course drops out, evidence is
 missing or coverage changes without a proven overlap, keep today's counts
 and start a new interval at the current healthy report. The operator page
 reads that result without querying the intervening plans.
+The responder tab separates the original outdoor courses from other
+rechecks only while the current queue matches every reported course and
+observation time. Each group has its own deadline. If a report is stale
+or the queue has changed, the tab shows one current list. A missed
+renewal deadline alone does not mean the original owner needs to act.
 
 After the original reports, remaining reads on each page go to due
 Connecticut sites first. A phone button can coexist with a public calendar.
@@ -173,8 +178,13 @@ Only dated two-player openings can start verification. The verifier checks
 identity, ownership and availability again before accepting up to five
 courses. Leave excess courses due and retry a missed handoff once on the
 next rotation. Credit still requires two independent production checks.
-If tomorrow is empty, check the following day only within the course and
-offering release windows. When a course has openings tomorrow, verify that
+Use Omaha's local tomorrow, including after UTC midnight. Check both the
+course and offering release windows before reading a date and again before
+starting verification. Keep the local date isolated if other checks use
+a different day. If tomorrow has no two-player openings between 6 a.m.
+and 5 p.m., check the following day when released. An inconclusive second
+read shares one early retry with failed handoffs and preserves the original
+deadline. When a course has openings tomorrow, verify that
 date first. Keep the other eligible courses due for a fresh review on the
 next rotation. Never move a different course's date or reuse a prior ticket.
 

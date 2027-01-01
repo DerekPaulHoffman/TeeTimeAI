@@ -419,3 +419,62 @@
 .calendar-recoveries summary { color: var(--ops-green); font-weight: 650; cursor: pointer; padding: 3px 0; }
 .calendar-recoveries summary:hover { text-decoration: underline; }
 .calendar-recoveries summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.ops-rechecks {
+  margin: 22px 0;
+  border-bottom: 1px solid var(--ops-rule);
+  line-height: 1.5;
+}
+.ops-rechecks h3 {
+  margin: 0 0 8px;
+  color: var(--ops-muted);
+  font-size: .76rem;
+  text-transform: uppercase;
+  letter-spacing: .065em;
+}
+.ops-rechecks details { border-top: 1px solid var(--ops-rule); }
+.ops-rechecks summary {
+  display: grid;
+  grid-template-columns: 12px minmax(0,1fr) auto;
+  gap: 3px 12px;
+  align-items: center;
+  min-height: 48px;
+  padding: 10px 8px;
+  cursor: pointer;
+  color: var(--ops-ink);
+  font-size: .91rem;
+  list-style: none;
+}
+.ops-rechecks summary::-webkit-details-marker { display: none; }
+.ops-rechecks summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--ops-green);
+  border-bottom: 2px solid var(--ops-green);
+  transform: rotate(-45deg);
+}
+.ops-rechecks details[open] summary::before { transform: rotate(45deg); }
+.ops-rechecks summary:hover, .ops-rechecks details[open] summary { background: #f5faf7; }
+.ops-rechecks summary:focus-visible { outline: 2px solid var(--ops-green); outline-offset: 2px; }
+.ops-rechecks summary span, .ops-rechecks small { color: var(--ops-muted); font-size: .8rem; }
+.ops-rechecks ul { list-style: none; padding: 0; margin: 0; }
+.ops-rechecks li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(145px, .7fr);
+  align-items: start;
+  gap: 6px 20px;
+  padding: 14px 8px;
+  border-top: 1px solid var(--ops-rule);
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.ops-recheck-links { display: grid; gap: 6px; }
+.ops-recheck-links a { color: var(--ops-green); font-weight: 650; text-underline-offset: 3px; }
+.ops-rechecks small { display: block; margin-top: 4px; }
+.ops-rechecks time { font-size: .81rem; font-weight: 600; text-align: right; }
+@media (max-width: 700px) {
+  .ops-rechecks li { grid-template-columns: minmax(0,1fr); }
+  .ops-rechecks summary { grid-template-columns: 12px minmax(0,1fr); }
+  .ops-rechecks summary span { grid-column: 2; }
+  .ops-rechecks time { text-align: left; }
+}

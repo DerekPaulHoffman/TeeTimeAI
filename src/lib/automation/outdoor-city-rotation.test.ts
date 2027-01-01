@@ -70,27 +70,32 @@ beforeEach(()=>{
 });
 afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 
-it.each(["ready","new primary openings","changed facility","new release window","expired receipt","owner took over"])(
-  "checks the second municipal day again before a detached search when %s",async change=>{
+it.each(["ready","new primary openings","changed facility","new release window","expired receipt","owner took over",
+    "evening primary","evening alternate","evening window changed"])(
+  "checks the municipal day again before a detached search when %s",async change=>{
     const send=process.send;
     if(!send)process.send=vi.fn(()=>true);
     try {
       const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
       const {currentCityReview}=await import("./outdoor-directory-website");
-      const emptyDay="2026-12-19",day="2026-12-20",providerCourse="a".repeat(24);
+      const first=change==="evening primary" || change==="evening window changed";
+      const when=change.startsWith("evening")?new Date("2026-12-19T01:10:00Z"):at;
+      vi.setSystemTime(when);
+      const emptyDay="2026-12-19",day=first?emptyDay:"2026-12-20",providerCourse="a".repeat(24);
       const ticket={id:course.id,incidentId:incident.id,revision:6,cycle:3,job:job.id,priorJob:"old",
-        checked:+at-86400000,next:+at,observed:+observed,readAt:+at-5000,day,emptyDay,facility:13485,providerCourse};
+        checked:+when-86400000,next:+when,observed:+when-20000,readAt:+when-5000,day,emptyDay:first?undefined:emptyDay,facility:13485,providerCourse};
       vi.stubEnv("OUTDOOR_CITY_REVIEWS",JSON.stringify([ticket]));
       vi.stubEnv("OUTDOOR_OPENING_RELEASE","e".repeat(40));
       const candidate={...course,incidentStatus:"NEEDS_HUMAN"};
       const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
       for(const store of [db,tx]){
         store.course.findFirst.mockResolvedValue({...limits,offerings:[{...limits,kind:"OUTDOOR",
-          bookingWindowDaysAhead:store===tx && change==="new release window"?1:null}]});
+          bookingWindowDaysAhead:store===tx && change==="new release window"?1:
+            store===tx && change==="evening window changed"?0:first?1:null}]});
         store.automationRun.findFirst.mockResolvedValue({id:"proof"});
       }
       db.$queryRaw.mockResolvedValue([candidate]);
-      tx.$queryRaw.mockReset().mockResolvedValueOnce([{createdAt:change==="expired receipt"?new Date(+at+300000):at}])
+      tx.$queryRaw.mockReset().mockResolvedValueOnce([{createdAt:change==="expired receipt"?new Date(+when+300000):when}])
         .mockResolvedValue([candidate]);
       tx.courseMonitoringStatus.findUnique.mockResolvedValue({state:"ENGINEERING_VERIFICATION_NEEDED",revision:4,stateChangedAt});
       tx.courseSupportIncident.findUnique.mockResolvedValue({...incident,status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED"});
@@ -108,7 +113,7 @@ it.each(["ready","new primary openings","changed facility","new release window",
         return Response.json([{courseId,teetimes:open?[{courseId,teetime:requested+"T16:00:00Z",
           rates:[{allowedPlayers:[1,2,3,4],holes:18}]}]:[]}]);
       }));
-      if(change==="ready"){
+      if(change==="ready" || change==="evening primary" || change==="evening alternate"){
         await expect(verifyOutdoor()).rejects.toThrow("Stopped at test boundary");
         expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({date:new Date(day+"T00:00:00Z"),
           trafficClass:"TEST",syntheticMultiCycle:true,additionalEmails:[]});
@@ -116,14 +121,14 @@ it.each(["ready","new primary openings","changed facility","new release window",
           providerDay:day,monitoringProofRecorded:false});
       } else {
         if(change==="expired receipt")await expect(verifyOutdoor()).rejects.toThrow("selection changed");
-        else if(change==="owner took over" || change==="new release window")
+        else if(change==="owner took over" || change==="new release window" || change==="evening window changed")
           await expect(verifyOutdoor()).rejects.toThrow("No eligible responder courses remain");
         else await expect(verifyOutdoor()).resolves.toBeUndefined();
         expect(tx.teeSearch.create).not.toHaveBeenCalled();
         expect(tx.course.update).not.toHaveBeenCalled();
         expect(tx.courseSupportIncident.update).not.toHaveBeenCalled();
       }
-      expect(dates).toEqual(change==="new primary openings"?[emptyDay]:[emptyDay,day]);
+      expect(dates).toEqual(first || change==="new primary openings"?[emptyDay]:[emptyDay,day]);
     }finally{
       if(!send)delete process.send;
     }

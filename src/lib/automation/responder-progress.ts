@@ -139,9 +139,31 @@ export function progressSampleAt(row:{startedAt:Date;completedAt:Date|null;audit
 
 const outdoorPending="Outdoor courses awaiting paired checks or current source watches";
 const simulatorPending="Simulator venues awaiting paired checks";
-function watchedCourse(key:string, checked:number) {
+function watchedSource(key:string, checked:number) {
   const match=/^outdoor-source-observation-v1-(c[a-z0-9]{20,32})-([1-9]\d*)$/.exec(key);
-  return match && Number(match[2])<=checked ? match[1] : undefined;
+  return match && Number(match[2])<=checked ? {id:match[1],at:Number(match[2])} : undefined;
+}
+
+// The progress report and current queue can straddle a scheduler tick.
+// Only split the queue if every reported observation still matches, and
+// the full set of 27 can be accounted for without overlapping a repair.
+export function originalSourceWatches(sample:Progress|null,now:number,
+    current:readonly {courseId:string;checkedAt:Date}[]) {
+  if(sample?.evidenceVersion!==6 || sample.checked>now || now-sample.checked>maxSampleGap ||
+      !sample.watchedLimits?.length || !sample.venueCoverage || sample.unverifiedOutdoor!==0 ||
+      sample.classifiedOutdoor!==0 || sample.reviewedOutdoor!==27)return null;
+  const monitored=new Set(sample.venueCoverage.outdoor);
+  const times=new Map(current.map(row=>[row.courseId,+row.checkedAt]));
+  if(times.size!==current.length || monitored.size!==sample.outdoor ||
+      monitored.size!==sample.venueCoverage.outdoor.length || monitored.size+sample.watchedLimits.length!==27 ||
+      [...monitored].some(id=>times.has(id)))return null;
+  const original=new Set<string>();
+  for(const key of sample.watchedLimits) {
+    const source=watchedSource(key,sample.checked);
+    if(!source || original.has(source.id) || times.get(source.id)!==source.at)return null;
+    original.add(source.id);
+  }
+  return original;
 }
 
 // An aggregate count cannot distinguish one missing course from another
@@ -150,7 +172,7 @@ function watchedCourse(key:string, checked:number) {
 function venueGaps(sample:Pick<Progress,"outdoor"|"simulators"|"watchedLimits"|"unverifiedOutdoor"|
     "classifiedOutdoor"|"venueCoverage"|"checked"|"revalidatedRentals">) {
   const coverage=sample.venueCoverage;
-  const watches=sample.watchedLimits?.map(key=>watchedCourse(key,sample.checked));
+  const watches=sample.watchedLimits?.map(key=>watchedSource(key,sample.checked)?.id);
   const outdoor=[...(coverage?.outdoor??[]),...(watches??[])];
   const simulators=coverage?.simulators??[];
   const calendars=coverage?.calendarReads??[];
@@ -337,7 +359,7 @@ export function accountForVenues(roster:{outdoor:string[];simulators:string[]},e
   const sameIds=(expected:string[],rows:{id:string}[])=>expected.length===rows.length &&
     new Set(rows.map(row=>row.id)).size===expected.length && rows.every(row=>expected.includes(row.id));
   const complete=sameIds(roster.outdoor,ids("outdoor")) && sameIds(roster.simulators,ids("simulator")) &&
-    (!watchedLimits || watchedLimits.every(key=>roster.outdoor.includes(watchedCourse(key,checked)??"")));
+    (!watchedLimits || watchedLimits.every(key=>roster.outdoor.includes(watchedSource(key,checked)?.id??"")));
   const confirmed=(kind:Entry["kind"])=>ids(kind).filter(e=>confirmedRecovery(e,checked)).map(e=>e.id);
   const pendingSimulatorChecks=complete ? ids("simulator").flatMap(e=>{
     if(!e.pendingValidation || !e.proof || e.proof<=0 || e.proof>checked)return [];

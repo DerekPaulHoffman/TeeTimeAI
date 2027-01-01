@@ -1,8 +1,8 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
-import {cityCalendarSweep,cityTickets,retryCityHandoff,cityAlternateDate,cityBatchAlternate,readCityAlternate,
-  reviewCityAlternates} from "./outdoor-city-calendar";
-import {sourceReviewDue} from "./outdoor-recovery";
+import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlternateDate,cityBatchAlternate,readCityAlternate,
+  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick} from "./outdoor-city-calendar";
+import {chooseOutdoorWork,sourceReviewDue} from "./outdoor-recovery";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 
 const venue={id:"course",name:"Steve Hogan Golf Course",website:"https://parks.cityofomaha.org/steve-hogan-golf-course/",
@@ -215,6 +215,84 @@ it("cancels a slow second date without blocking a sibling or invalidating the di
   const fresh=await readCityAlternate(sweep,{...venue,id:"sibling"},contact,first,now,new AbortController().signal);
   expect(fresh).toMatchObject({status:"OPENINGS",day:second.day});
   expect(request).toHaveBeenCalledTimes(4);
+});
+
+it.each([["2027-01-01T01:10Z","2027-01-01"],["2027-06-02T04:59Z","2027-06-02"]])(
+  "checks Omaha's local tomorrow at %s even after UTC midnight",(time,day)=>{
+    const at=new Date(time);
+    const window={...contact,bookingWindowDaysAhead:1,bookingReleaseTimeLocal:"06:00"};
+    expect(cityPrimaryDate(at,window)?.toISOString().slice(0,10)).toBe(day);
+    expect(cityAlternateDate(day,at,window)).toBeNull();
+    expect(cityPrimaryDate(at,{...contact,offerings:[{...limits,kind:"OUTDOOR",bookingWindowDaysAhead:0}]})).toBeNull();
+    const primary={...second,emptyDay:undefined,day,readAt:+at-1000,observed:+at-2000,
+      checked:+at-3600000,next:+at+60000};
+    const selected=[primary.id],batch=new Map([[primary.id,primary]]);
+    expect(cityBatchAlternate(batch,selected,at)?.toISOString().slice(0,10)).toBe(day);
+    expect(deferredCityTickets([primary],2,at)).toEqual(selected);
+    expect(cityBatchAlternate(batch,[...selected,"other"],at)).toBeNull();
+    expect(()=>cityBatchAlternate(batch,selected,new Date(+at+300001))).toThrow();
+    const alternate=cityAlternateDate(day,at,contact)!;
+    const later={...primary,emptyDay:day,day:alternate.toISOString().slice(0,10)};
+    expect(cityBatchAlternate(new Map([[later.id,later]]),selected,at)).toEqual(alternate);
+  });
+
+it("leaves a stale ticket due without blocking an unrelated city or shifting its date",()=>{
+  const primary={...second,emptyDay:undefined,day:second.emptyDay};
+  const expired={...primary,id:"expired",readAt:+now-300001,observed:+now-300002};
+  expect(deferredCityTickets([primary,expired],3,now)).toEqual(["expired"]);
+  expect(cityBatchAlternate(new Map([[expired.id,expired]]),[expired.id,"other"],now)).toBeNull();
+  expect(deferredCityTickets([primary],2,now)).toEqual([]);
+});
+
+it("keeps a single city on the same day across UTC midnight and stops across local midnight",()=>{
+  const start=new Date("2027-01-01T23:59:58Z");
+  const primary={...second,emptyDay:undefined,day:second.emptyDay,readAt:+start};
+  const plan=(at:Date)=>cityBatchAlternate(new Map([[primary.id,primary]]),[primary.id],at);
+  expect(plan(start)).toEqual(day);
+  expect(plan(new Date(+start+5000))).toEqual(day);
+  primary.readAt=+new Date("2027-01-02T05:59:58Z");
+  expect(()=>plan(new Date(primary.readAt+5000))).toThrow();
+});
+
+it("keeps a newly opening day due only when it will be released on the next rotation",()=>{
+  const window={...contact,bookingWindowDaysAhead:1,bookingReleaseTimeLocal:"06:00"};
+  expect(cityOpeningNextTick(new Date("2027-01-01T11:50Z"),window)).toBe(true);
+  expect(cityOpeningNextTick(new Date("2027-01-01T11:49Z"),window)).toBe(false);
+  expect(cityOpeningNextTick(new Date("2027-01-01T12:00Z"),window)).toBe(false);
+});
+
+it("keeps an incomplete second date due for one fresh sweep without retrying other courses",async({onTestFinished})=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  onTestFinished(()=>vi.useRealTimers());
+  vi.setSystemTime(now);
+  const retry=vi.fn(),checked=+now-23.5*3600000;
+  const prior={sourceReview:1 as const,checked,outcome:"DIRECTORY_ACCESS_NOTICE",fingerprint:"city"};
+  const sibling=vi.fn(async()=>"NO_OPENINGS" as const);
+  const reviews=[{id:"timeout",read:async()=>"UNCONFIRMED" as const},
+    {id:"error",read:async()=>{throw Error("Provider failed");}},
+    {id:"different",read:async()=>"IDENTITY_UNCONFIRMED" as const},{id:"other",read:sibling}]
+    .map(r=>({...r,emptyDay:second.emptyDay,contact}));
+  const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    expect(await reviewCityAlternates(reviews,false,()=>true,retry)).toEqual([]);
+    expect(retry.mock.calls).toEqual([["timeout"],["error"]]);
+  } finally {warn.mockRestore();}
+  expect(sibling).toHaveBeenCalledOnce();
+  const state="ENGINEERING_VERIFICATION_NEEDED",proof={checked,next:checked+86400000};
+  const next=retryCityHandoff(prior,proof,0,state,+now);
+  expect(next).toMatchObject({...prior,cityRetry:1});
+  expect(sourceReviewDue(next!,proof.next,+now)).toBe(false);
+  expect(sourceReviewDue(next!,proof.next,+now+600000)).toBe(true);
+  expect(retryCityHandoff(next,proof,0,state,+now+600000)).toBeUndefined();
+  const expired=retryCityHandoff(prior,proof,0,state,proof.next)!;
+  expect(expired).toMatchObject({...prior,cityRetry:1,reviewRetryAt:proof.next});
+  expect(sourceReviewDue(expired,proof.next,proof.next)).toBe(false);
+  expect(retryCityHandoff(expired,proof,0,state,proof.next+600000)).toBeUndefined();
+  const course={...venue,cycle:1,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const reports=[{id:course.id,cycle:1,version:4,reason:"RESEARCH_REQUIRED",checked:now.toISOString(),urls:[]}];
+  const [picked]=chooseOutdoorWork([course],reports,{},"version",proof.next);
+  const earlier={...expired,fingerprint:picked.fingerprint};
+  expect(chooseOutdoorWork([course],reports,{[course.id]:earlier},"version",proof.next+600000)).toHaveLength(1);
 });
 
 it("keeps a second date inside the course and offering windows and the same local day",()=>{

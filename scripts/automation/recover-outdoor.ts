@@ -24,7 +24,8 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
+import {cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
+  readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
   type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
@@ -359,12 +360,12 @@ async function main() {
       website:{not:null},isPublic:true,offerings:{some:{kind:"OUTDOOR",active:true,publicAccessStatus:"PUBLIC"},
         none:{kind:{not:"OUTDOOR"},active:true}}},select:{id:true}});
   };
-  const runnable=[...direct];
+  let runnable=[...direct];
   const countyRead=countyPortalSweep();
   const citySweep=cityCalendarSweep();
   const secondDates:CityAlternateReview[]=[];
-  const cityDate=new Date(plannedAt.toISOString().slice(0,10)+"T00:00:00Z");
-  cityDate.setUTCDate(cityDate.getUTCDate()+1);
+  const reviewWindows=new Map<string,Pick<CityTicket,"checked"|"next">>();
+  const incompleteDates=new Set<string>();
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
     {countyRead,observe:source=>evidence.set(venue.id,source),
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
@@ -403,12 +404,24 @@ async function main() {
               cityTickets.push(ticket);
               runnable.push(c);
             };
+            const now=new Date(),cityDate=cityPrimaryDate(now,contact);
+            if(!cityDate) {
+              if(cityOpeningNextTick(now,contact)) {
+                reviewWindows.set(c.id,proof);
+                incompleteDates.add(c.id);
+              }
+              return;
+            }
             const primary=await citySweep(place,cityDate);
             await record(primary);
-            if(primary.status==="NO_OPENINGS")secondDates.push({id:c.id,emptyDay:primary.day,contact,read:async signal=>{
-              const next=await readCityAlternate(citySweep,place,contact,primary,new Date(),signal);
-              if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary.day);
-            }});
+            if(primary.status==="NO_OPENINGS") {
+              reviewWindows.set(c.id,proof);
+              secondDates.push({id:c.id,emptyDay:primary.day,contact,read:async signal=>{
+                const next=await readCityAlternate(citySweep,place,contact,primary,new Date(),signal);
+                if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary.day);
+                return next?.status;
+              }});
+            }
           }).catch(()=>{
             console.warn("Alternate course website unconfirmed",venue.name);
             return false;
@@ -469,7 +482,10 @@ async function main() {
   }
   // Only a completed review can renew the directory cooldown. Carry over
   // uninspected courses just like overflow from the five-course limit.
-  for(const id of await reviewCityAlternates(secondDates,runnable.length>0,enabled))cityWaiting.add(id);
+  for(const id of await reviewCityAlternates(secondDates,runnable.length>0,enabled,id=>incompleteDates.add(id)))
+    cityWaiting.add(id);
+  for(const id of deferredCityTickets(cityTickets,runnable.length,new Date()))cityWaiting.add(id);
+  runnable=runnable.filter(c=>!cityWaiting.has(c.id));
   let failed=false;
   let verifiedSearch:string|null=null;
   if(runnable.length) {
@@ -497,10 +513,13 @@ async function main() {
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const previous=review?.attempts[c.id]??prior[c.id];
-    const retry=retryCityHandoff(previous,cityTickets.find(row=>row.id===c.id),probes.length,status?.state,Date.now());
+    // A timeout on the second day must not turn the first empty day into
+    // a full directory cooldown. Share the one retry with failed handoffs.
+    const timing=incompleteDates.has(c.id)?reviewWindows.get(c.id):cityTickets.find(row=>row.id===c.id);
+    const retry=retryCityHandoff(previous,timing,probes.length,status?.state,Date.now());
     if(retry) {
       prior[c.id]=retry;
-      console.log(c.name,"Calendar verification did not start. Retrying on the next rotation.");
+      console.log(c.name,"Calendar check incomplete. A fresh review is due on the next rotation.");
       continue;
     }
     const venue=courses.find(v=>v.id===c.id);

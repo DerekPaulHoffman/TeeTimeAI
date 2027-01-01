@@ -5,6 +5,7 @@ import { calendarActivitySummary, calendarReturnSummaries, maxSampleGap, ownerRe
 import { loadCoverage, lookupFields } from "@/lib/operator/coverage";
 import { pageIndex, pageLink, Pager, TabBar, Verification, type Query } from "./verification";
 import { ReferralReport } from "./referral-report";
+import { SourceRechecks } from "./rechecks";
 import "./health.css";
 import type { Metadata, Route } from "next";
 import Link from "next/link";
@@ -130,7 +131,7 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     <div><strong>Original 35 venues</strong>
       <span>{sample.reviewedOutdoor+sample.reviewedSimulators} sources reviewed</span>
       {!stale && sample.watchedLimits && <>
-        {sample.watchedLimits.length>0 && <span>{sample.watchedLimits.length} outdoor {sample.watchedLimits.length===1?"site":"sites"} scheduled for recheck</span>}
+        {sample.watchedLimits.length>0 && <span>{sample.watchedLimits.length} outdoor {sample.watchedLimits.length===1?"site":"sites"} scheduled at last report</span>}
         {!!sample.classifiedOutdoor && <span>{sample.classifiedOutdoor} classified</span>}
         {!!sample.unverifiedOutdoor && <span>{sample.unverifiedOutdoor} under review</span>}
       </>}</div>
@@ -193,8 +194,6 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
   });
 
   const page=pageIndex(params,filteredCourses.length);
-  const watches=overview.incidents.filter(i=>i.sourceWatch)
-    .sort((a,b)=>+a.sourceWatch!.nextAt - +b.sourceWatch!.nextAt);
   const openWork=overview.incidents.filter(i=>!i.sourceWatch);
   const workers = overview.operations.workers.map(worker => workerHealth(worker, overview.generatedAt));
   const responder = workers.find(worker => worker.workerKey === AUTOMATION_WORKERS.COURSE_SUPPORT.workerKey);
@@ -227,8 +226,8 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
             </span>}
             {overview.operations.delayedDiscovery > 0 ? <span>{overview.operations.delayedDiscovery} discovery jobs have waited over two minutes or lost their worker. Check the discovery task.</span> : null}
             {overview.operations.overdueRepairs > 0 && <span>
-              {overview.operations.overdueRepairs} {overview.operations.overdueRepairs===1?"repair is overdue":"repairs are overdue"}.{" "}
-              {ownerReviewMessage(progress,checkedAt) ?? "Check with the original owners before resuming work."}
+              {overview.operations.overdueRepairs} {overview.operations.overdueRepairs===1?"assignment passed its":"assignments passed their"} renewal deadline.{" "}
+              {ownerReviewMessage(progress,checkedAt) ?? "Check whether the responder is running."}
             </span>}
           </div>
           <a href="/operator?tab=responder#workers-heading">View worker health</a>
@@ -268,20 +267,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
         />
         <ResponderProgress sample={progress} now={checkedAt} />
         <CourseFleetSummary overview={overview} />
-        {watches.length>0 && <details>
-          <summary>{watches.length} automatic source rechecks · Next due {formatDateTime(watches[0].sourceWatch!.nextAt)}</summary>
-          <div className="operator-table-wrap">
-            <table>
-              <thead><tr><th>Course</th><th>Last finding</th><th>Source checked</th><th>Recheck due</th></tr></thead>
-              <tbody>{watches.map(i=><tr key={i.id}>
-                <td data-label="Course"><Link href={`/operator/courses/${i.reference}` as Route}>{i.course.name}</Link></td>
-                <td data-label="Last finding">{i.sourceWatch!.message}</td>
-                <td data-label="Source checked">{formatDateTime(i.sourceWatch!.checkedAt)}</td>
-                <td data-label="Recheck due">{formatDateTime(i.sourceWatch!.nextAt)}</td>
-              </tr>)}</tbody>
-            </table>
-          </div>
-        </details>}
+        <SourceRechecks incidents={overview.incidents} sample={progress} now={checkedAt} format={formatDateTime} />
         <CourseSupportCampaignSummary
           campaign={overview.operations.courseSupportCampaign}
         />
@@ -436,7 +422,7 @@ function OperatorDashboard({ tab,params,coverage,progress,checkedAt,
           eyebrow="Course coverage"
           id="incidents-heading"
           title="Open incidents awaiting work"
-          supporting="Active alerts come first. Automatic source rechecks are listed separately above. Courses waiting for new evidence remain in the complete inventory."
+          supporting="Active alerts come first. Courses waiting for new evidence remain in the complete inventory."
         />
         {openWork.length > 0 ? (
           <div className="operator-incident-list">
@@ -1625,15 +1611,17 @@ function formatDate(value: Date, utc = false) {
   });
 }
 
+const operatorTimestamp = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "America/New_York",
+  timeZoneName: "short"
+});
+
 function formatDateTime(value: Date) {
-  return value.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "America/New_York",
-    timeZoneName: "short"
-  });
+  return operatorTimestamp.format(value);
 }
 
 function formatShortDay(dayKey: string) {

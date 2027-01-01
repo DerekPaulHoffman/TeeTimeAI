@@ -155,7 +155,7 @@ export function currentSourceWatch(
     message="The city directory requested verification. "+({
       IDENTITY_UNCONFIRMED:"The provider listing could not be matched to this course.",
       UNCONFIRMED:"The provider could not confirm a calendar for "+day+".",
-      NO_OPENINGS:"No two-player openings appeared on the provider calendar for "+day+".",
+      NO_OPENINGS:"No two-player openings from 6 a.m. to 5 p.m. local time on "+day+".",
       OPENINGS:"The provider listed openings for "+day+". Monitoring still needs verification.",
     })[status];
   }
