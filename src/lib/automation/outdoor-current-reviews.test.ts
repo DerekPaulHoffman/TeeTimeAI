@@ -18,6 +18,16 @@ it("does not advance the deadline or suppress discovery with a lead from a repla
     for(const entries of [current.reviews,current.leads,current.sheets])expect(entries.has(other)).toBe(false);
   }
 });
+it("keeps mixed provider evidence for fresh discovery without picking one cached shortcut",()=>{
+  const key=sourceReviewKey(course);
+  for(const urls of [[link,"https://town.cps.golf/"],
+    ["https://golfwithaccess.com/course/sample/reserve-tee-time?filterFacilities=sample","https://course.example/guests"]]) {
+    const current=currentOutdoorReviews([{...report,urls}],now);
+    expect(current.leads.has(key)).toBe(false);
+    expect(current.sheets.get(key)).toEqual(urls);
+    expect(current.reviews.get(key)?.urls).toEqual(urls);
+  }
+});
 it("drops stale, conflicting and unbound reports but permits a fresh new source",()=>{
   for(const change of [{sourceWebsite:null},{sourceWebsite:undefined},{sourceWebsite:"https://user@course.example/"},
     {version:3},{checked:new Date(now+1).toISOString()},{checked:new Date(now-86400000).toISOString()}]) {

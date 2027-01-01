@@ -309,12 +309,15 @@ export function sourceReviewResult(attempt:Attempt,saved:boolean,refresh?:Attemp
 // use this hint as the booking URL or as proof that a course is monitored.
 export function calendarLead(report:Review,now=Date.now()) {
   if (report.version!==4 || report.reason!=="CHECK_COURSE_IDENTITY" ||
-      !Array.isArray(report.urls) || !(Date.parse(report.checked)<=now &&
+      !Array.isArray(report.urls) || report.urls.length!==1 || !(Date.parse(report.checked)<=now &&
       Date.parse(report.checked)>now-86400000)) return null;
-  const leads=report.urls.filter(url=>typeof url==="string" &&
-    (getLocalReaderCourseKey(url)?.startsWith("noteefy:") ||
-     /^https:\/\/golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?filterFacilities=[a-z0-9-]+(?:&filterFacilities=[a-z0-9-]+)*$/.test(url)));
-  return leads.length===1?leads[0]:null;
+  // A second destination, even one without a shortcut, requires fresh
+  // discovery on the official site before the verifier can choose a reader.
+  const [url]=report.urls;
+  if(typeof url!=="string")return null;
+  return getLocalReaderCourseKey(url)?.startsWith("noteefy:") ||
+    /^https:\/\/golfwithaccess\.com\/course\/[a-z0-9-]+\/reserve-tee-time\?filterFacilities=[a-z0-9-]+(?:&filterFacilities=[a-z0-9-]+)*$/.test(url)
+    ? url : null;
 }
 
 type Snapshot={cycle:number;revision:number;incidentId:string;updatedAt:Date};

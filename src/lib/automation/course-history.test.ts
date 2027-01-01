@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  simulatorCalendar: { findMany: vi.fn() }, localReaderAgent: { findMany: vi.fn() }, claim: vi.fn(),
+  simulatorCalendar: { findMany: vi.fn(), findUnique: vi.fn() }, localReaderAgent: { findMany: vi.fn() }, claim: vi.fn(),
   course: { findMany: vi.fn(), findFirst: vi.fn() },
   courseAvailabilityDay: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
   localReaderJob: { findMany: vi.fn(), findFirst: vi.fn() }, queue: vi.fn(),
@@ -57,7 +57,37 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
-const refreshing = { leaseStartedAt: new Date(+now - 5_000), leaseExpiresAt: new Date(+now + 75_000) };
+const refreshing = { offeringId: "final", leaseStartedAt: new Date(+now - 5_000), leaseExpiresAt: new Date(+now + 75_000) };
+
+it.each([
+  ["first second of the refresh", -1, -1, 79, 11, 13],
+  ["still live after twelve seconds", -5, -5, 75, 9, 13],
+  ["about to start", null, 5, 85, 17, 18],
+  ["replaced lease", -2, 2, 82, 16, 8],
+  ["short remaining lease", -1, -1, 10, 10, 10],
+  ["still busy", -1, -1, 79, 26, 18],
+] as const)("checks the isolated calendar again before giving up a whole cycle (%s)",
+  async (_, first, active, expires, free, attempt) => {
+    vi.useRealTimers(); vi.useFakeTimers(); vi.setSystemTime(now);
+    vi.stubEnv("SIMULATOR_MODE_ENABLED", "true");
+    const at = (seconds: number) => new Date(+now + seconds * 1000);
+    mocks.simulatorCalendar.findMany.mockResolvedValue([first === null
+      ? { offeringId: "final", leaseStartedAt: null, leaseExpiresAt: null, nextCheckAt: at(active) }
+      : { ...refreshing, leaseStartedAt: at(first), leaseExpiresAt: at(expires) }]);
+    mocks.simulatorCalendar.findUnique.mockImplementation(async () => Date.now() < +at(free)
+      ? { leaseStartedAt: at(active), leaseExpiresAt: at(expires) } : null);
+    mocks.claim.mockImplementation(async (_: string, run: () => unknown) =>
+      Date.now() >= +at(free) ? { acquired: true, value: await run() } : { acquired: false });
+    const tick = collectCourseHistory();
+    await vi.advanceTimersByTimeAsync(attempt * 1000 - 1);
+    expect(mocks.claim).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await tick).toMatchObject({ queued: attempt >= free ? 1 : 0 });
+    expect(mocks.claim).toHaveBeenCalledOnce();
+    expect(mocks.simulatorCalendar.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { offeringId: "final" } }));
+    expect(mocks.simulatorCalendar.findUnique.mock.calls.length).toBeLessThanOrEqual(2);
+    if (attempt >= free) expect(mocks.queue.mock.calls[0][6]).toEqual(at(attempt));
+  });
 
 it.each([true, false])("gives the final calendar one chance to finish before a normal claim (free: %s)", async free => {
   vi.useRealTimers();
@@ -81,6 +111,8 @@ it.each([
   { mode: "false", calendars: [refreshing] },
   { mode: "true", calendars: [] },
   { mode: "true", calendars: [{ leaseStartedAt: null, leaseExpiresAt: null }] },
+  { mode: "true", calendars: [{ leaseStartedAt: null, leaseExpiresAt: null, nextCheckAt: new Date(+now - 20_000) }] },
+  { mode: "true", calendars: [{ leaseStartedAt: null, leaseExpiresAt: null, nextCheckAt: new Date(+now + 25_000) }] },
   { mode: "true", calendars: [refreshing, { leaseStartedAt: null, leaseExpiresAt: null }] },
 ])("skips the pause without an isolated refresh ($mode, $calendars)", async ({ mode, calendars }) => {
   vi.stubEnv("SIMULATOR_MODE_ENABLED", mode);

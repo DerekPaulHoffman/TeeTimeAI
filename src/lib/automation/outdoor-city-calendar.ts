@@ -163,7 +163,14 @@ export async function reviewCityAlternates(reviews:CityAlternateReview[],primary
   if(!reviews.length)return pending;
   const deadline=AbortSignal.timeout(20000);
   for(const review of reviews) {
-    if(!cityAlternateDate(review.emptyDay,new Date(),review.contact))continue;
+    const now=new Date();
+    if(!cityAlternateDate(review.emptyDay,now,review.contact)) {
+      // Share the existing single retry with first-day releases and timeouts.
+      // Never read early or carry an empty result over local midnight.
+      if(cityAlternateDate(review.emptyDay,new Date(+now+600000),review.contact))
+        onIncomplete?.(review.id);
+      continue;
+    }
     if(primaryScheduled || deadline.aborted || !enabled()) {
       pending.push(review.id);
       continue;

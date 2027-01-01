@@ -610,6 +610,15 @@ it("shares a signed city access notice without probing the server or treating it
   const saved=sourceObservation(courses[0],finding,observed,next,sha)!;
   const plan={...watch,courseId:courses[0].id,checked:observed,reason} as const;
   expect(matchesObservation(saved,plan,city.updatedAt)).toBe(true);
+  if(finding.kind!=="directoryAccessNotice")throw Error("Expected the signed city notice");
+  const calendar={day:"2027-01-03",emptyDay:"2027-01-02",status:"NO_OPENINGS" as const};
+  const both=sourceObservation(courses[0],{...finding,calendar},observed,next,sha)!;
+  expect(both?.audit.source).toMatchObject({calendar});
+  expect(matchesObservation(both,plan,city.updatedAt)).toBe(true);
+  for(const patch of [{emptyDay:"2027-01-03"},{emptyDay:"2027-01-01"},{emptyDay:"2027-01-04"},
+    {emptyDay:"2027-02-29"},{status:"UNCONFIRMED" as const},{status:"IDENTITY_UNCONFIRMED" as const}]) {
+    expect(sourceObservation(courses[0],{...finding,calendar:{...calendar,...patch}},observed,next,sha)).toBeNull();
+  }
   expect(matchesObservation(saved,{...plan,revision:4},city.updatedAt)).toBe(false);
   expect(matchesObservation(saved,{...plan,reason:"DIRECTORY_SERVER_DENIED"},city.updatedAt)).toBe(false);
   expect(sourceObservation(courses[0],finding,observed+1,next,sha)).toBeNull();

@@ -36,7 +36,7 @@ export function isDirectoryBarrier(reason: string | undefined) {
 }
 export type DisplayWatch = WatchPlan & { previousPauseAt?: number; readDiagnostic?: DirectoryDiagnostic;
   countyPortalMissing?: true;
-  calendar?: {day:string;status:"IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS"|"OPENINGS"};
+  calendar?: {day:string;emptyDay?:string;status:"IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS"|"OPENINGS"};
   seasonRetry?: "CAPACITY_BUSY" | "UNREAD";
   seasonal?: "COURSE_CLOSED" | "WINTER_SCHEDULE"; providerPause?:true; ratesDay?:number; springYear?:number };
 const directoryDetails: Record<DirectoryDiagnostic,string> = {
@@ -66,7 +66,32 @@ export const identityMessages = {
   PLACE_TEMPORARILY_CLOSED: "The matching place is temporarily closed. Recheck for reopening.",
   PLACE_WITHOUT_WEBSITE: "The matching place lists no website. Recheck for an official source.",
 } as const;
-export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date };
+export type SourceLookup = "openings" | "online" | "empty" | "offline" | "limited" | "listing";
+export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date; lookupGroup?: SourceLookup };
+
+// Describe the last qualified read only. A blocked reader cannot tell us
+// what a golfer sees, and a dated empty result is not a seasonal closure.
+function lookupGroup(row:DisplayWatch):SourceLookup {
+  switch(row.reason) {
+    case "DIRECTORY_ACCESS_NOTICE":
+      if(row.calendar?.status==="OPENINGS")return "openings";
+      if(row.calendar?.status==="NO_OPENINGS")return "empty";
+      if(row.calendar?.status==="IDENTITY_UNCONFIRMED")return "listing";
+      return "online";
+    case "SIGN_IN_LINK": case "EMAIL_VERIFICATION_REQUIRED": case "NOTEEFY_ACCESS_NOTICE":
+    case "COUNTY_PAGE_DENIED": case "COUNTY_BOOKING_404": case "VERIFY_REOPENED_COUNTY_PORTAL":
+    case "DIRECTORY_READ_DENIED": case "DIRECTORY_SERVER_DENIED": case "READER_ACCESS_CHALLENGE":
+      return "online";
+    case "PHONE": case "WALK_IN":
+      return "offline";
+    case "CITY_BOOKING_PAUSED": case "RESERVATIONS_PAUSED": case "RECHECK_REOPENING":
+    case "PRIVATE_CLUB_NOTICE": case "RESIDENT_ASSOCIATION":
+      return "limited";
+    case "PRACTICE_FACILITY": case "PACKAGE_DIRECTORY": case "PLACE_WITHOUT_WEBSITE":
+    case "PLACE_TEMPORARILY_CLOSED":
+      return "listing";
+  }
+}
 const messages: Record<WatchPlan["reason"], string> = {
   ...identityMessages,
   NOTEEFY_ACCESS_NOTICE: "Chrome encountered an access check on the dated booking page. The responder will check the official link again.",
@@ -128,7 +153,7 @@ export function currentSourceWatch(
           (i.status === "NEEDS_HUMAN" && i.humanReviewReason === "AUTOMATION_STALLED" &&
             course.monitoringStatus?.state === "ENGINEERING_VERIFICATION_NEEDED")
         )) return;
-    return { checkedAt:new Date(row.checked), nextAt:new Date(row.next),
+    return { checkedAt:new Date(row.checked), nextAt:new Date(row.next), lookupGroup:lookupGroup(row),
       message:row.seasonal === "COURSE_CLOSED" ? "The official course site reports a seasonal closure." :
         row.ratesDay ? "The course lists December "+row.ratesDay+" as its usual closing date. Current availability is unconfirmed." :
         "The official course site reports a winter schedule." };
@@ -151,12 +176,13 @@ export function currentSourceWatch(
   if(row.reason==="COUNTY_PAGE_DENIED" && row.countyPortalMissing)
     message="The county site denied the course page request (403). The shared booking page returned 404. Tee times remain unverified.";
   if(row.reason==="DIRECTORY_ACCESS_NOTICE" && row.calendar) {
-    const {day,status}=row.calendar;
+    const {day,status,emptyDay}=row.calendar;
+    const emptyDates=emptyDay ? emptyDay+" or "+day : day;
     message="The city directory requested verification. "+({
       IDENTITY_UNCONFIRMED:"The provider listing could not be matched to this course.",
       UNCONFIRMED:"The provider could not confirm a calendar for "+day+".",
-      NO_OPENINGS:"No two-player openings from 6 a.m. to 5 p.m. local time on "+day+".",
-      OPENINGS:"The provider listed openings for "+day+". Monitoring still needs verification.",
+      NO_OPENINGS:"No two-player openings from 6 a.m. to 5 p.m. local time on "+emptyDates+".",
+      OPENINGS:(emptyDay?"No matching times on "+emptyDay+". ":"")+"The provider listed openings for "+day+". Monitoring still needs verification.",
     })[status];
   }
   if(row.providerPause && row.springYear)
@@ -173,5 +199,5 @@ export function currentSourceWatch(
     });
     message += ` On ${date}, the city reported a pause in online reservations.`;
   }
-  return { message, checkedAt: new Date(row.checked), nextAt: new Date(row.next) };
+  return { message, checkedAt: new Date(row.checked), nextAt: new Date(row.next), lookupGroup:lookupGroup(row) };
 }

@@ -167,6 +167,9 @@ restrictions, CAPTCHA and human decisions keep their existing protections.
 For a public site that leads to sign-in, the scheduled reader may follow
 the site's own course details and one explicitly linked rates page. It
 stops on conflicting courses, addresses, calendars or access notices.
+Use a saved Noteefy or Golf With Access shortcut only when the source report
+has exactly one destination. Keep mixed results for fresh official-site
+discovery, even if only one of their links has a known shortcut.
 If a booking button appears beside the rates link, that public page
 must repeat the exact same destination. The reader independently checks
 the venue with the provider before testing availability.
@@ -196,9 +199,11 @@ Use Omaha's local tomorrow, including after UTC midnight. Check both the
 course and offering release windows before reading a date and again before
 starting verification. Keep the local date isolated if other checks use
 a different day. If tomorrow has no two-player openings between 6 a.m.
-and 5 p.m., check the following day when released. A timeout on the first
-date, an inconclusive second read and a failed handoff share one early
-retry. Keep the original deadline. A refused request does not earn a
+and 5 p.m., check the following day when released. Preserve both dates
+when a second read confirms times or returns another empty calendar.
+A timeout on the first date, an inconclusive second read, a date that
+opens by the next rotation and a failed handoff share one early retry.
+Keep the original deadline. A refused request does not earn a
 timeout retry. If Chrome claimed the shared Omaha directory request and
 it expired without a reply, the next eligible sweep can request one new
 read in the same hour after ten minutes. Check ownership again and share
@@ -206,6 +211,12 @@ one replacement across the courses. Never reuse an expired result.
 When a course has openings tomorrow, verify that
 date first. Keep the other eligible courses due for a fresh review on the
 next rotation. Never move a different course's date or reuse a prior ticket.
+
+The operator groups original outdoor rechecks by the latest confirmed
+finding only while the live schedule matches the full report. A readable
+calendar with no qualifying times stays distinct from an unverified public
+link, a closure or a listing issue. These groups change no incident,
+monitoring decision or retry deadline.
 
 If one course loses eligibility before launch, retain the results from the
 courses that still qualify. Only the scheduled rotation can retire a test

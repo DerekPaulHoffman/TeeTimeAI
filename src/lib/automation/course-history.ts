@@ -200,27 +200,43 @@ async function sample(task: Task, now: Date) {
   return state.outcome === "CHECKED" ? "checked" : "closed";
 }
 
-// A tick that starts during the last refresh in a group can miss the
-// whole idle gap. Offset its first attempt once, without taking a lease.
-// The wait counts against both the 20s handoff and the 45s total budget.
+// The last calendar in a group can occupy the start of every usable tick.
+// Wait outside all leases and check only that refresh before waiting again.
+// Keep the 15s calendar head start clear of the last possible pause.
 async function allowCalendarToFinish(started: number) {
-  const latestStart = started + 8_000;
+  const checkpoints = [8_000, 13_000, 18_000];
   const now = new Date();
-  if (!isSimulatorModeEnabled() || +now >= latestStart) return;
+  if (!isSimulatorModeEnabled() || +now >= started + checkpoints[0]) return;
   const upcoming = await prisma.simulatorCalendar.findMany({
     where: {
       failure: null, observedAt: { gt: new Date(+now - calendarMaxAge), lte: now },
       OR: [
         { leaseStartedAt: { gt: new Date(+now - 12_000), lte: now }, leaseExpiresAt: { gt: now } },
-        { nextCheckAt: { lte: new Date(started + 30_000) } },
+        { nextCheckAt: { lte: new Date(started + 33_000) } },
       ],
     },
-    select: { leaseStartedAt: true, leaseExpiresAt: true }, take: 2,
+    select: { offeringId: true, nextCheckAt: true, leaseStartedAt: true, leaseExpiresAt: true }, take: 2,
   });
-  const active = upcoming[0];
-  if (upcoming.length !== 1 || !active.leaseStartedAt || !active.leaseExpiresAt) return;
-  const pause = Math.min(latestStart, +active.leaseExpiresAt) - Date.now();
-  if (pause > 0) await new Promise(resolve => setTimeout(resolve, pause));
+  if (upcoming.length !== 1) return;
+  const calendar = upcoming[0];
+  let owner = calendar.leaseStartedAt;
+  let expires = calendar.leaseExpiresAt;
+  if (!owner || !expires) {
+    if (owner || expires || !(+calendar.nextCheckAt >= started - 2_000 && +calendar.nextCheckAt <= started + 6_000)) return;
+  } else if (+expires <= +now || +owner <= +now - 12_000 || +owner > +now) return;
+  for (const offset of checkpoints) {
+    const pause = Math.min(started + offset, expires?.getTime() ?? Infinity) - Date.now();
+    if (pause > 0) await new Promise(resolve => setTimeout(resolve, pause));
+    if (offset === checkpoints.at(-1) || (expires && +expires <= Date.now())) return;
+    const active = await prisma.simulatorCalendar.findUnique({
+      where: { offeringId: calendar.offeringId },
+      select: { leaseStartedAt: true, leaseExpiresAt: true },
+    });
+    if (!active?.leaseStartedAt || !active.leaseExpiresAt || +active.leaseExpiresAt <= Date.now() ||
+        +active.leaseStartedAt > Date.now() || (owner ? +active.leaseStartedAt !== +owner : active.leaseStartedAt < now)) return;
+    owner = active.leaseStartedAt;
+    expires = active.leaseExpiresAt;
+  }
 }
 
 // Calendar refreshes can occupy both polls after the normal 20s handoff.

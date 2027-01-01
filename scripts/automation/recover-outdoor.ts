@@ -404,7 +404,7 @@ async function main() {
             if(!contact)return;
             const place={...venue,...contact};
             const record=async(found:Awaited<ReturnType<typeof citySweep>>,emptyDay?:string)=>{
-              evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status}});
+              evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status,...(emptyDay?{emptyDay}:{})}});
               if(found.status!=="OPENINGS")return;
               // Up to eight reviews can share a directory. Only five can
               // start checks. Leave overflow due for the next rotation.

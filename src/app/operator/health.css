@@ -432,6 +432,23 @@
   letter-spacing: .065em;
 }
 .ops-rechecks details { border-top: 1px solid var(--ops-rule); }
+.ops-original-rechecks h4 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  color: var(--ops-ink);
+}
+.ops-original-rechecks summary strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.ops-rechecks .ops-recheck-note {
+  background: #f5faf7;
+  color: var(--ops-muted);
+  font-size: .85rem;
+  line-height: 1.5;
+  margin: 0;
+  padding: 0 12px 12px 32px;
+}
 .ops-rechecks summary {
   display: grid;
   grid-template-columns: 12px minmax(0,1fr) auto;

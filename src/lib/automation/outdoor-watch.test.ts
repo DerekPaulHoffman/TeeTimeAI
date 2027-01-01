@@ -11,6 +11,35 @@ const course = { id: "course", isPublic: true, supportIncident: incident,
   monitoringStatus: { state: "ENGINEERING_VERIFICATION_NEEDED" } };
 
 describe("scheduled source rechecks", () => {
+  it.each([
+    ["PHONE","offline"], ["WALK_IN","offline"], ["SIGN_IN_LINK","online"],
+    ["PRIVATE_CLUB_NOTICE","limited"], ["RESIDENT_ASSOCIATION","limited"], ["RECHECK_REOPENING","limited"],
+    ["PLACE_TEMPORARILY_CLOSED","listing"], ["PLACE_WITHOUT_WEBSITE","listing"],
+    ["PRACTICE_FACILITY","listing"], ["PACKAGE_DIRECTORY","listing"],
+    ["COUNTY_PAGE_DENIED","online"], ["READER_ACCESS_CHALLENGE","online"], ["DIRECTORY_SERVER_DENIED","online"],
+  ] as const)("groups %s only when the current incident still qualifies",(reason,expected)=>{
+    const row={...watch,reason};
+    expect(currentSourceWatch(row,course,0)?.lookupGroup).toBe(expected);
+    expect(currentSourceWatch({...row,revision:10},course,0)).toBeUndefined();
+    expect(currentSourceWatch(row,course,1)).toBeUndefined();
+  });
+  it("distinguishes an unreadable directory, a mismatched listing, empty dates and an opening",()=>{
+    const row={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const};
+    expect(currentSourceWatch(row,course,0)?.lookupGroup).toBe("online");
+    for(const [status,expected] of [["IDENTITY_UNCONFIRMED","listing"],["UNCONFIRMED","online"],
+      ["NO_OPENINGS","empty"],["OPENINGS","openings"]] as const) {
+      const calendar={day:"2027-01-03",status};
+      const read=currentSourceWatch({...row,calendar},course,0)!;
+      expect(read.lookupGroup).toBe(expected);
+      expect(read.message).not.toContain("2027-01-02");
+      if(status==="NO_OPENINGS" || status==="OPENINGS") {
+        const paired=currentSourceWatch({...row,calendar:{...calendar,emptyDay:"2027-01-02"}},course,0)!;
+        expect(paired.message).toMatch(/2027-01-02.*2027-01-03/);
+        expect(paired.lookupGroup).toBe(expected);
+        expect(currentSourceWatch({...row,calendar,reason:"PHONE"},course,0)?.lookupGroup).toBe("offline");
+      }
+    }
+  });
   it("keeps provider rechecks separate from active monitoring and unrelated source notices",()=>{
     const calendar={day:"2027-01-01",status:"NO_OPENINGS" as const};
     const w={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const,calendar};
@@ -24,12 +53,12 @@ describe("scheduled source rechecks", () => {
     const held={...incident,humanReviewReason:"AUTOMATION_STALLED",failureClass:"UNKNOWN"};
     const source={...course,supportIncident:held};
     const pause={...watch,reason:"RESERVATIONS_PAUSED" as const,providerPause:true as const};
-    expect(currentSourceWatch(pause,source,0)).toEqual({message:"Online reservations are paused.",
+    expect(currentSourceWatch(pause,source,0)).toEqual({message:"Online reservations are paused.",lookupGroup:"limited",
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,ratesDay:15},source,0)?.message)
       .toBe("Online reservations are paused. The course lists December 15 as its usual closing date.");
     expect(currentSourceWatch({...pause,springYear:2027},source,0)).toEqual({
-      message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",
+      message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",lookupGroup:"limited",
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,springYear:2027},source,1)).toBeUndefined();
     expect(currentSourceWatch({...pause,seasonRetry:"CAPACITY_BUSY"},source,0)?.message)
@@ -57,7 +86,7 @@ describe("scheduled source rechecks", () => {
     const report = { completedAt: now, audit: { rows: [watch] } };
     const current = readSourceWatches(report, now).get(course.id);
     expect(currentSourceWatch(current, course, 0)).toEqual({
-      message: "The city has paused online reservations.", checkedAt: new Date(watch.checked), nextAt: new Date(watch.next),
+      message: "The city has paused online reservations.", lookupGroup:"limited", checkedAt: new Date(watch.checked), nextAt: new Date(watch.next),
     });
     for (const completedAt of [null, new Date(+now + 1), new Date(+now - 17 * 60_000)]) {
       expect(readSourceWatches({ ...report, completedAt }, now).size).toBe(0);

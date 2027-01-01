@@ -316,6 +316,32 @@ it("keeps a newly opening day due only when it will be released on the next rota
   expect(cityOpeningNextTick(new Date("2027-01-01T12:00Z"),window)).toBe(false);
 });
 
+it("keeps a second date opening next rotation due without reading early or holding up siblings",async({onTestFinished})=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  onTestFinished(()=>{vi.useRealTimers();});
+  const next=vi.fn(), read=vi.fn(async()=>"OPENINGS" as const);
+  const sibling=vi.fn(async()=>"NO_OPENINGS" as const);
+  const window={...contact,bookingWindowDaysAhead:2,bookingReleaseTimeLocal:"06:00"};
+  const item={id:"soon",emptyDay:second.emptyDay,contact:window,read};
+  const reviews=[item,{...item,id:"other",read:sibling,contact},
+    {...item,id:"stale",emptyDay:"2027-01-01"},
+    {...item,id:"limited",contact:{...window,offerings:[{...limits,kind:"OUTDOOR",bookingWindowDaysAhead:1}]}},
+    {...item,id:"observed",contact:{...window,observedInventoryHorizonDaysAhead:1,
+      observedInventoryHorizonConfidence:0.8,observedInventoryHorizonSampleCount:3}}];
+  for(const stamp of ["11:49","11:50","12:00"]) {
+    vi.setSystemTime(new Date("2027-01-01T"+stamp+"Z"));
+    expect(await reviewCityAlternates(reviews,false,()=>true,next)).toEqual([]);
+    expect(next.mock.calls).toEqual(stamp==="11:49"?[]:[["soon"]]);
+    expect(read).toHaveBeenCalledTimes(stamp==="12:00"?1:0);
+  }
+  expect(sibling).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(new Date("2027-01-02T05:56Z"));
+  await reviewCityAlternates([{...item,contact:{...window,bookingReleaseTimeLocal:"00:00",bookingWindowDaysAhead:1}}],
+    false,()=>true,next);
+  expect(next).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledOnce();
+});
+
 it("keeps an incomplete second date due for one fresh sweep without retrying other courses",async({onTestFinished})=>{
   vi.useFakeTimers({toFake:["Date"]});
   onTestFinished(()=>{vi.useRealTimers();});

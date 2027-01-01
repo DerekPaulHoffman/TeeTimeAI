@@ -120,6 +120,32 @@ it("separates the original schedule from earlier outside rechecks with one repor
   expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(3);
   expect(report).toHaveBeenCalledTimes(1);
 });
+it("groups current original watches by what golfers can check and keeps other venues separate",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=originalReport();
+  const groups=["online","empty","offline","limited","listing","openings","empty"] as const;
+  const list=groups.map((lookupGroup,i)=>{
+    const item=watched(i+1,"Course "+(i+1),90-i*5);
+    return {...item,sourceWatch:{...item.sourceWatch,lookupGroup}};
+  });
+  row.audit.outdoor=27-list.length;
+  row.audit.venueCoverage.outdoor=Array.from({length:row.audit.outdoor},(_,i)=>courseId(list.length+i+1));
+  row.audit.watchedLimits=list.map(r=>"outdoor-source-observation-v1-"+r.courseId+"-"+(+prior));
+  report.mockClear().mockResolvedValueOnce(row);
+  await show({},"responder",[...list,watched(28,"Separate course",10)]);
+  expect(screen.getByText("Original outdoor courses · 7")).toBeTruthy();
+  const sections=[...document.querySelectorAll(".ops-rechecks details")];
+  expect(sections.map(d=>d.querySelector("strong")?.textContent)).toEqual([
+    "Openings to verify · 1","Online access unverified · 1","No matching times · 2",
+    "Phone or walk-in · 1","Season or access limits · 1","Listing needs confirmation · 1","Other courses · 1",
+  ]);
+  expect(sections[2].querySelector("summary")?.textContent).toContain("4:00 PM");
+  expect([...sections[2].querySelectorAll("a")].map(a=>a.textContent)).toEqual(["Course 7","Course 2"]);
+  expect(sections[6].querySelector("a")?.textContent).toBe("Separate course");
+  expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(8);
+  expect(report).toHaveBeenCalledOnce();
+});
+
 it.each(["missing","changed","stale","malformed","duplicate","incomplete","monitored"])(
   "shows one current list without guessing group membership for a %s report",async mode=>{
     vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
