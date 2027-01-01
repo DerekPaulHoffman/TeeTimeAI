@@ -3,6 +3,9 @@ import type {Prisma} from "@prisma/client";
 import {fetchTeeItUpTeeSheet} from "../adapters/teeitup";
 import {haveCompatibleTeeItUpCourseNames,resolveTeeItUpFacilityIdentity} from "../adapters/teeitup-facility-identity";
 import {completeUSAddress} from "../course-discovery/teeitup-official-identity";
+import {addIsoDateDays,getCourseLocalDate,getObservedInventoryReleaseForTargetDate,
+  type CourseObservedInventoryHorizonFields} from "../courses/inventory-horizon";
+import {getBookingWindowForTargetDate} from "../courses/booking-window";
 import {directoryFor} from "../local-reader/outdoor-directory";
 import {publicFacilities} from "./teeitup-public-directory";
 import type {Attempt} from "./outdoor-recovery";
@@ -15,10 +18,47 @@ const zone="America/Chicago";
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const stamp=z.number().int().positive();
 const ticket=z.object({id,incidentId:id,cycle:stamp,revision:z.number().int().nonnegative(),
-  checked:stamp,next:stamp,job:id,priorJob:id,observed:stamp,readAt:stamp,day:z.iso.date(),
+  checked:stamp,next:stamp,job:id,priorJob:id,observed:stamp,readAt:stamp,day:z.iso.date(),emptyDay:z.iso.date().optional(),
   facility:z.number().int().positive(),providerCourse:z.string().regex(/^[a-f0-9]{24}$/)}).strict()
   .refine(t=>t.job!==t.priorJob && t.checked<t.next && t.checked<t.observed && t.observed<=t.readAt);
 export type CityTicket=z.infer<typeof ticket>;
+
+type WindowFields={bookingWindowDaysAhead:number|null;bookingReleaseTimeLocal:string|null};
+type CityWindows=WindowFields & CourseObservedInventoryHorizonFields & {offerings:(WindowFields & {kind:string})[]};
+
+function followingDay(emptyDay:string,at:Date) {
+  const today=at.toISOString().slice(0,10);
+  return getCourseLocalDate(at,zone)===today && emptyDay===addIsoDateDays(today,1)
+    ? addIsoDateDays(today,2) : null;
+}
+
+// A single scheduled date applies to the entire detached search. Do not
+// retarget other checks, cross midnight, or extend the receipt's lifetime.
+export function cityBatchAlternate(rows:ReadonlyMap<string,CityTicket>,selected:string[],at:Date) {
+  const second=[...rows.values()].find(r=>r.emptyDay);
+  if(!second?.emptyDay)return null;
+  const day=followingDay(second.emptyDay,at);
+  if(!day || rows.size!==selected.length || new Set(selected).size!==selected.length ||
+      selected.some(id=>{
+        const r=rows.get(id);
+        return !r?.emptyDay || r.id!==id || r.emptyDay!==second.emptyDay || r.day!==day ||
+          r.readAt>+at || +at-r.readAt>300000 || followingDay(r.emptyDay,new Date(r.readAt))!==day;
+      }))throw Error("Alternate municipal calendar selection changed");
+  return new Date(day+"T00:00:00Z");
+}
+
+export function cityAlternateDate(emptyDay:string,at:Date,contact:CityWindows) {
+  const day=followingDay(emptyDay,at);
+  if(!day || contact.offerings.length!==1 || contact.offerings[0].kind!=="OUTDOOR")return null;
+  const observed=getObservedInventoryReleaseForTargetDate(day,{...contact,timeZone:zone});
+  if(observed && +observed.opensAt>+at)return null;
+  for(const limits of [contact,contact.offerings[0]]) {
+    if(limits.bookingWindowDaysAhead===null && limits.bookingReleaseTimeLocal===null)continue;
+    const window=getBookingWindowForTargetDate(day,{...limits,timeZone:zone});
+    if(!window || +window.opensAt>+at || (limits.bookingReleaseTimeLocal!==null && !window.exactTime))return null;
+  }
+  return new Date(day+"T00:00:00Z");
+}
 
 // A child can finish without accepting a particular course (even if it
 // produced a search for a sibling). Allow one new read on the next tick.
@@ -70,9 +110,19 @@ export function cityTickets(value:string|undefined,selected:string[]) {
 
 type Venue={id:string;name:string;website:string|null;address:string|null;
   latitude?:number;longitude?:number;phone?:string|null};
-export async function cityContact(db:Pick<Prisma.TransactionClient,"course">,c:Venue & {updatedAt:Date}) {
+export async function cityContact(db:Pick<Prisma.TransactionClient,"course">,c:{id:string;updatedAt:Date}) {
   return db.course.findFirst({where:{id:c.id,updatedAt:c.updatedAt,timeZone:zone},
-    select:{latitude:true,longitude:true,phone:true}});
+    select:{latitude:true,longitude:true,phone:true,bookingWindowDaysAhead:true,bookingReleaseTimeLocal:true,
+      observedInventoryHorizonDaysAhead:true,observedInventoryHorizonConfidence:true,observedInventoryHorizonSampleCount:true,
+      offerings:{where:{active:true},take:2,select:{kind:true,bookingWindowDaysAhead:true,bookingReleaseTimeLocal:true}}}});
+}
+
+type Sweep=ReturnType<typeof cityCalendarSweep>;
+export async function readCityAlternate(sweep:Sweep,venue:Venue,contact:CityWindows,
+    primary:Awaited<ReturnType<Sweep>>,at:Date,signal?:AbortSignal) {
+  if(primary.status!=="NO_OPENINGS")return;
+  const date=cityAlternateDate(primary.day,at,contact);
+  if(date && !signal?.aborted)return sweep(venue,date,signal);
 }
 
 function telephone(value:unknown) {
@@ -143,7 +193,7 @@ function identify(c:Venue,raw:unknown):Facility|undefined {
 export function cityCalendarSweep(request:typeof fetch=fetch) {
   let directory:Promise<unknown>|undefined;
   const read:typeof fetch=(url,init)=>request(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"});
-  return async (c:Venue,date:Date)=>{
+  return async (c:Venue,date:Date,signal?:AbortSignal)=>{
     const day=date.toISOString().slice(0,10);
     const fail=<T extends "IDENTITY_UNCONFIRMED"|"UNCONFIRMED"|"NO_OPENINGS">(status:T)=>({status,day});
     if(directoryFor(c)!=="omaha")return fail("IDENTITY_UNCONFIRMED");
@@ -160,7 +210,9 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
           if(target.pathname==="/alias/"+alias+"/facilities")return Response.json(raw);
           if(target.pathname!=="/v2/tee-times" || target.searchParams.get("facilityIds")!==String(facility.id) ||
               target.searchParams.get("date")!==day)throw Error("Unexpected facility or date");
-          return read(url,init);
+          if(!signal)return read(url,init);
+          signal.throwIfAborted();
+          return read(url,{...init,signal:init?.signal?AbortSignal.any([signal,init.signal]):signal});
         },alias);
       if(result.targetDateStatus!=="OPEN")return fail("UNCONFIRMED");
       if(!result.slots.some(slot=>slot.courseId===c.id && slot.availableSpots>=2 && slot.startsAt.startsWith(day+"T") &&

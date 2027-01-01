@@ -402,9 +402,9 @@
       if(!job || !lakeDated(doc,win.location.href,job.targetDate,job)) return;
       const times=lakeTimes(doc);
       times.at(-1)?.scrollIntoView?.({block:"center",behavior:"instant"});
-      // A promoted time has no player count. Reveal the public list once
-      // and leave all validation to the ordinary bounded snapshot loop.
-      if(times.length && times.every(t=>{
+      // The dated summary may appear before any visible time, or with
+      // promotions alone. Scroll once. Only parsed cards can prove a result.
+      if(times.every(t=>{
         const link=t.closest("a");
         return /daily deal/i.test(link?.innerText??"") &&
           !/\b9\s*\/\s*[1-4]\s*[-–]\s*[1-4]\s*\//.test((link.innerText??"")+" "+(link.textContent??""));

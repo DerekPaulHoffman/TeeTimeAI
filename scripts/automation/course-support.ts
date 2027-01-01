@@ -63,6 +63,7 @@ import type { CourseSupportEvidenceRefreshReason } from "@/lib/automation/course
 import {
   assertCourseSupportVerificationWatchFlags,
   closeoutSettledCourseSupportVerification,
+  createBoundedCourseSupportRenewal,
   runWithBoundedCourseSupportHeartbeat,
   runCourseSupportVerificationPass,
   runCourseSupportVerificationWatch,
@@ -1023,8 +1024,14 @@ async function claimPath(args: string[]) {
   const ownerThreadId = requireOwnerThread(args);
   const batchId = await resolveBatchId(args);
   const path = requireOption(args, "--path");
-  return runWithCourseSupportOperationHeartbeat({ batchId, ownerThreadId }, (leaseToken, signal) =>
-    waitForCourseSupportPathAdmission(() => appendCourseSupportBatchPath({ batchId, leaseToken, ownerThreadId, path }), { signal }));
+  const { leaseToken, renewWithSignal } = await courseSupportOperationLease({ batchId, ownerThreadId });
+  return waitForCourseSupportPathAdmission(
+    () => appendCourseSupportBatchPath({ batchId, leaseToken, ownerThreadId, path }),
+    { heartbeat: {
+      intervalMs: COURSE_SUPPORT_OPERATION_HEARTBEAT_INTERVAL_MS,
+      renew: createBoundedCourseSupportRenewal({ renew: renewWithSignal })
+    } }
+  );
 }
 
 export function shouldCompleteParkedCampaignForInspection(args: readonly string[]) {
@@ -2170,14 +2177,7 @@ async function closeout(args: string[]) {
   );
 }
 
-async function runWithCourseSupportOperationHeartbeat<T>(
-  input: {
-    batchId: string;
-    ownerThreadId: string;
-    allowDurableCloseout?: boolean;
-  },
-  operation: (leaseToken: string, signal: AbortSignal) => Promise<T>
-) {
+async function courseSupportOperationLease(input: { batchId: string; ownerThreadId: string }) {
   const leaseToken = await getOwnedCourseSupportLeaseToken(input);
   const renewWithSignal = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -2195,6 +2195,18 @@ async function runWithCourseSupportOperationHeartbeat<T>(
       throw new Error("Course-support operation heartbeat lost durable batch ownership.");
     }
   };
+  return { leaseToken, renewWithSignal };
+}
+
+async function runWithCourseSupportOperationHeartbeat<T>(
+  input: {
+    batchId: string;
+    ownerThreadId: string;
+    allowDurableCloseout?: boolean;
+  },
+  operation: (leaseToken: string, signal: AbortSignal) => Promise<T>
+) {
+  const { leaseToken, renewWithSignal } = await courseSupportOperationLease(input);
   return runWithBoundedCourseSupportHeartbeat({
     renew: renewWithSignal,
     operation: (signal) => operation(leaseToken, signal),

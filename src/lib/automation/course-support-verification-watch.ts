@@ -155,17 +155,14 @@ function unwrapCourseSupportVerificationWatchFailure(error: unknown) {
     : error;
 }
 
-export async function runWithBoundedCourseSupportHeartbeat<T>(input: {
+type RenewalOptions = {
   renew: (signal: AbortSignal) => Promise<void>;
-  operation: (signal: AbortSignal) => Promise<T>;
-  intervalMs: number;
   renewalTimeoutMs?: number;
-  allowDurableCloseout?: boolean;
   setTimer?: (callback: () => void, milliseconds: number) => unknown;
   clearTimer?: (handle: unknown) => void;
-  setIntervalTimer?: (callback: () => void, milliseconds: number) => unknown;
-  clearIntervalTimer?: (handle: unknown) => void;
-}) {
+};
+
+export function createBoundedCourseSupportRenewal(input: RenewalOptions) {
   const renewalTimeoutMs =
     input.renewalTimeoutMs ??
     DEFAULT_COURSE_SUPPORT_HEARTBEAT_RENEWAL_TIMEOUT_MS;
@@ -178,9 +175,6 @@ export async function runWithBoundedCourseSupportHeartbeat<T>(input: {
       "Course-support heartbeat renewal timeout must be an integer from 1 through 30000 milliseconds."
     );
   }
-  if (!Number.isInteger(input.intervalMs) || input.intervalMs < 1) {
-    throw new Error("Course-support heartbeat interval must be positive.");
-  }
   const setTimer =
     input.setTimer ??
     ((callback: () => void, milliseconds: number) =>
@@ -189,16 +183,7 @@ export async function runWithBoundedCourseSupportHeartbeat<T>(input: {
     input.clearTimer ??
     ((handle: unknown) =>
       clearTimeout(handle as ReturnType<typeof setTimeout>));
-  const setIntervalTimer =
-    input.setIntervalTimer ??
-    ((callback: () => void, milliseconds: number) =>
-      setInterval(callback, milliseconds));
-  const clearIntervalTimer =
-    input.clearIntervalTimer ??
-    ((handle: unknown) =>
-      clearInterval(handle as ReturnType<typeof setInterval>));
-
-  const renewWithinBudget = async () => {
+  return async () => {
     const controller = new AbortController();
     const renewalResult = Promise.resolve()
       .then(() => input.renew(controller.signal))
@@ -228,7 +213,27 @@ export async function runWithBoundedCourseSupportHeartbeat<T>(input: {
       throw result.error;
     }
   };
+}
 
+export async function runWithBoundedCourseSupportHeartbeat<T>(input: RenewalOptions & {
+  operation: (signal: AbortSignal) => Promise<T>;
+  intervalMs: number;
+  allowDurableCloseout?: boolean;
+  setIntervalTimer?: (callback: () => void, milliseconds: number) => unknown;
+  clearIntervalTimer?: (handle: unknown) => void;
+}) {
+  const renewWithinBudget = createBoundedCourseSupportRenewal(input);
+  if (!Number.isInteger(input.intervalMs) || input.intervalMs < 1) {
+    throw new Error("Course-support heartbeat interval must be positive.");
+  }
+  const setIntervalTimer =
+    input.setIntervalTimer ??
+    ((callback: () => void, milliseconds: number) =>
+      setInterval(callback, milliseconds));
+  const clearIntervalTimer =
+    input.clearIntervalTimer ??
+    ((handle: unknown) =>
+      clearInterval(handle as ReturnType<typeof setInterval>));
   await renewWithinBudget();
 
   const operationController = new AbortController();

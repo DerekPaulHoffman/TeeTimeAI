@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
-import {cityCalendarSweep,cityTickets,retryCityHandoff} from "./outdoor-city-calendar";
+import {cityCalendarSweep,cityTickets,retryCityHandoff,cityAlternateDate,cityBatchAlternate,readCityAlternate} from "./outdoor-city-calendar";
 import {sourceReviewDue} from "./outdoor-recovery";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 
@@ -127,6 +127,86 @@ it("has no website fallback after an unavailable provider response",async()=>{
   const request=vi.fn(async()=>new Response(null,{status:403}));
   expect(await cityCalendarSweep(request)(venue,day)).toMatchObject({status:"UNCONFIRMED"});
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+const now=new Date("2027-01-01T15:00:00Z");
+const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
+const contact={...limits,offerings:[{...limits,kind:"OUTDOOR"}]};
+const second={id:venue.id,incidentId:"incident",cycle:2,revision:4,job:"job1",priorJob:"job0",
+  checked:+now-86400000,next:+now+60000,observed:+now-100,readAt:+now,facility:13485,
+  emptyDay:"2027-01-02",day:"2027-01-03",providerCourse:facility.courseId};
+
+it("looks one day farther only after matching empty inventory and reuses the public directory",async()=>{
+  const request=vi.fn(async(input:RequestInfo|URL)=>{
+    const target=new URL(String(input));
+    if(target.pathname.includes("facilities"))return Response.json([facility]);
+    const tomorrow=target.searchParams.get("date")==="2027-01-02";
+    return Response.json([{...inventory,teetimes:tomorrow?[]:[{...slot,teetime:"2027-01-03T16:00:00Z"}]}]);
+  });
+  const sweep=cityCalendarSweep(request);
+  const first=await sweep(venue,day);
+  const read=(initial:typeof first)=>readCityAlternate(sweep,venue,contact,initial,now);
+  expect(await read(first)).toMatchObject({status:"OPENINGS",day:second.day,facility:second.facility});
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(new URL(String(request.mock.calls[2][0])).searchParams.get("date")).toBe(second.day);
+  for(const status of ["IDENTITY_UNCONFIRMED","UNCONFIRMED"] as const)
+    expect(await read({day:second.emptyDay,status})).toBeUndefined();
+  expect(await read({day:"2027-01-01",status:"NO_OPENINGS"})).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("cancels a slow second date without blocking a sibling or invalidating the directory",async()=>{
+  const controller=new AbortController();
+  const request=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const target=new URL(String(input));
+    if(target.pathname.includes("facilities"))return Response.json([facility]);
+    if(target.searchParams.get("date")==="2027-01-02")return Response.json([{...inventory,teetimes:[]}]);
+    if(!controller.signal.aborted) {
+      controller.abort();
+      if(!init?.signal?.aborted)throw Error("missing timeout");
+      return Promise.reject(init.signal.reason);
+    }
+    return Response.json([{...inventory,teetimes:[{...slot,teetime:"2027-01-03T16:00:00Z"}]}]);
+  });
+  const sweep=cityCalendarSweep(request);
+  const first=await sweep(venue,day);
+  expect(await readCityAlternate(sweep,venue,contact,first,now,controller.signal)).toMatchObject({status:"UNCONFIRMED"});
+  expect(request.mock.calls[2][1]?.signal?.aborted).toBe(true);
+  expect(await readCityAlternate(sweep,venue,contact,first,now,controller.signal)).toBeUndefined();
+  const fresh=await readCityAlternate(sweep,{...venue,id:"sibling"},contact,first,now,new AbortController().signal);
+  expect(fresh).toMatchObject({status:"OPENINGS",day:second.day});
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("keeps a second date inside the course and offering windows and the same local day",()=>{
+  const later=cityAlternateDate(second.emptyDay,now,contact);
+  expect(later?.toISOString()).toBe("2027-01-03T00:00:00.000Z");
+  const short={bookingWindowDaysAhead:1,bookingReleaseTimeLocal:null};
+  for(const c of [{...contact,...short},{...contact,offerings:[{kind:"OUTDOOR",...short}]},
+    {...contact,bookingWindowDaysAhead:2,bookingReleaseTimeLocal:"10:00"},
+    {...contact,offerings:[]},{...contact,offerings:[...contact.offerings,...contact.offerings]}])
+    expect(cityAlternateDate(second.emptyDay,now,c)).toBeNull();
+  expect(cityAlternateDate(second.emptyDay,new Date("2027-01-01T05:59Z"),contact)).toBeNull();
+  expect(cityAlternateDate(second.emptyDay,new Date("2027-01-02T06:00Z"),contact)).toBeNull();
+  const observed={...contact,observedInventoryHorizonDaysAhead:1,observedInventoryHorizonConfidence:0.8,
+    observedInventoryHorizonSampleCount:3};
+  expect(cityAlternateDate(second.emptyDay,now,observed)).toBeNull();
+  expect(cityAlternateDate(second.emptyDay,now,{...observed,observedInventoryHorizonConfidence:0.2})).toEqual(later);
+  expect(cityAlternateDate(second.emptyDay,now,{...observed,observedInventoryHorizonDaysAhead:2})).toEqual(later);
+});
+
+it("never shifts another course's day or accepts a stale or mixed second-date handoff",()=>{
+  const other={...second,id:"other"};
+  const plan=(rows:unknown[],selected=[venue.id,"other"],at=now)=>
+    cityBatchAlternate(cityTickets(JSON.stringify(rows),selected),selected,at);
+  expect(plan([second,other])?.toISOString()).toBe("2027-01-03T00:00:00.000Z");
+  expect(plan([])).toBeNull();
+  expect(plan([{...second,emptyDay:undefined,day:second.emptyDay}])).toBeNull();
+  for(const changed of [{day:"2027-01-04"},{emptyDay:undefined},{emptyDay:"2027-01-01"},
+    {readAt:+now+1}])expect(()=>plan([second,{...other,...changed}])).toThrow();
+  expect(()=>plan([second])).toThrow();
+  expect(()=>plan([second,other],[venue.id,"other"],new Date(+now+300001))).toThrow();
+  expect(()=>plan([second,other],[venue.id,"other"],new Date("2027-01-02T00:01Z"))).toThrow();
 });
 
 it("hands off only the selected course and the two receipt identities, never arbitrary destinations",()=>{

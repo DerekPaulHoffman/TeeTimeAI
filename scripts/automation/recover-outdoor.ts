@@ -24,7 +24,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,retryCityHandoff,saveCityObservation,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {cityCalendarSweep,cityContact,readCityAlternate,retryCityHandoff,saveCityObservation,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
 import {reviewLateReaderUpdate} from "@/lib/automation/outdoor-reader-update";
@@ -361,6 +361,7 @@ async function main() {
   const runnable=[...direct];
   const countyRead=countyPortalSweep();
   const citySweep=cityCalendarSweep();
+  const secondDates:Array<(signal:AbortSignal)=>Promise<void>>=[];
   const cityDate=new Date(plannedAt.toISOString().slice(0,10)+"T00:00:00Z");
   cityDate.setUTCDate(cityDate.getUTCDate()+1);
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
@@ -384,20 +385,29 @@ async function main() {
           ()=>enabled() && git("rev-parse","HEAD")===runtime && !git("status","--porcelain"),async proof=>{
             const contact=await cityContact(prisma,venue);
             if(!contact)return;
-            const found=await citySweep({...venue,...contact},cityDate);
-            evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status}});
-            if(found.status!=="OPENINGS")return;
-            // Up to eight reviews can share the directory, but only five
-            // can start tests. Leave the others due for the next rotation.
-            cityWaiting.add(c.id);
-            if(runnable.length>=5 || runnable.some(pick=>pick.name===c.name) || !enabled() ||
-                git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
-            const ticket={...proof,id:c.id,incidentId:venue.incidentId,cycle:venue.cycle,revision:venue.revision,
-              day:found.day,readAt:Date.now(),facility:found.facility,providerCourse:found.providerCourse};
-            if(!await saveCityObservation(prisma,ticket,venue.updatedAt,runtime,new Date()))return;
-            cityWaiting.delete(c.id);
-            cityTickets.push(ticket);
-            runnable.push(c);
+            const place={...venue,...contact};
+            const record=async(found:Awaited<ReturnType<typeof citySweep>>,emptyDay?:string)=>{
+              evidence.set(c.id,{...notice,calendar:{day:found.day,status:found.status}});
+              if(found.status!=="OPENINGS")return;
+              // Up to eight reviews can share a directory. Only five can
+              // start checks. Leave overflow due for the next rotation.
+              cityWaiting.add(c.id);
+              if(runnable.length>=5 || runnable.some(pick=>pick.name===c.name) || !enabled() ||
+                  git("rev-parse","HEAD")!==runtime || git("status","--porcelain"))return;
+              const ticket={...proof,id:c.id,incidentId:venue.incidentId,cycle:venue.cycle,revision:venue.revision,
+                day:found.day,...(emptyDay?{emptyDay}:{}),readAt:Date.now(),
+                facility:found.facility,providerCourse:found.providerCourse};
+              if(!await saveCityObservation(prisma,ticket,venue.updatedAt,runtime,new Date()))return;
+              cityWaiting.delete(c.id);
+              cityTickets.push(ticket);
+              runnable.push(c);
+            };
+            const primary=await citySweep(place,cityDate);
+            await record(primary);
+            if(primary.status==="NO_OPENINGS")secondDates.push(async signal=>{
+              const next=await readCityAlternate(citySweep,place,contact,primary,new Date(),signal);
+              if(next?.status==="OPENINGS" || next?.status==="NO_OPENINGS")await record(next,primary.day);
+            });
           }).catch(()=>{
             console.warn("Alternate course website unconfirmed",venue.name);
             return false;
@@ -455,6 +465,18 @@ async function main() {
       if(unchangedOutdoorSource(previous,source)) continue;
     }
     if(!confirming)runnable.push(c);
+  }
+  // Only spare capacity can look beyond tomorrow. Never mix dates, change
+  // another venue's target, or replace a successful primary observation
+  // with a transport failure. The provider directory is reused for this tick.
+  if(!runnable.length && !cityWaiting.size && secondDates.length) {
+    const deadline=AbortSignal.timeout(20000);
+    for(const read of secondDates) {
+      if(!enabled() || deadline.aborted)break;
+      // Even eight sibling courses can each get a turn within the budget.
+      await read(AbortSignal.any([deadline,AbortSignal.timeout(2300)]))
+        .catch(()=>console.warn("Second municipal date unconfirmed."));
+    }
   }
   let failed=false;
   let verifiedSearch:string|null=null;

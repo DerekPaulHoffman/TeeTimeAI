@@ -191,6 +191,15 @@ async function runContent(options: {
 }
 
 describe("rendered reader snapshot settlement", () => {
+  it("stops before parsing a newly complete time when an access notice arrives during settlement",async()=>{
+    const result=await runContent({cards:card("pending",null),changeAtMs:1250,change:({document})=>{
+      document.getElementById("pending")!.innerHTML=details();
+      document.body.insertAdjacentHTML("beforeend","<aside>Security verification</aside>");
+    }});
+    expect(result.submittedAtMs).toBe(1250);
+    expect(result.snapshot).toMatchObject({status:"ACCESS_CHALLENGE",slots:[]});
+    expect(result.events.some(e=>e.event==="snapshot" && e.atMs===1250)).toBe(false);
+  });
   it.each(["fresh","stale"])("checks the compact TenFore picker against %s results", async mode=>{
     const result=await runContent({cards:"",calendar(doc) {
       doc.body.innerHTML='<nav class="breadcrumb"><a class="breadcrumb-link">Offline reader fixture</a></nav>'+

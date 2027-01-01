@@ -5,7 +5,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { expect, it, vi } from "vitest";
 import { directories } from "../local-reader/outdoor-directory";
 import { currentCityReview, recoverDirectoryWebsite } from "./outdoor-directory-website";
-import { saveCityObservation,hasCityObservation } from "./outdoor-city-calendar";
+import { saveCityObservation,hasCityObservation,cityContact,cityAlternateDate,cityBatchAlternate } from "./outdoor-city-calendar";
 import { inspectOutdoorPlaceIdentity } from "./outdoor-place-identity";
 import { sourceObservation } from "./outdoor-source-evidence";
 import { recentlyRestoredWebsite } from "./outdoor-source-repair";
@@ -99,6 +99,24 @@ it.skipIf(!database).each(["website","calendar"])("rechecks authority and record
         const candidate={...c,incidentStatus:"NEEDS_HUMAN" as const};
         const source={family:"TEEITUP" as const,url,observedAt:clock.now,jobId:null,municipal:true,cityReview:observed};
         vi.stubEnv("OUTDOOR_OPENING_RELEASE",runtime);
+        // Use a separate simulated daytime receipt so this test works even
+        // when UTC tomorrow and local tomorrow are on different days.
+        const daytime=new Date(clock.now.toISOString().slice(0,10)+"T18:00:00Z");
+        if(daytime<=clock.now)daytime.setUTCDate(daytime.getUTCDate()+1);
+        const emptyDay=new Date(+daytime+86400000).toISOString().slice(0,10);
+        const day=new Date(+daytime+172800000).toISOString().slice(0,10);
+        const second={...observed,job:randomUUID(),observed:+daytime-60000,readAt:+daytime,emptyDay,day};
+        const tickets=new Map([[courseId,second]]);
+        expect(cityBatchAlternate(tickets,[courseId],daytime)?.toISOString().slice(0,10)).toBe(day);
+        expect(await saveCityObservation(tx,second,updatedAt,runtime,daytime)).toBe(true);
+        expect(await hasCityObservation(tx,{...second,emptyDay:day},updatedAt,runtime,daytime)).toBe(false);
+        expect(await currentCityReview(tx,c,second)).toBe(false);
+        const before=await cityContact(tx,c);
+        expect(cityAlternateDate(emptyDay,daytime,before!)?.toISOString().slice(0,10)).toBe(day);
+        await tx.courseOffering.update({where:offering,data:{bookingWindowDaysAhead:1}});
+        expect(await requestCalendarCheck(tx,candidate,daytime,{...source,observedAt:daytime,cityReview:second})).toBe(false);
+        expect(await tx.courseMonitoringEvent.count({where:{courseId}})).toBe(0);
+        await tx.courseOffering.update({where:offering,data:{bookingWindowDaysAhead:null}});
         expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,url:url+"1"})).toBe(false);
         expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,cityReview:{...observed,readAt:+later}})).toBe(false);
         expect(await requestCalendarCheck(tx,candidate,clock.now,source)).toBe(true);

@@ -426,6 +426,11 @@
       /\bno tee times (?:are currently )?available\b/i.test(document.body?.innerText || document.body?.textContent || "");
   }
 
+  function accessChallenge(reader, job, body = document.body?.innerText || "") {
+    return CHALLENGE_TEXT.test(reader?.challengeText?.(body) ?? body) ||
+      reader?.isAccessChallenge?.(document, job, location.href);
+  }
+
   async function waitForTargetPage(job, reader, deadline) {
     const { targetDate } = job;
     const expectedLabel = targetDateLabel(targetDate);
@@ -437,7 +442,7 @@
     while (Date.now() < deadline) {
       const now = Date.now();
       const body = document.body?.innerText || "";
-      if (CHALLENGE_TEXT.test(reader?.challengeText?.(body) ?? body) || reader?.isAccessChallenge?.(document, job, location.href)) {
+      if (accessChallenge(reader, job, body)) {
         throw new Error("The public page displayed an access challenge.");
       }
       if (job.historyWindowCheck && reader.readHistoryWindow) {
@@ -513,6 +518,10 @@
 
   async function readSettledSnapshot(reader, job, deadline) {
     while (true) {
+      // A notice can replace or cover the calendar after it first settles.
+      if (accessChallenge(reader, job)) {
+        throw new Error("The public page displayed an access challenge.");
+      }
       const snapshot = reader.readSnapshot(document, location.href, job);
       // A stable time label is not proof its card details have finished rendering.
       // Keep malformed evidence unresolved, and never extend the original budget.
@@ -632,8 +641,7 @@
         error instanceof Error
           ? error.message
           : String(error || "Unknown error");
-      const body = document.body?.innerText || "";
-      const status = CHALLENGE_TEXT.test(reader?.challengeText?.(body) ?? body) || reader.isAccessChallenge?.(document, pending.job, location.href)
+      const status = accessChallenge(reader, pending.job)
         ? "ACCESS_CHALLENGE"
         : location.pathname.includes("/auth/")
           ? "PAGE_MISMATCH"

@@ -1,7 +1,73 @@
 import { describe, expect, it, vi } from "vitest";
 import { waitForCourseSupportPathAdmission } from "./course-support-path-admission";
+import { createBoundedCourseSupportRenewal } from "./course-support-verification-watch";
 const busy = { outcome: "deferred_busy", pathRecorded: false, reasonCode: "EXCLUSIVE_IMPLEMENTATION_AUTHORITY_HELD" };
 describe("owned implementation admission", () => {
+  it("finishes the four-minute renewal before claiming and leaves the packet expiry intact", async () => {
+    let clock=0, expires=0, writing=false;
+    const renew=vi.fn(async()=>{
+      writing=true;
+      await Promise.resolve();
+      clock+=25;
+      expires=clock+900_000;
+      writing=false;
+    });
+    const claim=vi.fn(async()=>{
+      expect(writing).toBe(false);
+      if(clock<240_000)return busy;
+      expect(renew).toHaveBeenCalledTimes(2);
+      expires=clock+900_000;
+      return {outcome:"ready",pathRecorded:true,expires};
+    });
+    const result=await waitForCourseSupportPathAdmission(claim,{
+      now:()=>clock,wait:async ms=>{clock+=ms;},heartbeat:{intervalMs:240_000,renew},
+    });
+    expect(result).toEqual({outcome:"ready",pathRecorded:true,expires});
+    expect(renew).toHaveBeenCalledTimes(2);
+    expect(claim).toHaveBeenCalledTimes(9);
+  });
+  it("stops on a lost renewal, and never replays an unconfirmed write",async()=>{
+    let clock=0;
+    const renew=vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error("ownership lost"));
+    const attempt=vi.fn(async()=>busy);
+    await expect(waitForCourseSupportPathAdmission(attempt,{now:()=>clock,
+      wait:async ms=>{clock+=ms;},heartbeat:{intervalMs:30_000,renew}})).rejects.toThrow("ownership lost");
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+  it("renews during a busy backoff without moving the next admission forward",async()=>{
+    let clock=0;
+    const renewals:number[]=[],attempts:number[]=[];
+    const heartbeat={intervalMs:240_000,renew:async()=>{renewals.push(clock);clock+=1000;}};
+    const result=await waitForCourseSupportPathAdmission(async()=>{
+      attempts.push(clock);
+      clock+=1000;
+      return clock>=486_000?{outcome:"ready",pathRecorded:true}:busy;
+    },{now:()=>clock,wait:async ms=>{clock+=ms;},heartbeat});
+    expect(result.outcome).toBe("ready");
+    expect(renewals).toEqual([0,240_000,480_000]);
+    expect(attempts.slice(-2)).toEqual([466_000,497_000]);
+  });
+  it("does not start a new write after a renewal runs past the wait budget",async()=>{
+    let clock=0;
+    const renew=vi.fn(async()=>{if(clock)clock+=20_000;});
+    const attempt=vi.fn(async()=>busy);
+    expect(await waitForCourseSupportPathAdmission(attempt,{now:()=>clock,budgetMs:45_000,
+      wait:async ms=>{clock+=ms;},heartbeat:{intervalMs:30_000,renew}})).toBe(busy);
+    expect(renew).toHaveBeenCalledTimes(2);
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+  it("aborts a stalled initial renewal without requesting a path",async()=>{
+    const claim=vi.fn(async()=>busy);
+    const expired=vi.fn();
+    const renew=createBoundedCourseSupportRenewal({
+      renew:signal=>new Promise<void>(()=>{signal.addEventListener("abort",expired);}),
+      renewalTimeoutMs:20,
+    });
+    await expect(waitForCourseSupportPathAdmission(claim,{heartbeat:{renew,intervalMs:240_000}}))
+      .rejects.toThrow("timed out");
+    expect(claim).not.toHaveBeenCalled();
+    expect(expired).toHaveBeenCalledOnce();
+  });
   it("waits for a confirmed mutex release within one command", async () => {
     let clock = 0;
     const ready = { outcome: "ready", pathRecorded: true };

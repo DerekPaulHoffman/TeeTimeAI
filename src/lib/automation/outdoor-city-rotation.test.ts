@@ -18,6 +18,7 @@ vi.mock("@/lib/prisma",()=>({prisma:db}));
 vi.mock("@/lib/course-discovery/chronogolf-executor",()=>({inspectChronogolf:inspect}));
 vi.mock("@/lib/automation/course-provider-read",()=>({fetchCourseTeeSheet:read}));
 vi.mock("@/lib/automation/outdoor-opening-check",()=>({dueOpeningChecks:async()=>[]}));
+vi.mock("@/lib/automation/outdoor-directory-website",()=>({currentCityReview:vi.fn(async()=>true)}));
 vi.mock("@/lib/automation/reviewed-outdoor-round",()=>({reviewedCalendars:async()=>[]}));
 vi.mock("@/lib/operator/coverage",()=>({loadCoverage:async()=>({rows:[{id:course.id,mode:"OUTDOOR",name:course.name,access:"PUBLIC",active:0}]})}));
 vi.mock("node:fs",async original=>({...await original<typeof import("node:fs")>(),readFileSync:()=> "[]"}));
@@ -68,6 +69,65 @@ beforeEach(()=>{
   read.mockResolvedValue({targetDateStatus:"OPEN",slots:[{courseId:course.id,startsAt:"2026-12-19T08:30:00",availableSpots:2}]});
 });
 afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
+
+it.each(["ready","new primary openings","changed facility","new release window","expired receipt","owner took over"])(
+  "checks the second municipal day again before a detached search when %s",async change=>{
+    const send=process.send;
+    if(!send)process.send=vi.fn(()=>true);
+    try {
+      const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+      const {currentCityReview}=await import("./outdoor-directory-website");
+      const emptyDay="2026-12-19",day="2026-12-20",providerCourse="a".repeat(24);
+      const ticket={id:course.id,incidentId:incident.id,revision:6,cycle:3,job:job.id,priorJob:"old",
+        checked:+at-86400000,next:+at,observed:+observed,readAt:+at-5000,day,emptyDay,facility:13485,providerCourse};
+      vi.stubEnv("OUTDOOR_CITY_REVIEWS",JSON.stringify([ticket]));
+      vi.stubEnv("OUTDOOR_OPENING_RELEASE","e".repeat(40));
+      const candidate={...course,incidentStatus:"NEEDS_HUMAN"};
+      const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
+      for(const store of [db,tx]){
+        store.course.findFirst.mockResolvedValue({...limits,offerings:[{...limits,kind:"OUTDOOR",
+          bookingWindowDaysAhead:store===tx && change==="new release window"?1:null}]});
+        store.automationRun.findFirst.mockResolvedValue({id:"proof"});
+      }
+      db.$queryRaw.mockResolvedValue([candidate]);
+      tx.$queryRaw.mockReset().mockResolvedValueOnce([{createdAt:change==="expired receipt"?new Date(+at+300000):at}])
+        .mockResolvedValue([candidate]);
+      tx.courseMonitoringStatus.findUnique.mockResolvedValue({state:"ENGINEERING_VERIFICATION_NEEDED",revision:4,stateChangedAt});
+      tx.courseSupportIncident.findUnique.mockResolvedValue({...incident,status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED"});
+      vi.mocked(currentCityReview).mockReset().mockResolvedValueOnce(true).mockResolvedValue(change!=="owner took over");
+      const dates:string[]=[];
+      vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL)=>{
+        const target=new URL(String(input));
+        if(target.pathname.includes("facilities"))return Response.json([{id:ticket.facility,name:course.name,
+          address:course.address,timeZone:course.timeZone,isSimulator:false,locality:"Omaha",region:"NE",country:"US",
+          courseId:change==="changed facility"?"b".repeat(24):providerCourse}]);
+        const requested=target.searchParams.get("date")!;
+        dates.push(requested);
+        const open=requested===day || change==="new primary openings";
+        const courseId=change==="changed facility"?"b".repeat(24):providerCourse;
+        return Response.json([{courseId,teetimes:open?[{courseId,teetime:requested+"T16:00:00Z",
+          rates:[{allowedPlayers:[1,2,3,4],holes:18}]}]:[]}]);
+      }));
+      if(change==="ready"){
+        await expect(verifyOutdoor()).rejects.toThrow("Stopped at test boundary");
+        expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({date:new Date(day+"T00:00:00Z"),
+          trafficClass:"TEST",syntheticMultiCycle:true,additionalEmails:[]});
+        expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data.audit).toMatchObject({
+          providerDay:day,monitoringProofRecorded:false});
+      } else {
+        if(change==="expired receipt")await expect(verifyOutdoor()).rejects.toThrow("selection changed");
+        else if(change==="owner took over" || change==="new release window")
+          await expect(verifyOutdoor()).rejects.toThrow("No eligible responder courses remain");
+        else await expect(verifyOutdoor()).resolves.toBeUndefined();
+        expect(tx.teeSearch.create).not.toHaveBeenCalled();
+        expect(tx.course.update).not.toHaveBeenCalled();
+        expect(tx.courseSupportIncident.update).not.toHaveBeenCalled();
+      }
+      expect(dates).toEqual(change==="new primary openings"?[emptyDay]:[emptyDay,day]);
+    }finally{
+      if(!send)delete process.send;
+    }
+  });
 
 it.each(["MISSING_SOURCE","MISSING_METADATA"])("queues only an isolated verification after a signed city handoff for %s",async failureClass=>{
   const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");

@@ -153,6 +153,39 @@ function lakesideJanuary() {
   return {job,url,label,headers,days,card,cards,click,doc,reader,win,scrollIntoView,hidden,scrollBy};
 }
 
+it("reveals a dated Lakeside list once and requires real visible time cards after scrolling",async()=>{
+  const f=lakesideJanuary();
+  f.cards.length=0;
+  f.cards.push(f.card("9 / 1-4 /",false));
+  expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({status:"READER_ERROR",renderFlags:"1000000"});
+  f.win.innerHeight=1400;
+  f.scrollBy.mockImplementation(()=>f.cards.push(f.card("9 / 1-4 /")));
+  await f.reader.prepareRenderedResults(f.doc,f.win,f.job);
+  expect(f.scrollBy).toHaveBeenCalledExactlyOnceWith({top:1000,behavior:"instant"});
+  expect(f.hidden).not.toHaveBeenCalled();
+  expect(f.click).not.toHaveBeenCalled();
+  expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({status:"AVAILABLE",
+    slots:[{startsAtLocal:"2027-01-01T15:12:00",availableSpots:4,holes:[9]}]});
+  f.days.length=0;
+  expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({status:"PAGE_MISMATCH",slots:[]});
+});
+
+it("leaves a blank calendar unconfirmed and keeps restricted or unselected pages still",async()=>{
+  for(const state of ["empty","session","challenge","date","venue"]) {
+    const f=lakesideJanuary();
+    f.cards.length=0;
+    if(state==="session")f.doc.body.innerText+=" Log out";
+    if(state==="challenge")f.doc.body.innerText+=" Checking your browser";
+    if(state==="date")f.days.length=0;
+    if(state==="venue")f.headers[0]=f.label.replace("Lakeside","Elsewhere");
+    await f.reader.prepareRenderedResults(f.doc,f.win,f.job);
+    expect(f.scrollBy).toHaveBeenCalledTimes(state==="empty"?1:0);
+    expect(f.click).not.toHaveBeenCalled();
+    expect(f.reader.readSnapshot(f.doc,f.url,f.job)).toMatchObject({
+      status:state==="empty"?"READER_ERROR":"PAGE_MISMATCH",slots:[]});
+  }
+});
+
 it("distinguishes a Lakeside carousel without capacity from an unsettled page and waits for the public list",async()=>{
   const f=lakesideJanuary();
   const before=f.reader.readSnapshot(f.doc,f.url,f.job);
@@ -1039,7 +1072,7 @@ describe("local Chrome reader contract", () => {
     );
     const contentMatches = manifest.content_scripts.flatMap((entry) => entry.matches);
 
-    expect(manifest.version).toBe("1.13.70");
+    expect(manifest.version).toBe("1.13.71");
     expect(contentMatches).toContain("https://www.golfnow.com/tee-times/facility/15905-lakeside-village-golf-athletic-club/search");
     expect(contentMatches).toContain("https://parks.omaha.gov/golf-course/");
     expect(contentMatches).toContain("https://booking.noteefy.app/e/*");
