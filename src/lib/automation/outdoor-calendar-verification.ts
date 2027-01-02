@@ -630,6 +630,13 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
 
 export const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
 const countyBookingButton = /^(?:(?:book|reserve|find|view) (?:a |your |online )?|online )?tee times?$/i;
+// A county can use one portal for both reservations and retail. Only
+// exclude explicitly unrelated labels. An unclear control still vetoes
+// competing routes, even if it is hidden or disabled.
+function countyRetailLink(link:{url:string;label:string}) {
+  return link.url===countyPortalUrl &&
+    /^(?:(?:buy|purchase) )?(?:gift cards?|gift certificates?|season passes|annual passes)$/i.test(link.label.trim());
+}
 type OfficialPage = { html: string; finalUrl: string };
 
 function reviewedCountyPath(value: string) {
@@ -660,7 +667,8 @@ async function countyTeeQuestSource(course: Venue, initial: OfficialPage, initia
     const [url] = hints.urls;
     // Hidden or disabled alternatives can veto this page, but only an
     // enabled, visible control can attest to the selected destination.
-    const all = depth ? inspectPage(page.html,page.finalUrl,course.name) : initialFacts;
+    const raw = depth ? inspectPage(page.html,page.finalUrl,course.name) : initialFacts;
+    const all = {...raw,links:raw.links.filter(link=>!countyRetailLink(link))};
     if (competingCalendar(all,url)) return;
     const destinations = new Set(teeTimeDestinations(all.links));
     const links = all.links.filter(link => destinations.has(link.url) ||
@@ -738,7 +746,7 @@ export async function proveOutdoorCalendar(
   if (county ? ![course.website, course.website + "/"].includes(page.finalUrl) : reviewedCountyPath(page.finalUrl)) return;
   let facts = inspectPage(page.html, page.finalUrl, course.name);
   const countyCalendar = county && (facts.frames.some(url => new URL(url).hostname === "bookateetime.teequest.com") ||
-    facts.links.some(l => l.url===countyPortalUrl || new URL(l.url).hostname==="bookateetime.teequest.com" ||
+    facts.links.some(l => (l.url===countyPortalUrl && !countyRetailLink(l)) || new URL(l.url).hostname==="bookateetime.teequest.com" ||
       /^\/tee-?times\/?$/i.test(new URL(l.url).pathname)));
   const redirect=countyCalendar ? undefined : publicBookingRedirect(page.html,page.finalUrl);
   if (redirect) {

@@ -271,6 +271,36 @@ describe("county TeeQuest calendars", () => {
   const portal="https://spokanecounty.szenconnect.com/";
   const portalButton=button.replace("/tee-times",portal);
   const htmlHeaders={"content-type":"text/html; charset=utf-8"};
+  it("keeps unrelated county footer links from hiding a public booking route",async()=>{
+    const root="https://golfwithaccess.com/course/latah-creek/reserve-tee-time";
+    const access='<a href="'+root+'?filterFacilities=north">Book a Tee Time</a>';
+    const local='<a href="/book-a-tee-time">Book a Tee Time</a>';
+    const footer='<footer><a href="'+portal+'">Gift Cards</a></footer>';
+    for(const control of [direct,portalButton]) {
+      const calendar=stub(heading+control+footer);
+      if(control===portalButton)countyRequest.mockResolvedValueOnce(new Response(page,{headers:htmlHeaders}));
+      expect(await proveOutdoorCalendar(course,date)).toMatchObject({bookingUrl:url});
+      expect(calendar.mock.calls.map(([request])=>request)).toEqual([url,search]);
+    }
+    const transport=stub(heading+access+footer);
+    transport.mockResolvedValueOnce(new Response(null,{status:404}));
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    expect(transport.mock.calls.map(([request])=>request)).toEqual([root]);
+    expect(countyRequest).not.toHaveBeenCalled();
+    stub(heading+local+footer);
+    countyRequest.mockResolvedValueOnce(new Response(null,{status:404}));
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    expect(countyRequest.mock.calls.map(([request])=>request)).toEqual(["https://www.spokanecounty.gov/book-a-tee-time"]);
+    for(const control of [portalButton,portalButton.replace("Book Tee Times","Reserve Now"),
+      "<div hidden>"+portalButton+"</div>",portalButton.replace("<a ","<a disabled ")]) {
+      for(const lead of [local,access]) {
+        const other=stub(heading+lead+control);
+        expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+        expect(other).not.toHaveBeenCalled();
+        expect(countyRequest).not.toHaveBeenCalled();
+      }
+    }
+  });
   it.each([heading+direct,page])("requires a fresh named portal behind the exact county button %#",async html=>{
     const transport=stub(heading+portalButton);
     countyRequest.mockResolvedValueOnce(new Response(html,{headers:htmlHeaders}));
