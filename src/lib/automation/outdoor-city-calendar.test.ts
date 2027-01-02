@@ -2,8 +2,8 @@
 import {expect,it,vi} from "vitest";
 import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlternateDate,cityBatchAlternate,readCityAlternate,
   reviewCityAlternates,deferredCityTickets,cityOpeningNextTick,cityCalendarRechecks,signedCityOpening,
-  signedCityDayCurrent,signedCityBatchDate,cityFacilityPrefix} from "./outdoor-city-calendar";
-import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch} from "./outdoor-recovery";
+  signedCityDayCurrent,signedCityBatchDate,cityFacilityPrefix,signedCityConflicts} from "./outdoor-city-calendar";
+import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch,outdoorRetryDelay} from "./outdoor-recovery";
 import {currentSourceWatch} from "./outdoor-watch";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 import {restartBatchDate,restartHasOpenings} from "./outdoor-calendar-restart";
@@ -15,6 +15,24 @@ const facility={id:13485,courseId:"a".repeat(24),name:"Steve Hogan GC",isSimulat
   address:"6315 N 30th St., Omaha, NE 68111, US",locality:"Omaha",region:"NE",timeZone:"America/Chicago",country:"US"};
 const slot={courseId:facility.courseId,teetime:"2027-01-02T16:00:00.000Z",rates:[{allowedPlayers:[1,2,3,4],holes:9}]};
 const inventory={courseId:facility.courseId,teetimes:[slot]};
+
+it("binds a mixed batch after UTC midnight to the current course and accepts no duplicate, stale or unrelated deferral",()=>{
+  const at=new Date("2027-01-02T01:00:00Z");
+  const c={...venue,updatedAt:new Date(+at-60000),incidentId:"incident",cycle:3,revision:1,fingerprint:"current"};
+  const batch=[c,{id:"sibling"}];
+  const message={type:"signed-city-date-conflict",id:c.id,incidentId:c.incidentId,cycle:3,revision:1,
+    updatedAt:+c.updatedAt,sibling:"sibling",at:+at,day:"2027-01-02",batchDay:"2027-01-03"};
+  const retry=(...messages:unknown[])=>{
+    const conflicts=signedCityConflicts();
+    for(const m of messages)expect(conflicts.receive(m,batch,[c],at)).toBe(true);
+    return conflicts.retry(c,undefined,+at);
+  };
+  expect(outdoorRetryDelay(retry(message))).toBe(300000);
+  expect(retry(message,message)).toBeUndefined();
+  for(const patch of [{revision:2},{cycle:4},{updatedAt:+at},{incidentId:"other"},{day:message.batchDay},
+    {batchDay:"2027-01-04"},{sibling:c.id},{sibling:"other"},{searchId:"untrusted"},{at:+at-300001},{at:+at+1}])
+    expect(retry({...message,...patch})).toBeUndefined();
+});
 
 function reader(rows:unknown=[facility],days:unknown=[inventory]) {
   const request=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{

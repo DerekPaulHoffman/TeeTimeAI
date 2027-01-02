@@ -18,6 +18,7 @@ import { deferredSourceSchedule, observedSourceInterval, observedSourceLimits, w
 import { sheetRechecks } from "@/lib/automation/outdoor-sheet-recheck";
 import { currentOpeningSearches } from "@/lib/automation/outdoor-opening-check";
 import { outdoorVerificationWhere } from "@/lib/automation/outdoor-verification-owner";
+import { otherOutdoorRepairs } from "@/lib/automation/other-outdoor-repairs";
 import { currentOutdoorPair, loadRecoveryProofPages, recoveryProofVersions, recoveryTimes, verifyRecoveryReceipt } from "@/lib/automation/responder-progress-proof";
 import { browserFamily } from "@/lib/simulators/browser-calendar";
 import { loadResponderSimulatorSnapshot } from "@/lib/automation/responder-simulator-snapshot";
@@ -143,7 +144,7 @@ async function main(){
     return evidence ? [[o.id,evidence] as const] : [];
   }));
   const rentalCoverageSince=previous?.checked??checked;
-  const [sheets,workers,confirmations,readerPairs,dated,outdoorTests]=await Promise.all([
+  const [sheets,workers,confirmations,readerPairs,dated,outdoorTests,otherRepairs]=await Promise.all([
     sheetRechecks(prisma,outdoor.filter(o=>o.providerFamilyKey==="PUBLIC_SHEET").map(o=>o.id),new Date(checked)),
     assessWorkerHealth(prisma,{...roster,checked,previousChecked:previous?.checked??+start}).catch(()=>null),
     Promise.all(recurring.map(async o=>{
@@ -160,6 +161,7 @@ async function main(){
       (o.providerFamilyKey==="TENFORE" || o.providerFamilyKey==="GOLFNOW") && o.detectedBookingUrl
         ? [{id:o.id,name:o.name,family:o.providerFamilyKey,url:o.detectedBookingUrl}]:[]),new Date(checked)),
     outdoor.length===27 ? originalOutdoorTests(prisma,roster.outdoor,start,checked).catch(()=>undefined) : undefined,
+    otherOutdoorRepairs(prisma,roster.outdoor,checked).catch(()=>undefined),
   ]);
   const pending=new Set(confirmations.filter(c=>!c.current).map(c=>c.id));
   const ownerGaps=await readOwnerGapsSince(previous?.evidenceVersion===6 && previous.ownerGapCheckedAt
@@ -194,6 +196,7 @@ async function main(){
       .includes(o.supportIncident.resolution??"")).length;
   const sample=measure({cohort,checked,...totals,
     ...(outdoorTests?{outdoorTests}:{}),
+    ...(otherRepairs?{otherOutdoorRepairs:otherRepairs}:{}),
     ...accountForVenues(roster,entries,[...calendarEvidence.values()].map(e=>e.read),checked,watchedLimits,rentals),
     healthy:totals.regressions===0,unhealthyGap,readerGap:readerGaps.gap,readerBuildId:liveReaderBuildId,
     readerTransitionUnverified:readerGaps.unverifiedTransition,

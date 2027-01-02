@@ -127,6 +127,9 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     sample.outdoorTests.since<=sample.checked && sample.checked-sample.outdoorTests.since<=86400000
     ? sample.outdoorTests : undefined;
   const activity=calendarActivitySummary(sample,now);
+  const others=!stale && sample.evidenceVersion===6 && sample.otherOutdoorRepairs?.every(r=>
+    r.at<=sample.checked && sample.checked-r.at<7*86400000) ? sample.otherOutdoorRepairs : undefined;
+  const day=repairDay(sample.checked)===repairDay(now)?" today":" yesterday";
   const restored=calendarReturnSummaries(sample,now);
   const minutes=sample.since?Math.max(0,Math.floor((sample.checked-sample.since)/60000)):0;
   const duration=minutes>=1440?Math.floor(minutes/1440)+"d "+Math.floor(minutes%1440/60)+"h":
@@ -153,8 +156,17 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
       {sample.regressions>0 && <span>{sample.regressions} lost coverage</span>}
       {!stale && !!sample.deferredRentals && <span>{sample.deferredRentals} waiting for a free reader at last report</span>}</div>
     <div><strong>{stale || sample.evidenceVersion!==6?"Last verified report":
-      sample.today+(repairDay(sample.checked)===repairDay(now)?" today":" yesterday")+" · "+sample.week+" in 7 days"}</strong>
-      <span>First repairs still working at last report</span>
+      sample.today+day+" · "+sample.week+" in 7 days"}</strong>
+      <span>Original 35 · First repairs still working at last report</span>
+      {others && <div className="other-outdoor-repairs">
+        <span>Other outdoor courses · Verified automatic repairs</span>
+        <strong>{others.filter(r=>repairDay(r.at)===repairDay(sample.checked)).length}{day} · {others.length} in 7 days</strong>
+        {others.length===1 && <span>{others[0].name} · {formatDateTime(new Date(others[0].at))}</span>}
+        {others.length>1 && <details className="calendar-recoveries">
+          <summary>View verified courses</summary>
+          {others.map(r=><span key={r.id}>{r.name} · {formatDateTime(new Date(r.at))}</span>)}
+        </details>}
+      </div>}
       {restored.length===1 && <span>{restored[0].name} calendar recovered automatically · Two checks confirmed {formatDateTime(new Date(restored[0].at))}</span>}
       {restored.length>1 && <details className="calendar-recoveries">
         <summary>{restored.length} calendars restored · last 24h</summary>

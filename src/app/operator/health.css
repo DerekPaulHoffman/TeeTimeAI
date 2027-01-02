@@ -415,8 +415,10 @@
 .responder-progress strong, .responder-progress span { display: block; line-height: 1.45; }
 .responder-progress strong { font-size: .94rem; color: var(--ops-ink); }
 .responder-progress span { font-size: .81rem; color: var(--ops-muted); margin-top: 3px; }
+.responder-progress span > strong[role="status"] { display: inline; }
+.other-outdoor-repairs { border-top: 1px solid var(--ops-rule); margin-top: 9px; padding-top: 6px; overflow-wrap: anywhere; }
 .calendar-recoveries { margin-top: 6px; font-size: .81rem; line-height: 1.45; }
-.calendar-recoveries summary { color: var(--ops-green); font-weight: 650; cursor: pointer; padding: 3px 0; }
+.calendar-recoveries summary { color: var(--ops-green); font-weight: 650; cursor: pointer; padding: 6px 0; }
 .calendar-recoveries summary:hover { text-decoration: underline; }
 .calendar-recoveries summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .ops-rechecks {

@@ -156,6 +156,9 @@ export const sampleSchema = z.object({
   readerGapLastId:z.string().min(1).max(128).optional(),
   classifiedOutdoor:z.number().int().nonnegative().optional(),
   outdoorTests:outdoorTests.optional().catch(undefined),
+  otherOutdoorRepairs:z.array(z.object({id,name:z.string().trim().min(1).max(180),
+    at:z.number().int().positive()}).strict()).max(256)
+    .refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length).optional().catch(undefined),
   watchedLimits:z.array(z.string().min(1).max(128)).max(27).optional(),
   sourceCoverageSince:z.number().int().positive().optional(),
   unverifiedOutdoor:z.number().int().nonnegative().optional(),

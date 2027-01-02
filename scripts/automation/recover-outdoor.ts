@@ -25,7 +25,7 @@ import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
 import {cityCalendarRechecks,cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
-  readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,
+  readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,signedCityConflicts,isolateSignedCityRetry,
   type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings,openingMarkerId,openingProofId} from "@/lib/automation/outdoor-opening-proof";
 import {interruptedOutdoorChecks} from "@/lib/automation/outdoor-interrupted-checks";
@@ -250,7 +250,8 @@ async function main() {
   const confirming=arrived.size>0 || (!group.length && !refreshes.length && confirmations.length>0);
   const selected=arrived.size ? confirmations.filter(c=>arrived.has(c.id)) :
     confirming ? sourceConfirmationGroup(confirmations,courses)
-    : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(group,prior);
+    : refreshes.length ? refreshes : isolateOutdoorFailures<(typeof group)[number]>(
+      repairs.length || !work.length ? group : isolateSignedCityRetry<(typeof group)[number]>(group,prior),prior);
   const scheduled=apply && process.env.SCHEDULED_VERIFICATION==="1" && !arrived.size && enabled();
   // Only an ordinary nationwide research item may yield the fifth slot.
   // Repairs, reader replies, renewals and grouped confirmations stay intact.
@@ -277,6 +278,7 @@ async function main() {
   const cityTickets:CityTicket[]=[];
   const cityRechecks=cityCalendarRechecks();
   const cityWaiting=new Set<string>();
+  const conflicts=signedCityConflicts();
   const municipalDeferrals=new Map<string,ReturnType<typeof municipalDeferralReason>>();
   const clubDeferrals=new Map<string,ReturnType<typeof clubDeferralReason>>();
   const run = (batch:{id:string;name:string}[],reconfirm=false) => new Promise<string|null>((resolve,reject)=>{
@@ -295,6 +297,7 @@ async function main() {
         OUTDOOR_INTERRUPTED_RELEASE:reconfirm?runtime:""}});
     child.once("error",reject);
     child.on("message",message=>{
+      if(scheduled && !reconfirm && !confirming && conflicts.receive(message,batch,courses,new Date()))return;
       if(cityRechecks.receive(message,dispatched,new Date()))return;
       if(message && typeof message==="object" && "type" in message && message.type==="club-calendar-deferred") {
         for(const {id} of batch) {
@@ -538,6 +541,14 @@ async function main() {
       select:{...outdoorProofFields,courseId:true,observedAt:true,outcome:true,runtimeVersion:true,message:true}}):[];
     const status=await prisma.courseMonitoringStatus.findUnique({where:{courseId:c.id}});
     const previous=review?.attempts[c.id]??prior[c.id];
+    // Even if the sibling drops out too, the skipped course had no search.
+    // Retry it alone after the normal ownership and source checks.
+    const conflict=!probes.length && conflicts.retry(c,previous,Date.now());
+    if(conflict) {
+      prior[c.id]=conflict;
+      console.log(c.name,"The batch used another date. A fresh check is due next rotation.");
+      continue;
+    }
     // Neither date's timeout should renew a full-day directory cooldown.
     // Both share the one retry with failed handoffs.
     const ticket=cityTickets.find(row=>row.id===c.id);

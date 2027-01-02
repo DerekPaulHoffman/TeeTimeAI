@@ -1209,6 +1209,8 @@ export async function verifyOutdoor() {
       } else if (responder) {
         const renewed=await noteefyRechecks(tx,[...noteefy.keys()],new Date(),dated);
         const ready = new Map((await reviewCandidates(tx,[...calendars.keys()],renewed)).map((c) => [c.id, c]));
+        const dateSibling=courses.find(o=>!publicReads.get(o.courseId)?.signedDay ||
+          publicReads.get(o.courseId)?.day===date.toISOString());
         const fresh=await dueOpeningChecks(tx,openingChecks.map(c=>c.id),openingChecks.filter(c=>c.restart).map(c=>c.id));
         for (let i = courses.length - 1; i >= 0; i--) {
           const check=openingChecks.find(c=>c.id===courses[i].courseId);
@@ -1261,7 +1263,7 @@ export async function verifyOutdoor() {
               (!!countyCoursePage(candidate) || !!city || !!cityReview));
             if(!candidate || +candidate.updatedAt!==+original.updatedAt || candidate.incidentId!==original.incidentId ||
                 candidate.cycle!==original.cycle || candidate.revision!==original.revision ||
-                candidate.incidentStatus!==original.incidentStatus || date.toISOString()!==read.day ||
+                candidate.incidentStatus!==original.incidentStatus ||
                 !currentSignInRead(original,candidate,signInReviewAt,createdAt) ||
                 (sheet.family==="TEEQUEST" && !currentCountyRead(original,candidate,sheet.observedAt,createdAt)) ||
                 (sheet.family==="CHRONOGOLF" && !cityClub) ||
@@ -1270,8 +1272,19 @@ export async function verifyOutdoor() {
                 (read.signedDay && (!city || sheet.family!=="TEEITUP" ||
                   !await signedCityDayCurrent(tx,candidate,read.signedDay,now,createdAt))) ||
                 (cityReview && (sheet.family!=="TEEITUP" || +createdAt-+now>300000 ||
-                  !await currentCityReview(tx,candidate,cityReview))) ||
-                !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,
+                  !await currentCityReview(tx,candidate,cityReview)))) {
+              courses.splice(i,1);
+              continue;
+            }
+            if(date.toISOString()!==read.day) {
+              if(read.signedDay && dateSibling && rotation && process.env.SCHEDULED_VERIFICATION==="1")
+                process.send?.({type:"signed-city-date-conflict",id:candidate.id,incidentId:candidate.incidentId,
+                  cycle:candidate.cycle,revision:candidate.revision,updatedAt:+candidate.updatedAt,
+                  sibling:dateSibling.courseId,at:+createdAt,day:read.signedDay.day,batchDay:date.toISOString().slice(0,10)});
+              courses.splice(i,1);
+              continue;
+            }
+            if(!await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,
                   observedAt:sheet.family==="TEEQUEST"?sheet.observedAt:city?.observedAt??signInReviewAt??now,
                   jobId:city?.jobId??null,municipal,cityReview,
                   signIn:signInReviewAt?{prior:original.detectedBookingUrl}:undefined})) {

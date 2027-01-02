@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 
-const {db,tx,inspect,read,course}=vi.hoisted(()=>{
+const {db,tx,inspect,read,course,coverage}=vi.hoisted(()=>{
   const course={id:"c"+"a".repeat(23),name:"Elmwood 18 Hole Golf Course",family:"SOURCE_MISSING",
     website:"https://parks.cityofomaha.org/golf/elmwood",address:"6232 Pacific St, Omaha, NE 68106, USA",
     timeZone:"America/Chicago",updatedAt:new Date("2026-12-15T00:00:00Z"),bookingMetadata:null,bookingMethod:"UNKNOWN",
@@ -12,7 +12,7 @@ const {db,tx,inspect,read,course}=vi.hoisted(()=>{
     user:{upsert:vi.fn()},teeSearch:{count:vi.fn(),create:vi.fn()}});
   const tx=store();
   const db={...store(),courseOffering:{findMany:vi.fn()},$transaction:vi.fn((op:(client:typeof tx)=>Promise<unknown>)=>op(tx))};
-  return {db,tx,course,inspect:vi.fn(),read:vi.fn()};
+  return {db,tx,course,inspect:vi.fn(),read:vi.fn(),coverage:vi.fn()};
 });
 vi.mock("@/lib/prisma",()=>({prisma:db}));
 vi.mock("@/lib/course-discovery/chronogolf-executor",()=>({inspectChronogolf:inspect}));
@@ -20,7 +20,7 @@ vi.mock("@/lib/automation/course-provider-read",()=>({fetchCourseTeeSheet:read})
 vi.mock("@/lib/automation/outdoor-opening-check",()=>({dueOpeningChecks:async()=>[]}));
 vi.mock("@/lib/automation/outdoor-directory-website",()=>({currentCityReview:vi.fn(async()=>true)}));
 vi.mock("@/lib/automation/reviewed-outdoor-round",()=>({reviewedCalendars:async()=>[]}));
-vi.mock("@/lib/operator/coverage",()=>({loadCoverage:async()=>({rows:[{id:course.id,mode:"OUTDOOR",name:course.name,access:"PUBLIC",active:0}]})}));
+vi.mock("@/lib/operator/coverage",()=>({loadCoverage:coverage}));
 vi.mock("node:fs",async original=>({...await original<typeof import("node:fs")>(),readFileSync:()=> "[]"}));
 
 const argv=process.argv,at=new Date("2026-12-18T10:03:00Z"),observed=new Date(+at-20000),stateChangedAt=new Date(+at-10000);
@@ -38,6 +38,7 @@ const incident={id:course.incidentId,courseId:course.id,status:course.incidentSt
 
 beforeEach(()=>{
   vi.clearAllMocks();
+  selectCoverage([course]);
   vi.useFakeTimers({toFake:["Date"]});
   vi.setSystemTime(at);
   vi.stubEnv("SCHEDULED_VERIFICATION","1");
@@ -68,6 +69,9 @@ beforeEach(()=>{
   inspect.mockResolvedValue({profileUrl:url,timeZone:course.timeZone,clubId:51,courses:[layout]});
   read.mockResolvedValue({targetDateStatus:"OPEN",slots:[{courseId:course.id,startsAt:"2026-12-19T08:30:00",availableSpots:2}]});
 });
+function selectCoverage(rows:typeof course[]) {
+  coverage.mockResolvedValue({rows:rows.map(({id,name})=>({id,name,mode:"OUTDOOR",access:"PUBLIC",active:0}))});
+}
 afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 
 it.each(["ready","new primary openings","second day emptied","changed facility","new release window","expired receipt","owner took over",
@@ -138,6 +142,86 @@ it.each(["ready","new primary openings","second day emptied","changed facility",
       if(change==="changed facility")expect(notify).not.toHaveBeenCalled();
     }finally{
       if(send)process.send=send;
+      else delete process.send;
+    }
+  });
+
+it.each(["primary ready","primary withdrawn","changed directory"])(
+  "rechecks a signed alternate separately when the batch picks tomorrow and %s",async change=>{
+    const {signedCityConflicts,isolateSignedCityRetry,cityFacilityPrefix}=await import("./outdoor-city-calendar");
+    const verifyOutdoor=async()=>{
+      vi.resetModules();
+      await (await import("../../../scripts/automation/verify-outdoor")).verifyOutdoor();
+    };
+    const first={...course,incidentStatus:"NEEDS_HUMAN"};
+    const second={...first,id:"c"+"b".repeat(23),incidentId:"other",name:"Benson Championship Golf Course",
+      address:"5333 N 72nd St, Omaha, NE 68134, USA",website:"https://parks.cityofomaha.org/golf/18-hole-golf-courses/benson"};
+    const batch=[first,second];
+    const facilities=batch.map((c,i)=>({id:13485+i,name:c.name,address:c.address,timeZone:c.timeZone,
+      isSimulator:false,locality:"Omaha",region:"NE",country:"US",courseId:(i?"b":"a").repeat(24)}));
+    const signed={...job,result:{...job.result,bookingLinks:facilities.map(f=>({name:f.name,url:cityFacilityPrefix+f.id}))}};
+    const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
+    for(const store of [db,tx]) {
+      store.localReaderJob.findFirst.mockResolvedValue(signed);
+      store.course.findFirst.mockResolvedValue({...limits,offerings:[{...limits,kind:"OUTDOOR"}]});
+    }
+    if(change==="changed directory")tx.localReaderJob.findFirst.mockResolvedValue(null);
+    tx.courseMonitoringStatus.findUnique.mockResolvedValue({state:"ENGINEERING_VERIFICATION_NEEDED",revision:4,stateChangedAt});
+    function select(rows:typeof course[]) {
+      vi.stubEnv("OUTDOOR_RECOVERY_IDS",rows.map(c=>c.id).join(","));
+      process.argv=["node","fixture.ts","--responder","--rotation","--apply",...rows.map(c=>c.name)];
+      selectCoverage(rows);
+      db.courseOffering.findMany.mockResolvedValue(rows.map(c=>({id:"offering"+c.id,courseId:c.id})));
+      db.$queryRaw.mockResolvedValue(rows);
+      tx.$queryRaw.mockReset().mockResolvedValueOnce([{createdAt:at}])
+        .mockResolvedValue(change==="primary withdrawn"?[second]:rows);
+      tx.courseSupportIncident.findUnique.mockResolvedValue({...incident,id:rows[0].incidentId,courseId:rows[0].id,
+        status:"NEEDS_HUMAN",humanReviewReason:"AUTOMATION_STALLED"});
+    }
+    const reads:string[]=[];
+    vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL)=>{
+      const target=new URL(String(input));
+      if(target.pathname.includes("facilities"))return Response.json(facilities);
+      const day=target.searchParams.get("date")!;
+      const facility=Number(target.searchParams.get("facilityIds"));
+      const {courseId}=facilities.find(f=>f.id===facility)!;
+      reads.push(facility+"/"+day);
+      const open=facility===13485 || day==="2026-12-20";
+      return Response.json([{courseId,teetimes:open?[{courseId,teetime:day+"T16:00:00Z",
+        rates:[{allowedPlayers:[1,2,3,4],holes:18}]}]:[]}]);
+    }));
+    const original=process.send;
+    const notify=vi.fn((message:unknown)=>{void message;return true;});
+    process.send=notify;
+    try {
+      select(batch);
+      await expect(verifyOutdoor()).rejects.toThrow(change==="primary ready"?"Stopped at test boundary":"No eligible responder courses remain");
+      if(change==="changed directory") {
+        expect(notify).not.toHaveBeenCalled();
+        return;
+      }
+      expect(notify).toHaveBeenCalledOnce();
+      if(change==="primary withdrawn")expect(tx.teeSearch.create).not.toHaveBeenCalled();
+      else expect(tx.teeSearch.create.mock.calls[0][0].data.preferences.create).toEqual([
+        expect.objectContaining({courseId:first.id})]);
+      const conflicts=signedCityConflicts();
+      expect(conflicts.receive(notify.mock.calls[0][0],batch,batch,at)).toBe(true);
+      const item={...second,fingerprint:"unchanged"};
+      const attempt=conflicts.retry(item,undefined,+at)!;
+      expect(attempt.recheckAt).toBe(+at+300000);
+      expect(conflicts.retry(item,attempt,+at+600000)).toBeUndefined();
+      const prior={[second.id]:attempt};
+      expect(isolateSignedCityRetry(batch,prior)).toEqual([first]);
+      const next=isolateSignedCityRetry([second,first],prior);
+      expect(next).toEqual([second]);
+      select(next);
+      reads.length=0;
+      await expect(verifyOutdoor()).rejects.toThrow("Stopped at test boundary");
+      expect(reads).toEqual(["13486/2026-12-19","13486/2026-12-20"]);
+      expect(tx.teeSearch.create.mock.calls.at(-1)![0].data.date).toEqual(new Date("2026-12-20T00:00:00Z"));
+    } finally {
+      vi.resetModules();
+      if(original)process.send=original;
       else delete process.send;
     }
   });

@@ -219,6 +219,47 @@ export function signedCityBatchDate(reads:(SignedDay|undefined)[]) {
   return first ? new Date(first.day+"T00:00:00Z") : null;
 }
 
+// A date conflict can only schedule one fresh read. Never carry the link,
+// availability, or permission to change a course into the next rotation.
+const conflict=z.object({type:z.literal("signed-city-date-conflict"),id,incidentId:id,cycle:stamp,
+  revision:z.number().int().nonnegative(),updatedAt:stamp,sibling:id,at:stamp,
+  day:z.iso.date(),batchDay:z.iso.date()}).strict();
+type CityCandidate=Venue & {incidentId:string;cycle:number;revision:number;updatedAt:Date};
+const retryReason="SIGNED_CITY_DATE_CONFLICT";
+
+export function signedCityConflicts() {
+  const received=new Map<string,boolean>();
+  return {
+    receive(message:unknown,batch:readonly {id:string}[],venues:CityCandidate[],now:Date) {
+      if(!message || typeof message!=="object" || !("type" in message) ||
+          message.type!=="signed-city-date-conflict")return false;
+      const parsed=conflict.safeParse(message);
+      if(!parsed.success)return true;
+      const row=parsed.data;
+      const c=venues.find(v=>v.id===row.id);
+      const tomorrow=cityTomorrow(now);
+      const following=addIsoDateDays(tomorrow,1);
+      if(c && directoryFor(c)==="omaha" && row.incidentId===c.incidentId && row.cycle===c.cycle &&
+          row.revision===c.revision && row.updatedAt===+c.updatedAt && row.sibling!==row.id &&
+          batch.some(b=>b.id===row.id) && batch.some(b=>b.id===row.sibling) &&
+          row.at<=+now && +now-row.at<=300000 && cityTomorrow(new Date(row.at))===tomorrow &&
+          row.day!==row.batchDay && [tomorrow,following].includes(row.day) &&
+          (row.batchDay===tomorrow || row.batchDay===addIsoDateDays(new Date(row.at).toISOString().slice(0,10),1)))
+        received.set(c.id,!received.has(c.id));
+      return true;
+    },
+    retry(course:{id:string;fingerprint:string},previous:Attempt|undefined,now:number):Attempt|undefined {
+      if(!received.get(course.id) || previous?.outcome===retryReason)return;
+      return {fingerprint:course.fingerprint,outcome:retryReason,checked:now,recheckAt:now+300000};
+    }
+  };
+}
+
+export function isolateSignedCityRetry<T extends {id:string}>(group:T[],prior:Record<string,Attempt>) {
+  const retry=(c:T)=>prior[c.id]?.outcome===retryReason;
+  return group.length && retry(group[0]) ? group.slice(0,1) : group.filter(c=>!retry(c));
+}
+
 export async function readCityAlternate(sweep:Sweep,venue:Venue,contact:CityWindows,
     primary:Awaited<ReturnType<Sweep>>,at:Date,signal?:AbortSignal) {
   if(primary.status!=="NO_OPENINGS")return;

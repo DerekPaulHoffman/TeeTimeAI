@@ -94,6 +94,45 @@ it.each(["result","coverage","stale","legacy","missing"])("avoids a false outdoo
   expect(!!screen.queryByText(/Original outdoor tests/)).toBe(["coverage","result"].includes(reason));
 });
 
+it("shows other automatic outdoor repairs without increasing the original totals or hiding zero progress",async()=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(0);
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,outdoorTests:{since:+now-86400000,selected:0,tested:0},
+    otherOutdoorRepairs:[{id:courseId(28),name:"Meadow Hills",at:+prior},
+      {id:courseId(29),name:"Lake Ridge",at:+now-3*86400000}]}});
+  await show({});
+  expect(screen.getByText(/None of the 27 selected/)).toBeTruthy();
+  expect(screen.getByText(/0 today · 8 in 7 days/)).toBeTruthy();
+  expect(screen.getByText(/1 today · 2 in 7 days/)).toBeTruthy();
+  expect(screen.getByText(/Other outdoor courses/)).toBeTruthy();
+  const list=screen.getByText("View verified courses").closest("details")!;
+  expect(list.open).toBe(false);
+  expect(list.textContent).toContain("Meadow Hills");
+  expect(list.textContent).toContain("Lake Ridge");
+});
+
+it("reports a single other course by name using the day of the report across Eastern midnight",async()=>{
+  const midnight=new Date("2026-12-25T05:01:00Z");
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(midnight);
+  const row=receipt(+now-+midnight+120000);
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,otherOutdoorRepairs:[
+    {id:courseId(28),name:"Elm Valley",at:row.audit.checked-10000}]}});
+  await show({});
+  expect(screen.getByText(/1 yesterday · 1 in 7 days/)).toBeTruthy();
+  expect(screen.getByText(/Elm Valley/)).toBeTruthy();
+});
+
+it.each(["missing","legacy","stale","old","future","duplicate","invalid"])("hides unverified other repairs for %s data",async reason=>{
+  vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
+  const row=receipt(reason==="stale"?17*60000:0);
+  const proof={id:courseId(28),name:"Test Hills",at:reason==="future"?+now+1:reason==="old"?+now-7*86400000:+prior};
+  report.mockResolvedValueOnce({...row,audit:{...row.audit,evidenceVersion:reason==="legacy"?5:6,
+    otherOutdoorRepairs:reason==="missing"?undefined:reason==="invalid"?[{}]:reason==="duplicate"?[proof,proof]:[proof]}});
+  await show({});
+  expect(screen.queryByText(/Other outdoor courses|Test Hills/)).toBeNull();
+  expect(screen.getByText("Original 35 venues")).toBeTruthy();
+});
+
 it.each([null,"unavailable"] as const)("shows the queue while history is still loading and distinguishes %s",async value=>{
   let finish!:(result:null|"unavailable")=>void;
   const pending=new Promise<null|"unavailable">(resolve=>{finish=resolve;});
