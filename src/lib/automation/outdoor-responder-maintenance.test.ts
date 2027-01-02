@@ -34,6 +34,16 @@ beforeEach(() => {
 });
 
 describe("unconsumed official booking signals", () => {
+  it("cannot promote a numeric widget on another site or without an active city record",async()=>{
+    const widget="https://www.chronogolf.com/club/51/widget?medium=widget&source=club";
+    const widgetReport={...lead(),url:widget,version:4,navigationVersion:2,checked:now.toISOString(),
+      reason:"CHECK_COURSE_IDENTITY",urls:[widget],evidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[widget]])};
+    expect(outdoorReviewLeads([widgetReport],+now)).toEqual([]);
+    const leads=outdoorReviewLeads([{...widgetReport,sourceWebsite:"https://parks.omaha.gov/golf-course/"}],+now);
+    expect(leads).toHaveLength(1);
+    await scheduleOutdoorReviews(false,leads);
+    expect(JSON.parse(mocks.due.mock.calls[0][1][0])).toEqual([]);
+  });
   it("passes a new WebTimes facility from a phone-only site to scheduling without accepting extra parameters", async () => {
     const base = "https://book.cgsteetimes.com/asp/default.asp?";
     const facility = base + "abc";

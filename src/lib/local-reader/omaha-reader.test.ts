@@ -166,6 +166,29 @@ function cityListing() {
   return {intro,tables,title:"Golf Course \u2013 City of Omaha Parks and Recreation"};
 }
 
+it("keeps only stable public Omaha widgets with an exact visible venue and unmodified href",async()=>{
+  const page=cityListing();
+  const href="https://www.chronogolf.com/club/1234/widget?medium=widget&source=club";
+  const alternate=href.split("?")[0]+"?target=_blank&source=chronogolf&medium=profile";
+  const row={href,innerText:"View Tee Times",courseRow:"Knolls Golf Course"};
+  for(const url of [href,alternate]) {
+    expect((await read("",[{...row,href:url}],page))?.bookingLinks).toEqual([{name:row.courseRow,url}]);
+    expect((await read("",[{href:url,innerText:"Book Tee Times at Knolls"}]))?.bookingLinks).toEqual([{name:"Knolls",url}]);
+  }
+  for(const links of [[{...row,hidden:true}],[{...row,disabled:true}],[{...row,title:"Members Only"}],
+    [{...row,attribute:"download"}],[{...row,attribute:"onclick"}],[{...row,aria:"Benson Tee Times"}],
+    [{...row,title:"Book Tee Times at Benson"}],[{...row,title:"Redirect to checkout"}],
+    [{...row,courseRow:undefined}],[row,{...row,courseRow:"Benson Golf Course",href:alternate}],
+    ...[href+"#teetimes",href+"&redirect=checkout",href.replace("www.","guest@www."),href.replace("www.",""),
+      href.replace("1234","2147483648"),href.replace("/club/","/account/../club/")].map(url=>[{...row,href:url}])]) {
+    expect((await read("",links,page))?.bookingLinks).toBeUndefined();
+  }
+  expect((await read("",[row],{...page,late:{at:2500,notice:"Online bookings are paused.",links:[row]}}))?.bookingLinks)
+    .toBeUndefined();
+  const named={innerText:"Book Tee Times at Knolls",href};
+  expect((await read("",[named],{late:{notice:"",links:[{...named,href:alternate}]}}))?.bookingLinks).toBeUndefined();
+});
+
 it("requires the entire visible city listing and a stable pause when the introduction has moved",async()=>{
   const page=cityListing();
   const {intro,tables}=page;

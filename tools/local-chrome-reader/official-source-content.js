@@ -44,13 +44,22 @@
     return names.size===8 && names;
   }
   const generic=/^(?:(?:book|reserve|view) )?(?:a )?tee times?$/i;
+  // Keep this exact allowlist in sync with cityWidgetId. Only report the
+  // signed city link. The reader never visits a widget or follows a redirect.
+  function widgetId(url) {
+    const id=/^https:\/\/www\.chronogolf\.com\/club\/([1-9]\d{0,9})\/widget\?(?:medium=widget&source=club|target=_blank&source=chronogolf&medium=profile)$/.exec(url)?.[1];
+    return id && Number(id)<=2147483647 ? id : null;
+  }
+  function publicControl(a) {
+    return !a.closest?.('[aria-busy="true"],[disabled],.disabled') &&
+      !a.hasAttribute?.("onclick") && !a.hasAttribute?.("download") &&
+      !/\b(?:members?|private|sign[ -]?in|log[ -]?in|account|passholders?|residents? only)\b/i.test(a.getAttribute?.("title")??"");
+  }
   function tableCourse(tables,a,label,aria) {
     const row=a.closest?.("tr");
     const inRow=row && [...tables.values()].find(entry=>entry.row===row);
     const labels=[label,aria].filter(Boolean);
-    if(!labels.length || (row && !inRow) || a.closest?.('[aria-busy="true"],[disabled],.disabled') ||
-        a.hasAttribute?.("onclick") || a.hasAttribute?.("download") ||
-        /\b(?:members?|private|sign[ -]?in|log[ -]?in|account|passholders?|residents? only)\b/i.test(a.getAttribute?.("title")??""))return;
+    if(!labels.length || (row && !inRow) || !publicControl(a))return;
     let entry=inRow;
     for(const text of labels) {
       if(generic.test(text))continue;
@@ -126,7 +135,7 @@
         let paused=city ? false : omahaPause(text);
         const needsTables=omaha && !omahaDirectory(text);
         const tables=needsTables && omahaCourseTables(text);
-        if(tableLead && !tables) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
+        if(tableLead && tableLead.inTable!==!!tables) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
         if(city ? !entries.length : needsTables && !tables) {
           if(needsTables)pauseSeenAt=undefined;
           if(omaha && Date.now()-startedAt>=19_500)
@@ -135,6 +144,7 @@
           return;
         }
         const bookingLinks=[];
+        const widgets=new Set();
         if(omaha) {
           // A stable city listing supplies a lead only. Provider identity
           // and dated public openings must still be verified independently.
@@ -148,9 +158,18 @@
             if(!name || (!tables && aria && !generic.test(aria) && namedTeeTimes(aria)?.toLowerCase()!==name.toLowerCase()))continue;
             let u;
             try {u=new URL(a.href);} catch {continue;}
+            const widget=widgetId(u.href);
             if(u.protocol!=="https:" || u.username || u.password || u.port ||
-                (u.hash && u.hash!=="#teetimes") || (u.search && !/^\?course=[1-9]\d{0,8}$/.test(u.search))) continue;
-            if(u.hostname==="www.chronogolf.com") {
+                (u.hash && u.hash!=="#teetimes") || (u.search && !widget && !/^\?course=[1-9]\d{0,8}$/.test(u.search))) continue;
+            if(widget) {
+              const title=(a.getAttribute?.("title")??"").replace(/\s+/g," ").trim();
+              const titled=title && !generic.test(title) ? namedTeeTimes(title) || title : "";
+              if((a.getAttribute?.("href")??a.href)!==u.href || !publicControl(a) ||
+                  (!tables && !namedTeeTimes(label)) || (titled && courseLabel(titled)!==courseLabel(name)) ||
+                  /\b(?:members?|private|account|login|sign[ -]?in|session|checkout|password|payment|redirect)\b/i.test(name))continue;
+              if(widgets.has(widget)) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
+              widgets.add(widget);
+            } else if(u.hostname==="www.chronogolf.com") {
               // Keep only the public profile as printed by the city. Do not
               // forward filters, redirects or a normalized, different path.
               const raw=a.getAttribute?.("href")??a.href;
@@ -164,7 +183,7 @@
             bookingLinks.push({name,url:u.href});
             if(bookingLinks.length>40) return;
           }
-          if(tables && bookingLinks.length && (paused!==false ||
+          if((tables || widgets.size) && bookingLinks.length && (paused!==false ||
               new Set(bookingLinks.map(l=>l.name)).size!==bookingLinks.length ||
               new Set(bookingLinks.map(l=>l.url)).size!==bookingLinks.length)) {
             await failedDirectory(job,"AMBIGUOUS_NOTICE");
@@ -175,10 +194,10 @@
           if(paused===true)pauseSeenAt??=Date.now();
           if(pauseSeenAt!==undefined && !paused)paused=null;
           if(paused===null) {await failedDirectory(job,"AMBIGUOUS_NOTICE");return;}
-          if(tables && (bookingLinks.length || tableLead)) {
+          if((tables && bookingLinks.length) || widgets.size || tableLead) {
             const signature=JSON.stringify(bookingLinks);
             const now=Date.now();
-            tableLead??={signature,since:now};
+            tableLead??={signature,since:now,inTable:!!tables};
             if(tableLead.signature!==signature || Date.parse(job.expiresAt)-now<1500 ||
                 (now-tableLead.since<4000 && now-startedAt>=19_500)) {
               await failedDirectory(job,"AMBIGUOUS_NOTICE");return;

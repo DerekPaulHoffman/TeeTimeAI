@@ -347,6 +347,41 @@ it("identifies a dated public replacement without altering the evidence or treat
   expect(await signInSourceReport(c,observe,dated("2026-02-29"))).toEqual({reason:"NEEDS_RENDERED_REVIEW",urls:[]});
 });
 
+const foreupSheet="https://foreupsoftware.com/index.php/booking/123/456";
+it("hands off a tracked ForeUP sheet from the named details page without promoting it or changing evidence",async()=>{
+  const tracked=foreupSheet+"?utm_source=course&utm_medium=web";
+  const read=pages(homepage+button(login),details+button(tracked)),observe=vi.fn(),provider=directory();
+  const report=await signInSourceReport(c,observe,read);
+  expect(report).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[foreupSheet]});
+  expect(observe.mock.calls[1][0].linkCandidates).toContainEqual({label:"Book a Tee Time",url:tracked});
+  const change=outdoorEvidenceObservation(report!,{reason:"SIGN_IN_LINK",urls:[]},now.toISOString());
+  const item={version:4,navigationVersion:2,id:"c"+"a".repeat(21),name:c.name,sourceWebsite:c.website,
+    checked:now.toISOString(),cycle:1,...report,...change};
+  expect(outdoorReviewLeads([item],+now)).toEqual([expect.objectContaining({url:foreupSheet,changedAt:now.toISOString()})]);
+  expect(await checkOutdoorSource(c,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  expect(provider).not.toHaveBeenCalled();
+  expect(read.mock.calls.map(([url])=>url)).toEqual(Array(3).fill([c.website,detail]).flat());
+  const clean=await signInSourceReport(c,vi.fn(),pages(homepage+button(login),details+button(foreupSheet)));
+  expect(clean).toEqual(report);
+});
+
+it("keeps conflicting sheets, wrong locations, restricted controls and unsafe queries out of the tracked handoff",async()=>{
+  const tracked=foreupSheet+"?utm_source=course",link=button(tracked),provider=directory();
+  for(const child of [
+    details+link+button(foreupSheet+"1"),details.replace("808","1808")+link,
+    details+link.replace("<a ","<a title='Members only' "),details+button(tracked+"&session=foo"),
+    details+button(foreupSheet+"?utm_redirect=login"),details+link+button(tracked+"&token=abc"),
+  ]) {
+    const read=pages(homepage+button(login),child);
+    expect((await signInSourceReport(c,vi.fn(),read))?.urls).toEqual([]);
+    expect(await checkOutdoorSource(c,async()=>false,{read})).not.toBe("CHECK_NEW_BOOKING_LINK");
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+    expect(read.mock.calls.every(([url])=>url===c.website || url===detail)).toBe(true);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
 it("reports a details-only change as one exact new lead, never the old account URL",async()=>{
   const observe=vi.fn();
   const report=await signInSourceReport(c,observe,pages());

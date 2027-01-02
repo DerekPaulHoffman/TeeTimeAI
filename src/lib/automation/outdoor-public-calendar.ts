@@ -4,8 +4,8 @@ import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,readMembersh
 import {outdoorBookingPaused,outdoorSourceHints} from "./outdoor-source-report";
 import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
-import {directories,directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
-import {cityClubName} from "../local-reader/omaha-profile";
+import {cityWidgetVenueName,directories,directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
+import {cityClubName,cityWidgetId} from "../local-reader/omaha-profile";
 import {cityFacilityPrefix,signedCitySheet} from "./outdoor-city-calendar";
 import {activeScheduledCalendar,type CalendarReplacement} from "./outdoor-directory-authority";
 import {balloonFiestaReview,balloonFiestaSource,outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
@@ -73,7 +73,19 @@ export async function currentCityEntry(db:Prisma.TransactionClient,c:Venue & {up
   const read=await latestOmahaDirectoryRead(db,now);
   if(!read || read.reading.paused || read.reading.readFailure || !(read.proof.observed>+c.updatedAt)) return null;
   const url=omahaDirectoryHint(c,read.reading);
-  return url ? {url,jobId:read.proof.job,observedAt:new Date(read.proof.observed)} : null;
+  if(!url)return null;
+  const widgetName=cityWidgetVenueName(c,read.reading,url);
+  if(cityWidgetId(url)!==null && !widgetName)return null;
+  return {url,jobId:read.proof.job,observedAt:new Date(read.proof.observed),...(widgetName?{widgetName}:{})};
+}
+
+// The signed city button and the public profile are different evidence.
+// A numeric reference must resolve to the very same club and printed name.
+export function matchingCityClub(city:{url:string;widgetName?:string},profileUrl:string,clubId:number) {
+  const profile=cityClubName(profileUrl);
+  if(!profile)return false;
+  if(!city.widgetName)return city.url===profileUrl;
+  return cityWidgetId(city.url)===clubId && profile===city.widgetName.toLowerCase();
 }
 
 export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,fetchImpl:typeof fetch=fetch) {
@@ -84,18 +96,20 @@ export async function cityPublicCalendar(c:Venue & {timeZone:string},url:string,
 // Only invoked for a fresh, signed, unambiguous city listing. Recheck the
 // public profile independently, including address, official site and active
 // booking status. A public profile alone never establishes availability.
-async function cityClubCalendar(c:Venue & {timeZone:string},url:string,venueName:string) {
+async function cityClubCalendar(c:Venue & {timeZone:string},city:NonNullable<Awaited<ReturnType<typeof currentCityEntry>>>,venueName:string) {
   if(!c.address || c.timeZone!=="America/Chicago")return null;
   const {inspectChronogolf}=await import("../course-discovery/chronogolf-executor");
-  const info=await inspectChronogolf({officialUrl:directories.omaha,bookingUrl:url,venueName,
+  const info=await inspectChronogolf({officialUrl:directories.omaha,bookingUrl:city.url,venueName,
     venueAddress:c.address,timeZone:c.timeZone},{deadlineAt:new Date(Date.now()+15_000)}).catch(()=>null);
-  if(!info || info.profileUrl!==url || info.timeZone!==c.timeZone || info.courses.length!==1)return null;
+  if(!info || !matchingCityClub(city,info.profileUrl,info.clubId) ||
+      info.widgetSourceUrl!==(city.widgetName ? city.url : undefined) ||
+      info.timeZone!==c.timeZone || info.courses.length!==1)return null;
   const [course]=info.courses;
   const layout=/\b(9|18)[ -]hole\b/i.exec(c.name)?.[1];
   const root=(s:string)=>s.trim().toLowerCase().replace(/ golf (course|club)$/,"").replace(/^the /,"");
   if(root(course.name)!==root(venueName) || (layout && course.layoutHoles!==Number(layout)))return null;
   return {family:"CHRONOGOLF" as const,platform:"CHRONOGOLF" as const,metadata:{
-    clubId:info.clubId,courseIds:[course.uuid],bookingBaseUrl:url,requireCourseIdentity:true as const}};
+    clubId:info.clubId,courseIds:[course.uuid],bookingBaseUrl:info.profileUrl,requireCourseIdentity:true as const}};
 }
 
 export function datedCalendarConfirmed(family:string,courseId:string,date:Date,
@@ -158,10 +172,10 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
   if(directoryFor(c)==="omaha"){
     const city=await currentCityEntry(db,c,now);
     if(!city || (authority && city.url!==authority.url))return null;
-    const club=cityClubName(city.url);
+    const club=city.widgetName??cityClubName(city.url);
     const municipal=city.url.startsWith(cityFacilityPrefix);
     if(club || municipal)onExclusiveReview?.();
-    const sheet=club ? await cityClubCalendar(c,city.url,club) :
+    const sheet=club ? await cityClubCalendar(c,city,club) :
       municipal ? await signedCitySheet(db,c,city.url,fetchImpl) :
       await cityPublicCalendar(c,city.url,fetchImpl);
     return sheet ? {sheet,city} : null;

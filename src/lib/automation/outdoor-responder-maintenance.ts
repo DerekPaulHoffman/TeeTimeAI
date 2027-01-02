@@ -5,6 +5,7 @@ import { outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-re
 import { noOutdoorBatch, parkedSourceLeads } from "./outdoor-parked-source";
 import { outdoorGolfSource } from "./outdoor-parked-watch";
 import { alternateCalendarTab, validOutdoorReviewUrl } from "./outdoor-review-leads";
+import { cityWidgetId } from "../local-reader/omaha-profile";
 import { directoryFor, latestOmahaDirectoryRead, omahaDirectoryHint, priorOmahaPause } from "../local-reader/outdoor-directory";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
@@ -160,15 +161,16 @@ async function currentDirectoryLeads(tx:Prisma.TransactionClient,leads:OutdoorRe
     select:{id:true,name:true,address:true,website:true,updatedAt:true},
   });
   const city=new Map(courses.filter(c=>directoryFor(c)==="omaha").map(c=>[c.id,c]));
-  if(!city.size)return leads;
+  const independent=leads.filter(l=>!city.has(l.id) && cityWidgetId(l.url)===null);
+  if(!city.size)return independent;
   const [{now}]=await tx.$queryRaw<{now:Date}[]>`SELECT now() at time zone 'utc' AS now`;
   const read=await latestOmahaDirectoryRead(tx,now);
   if(!read || read.reading.paused || !read.reading.bookingLinks?.length)
-    return leads.filter(l=>!city.has(l.id));
+    return independent;
   const pause=await priorOmahaPause(tx,read.proof.observed);
   return leads.flatMap(lead=>{
     const c=city.get(lead.id);
-    if(!c)return [lead];
+    if(!c)return cityWidgetId(lead.url)===null ? [lead] : [];
     if(c.name!==lead.name || c.website!==lead.sourceWebsite || !(read.proof.observed>+c.updatedAt) ||
         omahaDirectoryHint(c,read.reading)!==lead.url)return [];
     const current={id:lead.id,name:lead.name,cycle:lead.cycle,url:lead.url,sourceWebsite:lead.sourceWebsite,
@@ -256,7 +258,7 @@ function reviewLeads(local:readonly OutdoorReviewLead[], reopened:readonly Outdo
       const url=new URL(lead.url), website=lead.sourceWebsite && new URL(lead.sourceWebsite);
       return url.protocol==="https:" && !url.username && !url.password && !url.port &&
         (!website || ["https:","http:"].includes(website.protocol) && !website.username && !website.password && !website.port) &&
-        validOutdoorReviewUrl(lead.url);
+        validOutdoorReviewUrl(lead.url,lead.sourceWebsite);
     } catch { return false; }
   }).slice(0,100);
 }

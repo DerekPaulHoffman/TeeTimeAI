@@ -5,10 +5,20 @@ import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
 
 type Site = { name:string; address:string|null; website:string|null; detectedBookingUrl?:string|null };
 type Facts = ReturnType<typeof inspectPage>;
+function calendarIdentity(link:Facts["links"][number]) {
+  // Only the source parser can discard tracking parameters. Check each
+  // button separately so a clean sibling cannot validate an unsafe query.
+  if(link.url.startsWith("https://foreupsoftware.com/index.php/booking/") && link.url.includes("?")) {
+    const [target]=outdoorSourceHints({observedUrls:[],linkCandidates:[link]}).urls;
+    if(target && /^https:\/\/foreupsoftware\.com\/index\.php\/booking\/[1-9]\d{0,8}(?:\/[1-9]\d{0,8})?\/?(?:#\/?teetimes)?$/.test(target))
+      return target;
+  }
+  return publicNoteefyCalendar(link.url)??link.url;
+}
 // Normalize only comparisons. Keep every original control, including any
 // hidden competing calendar, and leave the source evidence untouched.
 function calendarIdentities<T extends Facts>(page:T) {
-  return {...page,links:page.links.map(link=>({...link,url:publicNoteefyCalendar(link.url)??link.url}))};
+  return {...page,links:page.links.map(link=>({...link,url:calendarIdentity(link)}))};
 }
 type Read = (url:string, home:string)=>Promise<{html:string; finalUrl:string}>;
 

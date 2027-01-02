@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { cpsTenantRoot,driverSignIn } from "./outdoor-calendar-verification";
 import { cpsSearchRoot } from "./outdoor-cps-link";
-import { cityClubName, omahaDirectorySite } from "../local-reader/omaha-profile";
+import { cityClubName, cityWidgetId, omahaDirectorySite } from "../local-reader/omaha-profile";
 
 type Review = {id:string; incidentId:string; cycle:number};
 export type PublicReaderPage="details"|"instructions";
@@ -36,7 +36,7 @@ export async function scheduledCalendarUrl(db:Prisma.TransactionClient,c:Review,
       countyUrl!==undefined ?
       !replacementAt || event.evidenceUrl!==countyUrl ||
       !/^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/.test(countyUrl) :
-      !(omaha && !replacementAt && cityClubName(event.evidenceUrl)) &&
+      !(omaha && !replacementAt && (cityClubName(event.evidenceUrl) || cityWidgetId(event.evidenceUrl)!==null)) &&
       !/^https:\/\/[a-z0-9-]+\.book\.teeitup\.(?:com|golf)\/\?course=[1-9]\d{0,8}$/.test(event.evidenceUrl)))
     return null;
   // A prior technical limitation only admits the exact newly discovered

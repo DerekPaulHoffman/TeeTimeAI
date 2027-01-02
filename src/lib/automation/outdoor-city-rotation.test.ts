@@ -240,6 +240,50 @@ it.each(["MISSING_SOURCE","MISSING_METADATA"])("queues only an isolated verifica
   expect(fetch).not.toHaveBeenCalled();
 });
 
+const cityWidget="https://www.chronogolf.com/club/51/widget?medium=widget&source=club";
+function signedWidget(link=cityWidget) {
+  return {...job,result:{...job.result,bookingLinks:[{name:"Elmwood Park Golf Course",url:link}]}};
+}
+function grantWidgetReview() {
+  for(const store of [db,tx]){
+    store.localReaderJob.findFirst.mockResolvedValue(signedWidget());
+    store.courseMonitoringEvent.findUnique.mockResolvedValue({courseId:course.id,incidentId:incident.id,
+      eventType:"REVALIDATION_REQUESTED",fromState:"ENGINEERING_VERIFICATION_NEEDED",toState:course.incidentStatus,
+      occurredAt:stateChangedAt,source:"COURSE_SUPPORT_RESPONDER",evidenceUrl:cityWidget,
+      audit:{action:"outdoor_scheduled_review_v1",priorReason:"AUTOMATION_STALLED",cycle:3,priorCycle:2,
+        sourceEvidenceKey:JSON.stringify(["CHECK_COURSE_IDENTITY",[cityWidget]])}});
+  }
+  inspect.mockResolvedValue({profileUrl:url,widgetSourceUrl:cityWidget,timeZone:course.timeZone,clubId:51,courses:[layout]});
+}
+it("rechecks the exact signed city widget but binds only the verified public club page",async()=>{
+  const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+  grantWidgetReview();
+  await expect(verifyOutdoor()).rejects.toThrow("Stopped at test boundary");
+  expect(inspect).toHaveBeenCalledWith(expect.objectContaining({bookingUrl:cityWidget,
+    officialUrl:job.bookingUrl,venueAddress:course.address}),expect.anything());
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({detectedBookingUrl:url,
+    bookingMetadata:{bookingBaseUrl:url,clubId:51,requireCourseIdentity:true,courseIds:[layout.uuid]}}),expect.any(Date),2,false);
+  expect(tx.course.update.mock.calls[0][0].data).toMatchObject({detectedBookingUrl:url,detectedPlatform:"CHRONOGOLF"});
+  expect(tx.courseMonitoringEvent.create.mock.calls[0][0].data).toMatchObject({evidenceUrl:url,
+    audit:{action:"verified_public_calendar",jobId:job.id,monitoringProofRecorded:false}});
+  expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({trafficClass:"TEST",additionalEmails:[]});
+  expect(fetch).not.toHaveBeenCalled();
+});
+it.each(["different city link","prior club link","different scheduled review","new booking demand"])(
+  "withholds a verified widget when the write boundary sees %s",async change=>{
+    const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+    grantWidgetReview();
+    if(change==="different city link")tx.localReaderJob.findFirst.mockResolvedValue(signedWidget(cityWidget.replace("/51/","/52/")));
+    if(change==="prior club link")tx.localReaderJob.findFirst.mockResolvedValue(job);
+    if(change==="different scheduled review")tx.courseMonitoringEvent.findUnique.mockResolvedValue(null);
+    if(change==="new booking demand")tx.courseSupportIncident.findUnique.mockResolvedValue({...incident,activeRealSearchCount:1});
+    await expect(verifyOutdoor()).rejects.toThrow("No eligible responder courses remain");
+    expect(read).toHaveBeenCalledOnce();
+    expect(tx.course.update).not.toHaveBeenCalled();
+    expect(tx.courseSupportIncident.update).not.toHaveBeenCalled();
+    expect(tx.teeSearch.create).not.toHaveBeenCalled();
+  });
+
 it.each(["new directory job","different owner","stale review","live demand","empty calendar"])(
   "drops the city handoff after %s",async change=>{
     const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");

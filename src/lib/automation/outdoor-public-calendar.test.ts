@@ -240,6 +240,38 @@ function scheduledReview(course:typeof scheduled,url:string,at=now) {
   return {store,event,find,reserved};
 }
 
+it.each(["medium=widget&source=club","target=_blank&source=chronogolf&medium=profile"])(
+  "matches an exact signed city widget to just one public profile and layout (%s)",async query=>{
+    const course={...scheduled,id:"c"+"a".repeat(24),name:"Elmwood 18 Hole Golf Course",
+      address:"6232 Pacific St, Omaha, NE 68106, USA"};
+    const url="https://www.chronogolf.com/club/51/widget?"+query;
+    const profileUrl="https://www.chronogolf.com/club/elmwood-park-golf-course";
+    const name="Elmwood Park Golf Course";
+    const signed={...job,result:{...source,bookingLinks:[{name,url}]}};
+    const {store,event}=scheduledReview(course,url,new Date(+now+2000));
+    const at=new Date(+now+5000);
+    const roster=[{...course,sourceWebsite:course.website}];
+    const venue={...course,supportIncident:{cycle:course.cycle}};
+    const leads=await cityReviewLeads({...db(signed),course:{findMany:async()=>[venue]}} as unknown as Store,roster,at);
+    expect(leads).toMatchObject([{id:course.id,url,sourceWebsite:course.website}]);
+    const read=()=>readCandidateCalendar({...store,...db(signed)} as unknown as Store,course,at);
+    const layout={uuid:"7657db51-4e0c-4bc7-8e98-bd0a705370af",name:"Elmwood Park",layoutHoles:18};
+    const publicClub={widgetSourceUrl:url,profileUrl,timeZone:course.timeZone,clubId:51,courses:[layout]};
+    inspectClub.mockResolvedValue(publicClub);
+    expect(await read()).toMatchObject({city:{url,widgetName:name,jobId:job.id},sheet:{family:"CHRONOGOLF",
+      metadata:{clubId:51,courseIds:[layout.uuid],requireCourseIdentity:true,bookingBaseUrl:profileUrl}}});
+    for(const patch of [{widgetSourceUrl:undefined},{widgetSourceUrl:url+"#other"},{clubId:52},
+        {profileUrl:profileUrl.replace("elmwood","benson")},{profileUrl:url},{courses:[layout,layout]},
+        {courses:[{...layout,layoutHoles:9}]},{courses:[{...layout,name:"Practice"}]}]) {
+      inspectClub.mockResolvedValueOnce({...publicClub,...patch});
+      expect(await read()).toBeNull();
+    }
+    inspectClub.mockClear();
+    event.evidenceUrl=profileUrl;
+    expect(await read()).toBeNull();
+    expect(inspectClub).not.toHaveBeenCalled();
+  });
+
 it("hands a signed Omaha profile to only its own scheduled review and rechecks the public club",async()=>{
   const course={...scheduled,id:"c"+"a".repeat(24),name:"Elmwood 18 Hole Golf Course",
     address:"6232 Pacific St, Omaha, NE 68106, USA"};

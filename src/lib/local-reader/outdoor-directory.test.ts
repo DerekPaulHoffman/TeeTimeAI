@@ -2,7 +2,8 @@ import {cityReviewLeads,linkedRound} from "../automation/outdoor-directory-recov
 import {expect,it,vi} from "vitest";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
-import {directories,directoryResult,directoryFor,directoryLink,omahaDirectoryHint} from "./outdoor-directory";
+import {directories,directoryResult,directoryFor,directoryLink,omahaDirectoryHint,cityWidgetVenueName} from "./outdoor-directory";
+import {cityWidgetId} from "./omaha-profile";
 
 const city={website:"https://example.org/",address:"1 Main St, Albuquerque, NM 87120, USA"};
 const course={...city,name:"Ladera Golf Course"};
@@ -10,6 +11,40 @@ const result={jobId:"example",purpose:"OUTDOOR_DIRECTORY",directory:"albuquerque
   readerVersion:"directory-v1",observedAt:new Date().toISOString(),entries:[
     {name:"Ladera",code:"45020",holes:18},{name:"Ladera Back 9",code:"45023",holes:9},
     {name:"Los Altos",code:"45030",holes:18}]};
+it("binds a public widget to one signed Omaha label and one club, even across published variants",()=>{
+  const c={name:"Spring Lake 9 Hole Golf Course",address:"4020 Hoctor Blvd, Omaha, NE 68107, USA",website:directories.omaha};
+  const url="https://www.chronogolf.com/club/1234/widget?medium=widget&source=club";
+  const profile=url.split("?")[0]+"?target=_blank&source=chronogolf&medium=profile";
+  const link={name:"Spring Lake GC",url};
+  const r=directoryResult.parse({...result,directory:"omaha",entries:[],bookingLinks:[link]});
+  for(const widget of [url,profile])for(const name of [link.name,"Spring Lake","Spring Lake Golf Course"]) {
+    const read={...r,bookingLinks:[{name,url:widget}]};
+    expect(cityWidgetId(widget)).toBe(1234);
+    expect(omahaDirectoryHint(c,read)).toBe(widget);
+    expect(cityWidgetVenueName(c,read,widget)).toBe("Spring Lake Golf Course");
+  }
+  expect(cityWidgetVenueName(c,r,profile)).toBeNull();
+  expect(cityWidgetVenueName(c,{...r,paused:true},url)).toBeNull();
+  expect(cityWidgetVenueName({...c,website:"https://other.example/"},r,url)).toBeNull();
+  for(const bookingLinks of [[link,link],[link,{name:"Benson",url}],[link,{name:"Benson",url:profile}],
+    [link,{name:"Spring Lake Golf Course",url:profile.replace("1234","35")}],
+    [link,{name:"Spring Lake",url:"https://www.chronogolf.com/club/spring-lake-golf-course"}],
+    [{...link,name:"Spring Lake 18 Hole Golf Course"}],[{...link,name:"Spring Lake GC Golf Course"}]]) {
+    expect(omahaDirectoryHint(c,{...r,bookingLinks})).toBeNull();
+    expect(cityWidgetVenueName(c,{...r,bookingLinks},url)).toBeNull();
+  }
+  expect(cityWidgetId(url.replace("1234","2147483647"))).toBe(2147483647);
+  for(const bad of [url+"&session=secret",profile+"#redirect",url.replace("www.",""),url.replace("www.","guest@www."),
+    url.replace("/club/","/account/../club/"),url.replace("1234","01234"),url.replace("1234","0"),
+    url.replace("1234","2147483648"),url.replace("https:","http:"),url.replace("widget&","widget%26"),
+    url.replace("medium=widget&source=club","source=club&medium=widget")]) {
+    expect(cityWidgetId(bad)).toBeNull();
+    const invalid={...r,bookingLinks:[{name:c.name,url:bad}]};
+    expect(directoryResult.safeParse(invalid).success).toBe(false);
+    expect(omahaDirectoryHint(c,invalid)).toBeNull();
+  }
+});
+
 it("matches one city course and never substitutes a different facility or course variant",()=>{
   const r=directoryResult.parse(result);
   expect(directoryLink(course,r)).toContain("secondarycode=45020&numberofholes=18");
