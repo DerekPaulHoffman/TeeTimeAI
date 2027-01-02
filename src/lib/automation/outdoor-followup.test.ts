@@ -9,6 +9,17 @@ const association="https://engage.goenumerate.com/s/TucsonEstates/";
 const residents="Tucson Estates Property Owners Association for owner/residents";
 const publicButton='<a href="https://estates.cps.golf/">Book a Tee Time</a>';
 
+it("does not call an unchanged public CPS button a new link after a reader failed to start",async()=>{
+  const c={name:"Town Golf Course",address:"500 Central Ave, Hartford, CT 06103, USA",
+    website:"https://town.example/",detectedBookingUrl:"https://town.cps.golf/"};
+  const observe=vi.fn();
+  const check=(host:string)=>checkOutdoorSource(c,async()=>false,{observe,
+    read:async()=>({finalUrl:c.website,html:'<h1>Town Golf Course</h1><a href="https://'+host+'.cps.golf/">Book a Tee Time</a>'})});
+  expect(await check("town")).toBe("READER_UNCONFIRMED");
+  expect(await check("newtown")).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(observe).not.toHaveBeenCalled();
+});
+
 it("checks the current course home before renewing an owners association notice",async()=>{
   const html="<h1>"+estates.name+"</h1> Public tee times available. Private lessons available. "+publicButton;
   const read=vi.fn(async(url:string)=>url===estates.website?{html,finalUrl:url}:{html:residents,finalUrl:url});

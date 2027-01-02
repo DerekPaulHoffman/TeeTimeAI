@@ -79,6 +79,35 @@ afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.uns
 const login="https://www.driverpos.io/abc/sign-in";
 const old={...c,family:"www.driverpos.io",detectedBookingUrl:login,bookingMethod:"PUBLIC_ONLINE",automationEligibility:"NEEDS_REVIEW"};
 const tenant="https://parkland.cps.golf/",instructions=website+"Tee%20Times.html";
+const parkNotice = '<nav><a href="/trees/private_trees/">Private Trees</a></nav>'+
+  '<p>Golf Lessons (group and private)</p><p>Take group or private lessons from a golf professional.</p>'+
+  '<p>Restrooms at Regional Park facilities are closed for the season</p>'+
+  '<iframe style="display:none;width:0px;height:0px;" src="about:blank" name="gform_ajax_frame_16" id="gform_ajax_frame_16"></iframe>';
+it.each(["ready","closed","wrong address","wrong link","hidden button","restricted","other frame","sign in","second link",
+  "visible frame","inline content","handler","member only","joint closure","course name"])(
+  "checks a saved municipal calendar past unrelated park notices only when verified (%s)",async mode=>{
+    const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+    const candidate={...c,family:"CPS",detectedBookingUrl:tenant,loginReview:false,cpsReview:false,
+      humanReviewReason:"OTHER_TECHNICAL_LIMITATION"};
+    db.$queryRaw.mockResolvedValue([candidate]);
+    const link=mode==="wrong link"?"https://elsewhere.cps.golf/":tenant;
+    const html='<h1>Parkland Golf Club</h1><address>'+(mode==="wrong address"?"501": "500")+
+      ' Central Ave, Hartford, CT 06103</address><a '+(mode==="hidden button"?'hidden ':'')+'href="'+link+'">Book a Tee Time</a>'+
+      parkNotice+(mode==="closed"?" The golf course is closed for the season.":mode==="restricted"?" Private play only.":
+        mode==="other frame"?'<iframe src="https://other.example/calendar"></iframe>':mode==="sign in"?" Sign in to view.":
+        mode==="second link"?'<a href="https://elsewhere.cps.golf/">Book Now</a>':"");
+    const body=mode==="visible frame"?html.replace("display:none","display:block"):
+      mode==="inline content"?html.replace("<iframe ","<iframe srcdoc='Other' "):
+      mode==="handler"?html.replace("<iframe ","<iframe onload='redirect()' "):
+      mode==="member only"?html+" Members only":mode==="joint closure"?html.replace("Restrooms","Course and restrooms"):
+      mode==="course name"?html.replace("Parkland Golf Club","Other Golf Club"):html;
+    page.mockResolvedValue({finalUrl:website,html:body});
+    queue.mockResolvedValue(null);
+    await verifyOutdoor();
+    expect(queue).toHaveBeenCalledTimes(mode==="ready"?1:0);
+    expect(tx.teeSearch.create).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 it.each(["ready","changed link","replaced job","expired in transaction","new incident"])(
   "handles an original timed-out CPS check without resetting the browser job when %s",async mode=>{
     const send=process.send;

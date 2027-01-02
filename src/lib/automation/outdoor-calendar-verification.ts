@@ -152,12 +152,23 @@ export async function readPublicOverviewCalendar(root:URL,facts:Pick<ReturnType<
 
 // Require the same visible evidence with or without a telephone button.
 // Raw markup can veto a choice, never select a hidden calendar.
-function namedReaderPage(html:string,page:string,name:string) {
-  const raw=inspectPage(html,page,name);
+// A park's site can describe tree care, lessons and public restrooms on the
+// same page as the course. This narrower reading requires an independently
+// verified name, postal address and exact saved public calendar.
+function courseAccessText(text:string) {
+  return text.replace(/\bprivate trees\b/giu,"trees")
+    .replace(/\bgolf lessons \(group and private\)/giu,"golf lessons")
+    .replace(/\bgroup or private lessons\b/giu,"lessons")
+    .replace(/(^|[.!?] )restrooms at regional park facilities are closed for the season\b/giu,"$1");
+}
+
+function namedReaderPage(html:string,page:string,name:string,verifiedCps=false) {
+  const raw=inspectMarkup(html,page,name,undefined,verifiedCps);
   const visible=inspectTeeInstructions(html,page,name,"membership");
   const root=new URL(page);
   const targets=teeTimeDestinations(visible.links);
-  if(visible.ambiguous || restrictedPlay(visible.text) || calendarAccessNotice(visible.text) || raw.frames.length ||
+  if(visible.ambiguous || restrictedPlay(verifiedCps ? courseAccessText(visible.text) : visible.text) ||
+      calendarAccessNotice(visible.text) || raw.frames.length ||
       outdoorBookingPaused(visible.text) || /\b(?:walk[- ]ins only|(?:don['’]t|do not|does not) (?:take|accept) tee times?)\b/iu.test(visible.text) ||
       teeTimeDestinations(withoutInstructionTab(raw.links,page)).some(url=>!targets.includes(url)) ||
       competingCalendar(raw,targets[0]) || raw.links.some(l=>driverSignIn.test(l.url)) ||
@@ -289,7 +300,7 @@ export function retainedBookingControls(html:string,base:string,name:string) {
 
 function inspectMarkup(html: string, base: string, name: string,
     controls?:{ambiguous:boolean; county?:boolean; instructions?:boolean; guide?:boolean; membership?:boolean; signIn?:boolean;
-      card?:{heading:string;buttons:string[]}}) {
+      card?:{heading:string;buttons:string[]}}, verifiedCps=false) {
   const headings: string[] = [],
     titles: string[] = [],
     frames: string[] = [],
@@ -339,6 +350,14 @@ function inspectMarkup(html: string, base: string, name: string,
       if (/^h[1-6]$/.test(node.tagName) && text) titles.push(text);
       if (node.tagName === "iframe") {
         const src = node.attrs.find(a => a.name === "src")?.value;
+        // Gravity Forms posts to a hidden blank frame. Keep every external
+        // frame and any frame with its own content or event handlers.
+        if(verifiedCps && src==="about:blank" && !text) {
+          const attr=(key:string)=>node.attrs.find(a=>a.name===key)?.value;
+          if(/^gform_ajax_frame_\d+$/.test(attr("id")??"") && attr("id")===attr("name") &&
+              /(?:^|;)\s*display\s*:\s*none\s*(?:;|$)/iu.test(attr("style")??"") &&
+              node.attrs.every(a=>["id","name","title","src","style"].includes(a.name)))return "";
+        }
         if (src && URL.canParse(src, base)) frames.push(controls?.county ? src : new URL(src, base).href);
       }
       if (/^h[12]$/.test(node.tagName) && normalize(text) === normalize(name))
@@ -430,7 +449,7 @@ export function discoverNamedReader(html:string,page:string,name:string) {
   return {url,family:url.startsWith("https://fox.tenfore.golf/")?"TENFORE" as const:"CPS" as const};
 }
 
-export function namedPublicCalendar(html:string,page:string,name:string,url:string) {
+export function namedPublicCalendar(html:string,page:string,name:string,url:string,confirmStoredCps?:()=>boolean) {
   if (/^https:\/\/fox\.tenfore\.golf\/[a-z0-9-]+$/.test(url)) {
     const title=html.match(/<title>([^<>]+)<\/title>/i)?.[1].trim();
     const facts=namedReaderPage(html,page,name);
@@ -440,10 +459,11 @@ export function namedPublicCalendar(html:string,page:string,name:string,url:stri
   }
   const course = name.replace(/ golf (course|club)$/i,"");
   if (!course || !cpsTenantRoot.test(url)) return false;
-  const facts=namedReaderPage(html,page,name.replace(/ golf course$/i," Golf Club"));
+  const verifiedCps=confirmStoredCps?.()??false;
+  const facts=namedReaderPage(html,page,name.replace(/ golf course$/i," Golf Club"),verifiedCps);
   if(!facts)return false;
   const links=facts.links.filter(namedReaderBookingButton);
-  return (facts.headings.length>0 || !!namedReaderPage(html,page,name)?.headings.length) &&
+  return (facts.headings.length>0 || !!namedReaderPage(html,page,name,verifiedCps)?.headings.length) &&
     links.length>0 && links.every(l=>l.url===url);
 }
 

@@ -10,6 +10,7 @@ import {readerCandidate,type Attempt} from "./outdoor-recovery";
 export const calendarVersion="1.13.48";
 export const calendarBuild=calendarVersion+"-calendar-v3";
 const directoryVersion="1.13.49", cpsVersion="1.13.50";
+const storedCpsVersion=cpsVersion+"-stored-calendar-v6";
 
 type Venue=OutdoorPlaceIdentity & {
   website:string|null; updatedAt:Date; family:string; detectedBookingUrl:string|null;
@@ -34,7 +35,13 @@ export function outdoorReviewStrategy(c:Venue,prior:Attempt|undefined,noteefy:bo
   if(outcome==="CHECK_NEW_BOOKING_LINK" && driverSignIn.test(c.detectedBookingUrl??""))
     return calendarVersion+"-retired-login-v1";
   if(outcome==="PHONE")return calendarVersion+"-tee-instructions-v2";
-  if(c.family==="CPS")return cpsVersion+"-calendar-v5";
+  if(c.family==="CPS") {
+    // Retry a missed link once. Keep this version after the retry, even
+    // when it produces a new signed barrier with its own deadline.
+    if(readerCandidate(c) && (outcome==="CHECK_NEW_BOOKING_LINK" ||
+        prior?.fingerprint.includes(JSON.stringify(storedCpsVersion))))return storedCpsVersion;
+    return cpsVersion+"-calendar-v5";
+  }
   if(!c.identityReview)return;
   if(["PRIVATE_CLUB_NOTICE","PRACTICE_FACILITY"].includes(outcome))return calendarVersion+"-identity-public-v3";
   if(["RESIDENT_ASSOCIATION","PACKAGE_DIRECTORY"].includes(outcome))return calendarVersion+"-identity-rates-v2";

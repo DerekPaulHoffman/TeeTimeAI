@@ -59,6 +59,21 @@ it("reviews a skipped public rates tab once and then resumes the normal sign-in 
   expect(read(recordOutdoorAttempt(first,next.fingerprint,"SIGN_IN_LINK",now+1000))).toEqual([]);
 });
 
+it("rechecks missed CPS booking links once while preserving unrelated signed barriers",()=>{
+  const course={...venue,family:"CPS",website:"https://course.example/",identityReview:false,
+    detectedBookingUrl:"https://town.cps.golf/"};
+  const [first]=chooseOutdoorWork([{...course,strategyVersion:"1.13.50-calendar-v5"}],[report],{},calendarBuild,now);
+  const attempt=(outcome:string)=>recordOutdoorAttempt(undefined,first.fingerprint,outcome,now);
+  const retry=(old:Attempt)=>chooseOutdoorWork([{...course,strategyVersion:outdoorReviewStrategy(course,old,false)}],
+    [report],{course:old},calendarBuild,now+600000);
+  const [fresh]=retry(attempt("CHECK_NEW_BOOKING_LINK"));
+  expect(fresh).toBeDefined();
+  for(const outcome of ["CHECK_NEW_BOOKING_LINK","READER_UNCONFIRMED","READER_ACCESS_CHALLENGE","EMAIL_VERIFICATION_REQUIRED"])
+    expect(retry(recordOutdoorAttempt(undefined,fresh.fingerprint,outcome,now))).toEqual([]);
+  expect(retry(attempt("READER_ACCESS_CHALLENGE"))).toEqual([]);
+  expect(retry(attempt("EMAIL_VERIFICATION_REQUIRED"))).toEqual([]);
+});
+
 it("preserves independent calendar, directory and access delays across reader upgrades",()=>{
   const c={...venue,website:"https://course.example/",identityReview:false};
   const old={checked:now,fingerprint:"prior",outcome:"SIGN_IN_LINK"};

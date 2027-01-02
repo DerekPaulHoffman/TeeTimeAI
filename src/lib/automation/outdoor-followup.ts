@@ -1,5 +1,5 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
-import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,dailyRatesTeeTimes,driverSignIn,
+import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,cpsTenantRoot,dailyRatesTeeTimes,driverSignIn,
   findNamedReader,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,
   publicRatesPage,readMembershipCalendar,teeQuestCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {associationHome,associationNotice,createAddressPinnedPublicFetch,OfficialSiteHttpError,
@@ -445,6 +445,12 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     if(review)return review;
   }
   const links=outdoorSourceHints({linkCandidates:facts.links,visibleText:facts.text,observedUrls:facts.frames,finalUrl:page.finalUrl});
+  // A skipped reader check can fall back to this page. Seeing the same
+  // button again neither confirms access nor identifies a new destination.
+  const saved=c.detectedBookingUrl;
+  if(sameSite && saved && cpsTenantRoot.test(saved) && targets.some(l=>l.url===saved) &&
+      links.urls.every(url=>url===saved) && teeTimeDestinations(facts.links).every(url=>url===saved) &&
+      !competingCalendar(facts,saved))return "READER_UNCONFIRMED";
   if(sameSite && links.urls.some(link=>new URL(link).origin!==landing.origin))
     return alternateSource(url.href,c.name,page.finalUrl,facts,read);
   if(packageDirectory(facts.text)) {

@@ -761,7 +761,9 @@ export async function verifyOutdoor() {
               }
             } else if (c.cpsReview ? bookingUrl!==c.detectedBookingUrl || !confirmedCpsLink(c,page) :
                 c.outdoor ? !namedTenForeOutdoorPage(c,page) :
-                !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl)) throw Error("Missing official link");
+                !namedPublicCalendar(page.html,page.finalUrl,c.name,bookingUrl,()=>
+                  c.family==="CPS" && c.detectedBookingUrl===bookingUrl && confirmedCpsLink(c,page,bookingUrl)))
+              throw Error("Missing official link");
           }
           const since = new Date();
           // A signed result can arrive between rotations. Preserve that evidence instead
