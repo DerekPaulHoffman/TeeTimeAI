@@ -24,7 +24,13 @@ it.skipIf(!database).each(["website","calendar"])("rechecks authority and record
       // serializable transaction so this test never leaves a city job behind.
       const db=new Proxy(tx,{get:(t,key)=>key==="$transaction"?
         (work:(inner:Prisma.TransactionClient)=>Promise<boolean>)=>work(t):Reflect.get(t,key)}) as PrismaClient;
-      const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
+      // Derive the expected date independently of the application. UTC and
+      // Omaha roll over at different times, and a run may cross midnight.
+      const [clock]=await tx.$queryRaw<{now:Date;today:string;tomorrow:string}[]>`
+        WITH sample AS (SELECT clock_timestamp() AS instant),
+          local_day AS (SELECT instant, (instant AT TIME ZONE 'America/Chicago')::date AS today FROM sample)
+        SELECT instant AS "now", to_char(today,'YYYY-MM-DD') AS today,
+          to_char(today+1,'YYYY-MM-DD') AS tomorrow FROM local_day`;
       const next=+clock.now-120000,checked=next-6*3600000,updatedAt=new Date(checked-10000);
       const name="Test Golf Course",website="https://parks.cityofomaha.org/golf/test";
       const row=await tx.course.create({data:{name,website,googlePlaceId:randomUUID(),updatedAt,timeZone:"America/Chicago",
@@ -75,7 +81,7 @@ it.skipIf(!database).each(["website","calendar"])("rechecks authority and record
       expect(await tx.courseAutomationDiscovery.count({where:{courseId}})).toBe(0);
       await tx.googlePlaceReview.update({where:{googlePlaceId:row.googlePlaceId!},data:{active:false}});
       const review={checked,next,job:notice.job,priorJob:first.job,observed:next};
-      const observed={...review,id:c.id,incidentId:i.id,revision:i.revision,cycle:i.cycle,day:"2027-01-02",
+      const observed={...review,id:c.id,incidentId:i.id,revision:i.revision,cycle:i.cycle,day:clock.tomorrow,
         readAt:+clock.now,facility:180,providerCourse:"b".repeat(24)};
       const runtime="e".repeat(40);
       expect(await currentCityReview(tx,c,review)).toBe(true);
@@ -117,6 +123,12 @@ it.skipIf(!database).each(["website","calendar"])("rechecks authority and record
         expect(await requestCalendarCheck(tx,candidate,daytime,{...source,observedAt:daytime,cityReview:second})).toBe(false);
         expect(await tx.courseMonitoringEvent.count({where:{courseId}})).toBe(0);
         await tx.courseOffering.update({where:offering,data:{bookingWindowDaysAhead:null}});
+        // A fresh, persisted receipt for yesterday's target (today) still
+        // cannot authorize a detached check for tomorrow.
+        const staleDay={...observed,day:clock.today,readAt:+clock.now-1};
+        expect(await saveCityObservation(tx,staleDay,updatedAt,runtime,clock.now)).toBe(true);
+        expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,cityReview:staleDay})).toBe(false);
+        expect(await tx.courseMonitoringEvent.count({where:{courseId}})).toBe(0);
         expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,url:url+"1"})).toBe(false);
         expect(await requestCalendarCheck(tx,candidate,clock.now,{...source,cityReview:{...observed,readAt:+later}})).toBe(false);
         expect(await requestCalendarCheck(tx,candidate,clock.now,source)).toBe(true);
