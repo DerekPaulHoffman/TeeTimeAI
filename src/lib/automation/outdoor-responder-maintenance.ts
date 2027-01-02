@@ -1,10 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { acquireCourseMonitoringWriteLockInTransaction, getCourseMonitoringEscalationDeadline } from "./course-monitoring";
-import { outdoorSourceHints, outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
+import { outdoorSourceFacts, validOutdoorSemanticKey } from "./outdoor-source-report";
 import { noOutdoorBatch, parkedSourceLeads } from "./outdoor-parked-source";
 import { outdoorGolfSource } from "./outdoor-parked-watch";
-import { alternateCalendarTab } from "./outdoor-review-leads";
+import { alternateCalendarTab, validOutdoorReviewUrl } from "./outdoor-review-leads";
 import { directoryFor, latestOmahaDirectoryRead, omahaDirectoryHint, priorOmahaPause } from "../local-reader/outdoor-directory";
 import { COURSE_SUPPORT_RESPONDER_PROMPT_VERSION } from "./course-support-responder-policy";
 
@@ -256,7 +256,7 @@ function reviewLeads(local:readonly OutdoorReviewLead[], reopened:readonly Outdo
       const url=new URL(lead.url), website=lead.sourceWebsite && new URL(lead.sourceWebsite);
       return url.protocol==="https:" && !url.username && !url.password && !url.port &&
         (!website || ["https:","http:"].includes(website.protocol) && !website.username && !website.password && !website.port) &&
-        outdoorSourceHints({observedUrls:[],linkCandidates:[{url:lead.url,label:"Book Tee Times"}]}).urls.includes(lead.url);
+        validOutdoorReviewUrl(lead.url);
     } catch { return false; }
   }).slice(0,100);
 }

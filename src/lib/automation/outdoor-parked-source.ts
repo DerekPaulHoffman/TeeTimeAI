@@ -59,7 +59,11 @@ function providerFinding(source:Source,url:string,html:string,at:Date):{signal:s
       const club=JSON.parse(tags[0][1])?.props?.pageProps?.club;
       if(club?.name!==source.name || club.slug!==slug || site(club.website)!==site(source.website) ||
           typeof club.features?.onlineBookingEnabled!=="boolean") return {signal:unknown};
-      return {signal:club.features.onlineBookingEnabled ? changed : paused};
+      // Published profiles can retain the booking switch after the club
+      // deactivates. Require the same live status as the public reader.
+      if(!club.features.onlineBookingEnabled) return {signal:paused};
+      if(club.state!=="published" || typeof club.active!=="boolean") return {signal:unknown};
+      return {signal:club.active ? changed : paused};
     }
     const [,facility,sheet]=foreup.exec(url)??[];
     if(!facility) return {signal:unknown};

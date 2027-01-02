@@ -8,7 +8,8 @@ const course={website:"https://toddybrookgolf.com/",name:"Toddy Brook Golf Cours
 const next="https://www.chronogolf.com/club/toddy-brook-golf-course-maine";
 const home='<h1>'+course.name+'</h1><a href="'+next+'">Book a Tee Time</a>';
 const publicPage={status:200,accessBarrier:undefined};
-const club={name:course.name,website:course.website,slug:"toddy-brook-golf-course-maine",features:{onlineBookingEnabled:false}};
+const club={name:course.name,website:course.website,slug:"toddy-brook-golf-course-maine",
+  active:true,state:"published",features:{onlineBookingEnabled:false}};
 function page(value:unknown) {
   return '<script id="__NEXT_DATA__" type="application/json">'+JSON.stringify({props:{pageProps:{club:value}}})+
     '</script><p>Contact the course directly</p>';
@@ -22,6 +23,16 @@ it("discovers a changed provider on the named official website and distinguishes
       {features:{}},{features:{onlineBookingEnabled:"true"}}])
     expect(parkedProviderSignal(course,next,page({...club,...change}))).toBe("UNCONFIRMED");
   expect(parkedProviderSignal(course,next,page(club)+page(club))).toBe("UNCONFIRMED");
+});
+it("waits for the public club to reactivate even if an inactive listing retains its booking switch",async()=>{
+  const enabled={...club,features:{onlineBookingEnabled:true}};
+  const observe=(profile:unknown)=>observeParkedSource(course,async url=>({
+    ...publicPage,html:url===course.website?home:page(profile),finalUrl:url,
+  }));
+  expect(await observe({...enabled,active:false})).toEqual({url:next,signal:"PROVIDER_BOOKING_PAUSED"});
+  for(const partial of [{active:undefined},{active:"true"},{state:"draft"},{state:undefined}])
+    expect(await observe({...enabled,...partial})).toEqual({url:next,signal:"UNCONFIRMED"});
+  expect(await observe(enabled)).toEqual({url:next,signal:"PUBLIC_CALENDAR_FOR_REVIEW"});
 });
 it("won't pursue a competing, redirected or unauthenticated identity",async()=>{
   expect(parkedCalendarLink(course,home+'<a href="'+course.booking+'">Book Tee Times</a>',course.website)).toBeNull();

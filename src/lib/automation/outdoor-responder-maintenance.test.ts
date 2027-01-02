@@ -5,7 +5,8 @@ vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: mocks.transaction } }))
 vi.mock("./course-monitoring", () => ({ acquireCourseMonitoringWriteLockInTransaction: mocks.writeLock,
   getCourseMonitoringEscalationDeadline: (now: Date) => new Date(+now + 3600000) }));
 import { isUnprocessedOutdoorReviewSignal, scheduleOutdoorReviews } from "./outdoor-responder-maintenance";
-import { outdoorSemanticObservation, outdoorSourceFacts } from "./outdoor-source-report";
+import { outdoorSemanticObservation, outdoorSourceFacts, outdoorSourceHints } from "./outdoor-source-report";
+import { outdoorEvidenceObservation, outdoorReviewLeads } from "./outdoor-review-leads";
 
 const now = new Date("2030-01-01T12:00:00.000Z"), changedAt = "2030-01-01T11:30:00.000Z";
 const id = "c123456789012345678901234", url = "https://example.cps.golf/";
@@ -33,6 +34,29 @@ beforeEach(() => {
 });
 
 describe("unconsumed official booking signals", () => {
+  it("passes a new WebTimes facility from a phone-only site to scheduling without accepting extra parameters", async () => {
+    const base = "https://book.cgsteetimes.com/asp/default.asp?";
+    const facility = base + "abc";
+    const detect = (url:string) => outdoorSourceHints({observedUrls:[],linkCandidates:[{url,label:"Book a Tee Time"}]});
+    const hints = detect(facility);
+    expect(hints).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[facility]});
+    const report = (urls:string[]) => {
+      const current = {...hints,urls};
+      return {id,name:lead().name,cycle:3,sourceWebsite:lead().sourceWebsite,version:4,navigationVersion:2,
+        checked:now.toISOString(),...current,...outdoorEvidenceObservation(current,{reason:"CHECK_PHONE",urls:[]},changedAt)};
+    };
+    const leads = outdoorReviewLeads([report(hints.urls)], +now);
+    expect(leads).toEqual([expect.objectContaining({url:facility,changedAt})]);
+    await scheduleOutdoorReviews(false,leads);
+    expect(JSON.parse(mocks.due.mock.calls[0][1][0])).toEqual([{...leads[0],unprocessed:true}]);
+    for (const url of [facility+"&session=foo",base+"key=secret"]) {
+      expect(detect(url).urls).toEqual([]);
+      const invalid = report([url]);
+      expect(outdoorReviewLeads([invalid], +now)).toEqual([]);
+      await scheduleOutdoorReviews(false,[{...leads[0],url,evidenceKey:invalid.evidenceKey}]);
+      expect(JSON.parse(mocks.due.mock.calls.at(-1)![1][0])).toEqual([]);
+    }
+  });
   it.each(["Members-only","Residents only","Private, member-owned club"])(
     "distinguishes the removal of a %s restriction beside an unchanged public link",notice=>{
       const observe=(text:string)=>outdoorSourceFacts({observedUrls:[url],visibleText:"Public tee times. "+text});
