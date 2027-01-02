@@ -188,8 +188,13 @@ early review for a changed link observed after the issue began. Account
 restrictions, CAPTCHA and human decisions keep their existing protections.
 
 For a public site that leads to sign-in, the scheduled reader may follow
-the site's own course details and one explicitly linked rates page. It
-stops on conflicting courses, addresses, calendars or access notices.
+the site's own course details and one explicitly linked rates page.
+For a named Course Details page, the exact same-site Rates link to
+`/course-details/?tab=Rates` qualifies. Never construct that link from
+the website alone. Check the name and numbered street on the linked page.
+If a public Noteefy link replaces a sign-in link, also require agreement
+on any linked Rates tab. A sign-in control there prevents replacement.
+Stop on conflicting courses, addresses, calendars or access notices.
 Use a saved Noteefy or Golf With Access shortcut only when the source report
 has exactly one destination. Keep mixed results for fresh official-site
 discovery, even if only one of their links has a known shortcut.
@@ -205,8 +210,8 @@ When comparing public Noteefy links, ignore a single valid calendar date
 on the same calendar ID. Retain the original links as source evidence.
 The reader checks the scheduled play date. Extra parameters, an invalid
 date or a different calendar cannot establish this replacement.
-An old DriverPOS sign-in may be replaced only after it disappears from
-both pages. Never open the login. Check the scheduled review against its
+For a Noteefy replacement, the old DriverPOS sign-in must disappear from
+all checked pages. Never open the login. Check the scheduled review against its
 exact public link before dispatch and again when saving either replacement.
 The dated signed reader check starts verification. Only two independent
 monitoring checks can establish recovery.

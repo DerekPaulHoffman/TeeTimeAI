@@ -42,6 +42,22 @@ describe("Official public calendar for a detached course", () => {
       expect(confirmedCpsLink(course, page(link))).toBe(true);
   });
 
+  it("accepts only the same saved HTTPS tenant when a course omits the root slash", () => {
+    const bare = root.slice(0, -1);
+    const link = button(bare);
+    expect(confirmedCpsLink(course, page(link))).toBe(true);
+    expect(confirmedCpsLink(course, page(link + button(root)), root)).toBe(true);
+    expect(confirmedCpsLink(course, page(link), search)).toBe(false);
+    expect(discoveredCpsCalendar({...course, detectedBookingUrl:null}, page(link))).toBeNull();
+    expect(confirmedCpsLink({...course, detectedBookingUrl:bare}, page(link))).toBe(false);
+    for (const href of [bare + ":443", bare + "?", bare + "#", bare + " ", bare + "/./", bare + "//",
+      bare.replace("https:", "http:"), bare.replace("https://", "https://user@"), "https://other.cps.golf"])
+      expect(confirmedCpsLink(course, page(button(href))), href).toBe(false);
+    for (const invalid of [link + button(search), link + button("https://other.cps.golf"),
+      `<div hidden>${link}</div>`, link.replace("<a ", "<a disabled "), link + " Members only"])
+      expect(confirmedCpsLink(course, page(invalid))).toBe(false);
+  });
+
   it("supports other exact course identities and public tenants without inventing a link", () => {
     const other = {name: "North Hill Golf Club", website: "https://example.org/courses/north/",
       address: "219 Main St, East Haven, CT 06512", detectedBookingUrl: "https://north-hill.cps.golf/"};

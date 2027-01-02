@@ -55,7 +55,9 @@ function calendarMarkup(html: string, site: string, root: string, name: string) 
     const attr = (key: string) => node.attrs.find(a => a.name === key)?.value;
     if (node.tagName === "meta" && attr("http-equiv")?.toLowerCase() === "refresh") ambiguous = true;
     if (!["a","iframe","form"].includes(node.tagName)) return text;
-    const href = attr(node.tagName === "a" ? "href" : node.tagName === "form" ? "action" : "src");
+    const raw = attr(node.tagName === "a" ? "href" : node.tagName === "form" ? "action" : "src");
+    // Only the exact saved HTTPS origin may omit its root slash.
+    const href = raw === root.slice(0, -1) ? root : raw;
     const url = href && URL.canParse(href, site) ? new URL(href, site) : null;
     const portal = url && /\.cps\.golf$/iu.test(url.hostname) && /^\/(?:onlineresweb(?:\/|$)|$)/iu.test(url.pathname);
     if (!portal && !(node.tagName === "a" && competing.test(text))) return text;

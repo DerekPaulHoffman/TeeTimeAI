@@ -28,7 +28,7 @@ export function outdoorReviewStrategy(c:Venue,prior:Attempt|undefined,noteefy:bo
   if(countyPortal(c))return directoryVersion+"-county-v5";
   if(directory)return directoryVersion+"-calendar-v3";
   const outcome=prior?.outcome??"";
-  if(outcome==="SIGN_IN_LINK")return calendarVersion+"-public-details-rates-v5";
+  if(outcome==="SIGN_IN_LINK")return calendarVersion+"-public-details-rates-v6";
   if(outcome==="NEEDS_RENDERED_REVIEW" && driverSignIn.test(c.detectedBookingUrl??""))
     return calendarVersion+"-public-details-v4";
   if(outcome==="CHECK_NEW_BOOKING_LINK" && driverSignIn.test(c.detectedBookingUrl??""))

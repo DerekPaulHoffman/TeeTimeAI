@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { checkOutdoorSource } from "./outdoor-followup";
-import { currentSignInRead, signInSourceReport } from "./outdoor-login-calendar";
+import { currentSignInRead, readDetailsNoteefy, signInSourceReport } from "./outdoor-login-calendar";
 import { outdoorEvidenceObservation, outdoorReviewLeads } from "./outdoor-review-leads";
 import { matchesScheduledCalendar, readCandidateCalendar } from "./outdoor-public-calendar";
 
@@ -30,6 +30,60 @@ const directory=()=>vi.fn(async()=>Response.json([facility]));
 
 const rates=site+"daily-rates-and-tee-times/";
 const ratesLink=button(rates,"Daily Rates &amp; Online Tee Times");
+const pricesTab=detail+"?tab=Rates",pricesControl=button(pricesTab,"Rates");
+function courseTabs(prices:string,home=homepage+button(login)+pricesControl,
+    child=details+button(login)+pricesControl,finalUrl=pricesTab) {
+  const primary=pages(home,child);
+  return vi.fn(async(url:string)=>url===pricesTab?{html:prices,finalUrl}:primary(url));
+}
+
+it.each([true,false])("looks for a new public facility on the official Rates tab, saved sign-in %s",async saved=>{
+  const course=saved?c:{...c,family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const read=courseTabs(details+pricesControl+button(sheet)),provider=directory();
+  expect(await signInSourceReport(course,vi.fn(),read)).toEqual({reason:"CHECK_COURSE_IDENTITY",urls:[sheet]});
+  expect(await checkOutdoorSource(course,async()=>false,{read})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(await readCandidateCalendar({} as Db,course,now,read,provider)).toMatchObject({
+    signInReviewAt:now,sheet:{metadata:{bookingBaseUrl:sheet,facilityIds:[41]}}});
+  expect(read.mock.calls.map(([url])=>url)).toEqual(Array(3).fill([c.website,detail,pricesTab]).flat());
+  expect(provider).toHaveBeenCalledOnce();
+});
+it("checks the named Rates tab once without opening sign-in, account, policy or checkout links",async()=>{
+  const nav=pricesControl+button(detail+"?tab=Tee_Time_Policies","Tee Time Policies")+button(login);
+  const read=courseTabs(details+nav,homepage+nav,details+nav);
+  expect(await signInSourceReport(c,vi.fn(),read)).toEqual({reason:"SIGN_IN_LINK",urls:[]});
+  expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,pricesTab]);
+  for(const bad of [pricesTab+"&redirect=checkout",pricesTab+"#login",pricesTab.replace("golfblank","other"),
+      pricesTab.replace("Rates","Members"),pricesTab.replace("https:","http:")]) {
+    const dirty=button(bad,"Rates")+button(login);
+    const invalid=courseTabs(details+button(sheet),homepage+dirty,details+dirty);
+    expect((await signInSourceReport(c,vi.fn(),invalid))?.urls).toEqual([]);
+    expect(invalid.mock.calls.every(([url])=>url===c.website||url===detail)).toBe(true);
+  }
+});
+it("rejects unsafe or conflicting rate tabs before requesting a facility",async()=>{
+  const provider=directory(),publicTab=details+button(sheet);
+  for(const read of [courseTabs(publicTab,undefined,undefined,pricesTab+"#changed"),
+    courseTabs(publicTab.replace("808","1808")),courseTabs(publicTab+"Sign in required"),
+    courseTabs(publicTab+button(sheet+"2")),courseTabs(publicTab+button(login.replace("fixture","other"))),
+    courseTabs(publicTab,homepage+button(login)+pricesControl+ratesLink),
+    courseTabs(details+button(login),homepage+pricesControl+button(sheet)+button(login)),
+    ...['onclick="cancel()"','download','aria-label="Members only"','title="Sign in"'].map(attr=>
+      courseTabs(publicTab,homepage+button(login)+pricesControl.replace("<a ","<a "+attr+" ")))]) {
+    expect(await readCandidateCalendar({} as Db,c,now,read,provider)).toBeNull();
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+it("requires agreement across home, details and a linked Rates tab before replacing a retired login",async()=>{
+  const calendar="https://booking.noteefy.app/e/00112233-4455-4677-8899-aabbccddeeff";
+  const course={...c,humanReviewReason:"SOURCE_UNVERIFIED"};
+  const control=pricesControl+button(calendar);
+  for(const extra of ["",button(login),button(calendar.replace("0011","1111")),"Verification required. Access denied"]) {
+    const read=courseTabs(details+control+extra,homepage+control,details+control);
+    expect(await readDetailsNoteefy(course,read)).toEqual(extra?null:{url:calendar,source:site});
+    expect(read.mock.calls.map(([url])=>url)).toEqual([c.website,detail,pricesTab]);
+  }
+});
+
 function publicPages(home:string,child:string,prices:string,finalRates=rates) {
   const source=pages(home,child);
   return vi.fn(async(url:string)=>url===rates?{finalUrl:finalRates,html:prices}:source(url));

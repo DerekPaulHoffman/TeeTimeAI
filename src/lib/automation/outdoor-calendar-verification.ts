@@ -19,6 +19,7 @@ import { isValidSearchCalendarDate } from "../validation/search-date";
 // link. Its presence alone proves neither course identity nor availability.
 export const teeItUpFacilityUrl = /^https:\/\/([a-z0-9-]+)\.book\.teeitup\.(?:com|golf)\/\?course=([1-9]\d{0,8})$/;
 export const dailyRatesTeeTimes = /^daily rates (?:and|&) (?:online )?tee times$/i;
+export const courseRatesTab="/course-details/?tab=Rates";
 export function publicRatesPage(url:URL, site:URL) {
   return url.protocol==="https:" && url.origin===site.origin && url.href!==site.href &&
     !url.username && !url.password && !url.port && !url.search && !url.hash &&
@@ -347,7 +348,9 @@ function inspectMarkup(html: string, base: string, name: string,
         node.attrs.find((a) => a.name === "href")?.value;
       if (href && URL.canParse(href, base)) {
         const url=new URL(href, base).href;
-        if(controls?.signIn && (teeItUpFacilityUrl.test(url) || driverSignIn.test(url) ||
+        const ratesControl=controls?.signIn && url===new URL(base).origin+courseRatesTab;
+        if(ratesControl && href!==url && href!==courseRatesTab)controls.ambiguous=true;
+        if(controls?.signIn && (ratesControl || teeItUpFacilityUrl.test(url) || driverSignIn.test(url) ||
             /\btee[- ]?times?\b|^(?:course details|check openings|golf reservations|book online|reserve online|book now)$/iu.test(text)) &&
             node.attrs.some(a=>a.name==="download" || a.name.startsWith("on") ||
               (["aria-label","title"].includes(a.name) &&

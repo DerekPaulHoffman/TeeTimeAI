@@ -1,4 +1,4 @@
-import { calendarAccessNotice, competingCalendar, dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, noteefyCalendarLink, publicNoteefyCalendar, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
+import { calendarAccessNotice, competingCalendar, courseRatesTab, dailyRatesTeeTimes, driverSignIn, inspectPage, inspectSignInPage, noteefyCalendarLink, publicNoteefyCalendar, teeItUpFacilityUrl, teeTimeDestinations } from "./outdoor-calendar-verification";
 import { outdoorSourceHints, type SourceEvidence } from "./outdoor-source-report";
 import { membersOnlyTeeTimeLabel } from "./browser-discovery";
 import { readOfficialOutdoorPage } from "./search-monitoring-discovery";
@@ -65,6 +65,7 @@ const review={kind:"review"} as const;
 // navigation, never sufficient evidence for a provider button.
 const shortRatesTab=/^rates (?:and|&) (?:online )?tee times$/i;
 function ratesTabUrl(url:string,origin:string) {
+  if(url===origin+courseRatesTab)return true;
   const u=new URL(url);
   return url===origin+u.pathname && /^\/(?:daily-rates-and-)?tee-times\/?$/.test(u.pathname);
 }
@@ -123,6 +124,12 @@ export async function inspectSignInSite(c:Site, page:{html:string;finalUrl:strin
         providers.length>1 || competingCalendar(page,providers[0]))return false;
     const targets=new Set([...teeTimeDestinations(page.links), ...hints.urls]);
     for(const link of page.links) {
+      // Some municipal sites publish their rates on a tab of the named
+      // details page. Never synthesize a tab or follow arbitrary queries.
+      if(link.url===root.origin+courseRatesTab) {
+        if(!details || !/^rates$/i.test(link.label))return false;
+        targets.add(link.url);
+      }
       if(shortRatesTab.test(link.label)) {
         if(!ratesTabUrl(link.url,root.origin))return false;
         targets.add(link.url);
@@ -199,8 +206,9 @@ export async function readDetailsNoteefy(c:DetailsCourse,read:Read,expectedSourc
   // Replay the original inspection against the caller's read cache or a
   // fresh pair before dispatch. Its exact lead is required in both cases.
   const report=await signInSourceReport(c,()=>{},async(url,site)=>{
-    const child=calendars.length===1;
-    if(calendars.length>1 || site!==source || url!==(child?source+"course-details/":source))
+    const child=calendars.length>0;
+    const route=[source,source+"course-details/",new URL(source).origin+courseRatesTab][calendars.length];
+    if(!route || site!==source || url!==route)
       throw Error("Unexpected details route");
     const page=await read(url,site);
     // The official homepage can normalize www. Both reads must then
@@ -224,7 +232,7 @@ export async function readDetailsNoteefy(c:DetailsCourse,read:Read,expectedSourc
     calendars.push(target);
     return page;
   }).catch(()=>null);
-  return report?.reason==="CHECK_COURSE_IDENTITY" && report.urls.length===1 && calendars.length===2 &&
+  return report?.reason==="CHECK_COURSE_IDENTITY" && report.urls.length===1 && calendars.length>=2 &&
     calendars.every(url=>url===report.urls[0]) ? {url:report.urls[0],source} : null;
 }
 

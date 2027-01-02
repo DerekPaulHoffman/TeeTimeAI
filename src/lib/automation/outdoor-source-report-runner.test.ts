@@ -341,6 +341,27 @@ it.each(["ACCESS_LIMIT","READ_FAILED","SITE_NOT_FOUND","SIGN_IN_LINK","AUTH","CH
   expect(output()[0].checked).toBe(new Date(+now+60000).toISOString());
 });
 
+it("rechecks the official Rates tab after a sign-in report expires and forwards only the new public lead",async()=>{
+  const course={...row(1),name:"Riverton Golf Course",address:"10 Main St, Hartford, CT 06103, USA",
+    detectedBookingUrl:"https://www.driverpos.io/fixture/sign-in"};
+  const cached={...prior(1,checkedBeforeExpiry(1)),...course,reason:"SIGN_IN_LINK",signInReviewVersion:1};
+  const details=course.website+"course-details/",prices=details+"?tab=Rates";
+  const calendar="https://town.book.teeitup.com/?course=41";
+  const nav='<h1>Riverton Golf Course</h1>10 Main Street, Hartford, CT'+
+    '<a href="'+details+'">Course Details</a><a href="'+prices+'">Rates</a>';
+  mocks.official.mockImplementation(async(finalUrl:string)=>({finalUrl,
+    html:nav+'<a href="'+(finalUrl===prices?calendar:course.detectedBookingUrl)+'">Book a Tee Time</a>'}));
+  setup([1],[course],[cached]);
+  await runOutdoorSourceReport();
+  expect(mocks.official).not.toHaveBeenCalled();
+  vi.setSystemTime(+now+60000);
+  await runOutdoorSourceReport();
+  expect(mocks.official.mock.calls.map(([url])=>url)).toEqual([course.website,details,prices]);
+  expect(mocks.collect).not.toHaveBeenCalled();
+  expect(output()[0]).toMatchObject({reason:"CHECK_COURSE_IDENTITY",urls:[calendar]});
+  expect(outdoorReviewLeads(output(),Date.now())).toEqual([expect.objectContaining({url:calendar,id:course.id})]);
+});
+
 it("prioritizes invalid, missing and expired original reports over early renewals",async()=>{
   setup([1,2,3,4,5,6],[1,2,3,4,5,6].map(row),[prior(1,checkedBeforeExpiry(1)),prior(2,"invalid"),
     prior(3,checkedBeforeExpiry(0)),{...prior(4),semanticKey:"damaged"},prior(5,new Date(+now+1).toISOString())]);

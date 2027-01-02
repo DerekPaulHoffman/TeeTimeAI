@@ -46,11 +46,24 @@ it("preserves unchanged pre-upgrade deadlines and cannot reuse a legacy failure 
   expect(pick({...venue,identityReview:false})[0].strategyVersion).toBeUndefined();
 });
 
+it("reviews a skipped public rates tab once and then resumes the normal sign-in delay",()=>{
+  const c={...venue,website:"https://course.example/",identityReview:false};
+  const saved={...report,reason:"SIGN_IN_LINK"};
+  const before=chooseOutdoorWork([{...c,strategyVersion:calendarVersion+"-public-details-rates-v5"}],
+    [saved],{},calendarBuild,now)[0];
+  const first=recordOutdoorAttempt(undefined,before.fingerprint,"SIGN_IN_LINK",now);
+  const read=(prior:Attempt)=>chooseOutdoorWork([{...c,strategyVersion:outdoorReviewStrategy(c,prior,false)}],
+    [saved],{course:prior},calendarBuild,now+600000);
+  const [next]=read(first);
+  expect(next.fingerprint).not.toBe(first.fingerprint);
+  expect(read(recordOutdoorAttempt(first,next.fingerprint,"SIGN_IN_LINK",now+1000))).toEqual([]);
+});
+
 it("preserves independent calendar, directory and access delays across reader upgrades",()=>{
   const c={...venue,website:"https://course.example/",identityReview:false};
   const old={checked:now,fingerprint:"prior",outcome:"SIGN_IN_LINK"};
   expect(calendarBuild).toBe("1.13.48-calendar-v3");
-  expect(outdoorReviewStrategy(c,old,false)).toBe("1.13.48-public-details-rates-v5");
+  expect(outdoorReviewStrategy(c,old,false)).toBe("1.13.48-public-details-rates-v6");
   expect(outdoorReviewStrategy(c,{...old,outcome:"PHONE"},false)).toBe("1.13.48-tee-instructions-v2");
   const lead={...old,outcome:"CHECK_NEW_BOOKING_LINK"};
   expect(outdoorReviewStrategy({...c,detectedBookingUrl:"https://www.driverpos.io/abc/sign-in"},lead,false))
