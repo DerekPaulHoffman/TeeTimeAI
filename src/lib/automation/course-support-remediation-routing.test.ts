@@ -937,6 +937,50 @@ describe("course-support remediation routing", () => {
     },
   );
 
+  const registeredReader = {
+    ...renderedCourse,
+    detectedBookingUrl: "https://public-course.ezlinksgolf.com/index.html",
+    automationReason: "CAPTCHA_OR_QUEUE",
+    failureClass: "READER_PARSER_MISSING" as const,
+    discoveryAttempt: "NONE" as const,
+    playbookAssessment: incompletePlaybook("OFFICIAL_IDENTITY"),
+  };
+
+  it.each(["OFFICIAL_IDENTITY", "TYPED_ADAPTER", "LOCAL_READER"] as const)(
+    "keeps the exact %s check for a stale missing-parser report on a registered reader",
+    (stage) => {
+      for (const isPublic of [true, null]) {
+        const course = { ...registeredReader, isPublic, playbookAssessment: incompletePlaybook(stage) };
+        const route = routeCourseSupportRemediation(course);
+        expect(route).toMatchObject({
+          workMode: "ADVANCE_DISCOVERY",
+          reason: "PLAYBOOK_STAGE_PENDING",
+          attemptSignature: { playbookStage: stage },
+          strategy: { action: "REPAIR_PROVIDER_ADAPTER" },
+        });
+        expect(buildCourseSupportClaimActionPlan({
+          route, incidentKind: "BLOCKED_TOOLING", incidentProviderFamilyKey: "EZLINKS", course,
+        }).allowedActions).toEqual(["VERIFY_CURRENT_RUNTIME"]);
+        expect(routeCourseSupportRemediation({
+          ...course, priorUnchangedAttempt: route.attemptSignature,
+        }).workMode).toBe("WAIT_FOR_MATERIAL_CHANGE");
+      }
+    },
+  );
+
+  it("keeps private identity, unrecognized links, actionable contracts and real defects fenced", () => {
+    expect(routeCourseSupportRemediation({ ...registeredReader, isPublic: false }).workMode)
+      .toBe("COMPLETE_CLASSIFICATION");
+    for (const change of [
+      { detectedBookingUrl: "https://public-course.ezlinksgolf.com/booking" },
+      { providerContractEvidenceAvailable: true },
+      { failureClass: "SCHEMA" as const },
+    ]) {
+      expect(routeCourseSupportRemediation({ ...registeredReader, ...change }).workMode)
+        .toBe("IMPLEMENT_REUSABLE_SUPPORT");
+    }
+  });
+
   it.each(["MISSING_METADATA", "UNKNOWN", "READER_PARSER_MISSING"] as const)(
     "checks the rendered booking page before repairing a %s provider adapter",
     (failureClass) => {

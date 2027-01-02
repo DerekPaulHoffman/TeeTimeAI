@@ -1,3 +1,4 @@
+import { getLocalReaderCourseKey, isDynamicEzLinksCourseKey } from "@/lib/local-reader/course-key";
 import type {
   AutomationPlaybookAssessment,
   AutomationPlaybookStage,
@@ -432,7 +433,12 @@ export function routeCourseSupportRemediation(
       )
     : null;
 
+  const readerKey = failureClass === "READER_PARSER_MISSING" &&
+    strategy.providerFamilyKey === "EZLINKS" && input.providerContractEvidenceAvailable !== true
+    ? getLocalReaderCourseKey(input.detectedBookingUrl)
+    : null;
   let candidate = selectActionableRoute({
+    registeredReader: readerKey !== null && isDynamicEzLinksCourseKey(readerKey),
     strategy,
     failureClass,
     playbookAssessment: input.playbookAssessment,
@@ -540,6 +546,7 @@ export function getCourseSupportRemediationDirective(
 }
 
 function selectActionableRoute(input: {
+  registeredReader: boolean;
   strategy: MonitoringStrategyDecision;
   failureClass: CourseSupportFailureClass | null;
   playbookAssessment: Pick<
@@ -579,6 +586,20 @@ function selectActionableRoute(input: {
     input.playbookAssessment.nextStage !== null
   ) {
     return discoveryRoute({ ...input, retryBudget: null });
+  }
+
+  // Backfill used the missing-parser label even for recognized reader links.
+  // Preserve the pending stage and its access checks. Registration alone says
+  // nothing about the installed build, actual execution or availability.
+  if (
+    input.registeredReader &&
+    input.safeOwnedBrowserDiscoverySource &&
+    input.strategy.action === "REPAIR_PROVIDER_ADAPTER" &&
+    input.playbookAssessment.conclusion === "INCOMPLETE" &&
+    input.playbookAssessment.nextStage !== null &&
+    input.playbookAssessment.nextStage !== "INDEPENDENT_CONFIRMATION"
+  ) {
+    return discoveryRoute(input);
   }
 
   // An unfamiliar public provider without an actionable request contract
