@@ -183,8 +183,8 @@ it("keeps the previous portal 404 separate from a refused county page",async()=>
   }
   expect(publicFetch).not.toHaveBeenCalled();expect(observe).not.toHaveBeenCalled();
   expect(await checkOutdoorSource(course,async()=>false,{read,publicFetch:async()=>new Response("<h1>Spokane County Golf</h1>"),observe}))
-    .toBe("VERIFY_REOPENED_COUNTY_PORTAL");
-  expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({kind:"reachablePortal",httpStatus:200}));
+    .toBe("COUNTY_PAGE_DENIED");
+  expect(observe).not.toHaveBeenCalled();
 });
 const course={id:venue.id,updatedAt:venue.updatedAt,isPublic:true,monitoringStatus:{state:"ENGINEERING_VERIFICATION_NEEDED"},
   preferences:[],supportIncident:{id:venue.incidentId,cycle:2,revision:3,status:"NEEDS_HUMAN",activeRealSearchCount:0,

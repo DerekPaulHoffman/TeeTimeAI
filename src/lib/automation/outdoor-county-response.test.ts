@@ -115,6 +115,18 @@ it("skips marked challenges and oversized responses without consuming their bodi
   expect(observe).not.toHaveBeenCalled();
 });
 
+it("checks new controls on a reachable portal only after the venue still links there",async()=>{
+  const countyRead=countyPortalSweep();
+  const html='<h1>Liberty Lake</h1><a href="https://bookateetime.teequest.com/course/42">Book a Tee Time</a>';
+  request.mockResolvedValueOnce(new Response(null,{status:403}))
+    .mockResolvedValueOnce(new Response(html,{headers:{"content-type":"text/html"}}))
+    .mockResolvedValueOnce(new Response(named));
+  expect(await checkOutdoorSource(course,async()=>false,{countyRead,observe})).toBe("COUNTY_PAGE_DENIED");
+  expect(await checkOutdoorSource(course,async()=>false,{countyRead,observe})).toBe("CHECK_NEW_BOOKING_LINK");
+  expect(request.mock.calls.map(([url])=>url)).toEqual([page,portal,page]);
+  expect(observe).not.toHaveBeenCalled();
+});
+
 it("keeps a genuine portal response actionable without granting either course a calendar", async () => {
   request.mockResolvedValueOnce(new Response(named)).mockResolvedValueOnce(new Response(
     "<title>Spokane County Golf</title><h1>Book a tee time</h1><p>No tee times available today.</p>",

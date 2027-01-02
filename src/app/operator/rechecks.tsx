@@ -10,10 +10,13 @@ type Format = (date:Date)=>string;
 
 const lookups = {
   openings: ["Openings to verify", "The provider showed times. Monitoring still needs two independent checks."],
-  online: ["Online access unverified", "Check the public booking route. A sign-in prompt or reader error can hide times a golfer can see."],
+  otherTimes: ["Times for other groups or hours", "The calendar listed times for other party sizes or outside the two-player check from 6 a.m. to 5 p.m. local time."],
+  online: ["Online access unverified", "The reader could not confirm public times. A golfer may still see a calendar on the official site."],
+  prompt: ["Sign-in or email prompt", "The booking page asked for sign-in or email verification. A public calendar remains unconfirmed."],
   empty: ["No matching times", "The calendar was readable. Other dates or group sizes may have openings."],
   offline: ["Phone or walk-in", "The course directs golfers to call or check in. Watch for a new online calendar."],
-  limited: ["Season or access limits", "Check for reopening, resumed reservations or a change in public access."],
+  seasonal: ["Seasonal or booking pause", "Watch for reopening or resumed online reservations."],
+  private: ["Private club or resident association", "Check whether the club or association offers public tee times."],
   listing: ["Listing needs confirmation", "Confirm the venue and its public golf course before testing a calendar."],
 } satisfies Record<SourceLookup, [string,string]>;
 

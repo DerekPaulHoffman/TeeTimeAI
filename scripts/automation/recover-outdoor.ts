@@ -501,7 +501,7 @@ async function main() {
       const source=entry && entry!=="NO_DIRECTORY_MATCH" && entry!=="DIRECTORY_UNAVAILABLE" ? entry :
         preferredSourceFinding(entry,sources.get(c.id) ?? await inspectSource(venue));
       sources.set(c.id,source);
-      if(unchangedOutdoorSource(previous,source)) continue;
+      if(unchangedOutdoorSource(previous,source,c.fingerprint)) continue;
     }
     if(!confirming)runnable.push(c);
   }

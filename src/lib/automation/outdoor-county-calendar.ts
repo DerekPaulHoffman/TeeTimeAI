@@ -1,6 +1,7 @@
 import { isTeeQuestMetadata } from "../adapters/teequest";
 import type { BrowserDiscovery } from "./browser-discovery";
 import { countyCoursePage } from "./outdoor-followup";
+import { countyPortalUrl } from "./outdoor-county-sites";
 
 type Candidate = {
   id:string; name:string; address:string|null; website:string|null; timeZone:string; updatedAt:Date;
@@ -32,7 +33,10 @@ export function countyTeeQuestRead(c:Candidate, proof:BrowserDiscovery, observed
       link?.kind!=="OFFICIAL_COURSE_PROVIDER_LINK" || link.courseName!==c.name || link.officialWebsiteUrl!==site ||
       link.officialPageUrl!==proof.sourceUrl || link.providerUrl!==url) return null;
   const child=new URL("/tee-times",site).href;
-  if(![site,site+"/",child,child+"/"].includes(proof.sourceUrl))return null;
+  if(proof.sourceUrl===countyPortalUrl) {
+    const chain=evidence.observedUrls;
+    if(chain.length!==3 || chain[0]!==site || chain[1]!==countyPortalUrl || chain[2]!==url)return null;
+  } else if(![site,site+"/",child,child+"/"].includes(proof.sourceUrl))return null;
   return {family:"TEEQUEST" as const,platform:"CUSTOM" as const,metadata:m,observedAt};
 }
 

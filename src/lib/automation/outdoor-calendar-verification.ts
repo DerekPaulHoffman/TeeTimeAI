@@ -9,6 +9,7 @@ import { createAddressPinnedPublicFetch, createClubCaddieIdentityPublicFetch, re
 import { fetchClubCaddieTeeSheet, isClubCaddieMetadata } from "@/lib/adapters/clubcaddie";
 import { identifyTeeQuest, fetchTeeQuest } from "@/lib/adapters/teequest";
 import { restrictedPlay } from "./outdoor-access";
+import { countyPortalUrl } from "./outdoor-county-sites";
 import type { BrowserDiscovery } from "./browser-discovery";
 import { parsePublicUSBusinessAddress } from "../course-discovery/public-us-business-address";
 import { getLocalReaderCourseKey } from "../local-reader/course-key";
@@ -627,7 +628,7 @@ async function redirectedCalendar(course:Venue, date:Date, page:string, redirect
   if (sheet.slots.length) return proof;
 }
 
-const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
+export const teeQuestCalendar = /^https:\/\/bookateetime\.teequest\.com\/course\/[1-9]\d{0,8}$/;
 const countyBookingButton = /^(?:(?:book|reserve|find|view) (?:a |your |online )?|online )?tee times?$/i;
 type OfficialPage = { html: string; finalUrl: string };
 
@@ -678,7 +679,17 @@ async function countyTeeQuestSource(course: Venue, initial: OfficialPage, initia
       if (!embedded && !(button && !frames.length)) return;
       return { source: page, url };
     }
-    if (depth || frames.length || !button || ![origin + "/tee-times", origin + "/tee-times/"].includes(url)) return;
+    if (depth || frames.length || !button) return;
+    if (url===countyPortalUrl) {
+      // Never reuse the sweep's result or another course's page. Both
+      // the official control and this landing must identify this course.
+      const { readCountyLanding }=await import("./outdoor-followup");
+      const { html }=await readCountyLanding();
+      if (!html) return;
+      page={html,finalUrl:url};
+      continue;
+    }
+    if (![origin + "/tee-times", origin + "/tee-times/"].includes(url)) return;
     page = await read(url, course.website);
     if (page.finalUrl !== url) return;
   }
@@ -727,7 +738,7 @@ export async function proveOutdoorCalendar(
   if (county ? ![course.website, course.website + "/"].includes(page.finalUrl) : reviewedCountyPath(page.finalUrl)) return;
   let facts = inspectPage(page.html, page.finalUrl, course.name);
   const countyCalendar = county && (facts.frames.some(url => new URL(url).hostname === "bookateetime.teequest.com") ||
-    facts.links.some(l => new URL(l.url).hostname==="bookateetime.teequest.com" ||
+    facts.links.some(l => l.url===countyPortalUrl || new URL(l.url).hostname==="bookateetime.teequest.com" ||
       /^\/tee-?times\/?$/i.test(new URL(l.url).pathname)));
   const redirect=countyCalendar ? undefined : publicBookingRedirect(page.html,page.finalUrl);
   if (redirect) {
@@ -762,7 +773,7 @@ export async function proveOutdoorCalendar(
         confidence: 0.95,
         evidence: {
           finalUrl: url,
-          observedUrls: [source.finalUrl, url],
+          observedUrls: source.finalUrl===countyPortalUrl ? [course.website,source.finalUrl,url] : [source.finalUrl, url],
           learnedFrom: "teequest-public-availability",
           courseIdentityCorroboration: {
             kind: "OFFICIAL_COURSE_PROVIDER_LINK",

@@ -170,7 +170,7 @@ function ResponderProgress({sample,now}:{sample:Progress|null;now:number}) {
     <div><strong>{stale?"Report overdue":sample.evidenceVersion!==6?"Awaiting full verification":sample.since?duration+" of 7 days observed":"Run interrupted"}</strong>
       <span>{verificationTime(sample,now)}</span>
       {(sample.interruptions.length>0 || sample.restartReason) && <span>{sample.interruptions.join(" · ") || sample.restartReason}</span>}
-      <span>{sample.worktrees} folders · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
+      <span>{sample.worktrees} responder {sample.worktrees===1?"folder":"folders"} · {sample.removed} cleaned in 24h · {sample.freeGB} GiB free</span></div>
   </div>;
 }
 

@@ -67,7 +67,7 @@ export const identityMessages = {
   PLACE_TEMPORARILY_CLOSED: "The matching place is temporarily closed. Recheck for reopening.",
   PLACE_WITHOUT_WEBSITE: "The matching place lists no website. Recheck for an official source.",
 } as const;
-export type SourceLookup = "openings" | "online" | "empty" | "offline" | "limited" | "listing";
+export type SourceLookup = "openings" | "otherTimes" | "online" | "prompt" | "empty" | "offline" | "seasonal" | "private" | "listing";
 export type SourceWatch = { message: string; checkedAt: Date; nextAt: Date; lookupGroup?: SourceLookup };
 
 // Describe the last qualified read only. A blocked reader cannot tell us
@@ -76,18 +76,27 @@ function lookupGroup(row:DisplayWatch):SourceLookup {
   switch(row.reason) {
     case "DIRECTORY_ACCESS_NOTICE":
       if(row.calendar?.status==="OPENINGS")return "openings";
-      if(row.calendar?.status==="NO_OPENINGS")return "empty";
+      if(row.calendar?.status==="NO_OPENINGS") {
+        const {reason,emptyDay,firstReason}=row.calendar;
+        // Only a dated observation can establish that other times were listed.
+        if(reason==="OTHER_PARTIES" || reason==="OUTSIDE_HOURS" ||
+            (emptyDay && (firstReason==="OTHER_PARTIES" || firstReason==="OUTSIDE_HOURS")))return "otherTimes";
+        return "empty";
+      }
       if(row.calendar?.status==="IDENTITY_UNCONFIRMED")return "listing";
       return "online";
-    case "SIGN_IN_LINK": case "EMAIL_VERIFICATION_REQUIRED": case "NOTEEFY_ACCESS_NOTICE":
+    case "SIGN_IN_LINK": case "EMAIL_VERIFICATION_REQUIRED":
+      return "prompt";
+    case "NOTEEFY_ACCESS_NOTICE":
     case "COUNTY_PAGE_DENIED": case "COUNTY_BOOKING_404": case "VERIFY_REOPENED_COUNTY_PORTAL":
     case "DIRECTORY_READ_DENIED": case "DIRECTORY_SERVER_DENIED": case "READER_ACCESS_CHALLENGE":
       return "online";
     case "PHONE": case "WALK_IN":
       return "offline";
     case "CITY_BOOKING_PAUSED": case "RESERVATIONS_PAUSED": case "RECHECK_REOPENING":
+      return "seasonal";
     case "PRIVATE_CLUB_NOTICE": case "RESIDENT_ASSOCIATION":
-      return "limited";
+      return "private";
     case "PRACTICE_FACILITY": case "PACKAGE_DIRECTORY": case "PLACE_WITHOUT_WEBSITE":
     case "PLACE_TEMPORARILY_CLOSED":
       return "listing";

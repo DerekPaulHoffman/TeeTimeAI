@@ -164,11 +164,18 @@ daily count uses Eastern time, including across midnight.
 Spokane County lists three public courses on one booking service. The
 responder checks each named course independently, including MeadowWood
 when it is present only on the larger outdoor roster. Within one sweep,
-the portal status can be shared for 30 seconds. A refusal on one course
-page never describes a sibling. A shared page alone cannot verify times.
+the portal status and a flag for a possible calendar can be shared for 30
+seconds. A refusal on one course page never describes a sibling. A
+shared page alone cannot verify times.
 If a county page links to TeeQuest, several visible booking buttons may
 point to the same calendar. A hidden, disabled or conflicting button, or a
 visible access notice, stops that check before it follows the link.
+When an early check sees a city or county reopen, the next scheduled
+verification rechecks the change before acting on it. For the shared county
+portal the verifier reads fresh HTML and requires the same named course on
+both pages, one public TeeQuest destination, the matching provider address
+and actual times for the requested date. A missing or generic page cannot
+establish coverage.
 
 When more courses rotate through the daily scan than fit in its 100 rows,
 the responder keeps up to 720 comparison hashes for seven days in one

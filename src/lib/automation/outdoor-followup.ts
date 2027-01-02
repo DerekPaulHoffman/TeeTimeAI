@@ -1,13 +1,13 @@
 import {parse,serialize,type DefaultTreeAdapterMap} from "parse5";
 import {advertisesPublicPlay,calendarAccessNotice,competingCalendar,dailyRatesTeeTimes,driverSignIn,
   findNamedReader,inspectPage,inspectPublicCalendarPage,inspectTeeInstructions,publicMembershipOverview,
-  publicRatesPage,readMembershipCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
+  publicRatesPage,readMembershipCalendar,teeQuestCalendar,teeTimeDestinations,teeTimeInstructions} from "./outdoor-calendar-verification";
 import {associationHome,associationNotice,createAddressPinnedPublicFetch,OfficialSiteHttpError,
   readAssociationHome,readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {followOutdoorSourceHints,outdoorBookingPaused,outdoorSourceFacts,outdoorSourceHints} from "./outdoor-source-report";
 import {inspectSignInSite,signInNavigation} from "./outdoor-login-calendar";
 import type {SourceEvidence} from "./outdoor-source-evidence";
-import {countyCoursePage} from "./outdoor-county-sites";
+import {countyCoursePage,countyPortalUrl as county} from "./outdoor-county-sites";
 import {mentionsPublicPlay} from "./outdoor-access";
 export {countyCoursePage};
 
@@ -30,7 +30,6 @@ export function packageDirectory(text:string){
   return /\bgolf packages\b/iu.test(text) && /\blodging\b/iu.test(text) &&
     /\b(?:[2-9]|[1-9]\d{1,2}) courses\b/iu.test(text) && /\b(?:stay and play|course guide)\b/iu.test(text);
 }
-const county="https://spokanecounty.szenconnect.com/";
 const balloonFiestaOfficial="https://www.cabq.gov/parksandrecreation/recreation/golf/golf-center-at-balloon-fiesta-park";
 export function balloonFiestaSource(c:Venue){
   return c.name==="Golf & Event Center at Balloon Fiesta Park"&&
@@ -193,7 +192,7 @@ function ratesReview(c:Venue,landing:URL,facts:ReturnType<typeof inspectPage>,re
 
 // The shared portal sometimes returns an error document with HTTP 200.
 // Inspect only this response, within the pinned transport's existing limit.
-// Its body can veto a reachability signal, never supply a facility or link.
+// Plain text can signal reachability, but cannot contain an active control.
 async function readableCountyPortal(response:Response) {
   const limit=1_500_000;
   const type=response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -223,31 +222,44 @@ async function readableCountyPortal(response:Response) {
     reader.releaseLock();
   }
   if(/\/cdn-cgi\/challenge-platform\/|\bcf-chl-|id=["']challenge-form["']/iu.test(html))return false;
-  const {text}=inspectPage(html,county,"");
+  const {text,links,frames}=inspectPage(html,county,"");
   const challenge=/\b(?:just a moment|access denied|request blocked|checking your browser|verify (?:that )?you(?:'re| are) (?:human|not a robot)|human verification|security (?:check|verification)|waiting room)\b/iu;
   const error=/\b(?:not found|404 error|error \d{3}|bad gateway|internal server error|service (?:temporarily )?unavailable|something went wrong|this (?:site|page) (?:is )?(?:missing|unavailable))\b/iu;
-  return !!text.trim() && !challenge.test(text) && !error.test(text);
+  if(!text.trim() || challenge.test(text) || error.test(text))return false;
+  const markup=type==="text/html" || type==="application/xhtml+xml";
+  return {html:markup?html:undefined,possibleCalendar:markup &&
+    (frames.some(url=>teeQuestCalendar.test(url)) || links.some(link=>teeQuestCalendar.test(link.url)))};
+}
+
+export async function readCountyLanding(request?:typeof fetch) {
+  const response=await (request??createAddressPinnedPublicFetch())(county,
+    {redirect:"manual",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(7500)});
+  if(response.status!==200) {
+    await response.body?.cancel();
+    return {status:response.status,html:undefined,possibleCalendar:false};
+  }
+  const page=await readableCountyPortal(response);
+  return page?{status:200,...page}:{status:null,html:undefined,possibleCalendar:false};
 }
 
 // A rotation may contain several venues on the same county portal. Share
-// only its short-lived status, never page HTML, identity or a calendar.
+// only its short-lived status and a change hint, never HTML, identity or a URL.
 export function countyPortalSweep(request?:typeof fetch,clock=Date.now) {
   const load=async()=>{
-    const response=await (request??createAddressPinnedPublicFetch())(county,
-      {redirect:"manual",signal:AbortSignal.timeout(7500)});
-    if(response.status===200)return await readableCountyPortal(response)?200:null;
-    await response.body?.cancel();
-    return response.status;
+    const {status,possibleCalendar}=await readCountyLanding(request);
+    return {status,possibleCalendar};
   };
   let pending:ReturnType<typeof load>|undefined;
   let started=0;
-  return ()=>{
+  return async (namedPage=false)=>{
     const now=clock();
     if(!pending || now<started || now-started>=30_000) {
       started=now;
       pending=load();
     }
-    return pending;
+    const {status,possibleCalendar}=await pending;
+    // A new control on an already reachable page merits an independent read.
+    return namedPage && possibleCalendar?"CHECK_NEW_BOOKING_LINK" as const:status;
   };
 }
 
@@ -313,7 +325,9 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
     }
     let status:number|null;
     try {
-      status=await (readers.countyRead??countyPortalSweep(readers.publicFetch))();
+      const result=await (readers.countyRead??countyPortalSweep(readers.publicFetch))(!denied);
+      if(result==="CHECK_NEW_BOOKING_LINK")return result;
+      status=result;
       if(status===null) {
         // A soft error cannot renew the prior pair of HTTP responses.
         readers.unavailable?.("county-portal");
@@ -323,8 +337,8 @@ export async function checkOutdoorSource(c:Venue,lookup:()=>Promise<boolean>,rea
       readers.unavailable?.("county-portal");
       return "COUNTY_PORTAL_UNAVAILABLE";
     }
-    if(denied && status===404) {
-      readers.observe?.({kind:"countyProbe",url:portal,httpStatus:404,page:coursePage,
+    if(denied && (status===404 || status===200)) {
+      if(status===404)readers.observe?.({kind:"countyProbe",url:portal,httpStatus:404,page:coursePage,
         pageStatus:403,reason:"COUNTY_PAGE_DENIED"});
       return "COUNTY_PAGE_DENIED";
     }

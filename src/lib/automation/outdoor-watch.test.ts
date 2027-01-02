@@ -12,8 +12,8 @@ const course = { id: "course", isPublic: true, supportIncident: incident,
 
 describe("scheduled source rechecks", () => {
   it.each([
-    ["PHONE","offline"], ["WALK_IN","offline"], ["SIGN_IN_LINK","online"],
-    ["PRIVATE_CLUB_NOTICE","limited"], ["RESIDENT_ASSOCIATION","limited"], ["RECHECK_REOPENING","limited"],
+    ["PHONE","offline"], ["WALK_IN","offline"], ["SIGN_IN_LINK","prompt"], ["EMAIL_VERIFICATION_REQUIRED","prompt"],
+    ["PRIVATE_CLUB_NOTICE","private"], ["RESIDENT_ASSOCIATION","private"], ["RECHECK_REOPENING","seasonal"],
     ["PLACE_TEMPORARILY_CLOSED","listing"], ["PLACE_WITHOUT_WEBSITE","listing"],
     ["PRACTICE_FACILITY","listing"], ["PACKAGE_DIRECTORY","listing"],
     ["COUNTY_PAGE_DENIED","online"], ["READER_ACCESS_CHALLENGE","online"], ["DIRECTORY_SERVER_DENIED","online"],
@@ -31,11 +31,22 @@ describe("scheduled source rechecks", () => {
       expect(current("NO_TIMES").message).toContain("No tee times listed on 2027-01-02 or 2027-01-03");
       expect(current("OTHER_PARTIES").message).toMatch(/No tee times listed on 2027-01-02.*other party sizes on 2027-01-03/);
       expect(current("OUTSIDE_HOURS").message).toMatch(/No tee times listed on 2027-01-02.*outside.*2027-01-03/);
-      expect(current("OTHER_PARTIES").lookupGroup).toBe("empty");
+      expect(current("NO_TIMES").lookupGroup).toBe("empty");
       expect(currentSourceWatch({...row,calendar:{...calendar,status:"OPENINGS"}},course,0)?.message)
         .toMatch(/No tee times listed on 2027-01-02.*openings for 2027-01-03/);
     });
-    it("distinguishes an unreadable directory, a mismatched listing, empty dates and an opening",()=>{
+  it.each(["OTHER_PARTIES","OUTSIDE_HOURS"] as const)("shows times outside the check on either date for %s",reason=>{
+    const row={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const};
+    const calendar={day:"2027-01-03",status:"NO_OPENINGS" as const};
+    const paired={...calendar,emptyDay:"2027-01-02"};
+    for(const result of [{...calendar,reason},{...paired,reason,firstReason:"NO_TIMES" as const},
+      {...paired,firstReason:reason,reason:"NO_TIMES" as const}]) {
+      expect(currentSourceWatch({...row,calendar:result},course,0)?.lookupGroup).toBe("otherTimes");
+    }
+    expect(currentSourceWatch({...row,calendar:{...paired,firstReason:reason,status:"OPENINGS"}},course,0)?.lookupGroup).toBe("openings");
+    expect(currentSourceWatch({...row,calendar:{...calendar,firstReason:reason}},course,0)?.lookupGroup).toBe("empty");
+  });
+  it("distinguishes an unreadable directory, a mismatched listing, empty dates and an opening",()=>{
     const row={...watch,reason:"DIRECTORY_ACCESS_NOTICE" as const};
     expect(currentSourceWatch(row,course,0)?.lookupGroup).toBe("online");
     for(const [status,expected] of [["IDENTITY_UNCONFIRMED","listing"],["UNCONFIRMED","online"],
@@ -65,12 +76,12 @@ describe("scheduled source rechecks", () => {
     const held={...incident,humanReviewReason:"AUTOMATION_STALLED",failureClass:"UNKNOWN"};
     const source={...course,supportIncident:held};
     const pause={...watch,reason:"RESERVATIONS_PAUSED" as const,providerPause:true as const};
-    expect(currentSourceWatch(pause,source,0)).toEqual({message:"Online reservations are paused.",lookupGroup:"limited",
+    expect(currentSourceWatch(pause,source,0)).toEqual({message:"Online reservations are paused.",lookupGroup:"seasonal",
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,ratesDay:15},source,0)?.message)
       .toBe("Online reservations are paused. The course lists December 15 as its usual closing date.");
     expect(currentSourceWatch({...pause,springYear:2027},source,0)).toEqual({
-      message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",lookupGroup:"limited",
+      message:"Closed for the season. The booking page says the course expects to reopen in spring 2027.",lookupGroup:"seasonal",
       checkedAt:new Date(watch.checked),nextAt:new Date(watch.next)});
     expect(currentSourceWatch({...pause,springYear:2027},source,1)).toBeUndefined();
     expect(currentSourceWatch({...pause,seasonRetry:"CAPACITY_BUSY"},source,0)?.message)
@@ -98,7 +109,7 @@ describe("scheduled source rechecks", () => {
     const report = { completedAt: now, audit: { rows: [watch] } };
     const current = readSourceWatches(report, now).get(course.id);
     expect(currentSourceWatch(current, course, 0)).toEqual({
-      message: "The city has paused online reservations.", lookupGroup:"limited", checkedAt: new Date(watch.checked), nextAt: new Date(watch.next),
+      message: "The city has paused online reservations.", lookupGroup:"seasonal", checkedAt: new Date(watch.checked), nextAt: new Date(watch.next),
     });
     for (const completedAt of [null, new Date(+now + 1), new Date(+now - 17 * 60_000)]) {
       expect(readSourceWatches({ ...report, completedAt }, now).size).toBe(0);

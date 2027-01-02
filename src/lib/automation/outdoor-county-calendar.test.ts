@@ -27,6 +27,15 @@ it("passes a fresh, dated county facility to the monitoring transaction without 
   expect(countyTeeQuestRead(course,direct,readAt)).toEqual(sheet);
 });
 
+it("requires the exact ordered official course, shared portal and provider chain",()=>{
+  const portal="https://spokanecounty.szenconnect.com/";
+  const linked=(observedUrls:string[])=>({...proof,sourceUrl:portal,evidence:{...proof.evidence,observedUrls,
+    courseIdentityCorroboration:{...proof.evidence.courseIdentityCorroboration!,officialPageUrl:portal}}});
+  expect(countyTeeQuestRead(course,linked([site,portal,url]),readAt)?.metadata).toEqual(metadata);
+  for(const chain of [[portal,url],[site,url,portal],[site,portal,url,page],[site+"/",portal,url],[page,portal,url]])
+    expect(countyTeeQuestRead(course,linked(chain),readAt)).toBeNull();
+});
+
 it("rejects another venue, mixed metadata, stale source authority or a different provider",()=>{
   const evidence=proof.evidence;
   for(const update of [{status:"INSPECTED" as const},{courseId:"liberty"},{sourceUrl:site},{bookingUrl:page},

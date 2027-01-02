@@ -216,11 +216,14 @@ export function outdoorRetryDelay(previous:Attempt|undefined) {
 
 // Changes between two inaccessible pages are still not calendar proof.
 // A city removing its pause, however, warrants a new investigation.
-export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined) {
+const reopeningSignals=new Set(["VERIFY_REOPENED_COUNTY_PORTAL","CHECK_CITY_REOPENING"]);
+export function unchangedOutdoorSource(previous:Attempt|undefined, observation:string|undefined, currentFingerprint?:string) {
   if(previous?.outcome==="READER_ACCESS_CHALLENGE" || previous?.outcome==="EMAIL_VERIFICATION_REQUIRED") return false;
   if (!previous || !deferredSources.has(previous.outcome)) return false;
-  if (observation==="VERIFY_REOPENED_COUNTY_PORTAL" && previous.outcome!==observation) return false;
-  if (observation==="CHECK_CITY_REOPENING" && previous.outcome!=="CHECK_CITY_REOPENING") return false;
+  // An idle sweep can notice a reopening but cannot run the verifier. Only
+  // consume its handoff after a fresh read confirms the same change.
+  if (observation && reopeningSignals.has(observation) && (previous.outcome!==observation ||
+      (currentFingerprint && previous.fingerprint==="source-changed:"+currentFingerprint))) return false;
   return deferredSources.has(observation??"");
 }
 
@@ -237,7 +240,8 @@ export function changedOutdoorSource(previous:Attempt|undefined, report:Review|u
   if (Date.parse(report.changedAt??"")>previous.checked && Date.parse(report.changedAt!)<=Date.parse(report.checked)) return true;
   if (report.reason!=="CHECK_COURSE_IDENTITY") return false;
   try {
-    const old=JSON.parse(previous.fingerprint);
+    const old=JSON.parse(reopeningSignals.has(previous.outcome)
+      ?previous.fingerprint.replace(/^source-changed:/,""):previous.fingerprint);
     return old[4]!==report.reason || JSON.stringify([...new Set(old[5] as string[])].sort())!==
       JSON.stringify([...new Set(report.urls)].sort());
   } catch { return true; }
@@ -266,7 +270,7 @@ export function recordSourceReview(previous:Attempt|undefined, fingerprint:strin
     result.unchangedAttempts=previous.unchangedAttempts??1;
     result.recheckAt=previous.checked+outdoorRetryDelay(previous);
   }
-  if(confirming && (outcome!=="VERIFY_REOPENED_COUNTY_PORTAL" || previous?.outcome!==outcome) &&
+  if(confirming && (!reopeningSignals.has(outcome) || previous?.outcome!==outcome) &&
     ["CHECK_NEW_BOOKING_LINK","VERIFY_REOPENED_COUNTY_PORTAL","CHECK_CITY_REOPENING",
     "DIRECTORY_LINK_PENDING_VERIFICATION","MATCHING_OFFICIAL_WEBSITE"].includes(outcome)) {
     result.fingerprint="source-changed:"+fingerprint;

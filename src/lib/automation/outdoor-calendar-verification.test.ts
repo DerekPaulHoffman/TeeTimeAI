@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exactPublicSheet, findNamedReader, linkedClubPage, namedPublicCalendar, namedTenForeOutdoorPage, noteefyCalendarLink, proveOutdoorCalendar } from "./outdoor-calendar-verification";
 
-const { read } = vi.hoisted(() => ({
+const { read,countyRequest } = vi.hoisted(() => ({
+  countyRequest:vi.fn<typeof fetch>(async()=>{throw Error("Unexpected public navigation");}),
   read: vi.fn<(url: string, website: string) => Promise<{finalUrl: string; html: string}>>(),
 }));
 vi.mock("./search-monitoring-discovery", async importOriginal => ({
   ...await importOriginal<typeof import("./search-monitoring-discovery")>(),
   readOfficialOutdoorPage: read,
-  createAddressPinnedPublicFetch: () => { throw Error("Unexpected public navigation"); },
+  createAddressPinnedPublicFetch: () => countyRequest,
 }));
 
 it("requires one public calendar across all dated Noteefy booking buttons",()=>{
@@ -255,6 +256,7 @@ describe("county TeeQuest calendars", () => {
     '<div id="teeTimes"><div class="tee-time" data-date-time="202612191030" data-available="3"></div></div>';
 
   function stub(first: string, second = page, site = course.website, next = child, identity = provider, sheet = dated) {
+    countyRequest.mockReset();
     read.mockReset().mockResolvedValueOnce({html:first,finalUrl:site}).mockResolvedValueOnce({html:second,finalUrl:next});
     const transport = vi.fn(async (request: string) => {
       if (request === url) return new Response(identity);
@@ -266,6 +268,45 @@ describe("county TeeQuest calendars", () => {
   }
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  const portal="https://spokanecounty.szenconnect.com/";
+  const portalButton=button.replace("/tee-times",portal);
+  const htmlHeaders={"content-type":"text/html; charset=utf-8"};
+  it.each([heading+direct,page])("requires a fresh named portal behind the exact county button %#",async html=>{
+    const transport=stub(heading+portalButton);
+    countyRequest.mockResolvedValueOnce(new Response(html,{headers:htmlHeaders}));
+    expect(await proveOutdoorCalendar(course,date)).toMatchObject({
+      sourceUrl:portal,bookingUrl:url,apiMetadata:{sheet:"42-1"},
+      evidence:{observedUrls:[course.website,portal,url],courseIdentityCorroboration:{
+        officialWebsiteUrl:course.website,officialPageUrl:portal,providerUrl:url}},
+    });
+    expect(countyRequest).toHaveBeenCalledExactlyOnceWith(portal,expect.objectContaining({
+      redirect:"manual",credentials:"omit",cache:"no-store",
+    }));
+    expect(transport.mock.calls.map(([request])=>request)).toEqual([url,search]);
+  });
+  it("stops at an inaccessible, ambiguous or unverified shared page",async()=>{
+    for(const response of [new Response(page),new Response(null,{status:404}),new Response(null,{status:302}),
+      ...[page+" Sign in required",page+" Verify you are a human",page+" Page not found",heading,
+        "<h1>Spokane County</h1>"+direct,page.replace("Latah Creek","Liberty Lake"),page+direct,
+        heading+"<div hidden>"+direct+"</div>",heading+direct.replace("<a ","<a disabled "),
+        page+direct.replace("/42","/43"),heading+button].map(body=>new Response(body,{headers:htmlHeaders}))]) {
+      const transport=stub(heading+portalButton);
+      countyRequest.mockResolvedValueOnce(response);
+      expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+      expect(countyRequest).toHaveBeenCalledOnce();
+      expect(transport).not.toHaveBeenCalled();
+    }
+  });
+  it("never carries a portal link forward after a failed address or dated inventory check",async()=>{
+    const differentCourse=stub(heading+portalButton,page,course.website,child,provider.replace("2210","3000"));
+    countyRequest.mockResolvedValueOnce(new Response(page,{headers:htmlHeaders}));
+    expect(await proveOutdoorCalendar(course,date)).toBeUndefined();
+    expect(differentCourse.mock.calls.map(([request])=>request)).toEqual([url]);
+    const wrongDay=stub(heading+portalButton,page,course.website,child,provider,dated.replace("12/19","12/18"));
+    countyRequest.mockResolvedValueOnce(new Response(page,{headers:htmlHeaders}));
+    await expect(proveOutdoorCalendar(course,date)).rejects.toThrow("TeeQuest returned a different public search");
+    expect(wrongDay.mock.calls.map(([request])=>request)).toEqual([url,search]);
+  });
   it.each(["Reserve a Tee Time","Reserve Tee Times","Tee Times","Book Your Tee Time","Find Tee Times","View Tee Times",
     "Online Tee Times"])("requires fresh named evidence behind %s",async label=>{
     const link=direct.replace("Book Tee Times",label);

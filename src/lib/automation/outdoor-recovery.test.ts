@@ -7,7 +7,7 @@ import { publicCatalogLink, publicBookingRedirect, namedPublicCalendar, facility
 import { publicClubCaddieHeading } from "@/lib/adapters/clubcaddie";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
 import { cpsCheck, cpsTimeout, reconcileCpsTimeout, readCpsBarrier, signedCpsBarrier } from "./outdoor-source-repair";
-import { outdoorVerificationGroups, pendingCpsAttempt } from "./outdoor-recovery";
+import { outdoorVerificationGroups, pendingCpsAttempt, recordSourceReview } from "./outdoor-recovery";
 
 it("attributes scheduled verification only to one successful child and its exact stopped search",()=>{
   const receipt={type:"outdoor-check-stopped",searchId:"c"+"a".repeat(24)};
@@ -19,6 +19,27 @@ it("attributes scheduled verification only to one successful child and its exact
   }
 });
 const now=Date.parse("2026-12-22T12:00Z");
+it.each([
+  ["COUNTY_BOOKING_404","VERIFY_REOPENED_COUNTY_PORTAL","RESEARCH_REQUIRED"],
+  ["COUNTY_PAGE_DENIED","VERIFY_REOPENED_COUNTY_PORTAL","CHECK_COURSE_IDENTITY"],
+  ["CITY_BOOKING_PAUSED","CHECK_CITY_REOPENING","RESEARCH_REQUIRED"],
+])("passes a confirmed reopening after %s to the next ordinary verifier once", (before,after,reason)=>{
+  const item={id:"a",name:"Town",cycle:1,website:"https://town.example/",family:"SOURCE_MISSING",detectedBookingUrl:null};
+  const report={id:"a",cycle:1,version:4,reason,urls:[],checked:new Date(now).toISOString()};
+  const [{fingerprint}]=chooseOutdoorWork([item],[report],{},"1",now);
+  const old=recordOutdoorAttempt(undefined,fingerprint,before,now);
+  const handoff=recordSourceReview(old,fingerprint,after,now+1000,true);
+  const [picked]=chooseOutdoorWork([item],[report],{a:handoff},"1",now+2000);
+  expect(picked.fingerprint).toBe(fingerprint);
+  expect(changedOutdoorSource(handoff,report)).toBe(false);
+  expect(unchangedOutdoorSource(handoff,handoff.outcome)).toBe(true);
+  expect(unchangedOutdoorSource(handoff,after,picked.fingerprint)).toBe(false);
+  expect(unchangedOutdoorSource(handoff,after,"different")).toBe(true);
+  expect(unchangedOutdoorSource(handoff,"COUNTY_PAGE_DENIED",picked.fingerprint)).toBe(true);
+  const attempted=recordSourceReview(handoff,picked.fingerprint,after,now+3000,false);
+  expect(chooseOutdoorWork([item],[report],{a:attempted},"1",now+4000)).toEqual([]);
+  expect(recordSourceReview(attempted,fingerprint,after,now+5000,true).fingerprint).toBe(fingerprint);
+});
 it("backs off unchanged failures while fresh changed source evidence bypasses the delay once",()=>{
   const item={id:"a",name:"Town",cycle:1,website:"https://town.example/",family:"SOURCE_MISSING",detectedBookingUrl:null};
   const report={id:"a",cycle:1,version:4,reason:"CHECK_COURSE_IDENTITY",urls:["https://town.cps.golf/"],checked:new Date(now).toISOString()};

@@ -123,7 +123,7 @@ it("separates the original schedule from earlier outside rechecks with one repor
 it("groups current original watches by what golfers can check and keeps other venues separate",async()=>{
   vi.useFakeTimers({toFake:["Date"]}).setSystemTime(now);
   const row=originalReport();
-  const groups=["online","empty","offline","limited","listing","openings","empty"] as const;
+  const groups=["online","empty","offline","seasonal","listing","openings","empty","otherTimes","prompt","private"] as const;
   const list=groups.map((lookupGroup,i)=>{
     const item=watched(i+1,"Course "+(i+1),90-i*5);
     return {...item,sourceWatch:{...item.sourceWatch,lookupGroup}};
@@ -133,16 +133,19 @@ it("groups current original watches by what golfers can check and keeps other ve
   row.audit.watchedLimits=list.map(r=>"outdoor-source-observation-v1-"+r.courseId+"-"+(+prior));
   report.mockClear().mockResolvedValueOnce(row);
   await show({},"responder",[...list,watched(28,"Separate course",10)]);
-  expect(screen.getByText("Original outdoor courses · 7")).toBeTruthy();
+  expect(screen.getByText("Original outdoor courses · 10")).toBeTruthy();
+  expect(screen.getByText(/6 responder folders · 0 cleaned in 24h/)).toBeTruthy();
   const sections=[...document.querySelectorAll(".ops-rechecks details")];
   expect(sections.map(d=>d.querySelector("strong")?.textContent)).toEqual([
-    "Openings to verify · 1","Online access unverified · 1","No matching times · 2",
-    "Phone or walk-in · 1","Season or access limits · 1","Listing needs confirmation · 1","Other courses · 1",
+    "Openings to verify · 1","Times for other groups or hours · 1","Online access unverified · 1",
+    "Sign-in or email prompt · 1","No matching times · 2","Phone or walk-in · 1",
+    "Seasonal or booking pause · 1","Private club or resident association · 1","Listing needs confirmation · 1","Other courses · 1",
   ]);
-  expect(sections[2].querySelector("summary")?.textContent).toContain("4:00 PM");
-  expect([...sections[2].querySelectorAll("a")].map(a=>a.textContent)).toEqual(["Course 7","Course 2"]);
-  expect(sections[6].querySelector("a")?.textContent).toBe("Separate course");
-  expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(8);
+  expect(sections.every(section=>!section.hasAttribute("open"))).toBe(true);
+  expect(sections[4].querySelector("summary")?.textContent).toContain("4:00 PM");
+  expect([...sections[4].querySelectorAll("a")].map(a=>a.textContent)).toEqual(["Course 7","Course 2"]);
+  expect(sections[9].querySelector("a")?.textContent).toBe("Separate course");
+  expect(document.querySelectorAll(".ops-rechecks a")).toHaveLength(11);
   expect(report).toHaveBeenCalledOnce();
 });
 

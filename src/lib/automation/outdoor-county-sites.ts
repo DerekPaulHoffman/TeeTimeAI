@@ -1,5 +1,6 @@
 // Public links identify a shared county booking service. They never establish
 // a usable tee sheet or make one course's page evidence for another course.
+export const countyPortalUrl="https://spokanecounty.szenconnect.com/";
 export const countySites=[
   {name:"Latah Creek Golf Course",address:"2210 E Hangman Valley Rd, Spokane, WA 99223, USA",
     page:"https://www.spokanecounty.gov/1141/Latah-Creek",former:"https://www.spokanecounty.org/1141/Hangman-Valley"},
