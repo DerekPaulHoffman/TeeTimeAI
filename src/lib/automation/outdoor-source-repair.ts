@@ -6,6 +6,8 @@ import { localReaderResultSchema } from "../local-reader/contracts";
 import { getLocalReaderCourseKey, isDynamicCpsCourseKey } from "../local-reader/course-key";
 import { createLocalReaderCourseVerificationKey } from "../local-reader/course-verification-key";
 import { cpsSearchRoot } from "./outdoor-cps-link";
+import { signedCpsCalendar } from "./outdoor-cps-proof";
+import type { Attempt } from "./outdoor-recovery";
 import { z } from "zod";
 
 type Candidate = OutdoorPlaceIdentity & {
@@ -179,16 +181,34 @@ export function signedCpsBarrier(venue:{id:string;family:string;detectedBookingU
 // Read the database clock after loading the signed result. A desktop clock
 // behind the server can otherwise make a newly committed result look future
 // dated. Never extend a lease or relax the expiry check to compensate.
+async function cpsReadTime(db:Pick<PrismaClient,"$queryRaw">) {
+  const [clock]=await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]);
+  if(clock?.now instanceof Date && Number.isFinite(+clock.now))return clock.now;
+}
+
 export async function readCpsBarrier(db:Pick<PrismaClient,"$queryRaw">,
     venue:Parameters<typeof signedCpsBarrier>[0],job:Parameters<typeof signedCpsBarrier>[1],
     check:CpsCheck,before:Date) {
-  const [clock]=await db.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`.catch(()=>[]);
-  if(!(clock?.now instanceof Date) || !Number.isFinite(+clock.now)) return;
-  const reason=signedCpsBarrier(venue,job,check,before,clock.now);
-  if(reason) return {reason,checked:+clock.now} as const;
+  const now=await cpsReadTime(db);
+  if(!now)return;
+  const reason=signedCpsBarrier(venue,job,check,before,now);
+  if(reason)return {reason,checked:+now} as const;
 }
 
-export async function reconcileCpsTimeout(db:Pick<PrismaClient,"$queryRaw"|"localReaderJob">,
+// The parent can forward a job identity, never a calendar result. A reused
+// verification key may now point to a completely different request.
+export function readCpsTimeouts(raw:string|undefined,selected:readonly string[]) {
+  const pending=new Map<string,CpsTimeout>();
+  if(!raw)return pending;
+  if(raw.length>6000)throw Error("Oversized calendar review");
+  for(const row of z.array(cpsTimeout).max(5).parse(JSON.parse(raw))) {
+    if(!selected.includes(row.courseId) || pending.has(row.courseId))throw Error("Calendar selection changed");
+    pending.set(row.courseId,row);
+  }
+  return pending;
+}
+
+async function newestCpsJob(db:Pick<Prisma.TransactionClient,"localReaderJob">,
     venue:Parameters<typeof signedCpsBarrier>[0], receipt:CpsTimeout, before:Date) {
   const key=venue.detectedBookingUrl && getLocalReaderCourseKey(venue.detectedBookingUrl);
   if(venue.family!=="CPS" || !key || !isDynamicCpsCourseKey(key) ||
@@ -207,6 +227,48 @@ export async function reconcileCpsTimeout(db:Pick<PrismaClient,"$queryRaw"|"loca
       job.verificationKey!==createLocalReaderCourseVerificationKey(venue.id,receipt.targetDate,2) ||
       job.requiredCapabilityKey!=="CPS_RENDERED" || job.requiredParserVersion!==1 ||
       job.bookingUrl!==venue.detectedBookingUrl+"onlineresweb/search-teetime")return;
+  return job;
+}
+
+// A timeout may finish while the parent is busy with another course.
+// Validate again after the official link check and inside the transaction.
+export async function lateCpsCalendar(db:Pick<Prisma.TransactionClient,"localReaderJob">,
+    venue:Parameters<typeof signedCpsBarrier>[0] & {name:string}, receipt:CpsTimeout, day:string, now:Date) {
+  if(day!==receipt.targetDate || !(receipt.created<=+now && +now-receipt.since<=15*60000))return;
+  const since=new Date(receipt.since);
+  const job=await newestCpsJob(db,venue,receipt,since);
+  if(job && signedCpsCalendar(venue,job,day,since,now))return job;
+}
+
+// A verified answer can interrupt only its own cooldown. Preserve the
+// original ledger until the child finishes, including on a failed lookup.
+export async function returningCpsCalendars(db:Pick<Prisma.TransactionClient,"localReaderJob">,
+    courses:readonly (Parameters<typeof lateCpsCalendar>[1] & {lateRead:boolean})[],
+    prior:Record<string,Attempt>,now:Date) {
+  const returning=new Map<string,CpsTimeout>(),unread=new Set<string>();
+  const selectionPrior={...prior};
+  const day=new Date(+now+86400000).toISOString().slice(0,10);
+  for(const c of courses) {
+    if(!c.lateRead || c.family!=="CPS" || !prior[c.id]?.pendingCps)continue;
+    const row=cpsTimeout.safeParse(prior[c.id].pendingCps);
+    if(!row.success)continue;
+    try {
+      if(await lateCpsCalendar(db,c,row.data,day,now)) {
+        returning.set(c.id,row.data);
+        delete selectionPrior[c.id];
+      }
+    } catch {
+      unread.add(c.id);
+      console.warn("Late calendar lookup deferred for one course.");
+    }
+  }
+  return {returning,unread,selectionPrior};
+}
+
+export async function reconcileCpsTimeout(db:Pick<PrismaClient,"$queryRaw"|"localReaderJob">,
+    venue:Parameters<typeof signedCpsBarrier>[0] & {name?:string}, receipt:CpsTimeout, before:Date) {
+  const job=await newestCpsJob(db,venue,receipt,before);
+  if(!job)return;
   // A reset verification row can still carry the old JSON. Ignore it until
   // the current generation has its own completion and expiry.
   if((job.status==="PENDING" || job.status==="LEASED") && !job.completedAt && !job.resultExpiresAt &&
@@ -214,6 +276,10 @@ export async function reconcileCpsTimeout(db:Pick<PrismaClient,"$queryRaw"|"loca
     return {state:"pending"} as const;
   if(!job.claimedAt || job.claimedAt<job.createdAt || !job.completedAt || job.completedAt>=job.jobExpiresAt)return;
   const check:CpsCheck={...receipt,type:"cps-access-observation",observed:+job.claimedAt};
-  const barrier=await readCpsBarrier(db,venue,job,check,before);
-  if(barrier)return {state:"observed",...barrier,job:job.id,observed:+job.claimedAt,url:job.bookingUrl} as const;
+  const now=await cpsReadTime(db);
+  if(!now)return;
+  const reason=signedCpsBarrier(venue,job,check,before,now);
+  if(reason)return {state:"observed",reason,checked:+now,job:job.id,observed:+job.claimedAt,url:job.bookingUrl} as const;
+  if(venue.name && signedCpsCalendar({...venue,name:venue.name},job,receipt.targetDate,
+    new Date(receipt.since),now))return {state:"calendar"} as const;
 }

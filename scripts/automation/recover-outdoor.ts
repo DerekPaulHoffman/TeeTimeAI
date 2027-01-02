@@ -24,7 +24,7 @@ import {directoryFor} from "@/lib/local-reader/outdoor-directory";
 import {reviewedPublicCalendar} from "@/lib/automation/outdoor-public-calendar";
 import {currentOpeningSearches,dueOpeningChecks} from "@/lib/automation/outdoor-opening-check";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarRechecks,cityCalendarSweep,cityContact,cityPrimaryDate,cityOpeningNextTick,deferredCityTickets,
+import {cityCalendarRechecks,cityCalendarSweep,cityContact,cityPrimaryDate,cityReleaseToday,cityReleaseDeadline,deferredCityTickets,
   readCityAlternate,reviewCityAlternates,retryCityHandoff,saveCityObservation,signedCityConflicts,isolateSignedCityRetry,
   type CityAlternateReview,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
 import {confirmScheduledOpenings,openingMarkerId,openingProofId} from "@/lib/automation/outdoor-opening-proof";
@@ -40,7 +40,7 @@ import {calendarBuild,calendarVersion,outdoorReviewStrategy} from "@/lib/automat
 import {inspectOutdoorPlaceIdentity} from "@/lib/automation/outdoor-place-identity";
 import {recoverDirectoryWebsite} from "@/lib/automation/outdoor-directory-website";
 import {noteefyRechecks,noteefyNotice,readerResultTime,type NoteefyNotice} from "@/lib/automation/outdoor-noteefy-recheck";
-import {cpsCheck,cpsTimeout,reconcileCpsTimeout,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
+import {cpsCheck,cpsTimeout,returningCpsCalendars,reconcileCpsTimeout,readCpsBarrier,saveCorroboratedWebsite,type CpsCheck,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
 
 const dir = join(process.env.USERPROFILE!, ".codex","automations","tee-time-spot-course-support-responder");
 const read = (file:string) => readFileSync(join(dir,file),"utf8");
@@ -184,12 +184,17 @@ async function main() {
     if(data.length)await prisma.automationRun.createMany({skipDuplicates:true,data})
       .catch(()=>console.warn("Could not save signed calendar notices. Existing deadlines still apply."));
   }
-  const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !openings.some(o=>o.id===c.id) &&
+  // Give a completed preflight its remaining lifetime instead of resetting
+  // the same job when another rotation starts. A stale local marker or an
+  // unrelated success in the last hour cannot bypass the retry interval.
+  const {returning,unread,selectionPrior}=await returningCpsCalendars(prisma,
+    apply && process.env.SCHEDULED_VERIFICATION==="1" ? courses : [],prior,plannedAt);
+  const candidates=chooseOutdoorWork(courses.filter(c=>!c.notice && !unread.has(c.id) && !openings.some(o=>o.id===c.id) &&
     (!c.noteefyChallenge || noteefy.has(c.id))).map(c=>({...c,
     strategyVersion:outdoorReviewStrategy(c,prior[c.id],noteefy.has(c.id)),
-    priority:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
+    priority:returning.has(c.id)?-10:directoryFor(c)?-8:reviewedPublicCalendar(c)?-7:countyPortal(c)?-6:
     c.family==="TENFORE"?-5:(!c.website || ["www.tucsonestates.com","www.greensatlakeside.apartments",
-      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,prior,calendarBuild,+plannedAt,(id,attempt,next)=>{
+      "firstteegreatercharlotte.org"].includes(URL.canParse(c.website)?new URL(c.website).hostname:""))?-4:undefined})),research,selectionPrior,calendarBuild,+plannedAt,(id,attempt,next)=>{
       const c=courses.find(row=>row.id===id);
       if(!c || c.outdoor) return;
       const row=sourceWatchPlan({courseId:id,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,
@@ -286,10 +291,13 @@ async function main() {
     const dispatched=!reconfirm && scheduled ? cityTickets.filter(row=>batch.some(c=>c.id===row.id)) : [];
     const verificationEnv={...process.env};
     delete verificationEnv.GOOGLE_PLACES_API_KEY;
+    const timeouts=scheduled && !reconfirm && !confirming
+      ? batch.flatMap(row=>returning.get(row.id)??[]) : [];
     const child=spawn(process.execPath,["--import","tsx","scripts/automation/verify-outdoor.ts",
       "--responder","--rotation","--apply",...batch.map(c=>c.name)],{windowsHide:true,stdio:["inherit","inherit","inherit","ipc"],
       env:{...verificationEnv,OUTDOOR_RECOVERY_IDS:batch.map(c=>c.id).join(","),
         OUTDOOR_CITY_REVIEWS:dispatched.length?JSON.stringify(dispatched):"",
+        OUTDOOR_CPS_TIMEOUTS:timeouts.length?JSON.stringify(timeouts):"",
         OUTDOOR_OPENING_RELEASE:!reconfirm && scheduled ? runtime : "",
         OUTDOOR_ALTERNATE_OPENING:!reconfirm && scheduled && !confirming && batch.length===1
           ? alternate.get(batch[0].id)??"" : "",
@@ -385,7 +393,7 @@ async function main() {
   const citySweep=cityCalendarSweep();
   const secondDates:CityAlternateReview[]=[];
   const reviewWindows=new Map<string,Pick<CityTicket,"checked"|"next">>();
-  const incompleteDates=new Set<string>();
+  const incompleteDates=new Map<string,number|undefined>();
   const inspectSource=(venue:(typeof courses)[number])=>checkOutdoorSource(venue,()=>lookupVenue(venue),
     {countyRead,observe:source=>evidence.set(venue.id,source),
       unavailable:stage=>console.warn("Public source unconfirmed",stage)}).catch(()=>"SOURCE_UNAVAILABLE");
@@ -430,9 +438,10 @@ async function main() {
             };
             const now=new Date(),cityDate=cityPrimaryDate(now,contact);
             if(!cityDate) {
-              if(cityOpeningNextTick(now,contact)) {
+              const opens=cityReleaseToday(now,contact);
+              if(opens!==undefined) {
                 reviewWindows.set(c.id,proof);
-                incompleteDates.add(c.id);
+                incompleteDates.set(c.id,opens);
               }
               return;
             }
@@ -440,7 +449,7 @@ async function main() {
             await record(primary);
             if("timedOut" in primary && primary.timedOut) {
               reviewWindows.set(c.id,proof);
-              incompleteDates.add(c.id);
+              incompleteDates.set(c.id,undefined);
             }
             if(primary.status==="NO_OPENINGS") {
               reviewWindows.set(c.id,proof);
@@ -510,7 +519,7 @@ async function main() {
   }
   // Only a completed review can renew the directory cooldown. Carry over
   // uninspected courses just like overflow from the five-course limit.
-  for(const id of await reviewCityAlternates(secondDates,runnable.length>0,enabled,id=>incompleteDates.add(id)))
+  for(const id of await reviewCityAlternates(secondDates,runnable.length>0,enabled,(id,opens)=>incompleteDates.set(id,opens)))
     cityWaiting.add(id);
   for(const id of deferredCityTickets(cityTickets,runnable.length,new Date()))cityWaiting.add(id);
   runnable=runnable.filter(c=>!cityWaiting.has(c.id));
@@ -553,10 +562,12 @@ async function main() {
     // Both share the one retry with failed handoffs.
     const ticket=cityTickets.find(row=>row.id===c.id);
     const timing=incompleteDates.has(c.id)?reviewWindows.get(c.id):ticket;
-    const retry=retryCityHandoff(previous,timing,probes.length,status?.state,Date.now());
+    const opens=incompleteDates.get(c.id);
+    const retry=retryCityHandoff(previous,timing,probes.length,status?.state,Date.now(),opens);
     if(retry) {
       prior[c.id]=retry;
-      console.log(c.name,"Calendar check incomplete. A fresh review is due on the next rotation.");
+      console.log(c.name,opens===undefined ? "Calendar check incomplete. A fresh review is due on the next rotation."
+        : "Calendar release pending. The responder will recheck the current booking window.");
       continue;
     }
     const venue=courses.find(v=>v.id===c.id);
@@ -597,9 +608,9 @@ async function main() {
     const delayed=confirming ? arrived.get(c.id) :
       !probes.length && !candidateFailed && venue && check?.type==="cps-access-timeout"
         ? await reconcileCpsTimeout(prisma,venue,check,before).catch(()=>undefined) : undefined;
-    if(delayed?.state==="pending" && check?.type==="cps-access-timeout") {
+    if((delayed?.state==="pending" || delayed?.state==="calendar") && check?.type==="cps-access-timeout") {
       prior[c.id]=pendingCpsAttempt(c.fingerprint,Date.now(),check,refreshes.length?previous:undefined);
-      console.log(c.name,"Awaiting the original browser result");
+      console.log(c.name,delayed.state==="calendar"?"Browser result ready for independent checks":"Awaiting the original browser result");
       continue;
     }
     if(delayed?.state==="observed") {
@@ -689,7 +700,10 @@ async function main() {
       ? {...source,calendar:cityRechecks.calendar(ticket)} : source;
     const directoryStamp=observed?.kind==="directoryProbe"?directoryCheckedAt:
       observed?.kind==="directory" || observed?.kind==="directoryDenied" || observed?.kind==="directoryAccessNotice" ? observed.observed : undefined;
-    const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen);
+    const release=opens!==undefined && observed?.kind==="directoryAccessNotice" && outcome===observed.reason &&
+      status?.state==="ENGINEERING_VERIFICATION_NEEDED" && !probes.length && !candidateFailed
+      ? cityReleaseDeadline(opens,observed.observed,Date.now()) : undefined;
+    const attempt=recordSourceReview(previous,c.fingerprint,outcome,directoryStamp??barrierChecked??Date.now(),confirming,reopen??release);
     let saved=false;
     if(venue && observed && observed.reason===outcome && !probes.length && !candidateFailed &&
         process.env.SCHEDULED_VERIFICATION==="1" && enabled() && runtime===git("rev-parse","HEAD")) {

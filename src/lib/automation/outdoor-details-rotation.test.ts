@@ -11,7 +11,7 @@ const {db,tx,queue,read,page,id,name}=vi.hoisted(()=>{
     localReaderJob:{findFirst:vi.fn()},user:{upsert:vi.fn()},teeSearch:{count:vi.fn(),create:vi.fn()},
   };
   const db={$queryRaw:vi.fn(),teeSearch:{count:vi.fn()},courseOffering:{findMany:vi.fn()},
-    course:tx.course,courseMonitoringEvent:tx.courseMonitoringEvent,automationRun:tx.automationRun,
+    course:tx.course,courseMonitoringEvent:tx.courseMonitoringEvent,automationRun:tx.automationRun,localReaderJob:{findFirst:vi.fn()},
     $transaction:vi.fn((op:(t:typeof tx)=>Promise<unknown>)=>op(tx))};
   return {db,tx,queue:vi.fn(),read:vi.fn(),page:vi.fn(),id:"c"+"p".repeat(24),name:"Parkland Golf Course"};
 });
@@ -79,6 +79,53 @@ afterEach(()=>{process.argv=argv;vi.useRealTimers();vi.unstubAllGlobals();vi.uns
 const login="https://www.driverpos.io/abc/sign-in";
 const old={...c,family:"www.driverpos.io",detectedBookingUrl:login,bookingMethod:"PUBLIC_ONLINE",automationEligibility:"NEEDS_REVIEW"};
 const tenant="https://parkland.cps.golf/",instructions=website+"Tee%20Times.html";
+it.each(["ready","changed link","replaced job","expired in transaction","new incident"])(
+  "handles an original timed-out CPS check without resetting the browser job when %s",async mode=>{
+    const send=process.send;
+    process.send=vi.fn(()=>true);
+    try {
+      const {verifyOutdoor}=await import("../../../scripts/automation/verify-outdoor");
+      const candidate={...c,family:"CPS",detectedBookingUrl:tenant,loginReview:false,cpsReview:false,
+        humanReviewReason:"OTHER_TECHNICAL_LIMITATION",automationEligibility:"NEEDS_REVIEW"};
+      const createdAt=new Date(+now-600000),claimedAt=new Date(+createdAt+96000);
+      const key="cps:parkland.cps.golf",url=getLocalReaderJobUrl(key,day,2,tenant);
+      const late={...job,courseKey:key,bookingUrl:url,createdAt,claimedAt,completedAt:new Date(+createdAt+101000),
+        readerVersion:"cps-rendered-v2",requiredCapabilityKey:"CPS_RENDERED",scheduleVersion:null,leaseToken:null,
+        leaseExpiresAt:null,jobExpiresAt:new Date(+createdAt+300000),resultExpiresAt:new Date(+now+101000),
+        result:{...job.result,courseKey:key,observedAt:claimedAt.toISOString(),pageUrl:url,readerVersion:"cps-rendered-v2"}};
+      vi.stubEnv("OUTDOOR_OPENING_RELEASE","f".repeat(40));
+      vi.stubEnv("OUTDOOR_CPS_TIMEOUTS",JSON.stringify([{type:"cps-access-timeout",courseId:id,jobId:late.id,
+        targetDate:day,created:+createdAt,since:+createdAt,incidentId:c.incidentId,cycle:c.cycle,revision:c.revision,updated:+c.updatedAt}]));
+      const link=mode==="changed link"?"https://elsewhere.cps.golf/":tenant;
+      page.mockResolvedValue({finalUrl:website,html:'<h1>Parkland Golf Club</h1><a href="'+link+'">Book a Tee Time</a>'});
+      db.$queryRaw.mockResolvedValue([candidate]);
+      tx.$queryRaw.mockResolvedValue([mode==="new incident"?{...candidate,revision:5}:candidate]);
+      db.localReaderJob.findFirst.mockResolvedValue(late);
+      tx.localReaderJob.findFirst.mockResolvedValue({...late,
+        ...(mode==="replaced job"?{createdAt:new Date(+createdAt+1)}:{}),
+        ...(mode==="expired in transaction"?{resultExpiresAt:now}:{})});
+      tx.courseSupportIncident.findUnique.mockResolvedValue({id:c.incidentId,courseId:id,status:"NEEDS_HUMAN",
+        cycle:c.cycle,revision:c.revision,humanReviewReason:candidate.humanReviewReason,failureClass:"MISSING_METADATA"});
+      if(mode==="ready") {
+        await expect(verifyOutdoor()).rejects.toThrow("Test boundary");
+        expect(tx.teeSearch.create.mock.calls[0][0].data).toMatchObject({trafficClass:"TEST",syntheticMultiCycle:true,
+          date:new Date(day+"T00:00:00Z"),additionalEmails:[]});
+        expect(tx.courseMonitoringStatus.update.mock.calls[0][0].data.state).toBe("AUTO_INVESTIGATING");
+      } else {
+        if(mode==="changed link")await expect(verifyOutdoor()).resolves.toBeUndefined();
+        else await expect(verifyOutdoor()).rejects.toThrow("No eligible responder courses remain");
+        expect(tx.teeSearch.create).not.toHaveBeenCalled();
+        expect(tx.course.update).not.toHaveBeenCalled();
+        expect(tx.courseSupportIncident.update).not.toHaveBeenCalled();
+      }
+      expect(queue).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    } finally {
+      if(send)process.send=send;
+      else delete process.send;
+    }
+  });
 function scheduled(reader:"details"|"instructions") {
   const url=reader==="details"?calendar:tenant;
   const course={...(reader==="details"?old:c),incidentStatus:"AUTO_INVESTIGATING",humanReviewReason:null};

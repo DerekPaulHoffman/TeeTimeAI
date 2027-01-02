@@ -8,6 +8,7 @@ import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/revie
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
 import { detachedCpsReview, missingCpsReview } from "@/lib/automation/outdoor-cps-calendar";
 import { signedCpsCalendar } from "@/lib/automation/outdoor-cps-proof";
+import {lateCpsCalendar,readCpsTimeouts,type CpsTimeout} from "@/lib/automation/outdoor-source-repair";
 import { confirmedCpsLink, cpsSearchRoot, discoveredCpsCalendar } from "@/lib/automation/outdoor-cps-link";
 import { stopOutdoorVerification } from "@/lib/searches/email-actions";
 import { loadCoverage } from "@/lib/operator/coverage";
@@ -448,6 +449,9 @@ export async function verifyOutdoor() {
   const reviews=cityTickets(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1"
     ? process.env.OUTDOOR_CITY_REVIEWS : undefined,selected);
   const cityDateOverride=cityBatchAlternate(reviews,selected,now);
+  const timedOut=readCpsTimeouts(apply && rotation && responder && process.send && process.env.SCHEDULED_VERIFICATION==="1" &&
+    !process.env.OUTDOOR_INTERRUPTED_RELEASE && /^[a-f0-9]{40}$/.test(process.env.OUTDOOR_OPENING_RELEASE??"")
+    ? process.env.OUTDOOR_CPS_TIMEOUTS : undefined,selected);
   const citySweep=cityCalendarSweep();
   const publicReads=new Map<string,{candidate:CalendarCandidate;
     sheet:NonNullable<Awaited<ReturnType<typeof readCandidateCalendar>>>["sheet"]|NonNullable<ReturnType<typeof countyTeeQuestRead>>;
@@ -482,7 +486,7 @@ export async function verifyOutdoor() {
   if(alternate==="defer" || (alternateSignal && alternate?.observedAt!==alternateSignal))
     throw Error("The scheduled alternate calendar check is no longer current");
   for(const c of openingChecks) if(names.includes(c.name)) approved.add(c.id);
-  const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string; cpsReview?:boolean }>();
+  const dated = new Map<string, { id:string; url:string; since:Date; revision:number; updatedAt:Date; cycle:number; incidentId:string; cpsReview?:boolean; timeout?:CpsTimeout }>();
   const since = new Date(+now - 7 * 86400000);
   const rounds = new Map<string, Awaited<ReturnType<typeof reviewedCalendars>>[number]>();
   const proofs = new Map<string, Awaited<ReturnType<typeof proveRound>>>();
@@ -762,6 +766,15 @@ export async function verifyOutdoor() {
           const since = new Date();
           // A signed result can arrive between rotations. Preserve that evidence instead
           // of resetting the verification row. Recheck it in the write transaction.
+          const timeout=timedOut.get(c.id);
+          if(timeout) {
+            const late=c.family==="CPS" && bookingUrl===c.detectedBookingUrl && !namedPages.has(c.id) &&
+              await lateCpsCalendar(prisma,c,timeout,targetDate,since);
+            if(!late || late.bookingUrl!==url)throw Error("Late calendar changed");
+            dated.set(c.id,{id:late.id,url,since:new Date(timeout.since),revision:c.revision,
+              updatedAt:c.updatedAt,cycle:c.cycle,incidentId:c.incidentId,cpsReview:c.cpsReview,timeout});
+            return;
+          }
           if(exact===bookingUrl && isPublicSheet(key)) {
             const receipt=await prisma.localReaderJob.findFirst({where:{
               courseId:c.id,courseKey:key,purpose:"COURSE_VERIFICATION",bookingUrl:url,targetDate,
@@ -1334,7 +1347,9 @@ export async function verifyOutdoor() {
               courses.splice(i,1);
               continue;
             }
-            const job = await tx.localReaderJob.findFirst({where:{
+            const job = receipt.timeout
+              ? await lateCpsCalendar(tx,candidate,receipt.timeout,date.toISOString().slice(0,10),createdAt)
+              : await tx.localReaderJob.findFirst({where:{
               id:receipt.id, courseId:candidate.id, bookingUrl:receipt.url, purpose:"COURSE_VERIFICATION",
               status:"COMPLETED", deviceId:{not:null}, teeSearchId:null, players:2,
               claimedAt:{gte:receipt.since},resultExpiresAt:{gt:new Date()},targetDate:date.toISOString().slice(0,10)

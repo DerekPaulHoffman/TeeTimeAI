@@ -1,9 +1,9 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
 import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlternateDate,cityBatchAlternate,readCityAlternate,
-  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick,cityCalendarRechecks,signedCityOpening,
+  reviewCityAlternates,deferredCityTickets,cityReleaseToday,cityReleaseDeadline,cityCalendarRechecks,signedCityOpening,
   signedCityDayCurrent,signedCityBatchDate,cityFacilityPrefix,signedCityConflicts} from "./outdoor-city-calendar";
-import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch,outdoorRetryDelay} from "./outdoor-recovery";
+import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch,outdoorRetryDelay,recordSourceReview} from "./outdoor-recovery";
 import {currentSourceWatch} from "./outdoor-watch";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
 import {restartBatchDate,restartHasOpenings} from "./outdoor-calendar-restart";
@@ -443,14 +443,59 @@ it("keeps a single city on the same day across UTC midnight and stops across loc
   expect(()=>plan(new Date(primary.readAt+5000))).toThrow();
 });
 
-it("keeps a newly opening day due only when it will be released on the next rotation",()=>{
+it("waits for the latest applicable release on the same local day, even beyond the next rotation",()=>{
   const window={...contact,bookingWindowDaysAhead:1,bookingReleaseTimeLocal:"06:00"};
-  expect(cityOpeningNextTick(new Date("2027-01-01T11:50Z"),window)).toBe(true);
-  expect(cityOpeningNextTick(new Date("2027-01-01T11:49Z"),window)).toBe(false);
-  expect(cityOpeningNextTick(new Date("2027-01-01T12:00Z"),window)).toBe(false);
+  const opens=Date.parse("2027-01-01T12:00Z"), at=new Date("2027-01-01T11:49Z");
+  expect(cityReleaseToday(at,window)).toBe(opens);
+  expect(cityReleaseToday(new Date("2027-01-01T11:50Z"),window)).toBe(opens);
+  expect(cityReleaseToday(new Date(opens),window)).toBeUndefined();
+  expect(cityPrimaryDate(at,window)).toBeNull();
+  expect(cityPrimaryDate(new Date(opens),window)).toEqual(day);
+  const offering={kind:"OUTDOOR",bookingWindowDaysAhead:1,bookingReleaseTimeLocal:"07:15"};
+  expect(cityReleaseToday(at,{...window,offerings:[offering]})).toBe(opens+75*60000);
+  expect(cityReleaseToday(new Date("2027-01-01T23:59Z"),{...window,bookingReleaseTimeLocal:"19:00"}))
+    .toBe(Date.parse("2027-01-02T01:00Z"));
+  for(const c of [contact,{...window,bookingReleaseTimeLocal:"invalid"},{...window,offerings:[]},
+    {...window,offerings:[offering,offering]},{...window,offerings:[{...offering,kind:"SIMULATOR"}]},
+    {...window,bookingWindowDaysAhead:0},{...window,observedInventoryHorizonDaysAhead:0,
+      observedInventoryHorizonConfidence:0.8,observedInventoryHorizonSampleCount:3}])
+    expect(cityReleaseToday(at,c)).toBeUndefined();
 });
 
-it("keeps a second date opening next rotation due without reading early or holding up siblings",async({onTestFinished})=>{
+it("preserves the old signed deadline and waits to retry until the published release",()=>{
+  const at=Date.parse("2027-01-01T11:49Z"), release=Date.parse("2027-01-01T12:00Z");
+  const checked=at-23.5*3600000,proof={checked,next:checked+86400000};
+  const prior={fingerprint:"city",sourceReview:1 as const,checked,outcome:"DIRECTORY_ACCESS_NOTICE",unchangedAttempts:3};
+  const state="ENGINEERING_VERIFICATION_NEEDED";
+  const retry=retryCityHandoff(prior,proof,0,state,at,release)!;
+  expect(retry).toEqual({...prior,cityRetry:1,reviewRetryAt:release});
+  expect(checked+outdoorRetryDelay(retry)).toBe(proof.next);
+  expect(sourceReviewDue(retry,proof.next,release-1)).toBe(false);
+  expect(sourceReviewDue(retry,proof.next,release)).toBe(true);
+  expect(retryCityHandoff(retry,proof,0,state,release,release)).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,1,state,at,release)).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,0,"HEALTHY",at,release)).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,0,state,at,Date.parse("2027-01-02T06:00Z"))).toBeUndefined();
+  expect(retryCityHandoff(prior,proof,0,state,at,proof.next+60000)).toBeUndefined();
+});
+
+it("bounds a fresh observation by today's release and the one-hour directory spacing",()=>{
+  const at=Date.parse("2027-01-01T11:49Z"),soon=at+11*60000,later=at+3*3600000;
+  const observed=at-60000;
+  expect(cityReleaseDeadline(soon,observed,at)).toBe(observed+3600000);
+  expect(cityReleaseDeadline(later,observed,at)).toBe(later);
+  const attempt=recordSourceReview(undefined,"city","DIRECTORY_ACCESS_NOTICE",observed,false,
+    cityReleaseDeadline(later,observed,at));
+  expect(attempt.checked+outdoorRetryDelay(attempt)).toBe(later);
+  expect(cityReleaseDeadline(at+10*3600000,observed,at)).toBe(at+10*3600000);
+  expect(cityReleaseDeadline(later,at+1,at)).toBeUndefined();
+  const midnight=Date.parse("2027-01-02T06:00Z");
+  expect(cityReleaseDeadline(midnight,observed,at)).toBeUndefined();
+  expect(cityReleaseDeadline(midnight-1,midnight-1800000,midnight-60000)).toBeUndefined();
+  expect(cityReleaseDeadline(midnight-1,midnight-1800000,midnight)).toBeUndefined();
+});
+
+it("schedules a second date's same-day release without reading early or holding up siblings",async({onTestFinished})=>{
   vi.useFakeTimers({toFake:["Date"]});
   onTestFinished(()=>{vi.useRealTimers();});
   const next=vi.fn(), read=vi.fn(async()=>"OPENINGS" as const);
@@ -465,14 +510,15 @@ it("keeps a second date opening next rotation due without reading early or holdi
   for(const stamp of ["11:49","11:50","12:00"]) {
     vi.setSystemTime(new Date("2027-01-01T"+stamp+"Z"));
     expect(await reviewCityAlternates(reviews,false,()=>true,next)).toEqual([]);
-    expect(next.mock.calls).toEqual(stamp==="11:49"?[]:[["soon"]]);
+    expect(next.mock.calls).toEqual(stamp==="12:00"?[]:[["soon",Date.parse("2027-01-01T12:00Z")]]);
+    next.mockClear();
     expect(read).toHaveBeenCalledTimes(stamp==="12:00"?1:0);
   }
   expect(sibling).toHaveBeenCalledTimes(3);
   vi.setSystemTime(new Date("2027-01-02T05:56Z"));
   await reviewCityAlternates([{...item,contact:{...window,bookingReleaseTimeLocal:"00:00",bookingWindowDaysAhead:1}}],
     false,()=>true,next);
-  expect(next).toHaveBeenCalledOnce();
+  expect(next).not.toHaveBeenCalled();
   expect(read).toHaveBeenCalledOnce();
 });
 

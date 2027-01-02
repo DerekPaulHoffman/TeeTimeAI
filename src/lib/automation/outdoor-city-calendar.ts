@@ -98,38 +98,61 @@ export function cityPrimaryDate(at:Date,contact:CityWindows) {
   return releasedOutdoorDate(cityTomorrow(at),at,contact,zone);
 }
 
-export function cityOpeningNextTick(at:Date,contact:CityWindows) {
-  const next=new Date(+at+600000);
-  return cityTomorrow(at)===cityTomorrow(next) && !cityPrimaryDate(at,contact) && !!cityPrimaryDate(next,contact);
-}
-
 export function cityAlternateDate(emptyDay:string,at:Date,contact:CityWindows) {
   return emptyDay===cityTomorrow(at) ? releasedOutdoorDate(addIsoDateDays(emptyDay,1),at,contact,zone) : null;
 }
 
-export function releasedOutdoorDate(day:string,at:Date,contact:CityWindows,timeZone:string) {
+function outdoorReleaseAt(day:string,contact:CityWindows,timeZone:string) {
   if(contact.offerings.length!==1 || contact.offerings[0].kind!=="OUTDOOR")return null;
   const observed=getObservedInventoryReleaseForTargetDate(day,{...contact,timeZone});
-  if(observed && +observed.opensAt>+at)return null;
+  let opens=observed ? +observed.opensAt : 0;
   for(const limits of [contact,contact.offerings[0]]) {
     if(limits.bookingWindowDaysAhead===null && limits.bookingReleaseTimeLocal===null)continue;
     const window=getBookingWindowForTargetDate(day,{...limits,timeZone});
-    if(!window || +window.opensAt>+at || (limits.bookingReleaseTimeLocal!==null && !window.exactTime))return null;
+    if(!window || (limits.bookingReleaseTimeLocal!==null && !window.exactTime))return null;
+    opens=Math.max(opens,+window.opensAt);
   }
-  return new Date(day+"T00:00:00Z");
+  return opens;
+}
+
+export function releasedOutdoorDate(day:string,at:Date,contact:CityWindows,timeZone:string) {
+  const opens=outdoorReleaseAt(day,contact,timeZone);
+  return opens!==null && opens<=+at ? new Date(day+"T00:00:00Z") : null;
+}
+
+// Keep only a wake-up time. Both dates, the venue and the booking limits
+// must be established again on the next sweep, including across UTC midnight.
+export function cityReleaseToday(at:Date,contact:CityWindows,emptyDay?:string) {
+  const tomorrow=cityTomorrow(at);
+  if(emptyDay!==undefined && (emptyDay!==tomorrow || !cityPrimaryDate(at,contact)))return;
+  const opens=outdoorReleaseAt(emptyDay===undefined ? tomorrow : addIsoDateDays(tomorrow,1),contact,zone);
+  if(opens!==null && opens>+at && cityTomorrow(new Date(opens))===tomorrow)return opens;
+}
+
+// If the old observation expires before a later release, a new signed
+// directory response must still be at least an hour after this one.
+export function cityReleaseDeadline(opens:number,observed:number,now:number) {
+  if(!(observed<=now && observed<opens && Number.isSafeInteger(opens) && opens<=now+25*3600000))return;
+  const tomorrow=cityTomorrow(new Date(now));
+  if(cityTomorrow(new Date(opens))!==tomorrow)return;
+  const deadline=Math.max(opens,observed+3600000);
+  if(cityTomorrow(new Date(deadline))===tomorrow)return deadline;
 }
 
 // A child can finish without accepting a particular course (even if it
 // produced a search for a sibling). Allow one new read on the next tick.
 // Preserve the old watch's check time and deadline, never extend them.
 export function retryCityHandoff(previous:Attempt|undefined,proof:Pick<CityTicket,"checked"|"next">|undefined,
-    probeCount:number,state:string|undefined,now:number):Attempt|undefined {
+    probeCount:number,state:string|undefined,now:number,opens?:number):Attempt|undefined {
   if(!proof || probeCount || state!=="ENGINEERING_VERIFICATION_NEEDED" ||
       previous?.sourceReview!==1 || previous.outcome!=="DIRECTORY_ACCESS_NOTICE" ||
       previous.checked!==proof.checked || previous.cityRetry || !(proof.checked<=now && proof.checked<proof.next))return;
-  // An expired observation stays expired. The ordinary queue will select
-  // it for one fresh read, without ever displaying it as a current watch.
-  return {...previous,cityRetry:1,reviewRetryAt:Math.min(proof.next,now+300000)};
+  // Preserve the ordinary next-tick retry for an imminent release. A later
+  // release beyond the signed expiry needs a fresh observation instead.
+  if(opens!==undefined && (!Number.isSafeInteger(opens) || opens<=proof.checked || opens>now+25*3600000 ||
+      cityTomorrow(new Date(opens))!==cityTomorrow(new Date(now)) ||
+      (opens>proof.next && opens>now+600000)))return;
+  return {...previous,cityRetry:1,reviewRetryAt:Math.min(proof.next,opens??now+300000)};
 }
 
 const observationVersion="outdoor-city-calendar-v1";
@@ -277,17 +300,15 @@ export type CityAlternateReview={
 // ticket write by itself does not occupy that batch. Never carry a ticket,
 // a provider response, or permission to read across rotations.
 export async function reviewCityAlternates(reviews:CityAlternateReview[],primaryScheduled:boolean,
-    enabled:()=>boolean,onIncomplete?:(id:string)=>void) {
+    enabled:()=>boolean,onIncomplete?:(id:string,opens?:number)=>void) {
   const pending:string[]=[];
   if(!reviews.length)return pending;
   const deadline=AbortSignal.timeout(20000);
   for(const review of reviews) {
     const now=new Date();
     if(!cityAlternateDate(review.emptyDay,now,review.contact)) {
-      // Share the existing single retry with first-day releases and timeouts.
-      // Never read early or carry an empty result over local midnight.
-      if(cityAlternateDate(review.emptyDay,new Date(+now+600000),review.contact))
-        onIncomplete?.(review.id);
+      const opens=cityReleaseToday(now,review.contact,review.emptyDay);
+      if(opens!==undefined)onIncomplete?.(review.id,opens);
       continue;
     }
     if(primaryScheduled || deadline.aborted || !enabled()) {
