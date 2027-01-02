@@ -5,6 +5,7 @@ import {assertDirectory} from "../local-reader/outdoor-directory";
 import {checkOutdoorSource,outdoorReadTarget} from "./outdoor-followup";
 import {followOutdoorSourceHints,outdoorSourceHints} from "./outdoor-source-report";
 import {outdoorEvidenceKey,outdoorReviewLeads} from "./outdoor-review-leads";
+import {fetchCourseTeeSheet} from "./course-provider-read";
 
 const inspectClub=vi.hoisted(()=>vi.fn());
 vi.mock("../course-discovery/chronogolf-executor",()=>({inspectChronogolf:inspectClub}));
@@ -595,6 +596,74 @@ it("corroborates the exact public provider identity before trying a dated read",
   for(const url of [calendar.replace("omaha.","omaha.invalid/"),calendar+"&course=2",calendar.split("?")[0]])
     expect(await cityPublicCalendar(city,url,request)).toBeNull();
   expect(request).toHaveBeenCalledTimes(1);
+});
+it("keeps the same Omaha facility and provider course through a signed link, an extra ZIP digit and dated reads",async({onTestFinished})=>{
+  const course={...scheduled,id:"c"+"a".repeat(24)};
+  const url="https://city-of-omaha.book.teeitup.com/?course=41";
+  const record={...job,result:{...source,bookingLinks:[{name:"Knolls",url}]}};
+  const identity={...course,supportIncident:{cycle:course.cycle}};
+  const roster=[{...course,sourceWebsite:course.website}];
+  const leads=await cityReviewLeads({...db(record),course:{findMany:async()=>[identity]}} as unknown as Store,roster,now);
+  expect(leads).toMatchObject([{id:course.id,cycle:course.cycle,url}]);
+  const {store,event}=scheduledReview(course,url);
+  const contact={phone:"(402) 555-0101",latitude:41.3,longitude:-96.1};
+  const findFirst=vi.fn(async(args:{select:{phone?:boolean}})=>args.select.phone ? contact : store.course.findFirst());
+  const client={...store,...db(record),course:{findFirst}} as unknown as Store;
+  const provider={id:41,courseId:"a".repeat(24),name:course.name,timeZone:course.timeZone,isSimulator:false,
+    address:"11630 Sahler St. , Omaha, NE 681634, US",phone:"+14025550101",location:[-96.1002,41.301],
+    locality:"Omaha",region:"NE",country:"US"};
+  const day=new Date("2027-01-02T00:00:00Z");
+  const inventory={courseId:provider.courseId,teetimes:[{courseId:provider.courseId,teetime:"2027-01-02T16:00:00Z",
+    rates:[{allowedPlayers:[1,2,3,4],holes:18}]}]};
+  const request=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    expect(init).toMatchObject({redirect:"error",credentials:"omit",cache:"no-store"});
+    const target=new URL(String(input));
+    expect(target.origin).toBe("https://phx-api-be-east-1b.kenna.io");
+    if(target.pathname==="/alias/city-of-omaha/facilities")return Response.json([provider]);
+    expect(target.pathname).toBe("/v2/tee-times");
+    expect(target.searchParams.get("facilityIds")).toBe("41");
+    expect(target.searchParams.get("date")).toBe("2027-01-02");
+    return Response.json([inventory]);
+  });
+  vi.stubGlobal("fetch",request);
+  onTestFinished(()=>vi.unstubAllGlobals());
+  const read=vi.fn(async()=>{throw Error("No fallback to a different website");});
+  const check=()=>readCandidateCalendar(client,course,now,read,request);
+  const found=await check();
+  expect(found).toMatchObject({city:{jobId:record.id,url},sheet:{family:"TEEITUP",metadata:{
+    bookingBaseUrl:url,facilityIds:[41],publicDirectory:{alias:"city-of-omaha",courseId:provider.courseId}}}});
+  expect(client.course.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+    id:course.id,updatedAt:course.updatedAt,timeZone:course.timeZone})}));
+  const sheet=found!.sheet;
+  const dated=()=>fetchCourseTeeSheet({...course,detectedBookingUrl:url,detectedPlatform:sheet.platform,
+    providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,bookingMetadata:sheet.metadata},day,2,false);
+  for(let i=0;i<2;i++)expect(await dated()).toMatchObject({targetDateStatus:"OPEN",slots:[{courseId:course.id}]});
+  expect(request).toHaveBeenCalledTimes(5);
+  request.mockResolvedValueOnce(Response.json([{...provider,courseId:"b".repeat(24)}]));
+  await expect(dated()).rejects.toThrow("no longer matches");
+  for(const patch of [{id:42},{name:"Knolls GC"},{phone:"402-555-0100"},{location:[-96.1,41.304]},
+    {isSimulator:true},{address:provider.address.replace("681634","68163")}]) {
+    request.mockResolvedValueOnce(Response.json([{...provider,...patch}]));
+    expect(await check()).toBeNull();
+  }
+  request.mockResolvedValueOnce(Response.json([provider,{...provider,id:42,name:"Sibling",courseId:"b".repeat(24)}]));
+  expect(await check()).toBeNull();
+  const other=vi.fn(async()=>Response.json([provider]));
+  for(const link of [calendar,url.replace(".com/",".golf/")]) {
+    const receipt={...record,result:{...record.result,bookingLinks:[{name:"Knolls",url:link}]}};
+    expect(await readCandidateCalendar({...client,...db(receipt)} as Store,
+      {...course,incidentStatus:"NEEDS_HUMAN"},now,read,other)).toBeNull();
+  }
+  expect(other).toHaveBeenCalledTimes(2);
+  request.mockClear();
+  findFirst.mockResolvedValueOnce(null);
+  const exclusive=vi.fn();
+  expect(await readCandidateCalendar(client,{...course,incidentStatus:"NEEDS_HUMAN"},now,read,request,exclusive)).toBeNull();
+  expect(exclusive).toHaveBeenCalledOnce();
+  event.evidenceUrl=url+"2";
+  expect(await check()).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
 });
 it("allows a scheduled handoff only for the same active review and link",async()=>{
   const candidate={...scheduled,id:"c"};

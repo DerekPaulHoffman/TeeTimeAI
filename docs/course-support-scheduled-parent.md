@@ -105,10 +105,13 @@ When a new schedule is late or the existing plan expires within six seconds,
 the observer waits up to six seconds before sampling. The wait includes
 database read time. It checks all timestamps again at the new cutoff. A long test
 can occupy the next Windows start. The running task can then take one
-additional status sample after ten minutes, only while its verification
-child is still running. This requires its first saved sample, the same
-release and the same group of venues. It cannot enroll a calendar, launch
-a check or fill a missed interval retroactively.
+additional status sample after ten minutes, only while an original outdoor
+or simulator worker is still running. Recheck both workers after checking
+the release. Use the launch interval saved on the first completed report
+even if a slow release moved the observation past the midpoint. Require the
+same release and group of venues. The observer cannot enroll a calendar,
+launch a check or fill a missed interval retroactively. Leave enough time
+for the full outdoor timeout and shutdown before the second following start.
 
 If another test is active or Chrome is updating, the scheduler can carry
 forward one review of unaffected outdoor sources. It checks each original
@@ -215,6 +218,10 @@ If the same public Place still lists the city site after two signed access
 notices, check the public Omaha provider directory once per sweep. Match
 each course independently and record the date and result on its watch.
 An empty calendar cannot establish that the city has resumed reservations.
+Apply the same rules when the signed city directory returns an exact
+Omaha facility link. Require the same facility and provider course on both
+reads. A ZIP with one extra digit requires an exact name and street, a
+unique matching phone and a location within 175 meters.
 Only dated two-player openings can start verification. The verifier checks
 identity, ownership and availability again before accepting up to five
 courses. Leave excess courses due and retry a missed handoff once on the

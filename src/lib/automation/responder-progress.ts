@@ -38,12 +38,22 @@ export function releaseObservationWindow(start:number,now:number,last:{startedAt
 // Windows skips overlapping launches. The original task may collect one
 // more status sample after it has actually crossed the next ten-minute mark.
 // Require this task's first durable sample on the same release and cohort.
-export function overrunObservationAllowed(start:number,now:number,sha:string,
-    last:{startedAt:Date;runtimeVersion:string|null;id?:string}|null,previous:{checked:number;cohort?:string}|null) {
-  const pinned=previous?.cohort && scheduledObservationWindow(start,previous.checked)===sampleWindow(start) &&
-    last?.id==="responder-progress-"+previous.cohort.slice(0,12)+"-"+sampleWindow(start);
-  return /^[a-f0-9]{40}$/.test(sha) && last?.runtimeVersion===sha && !!previous &&
-    +last.startedAt===previous.checked && inOverrunWindow(start,now,previous.checked,pinned?start:previous.checked);
+export type OverrunReport = {
+  id:string; promptVersion:string; status:string; runtimeVersion:string|null; startedAt:Date;
+  completedAt:Date|null; outcome:string|null; notes:string|null; audit:unknown;
+};
+export function overrunObservationAllowed(start:number,now:number,sha:string,last:OverrunReport|null,cohort:string) {
+  if(!/^[a-f0-9]{40}$/.test(sha) || !/^[a-f0-9]{64}$/.test(cohort) ||
+      last?.runtimeVersion!==sha || last.promptVersion!==progressVersion ||
+      last.status!=="COMPLETED" || last.notes!==null)return false;
+  const first=progressSampleAt(last,now);
+  if(first?.evidenceVersion!==6 || first.cohort!==cohort ||
+      last.outcome!==(first.since?"observed":"interrupted"))return false;
+  // Match the scheduler's actual write key. A check after the midpoint
+  // belongs to the first slot only if that exact launch key was saved.
+  const slot=scheduledObservationWindow(start,first.checked) ?? sampleWindow(first.checked);
+  return slot===sampleWindow(start) && last.id==="responder-progress-"+cohort.slice(0,12)+"-"+slot &&
+    inOverrunWindow(start,now,first.checked,start);
 }
 export function inOverrunWindow(start:number,now:number,first:number,slotTime=first) {
   return Number.isSafeInteger(start) && start>0 && now-start>=600_000 && now-start<660_000 &&

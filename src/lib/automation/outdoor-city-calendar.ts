@@ -16,6 +16,7 @@ import type {Attempt} from "./outdoor-recovery";
 // course, a search hit or a directory error. Resolve facility IDs afresh.
 const alias="city-of-omaha";
 const origin="https://city-of-omaha.book.teeitup.com";
+export const cityFacilityPrefix=origin+"/?course=";
 const zone="America/Chicago";
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const stamp=z.number().int().positive();
@@ -178,6 +179,46 @@ export async function cityContact(db:Pick<Prisma.TransactionClient,"course">,c:{
 }
 
 type Sweep=ReturnType<typeof cityCalendarSweep>;
+type SignedVenue=Venue & {timeZone:string;updatedAt:Date};
+type SignedDay={day:string;emptyDay?:string};
+
+// A signed directory link is a lead, not a reopening. Use the same local
+// dates, facility and two-player criteria as a municipal outage review.
+export async function signedCityOpening(db:Pick<Prisma.TransactionClient,"course">,c:SignedVenue,
+    url:string,providerCourse:string,at:Date,sweep:Sweep):Promise<SignedDay|null> {
+  if(c.timeZone!==zone || !url.startsWith(cityFacilityPrefix))return null;
+  const contact=await cityContact(db,c);
+  if(!contact)return null;
+  const day=cityPrimaryDate(at,contact);
+  if(!day)return null;
+  const place={...c,...contact};
+  const primary=await sweep(place,day);
+  if((primary.status!=="OPENINGS" && primary.status!=="NO_OPENINGS") ||
+      cityFacilityPrefix+primary.facility!==url || primary.providerCourse!==providerCourse)return null;
+  if(primary.status==="OPENINGS")return {day:primary.day};
+  const second=await readCityAlternate(sweep,place,contact,primary,at);
+  return second?.status==="OPENINGS" && second.facility===primary.facility && second.providerCourse===providerCourse
+    ? {day:second.day,emptyDay:primary.day} : null;
+}
+
+export async function signedCityDayCurrent(db:Pick<Prisma.TransactionClient,"course">,c:SignedVenue,
+    read:SignedDay,started:Date,at:Date) {
+  if(c.timeZone!==zone || +at<+started || +at-+started>300000)return false;
+  const contact=await cityContact(db,c);
+  if(!contact)return false;
+  const primary=cityPrimaryDate(at,contact)?.toISOString().slice(0,10);
+  if(!primary || primary!==(read.emptyDay??read.day))return false;
+  return !read.emptyDay || cityAlternateDate(primary,at,contact)?.toISOString().slice(0,10)===read.day;
+}
+
+// A detached check has only one date. A sibling using another provider
+// keeps its normal date. A signed city group prefers local tomorrow.
+export function signedCityBatchDate(reads:(SignedDay|undefined)[]) {
+  if(!reads.length || reads.some(r=>!r))return null;
+  const first=reads.find(r=>!r?.emptyDay)??reads[0];
+  return first ? new Date(first.day+"T00:00:00Z") : null;
+}
+
 export async function readCityAlternate(sweep:Sweep,venue:Venue,contact:CityWindows,
     primary:Awaited<ReturnType<Sweep>>,at:Date,signal?:AbortSignal) {
   if(primary.status!=="NO_OPENINGS")return;
@@ -287,12 +328,35 @@ function identify(c:Venue,raw:unknown):Facility|undefined {
   return {id:row.id,courseId:row.courseId,name:row.name,address:row.address,timeZone:row.timeZone};
 }
 
+function cityMetadata(facility:Facility) {
+  return {aliases:[alias],facilityIds:[facility.id],bookingBaseUrl:cityFacilityPrefix+facility.id,
+    publicDirectory:{alias,courseId:facility.courseId}};
+}
+
+function cityTransport(request:typeof fetch):typeof fetch {
+  return (url,init)=>request(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"});
+}
+
+// A signed link identifies a facility to investigate. Independently bind it
+// to the same public course as the city sweep before requesting dated times.
+export async function signedCitySheet(db:Pick<Prisma.TransactionClient,"course">,
+    c:Venue & {timeZone:string;updatedAt:Date},url:string,request:typeof fetch) {
+  if(!url.startsWith(cityFacilityPrefix) || !/^[1-9]\d{0,8}$/.test(url.slice(cityFacilityPrefix.length)) ||
+      c.timeZone!==zone || directoryFor(c)!=="omaha" ||
+      !/^https?:\/\/parks\.(?:cityofomaha\.org|omaha\.gov)\/[a-z0-9/_-]*$/iu.test(c.website??""))return null;
+  const contact=await cityContact(db,c);
+  if(!contact)return null;
+  const facility=identify({...c,...contact},await publicFacilities(origin,cityTransport(request)));
+  if(!facility || cityFacilityPrefix+facility.id!==url)return null;
+  return {family:"TEEITUP" as const,platform:"TEEITUP" as const,metadata:cityMetadata(facility)};
+}
+
 // Share only the directory request within a single sweep. Each venue gets
 // its own provider inventory, and the verifier starts a new sweep. A prior
 // pause plus an empty sheet is not evidence that booking has resumed.
 export function cityCalendarSweep(request:typeof fetch=fetch) {
   let directory:Promise<unknown>|undefined;
-  const read:typeof fetch=(url,init)=>request(url,{...init,credentials:"omit",redirect:"error",cache:"no-store"});
+  const read=cityTransport(request);
   return async (c:Venue,date:Date,signal?:AbortSignal)=>{
     const day=date.toISOString().slice(0,10);
     const fail=<T extends "IDENTITY_UNCONFIRMED"|"UNCONFIRMED">(status:T)=>({status,day});
@@ -301,8 +365,7 @@ export function cityCalendarSweep(request:typeof fetch=fetch) {
       const raw=await (directory??=publicFacilities(origin,read));
       const facility=identify(c,raw);
       if(!facility)return fail("IDENTITY_UNCONFIRMED");
-      const metadata={aliases:[alias],facilityIds:[facility.id],bookingBaseUrl:origin+"/?course="+facility.id,
-        publicDirectory:{alias,courseId:facility.courseId}};
+      const metadata=cityMetadata(facility);
       const result=await fetchTeeItUpTeeSheet({courseId:c.id,date,timeZone:zone,players:2,metadata},
         async (url,init)=>{
           const target=new URL(String(url));

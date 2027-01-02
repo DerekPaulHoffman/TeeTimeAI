@@ -1,7 +1,8 @@
 // @vitest-environment node
 import {expect,it,vi} from "vitest";
 import {cityCalendarSweep,cityTickets,retryCityHandoff,cityPrimaryDate,cityAlternateDate,cityBatchAlternate,readCityAlternate,
-  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick,cityCalendarRechecks} from "./outdoor-city-calendar";
+  reviewCityAlternates,deferredCityTickets,cityOpeningNextTick,cityCalendarRechecks,signedCityOpening,
+  signedCityDayCurrent,signedCityBatchDate,cityFacilityPrefix} from "./outdoor-city-calendar";
 import {chooseOutdoorWork,sourceReviewDue,scheduledOutdoorSearch} from "./outdoor-recovery";
 import {currentSourceWatch} from "./outdoor-watch";
 import {fetchTeeItUpTeeSheet,isTeeItUpMetadata} from "../adapters/teeitup";
@@ -154,6 +155,74 @@ it.each(["directory","inventory"] as const)("shares one early retry after a prim
 const now=new Date("2027-01-01T15:00:00Z");
 const limits={bookingWindowDaysAhead:null,bookingReleaseTimeLocal:null};
 const contact={...limits,offerings:[{...limits,kind:"OUTDOOR"}]};
+const signedVenue={...venue,timeZone:"America/Chicago",updatedAt:now};
+const evening=new Date("2027-01-02T01:00:00Z");
+const signedUrl=cityFacilityPrefix+facility.id;
+function signedFixture() {
+  const findFirst=vi.fn().mockResolvedValue(contact);
+  const db={course:{findFirst}} as unknown as Parameters<typeof signedCityOpening>[0];
+  return {db,findFirst};
+}
+it("binds a signed Omaha link to a real local opening after UTC midnight",async()=>{
+  const {db,findFirst}=signedFixture();
+  const r=reader();
+  const read=await signedCityOpening(db,signedVenue,signedUrl,facility.courseId,evening,r.sweep);
+  expect(read).toEqual({day:"2027-01-02"});
+  expect(r.request).toHaveBeenCalledTimes(2);
+  expect(await signedCityDayCurrent(db,signedVenue,read!,evening,evening)).toBe(true);
+  expect(await signedCityOpening(db,signedVenue,signedUrl+"1",facility.courseId,evening,r.sweep)).toBeNull();
+  expect(await signedCityOpening(db,signedVenue,signedUrl,"b".repeat(24),evening,r.sweep)).toBeNull();
+  findFirst.mockResolvedValueOnce(null);
+  expect(await signedCityDayCurrent(db,signedVenue,read!,evening,evening)).toBe(false);
+  expect(await signedCityDayCurrent(db,signedVenue,read!,evening,new Date(+evening+300001))).toBe(false);
+  const midnight=new Date("2027-01-02T06:00:00Z");
+  expect(await signedCityDayCurrent(db,signedVenue,read!,new Date(+midnight-1000),midnight)).toBe(false);
+});
+it("accepts only a released second date after an empty primary at the same signed facility",async()=>{
+  const {db,findFirst}=signedFixture();
+  const next={...inventory,teetimes:[{...slot,teetime:"2027-01-03T16:00:00.000Z"}]};
+  const dates:string[]=[];
+  const sweep=cityCalendarSweep(async url=>{
+    const u=new URL(String(url));
+    if(u.pathname.endsWith("/facilities"))return Response.json([facility]);
+    const date=u.searchParams.get("date")!;
+    dates.push(date);
+    return Response.json([date==="2027-01-02"?{...inventory,teetimes:[]}:next]);
+  });
+  const check=()=>signedCityOpening(db,signedVenue,signedUrl,facility.courseId,evening,sweep);
+  const read=await check();
+  expect(read).toEqual({day:"2027-01-03",emptyDay:"2027-01-02"});
+  expect(dates).toEqual(["2027-01-02","2027-01-03"]);
+  expect(await signedCityDayCurrent(db,signedVenue,read!,evening,evening)).toBe(true);
+  for(const closed of [{...contact,bookingWindowDaysAhead:1},
+    {...contact,offerings:[{...contact.offerings[0],bookingWindowDaysAhead:1}]}]) {
+    dates.length=0;
+    findFirst.mockResolvedValue(closed);
+    expect(await check()).toBeNull();
+    expect(dates).toEqual(["2027-01-02"]);
+    expect(await signedCityDayCurrent(db,signedVenue,read!,evening,evening)).toBe(false);
+  }
+  dates.length=0;
+  findFirst.mockResolvedValue({...contact,bookingWindowDaysAhead:0});
+  expect(await check()).toBeNull();
+  expect(dates).toEqual([]);
+});
+it("never treats two empty days or a failed signed calendar as a reopening",async()=>{
+  const {db}=signedFixture();
+  for(const failure of [false,true]) {
+    const request=vi.fn(async(url:RequestInfo|URL)=>String(url).endsWith("/facilities")?Response.json([facility]):
+      failure?new Response(null,{status:403}):Response.json([{...inventory,teetimes:[]}]));
+    expect(await signedCityOpening(db,signedVenue,signedUrl,facility.courseId,evening,cityCalendarSweep(request))).toBeNull();
+    expect(request).toHaveBeenCalledTimes(failure?2:3);
+  }
+});
+it("keeps dates isolated when combining signed and unrelated verification work",()=>{
+  const first={day:"2027-01-02"},second={day:"2027-01-03",emptyDay:first.day};
+  expect(signedCityBatchDate([second,first])).toEqual(day);
+  expect(signedCityBatchDate([second])?.toISOString()).toBe("2027-01-03T00:00:00.000Z");
+  expect(signedCityBatchDate([undefined,first])).toBeNull();
+  expect(signedCityBatchDate([])).toBeNull();
+});
 it("keeps a retry on local tomorrow after UTC midnight and never changes another test's date",()=>{
   const chicago={id:"one",restart:{timeZone:"America/Chicago"}};
   const evening=new Date("2027-01-02T01:00:00Z");

@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import {alternateOpeningDay} from "@/lib/automation/outdoor-lakeside-proof";
-import {cityCalendarSweep,cityContact,cityTickets,hasCityObservation,cityBatchAlternate,cityPrimaryDate,cityAlternateDate,readCityAlternate,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {cityCalendarSweep,cityContact,cityTickets,hasCityObservation,cityBatchAlternate,cityPrimaryDate,cityAlternateDate,
+  readCityAlternate,cityFacilityPrefix,signedCityOpening,signedCityDayCurrent,signedCityBatchDate,type CityTicket} from "@/lib/automation/outdoor-city-calendar";
+import {isTeeItUpMetadata} from "@/lib/adapters/teeitup";
 import {currentCityReview} from "@/lib/automation/outdoor-directory-website";
 import { reviewedCalendars, proveRound, bindRound } from "@/lib/automation/reviewed-outdoor-round";
 import { municipalPreflight, municipalCalendarReview } from "@/lib/automation/outdoor-municipal-calendar";
@@ -446,7 +448,8 @@ export async function verifyOutdoor() {
   const citySweep=cityCalendarSweep();
   const publicReads=new Map<string,{candidate:CalendarCandidate;
     sheet:NonNullable<Awaited<ReturnType<typeof readCandidateCalendar>>>["sheet"]|NonNullable<ReturnType<typeof countyTeeQuestRead>>;
-    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date;cityReview?:CityTicket}>();
+    city:Awaited<ReturnType<typeof currentCityEntry>>;day:string;signInReviewAt?:Date;cityReview?:CityTicket;
+    signedDay?:NonNullable<Awaited<ReturnType<typeof signedCityOpening>>>}>();
   const needsReceipt=(c:{incidentStatus:string;url:string})=>c.incidentStatus!=="RESOLVED" ||
     ["trailhead","meadows"].includes(getLocalReaderCourseKey(c.url)??"");
   const interruptedRelease=process.env.OUTDOOR_INTERRUPTED_RELEASE;
@@ -612,6 +615,18 @@ export async function verifyOutdoor() {
           ()=>{exclusiveReview=true;}).catch(()=>null);
         if(calendar) {
           const {city,sheet}=calendar;
+          if(city?.url.startsWith(cityFacilityPrefix)) {
+            const metadata:unknown=sheet.metadata;
+            if(sheet.family!=="TEEITUP" || !isTeeItUpMetadata(metadata) ||
+                metadata.publicDirectory?.alias!=="city-of-omaha" || metadata.bookingBaseUrl!==city.url)continue;
+            const signedDay=await signedCityOpening(prisma,c,city.url,metadata.publicDirectory.courseId,
+              observedAt,citySweep).catch(()=>null);
+            if(signedDay) {
+              publicReads.set(c.id,{candidate:c,sheet,city,day:signedDay.day+"T00:00:00.000Z",signedDay});
+              approved.add(c.id);
+            }
+            continue;
+          }
           const result=await fetchCourseTeeSheet({...c,detectedBookingUrl:sheet.metadata.bookingBaseUrl,
             detectedPlatform:sheet.platform,providerFamilyKey:sheet.family,bookingWindowEvidenceUrl:null,
             bookingMetadata:sheet.metadata},date,2,false).catch(()=>null);
@@ -1157,6 +1172,10 @@ export async function verifyOutdoor() {
       const changes:{id:string;incidentId:string;cycle:number;revision:number;url:string}[]=[];
       const date = new Date(createdAt.toISOString().slice(0,10)+"T00:00:00Z");
       date.setUTCDate(date.getUTCDate()+1);
+      if(!restartDate && !cityDateOverride && !alternate && !interruptedRelease) {
+        const signedDate=signedCityBatchDate(courses.map(c=>publicReads.get(c.courseId)?.signedDay));
+        if(signedDate)date.setTime(+signedDate);
+      }
       if(restartDate) {
         const current=restartBatchDate(openingChecks,selected,createdAt);
         if(!current || +current!==+restartDate || courses.some(c=>!restarted.has(c.courseId)))
@@ -1248,6 +1267,8 @@ export async function verifyOutdoor() {
                 (sheet.family==="CHRONOGOLF" && !cityClub) ||
                 (candidate.incidentStatus!=="NEEDS_HUMAN" && !cityClub && sheet.family!=="TEEITUP" && sheet.family!=="TEEQUEST") ||
                 (city && (!freshCity || freshCity.jobId!==city.jobId || freshCity.url!==url || +freshCity.observedAt!==+city.observedAt)) ||
+                (read.signedDay && (!city || sheet.family!=="TEEITUP" ||
+                  !await signedCityDayCurrent(tx,candidate,read.signedDay,now,createdAt))) ||
                 (cityReview && (sheet.family!=="TEEITUP" || +createdAt-+now>300000 ||
                   !await currentCityReview(tx,candidate,cityReview))) ||
                 !await requestCalendarCheck(tx,candidate,createdAt,{family:sheet.family,url,

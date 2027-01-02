@@ -6,6 +6,7 @@ import {readOfficialOutdoorPage} from "./search-monitoring-discovery";
 import {publicFacilityIdentity} from "./teeitup-public-directory";
 import {directories,directoryFor,latestOmahaDirectoryRead,omahaDirectoryHint} from "../local-reader/outdoor-directory";
 import {cityClubName} from "../local-reader/omaha-profile";
+import {cityFacilityPrefix,signedCitySheet} from "./outdoor-city-calendar";
 import {activeScheduledCalendar,type CalendarReplacement} from "./outdoor-directory-authority";
 import {balloonFiestaReview,balloonFiestaSource,outdoorReadTarget,readPublicPlayStart} from "./outdoor-followup";
 import {inspectSignInSite} from "./outdoor-login-calendar";
@@ -158,8 +159,11 @@ export async function readCandidateCalendar(db:Prisma.TransactionClient,c:Candid
     const city=await currentCityEntry(db,c,now);
     if(!city || (authority && city.url!==authority.url))return null;
     const club=cityClubName(city.url);
-    if(club)onExclusiveReview?.();
-    const sheet=club ? await cityClubCalendar(c,city.url,club) : await cityPublicCalendar(c,city.url,fetchImpl);
+    const municipal=city.url.startsWith(cityFacilityPrefix);
+    if(club || municipal)onExclusiveReview?.();
+    const sheet=club ? await cityClubCalendar(c,city.url,club) :
+      municipal ? await signedCitySheet(db,c,city.url,fetchImpl) :
+      await cityPublicCalendar(c,city.url,fetchImpl);
     return sheet ? {sheet,city} : null;
   }
   const target=outdoorReadTarget(c);

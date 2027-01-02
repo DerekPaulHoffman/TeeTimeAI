@@ -83,7 +83,8 @@ async function main(){
       supportIncident:{select:{id:true,status:true,resolution:true,cycle:true,revision:true,decisionActorId:true,decisionAt:true,
         failureClass:true,humanReviewReason:true,nextAttemptAt:true,activeBatchId:true,resolvedAt:true,activeRealSearchCount:true}}}}),
     prisma.automationRun.findFirst({where:{promptVersion:progressVersion,status:"COMPLETED",completedAt:{lte:proofUntil}},
-      orderBy:{startedAt:"desc"},select:{id:true,audit:true,startedAt:true,runtimeVersion:true}}),
+      orderBy:{startedAt:"desc"},select:{id:true,audit:true,startedAt:true,runtimeVersion:true,
+        promptVersion:true,status:true,completedAt:true,outcome:true,notes:true}}),
     loadRecoveryProofPages(cursor=>prisma.automationRun.findMany({where:{startedAt:{gte:start,lte:proofUntil},completedAt:{lte:proofUntil},status:"COMPLETED",
       promptVersion:{in:recoveryProofVersions},outcome:{in:["outdoor_verified","public_calendar_verified","public_rental_verified",restoredRevalidation]},
       OR:[...roster.outdoor.map(id=>({audit:{path:["courseId"],equals:id}})),
@@ -102,7 +103,7 @@ async function main(){
   const prev=sampleSchema.safeParse(last?.audit);
   const previous=prev.success && prev.data.cohort===cohort ? prev.data:null;
   if(overrun && !overrunObservationAllowed(tick,
-    Date.now(),runtimeVersion,last,previous))return;
+    Date.now(),runtimeVersion,last,cohort))return;
   const readerGaps=await readReaderProgress(previous && (previous.evidenceVersion??0)>=4?previous:null);
   const checked=Date.now();
   const dispatch=worker?.lastOutcome===completedDispatch?+(worker.lastCompletedAt??0):0;
@@ -232,11 +233,11 @@ async function main(){
   // cannot change this report or turn a source review into proof of play.
   const deferred=overrun && previous && watchedLimits
     ? await deferredSourceSchedule(prisma,new Date(checked),runtimeVersion,
-        {start:tick,first:previous.checked}).catch(()=>null)
+        {start:tick,report:last,cohort}).catch(()=>null)
     : null;
-  if(overrun && !overrunObservationAllowed(tick,checked,runtimeVersion,last,previous))return;
+  if(overrun && !overrunObservationAllowed(tick,checked,runtimeVersion,last,cohort))return;
   if(await checkRelease()!==runtimeVersion) throw Error();
-  if(overrun && !overrunObservationAllowed(tick,Date.now(),runtimeVersion,last,previous))return;
+  if(overrun && !overrunObservationAllowed(tick,Date.now(),runtimeVersion,last,cohort))return;
   if(late && releaseObservationWindow(tick,Date.now(),last)!==slot) return;
   const saved=await prisma.automationRun.createMany({skipDuplicates:true,data:[{id,promptVersion:progressVersion,runtimeVersion,
     ...(late?{notes:"Deployment settled late. Status only. Venue checks deferred."}:{}),

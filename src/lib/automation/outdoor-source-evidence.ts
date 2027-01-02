@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import {countySites} from "./outdoor-county-sites";
 import {cityCalendarObservation} from "./outdoor-city-evidence";
-import { inOverrunWindow, maxSampleGap } from "./responder-progress";
+import { inOverrunWindow, maxSampleGap, overrunObservationAllowed, type OverrunReport } from "./responder-progress";
 import { sourceReviewDue, watchDuringSourceRefresh, type Attempt, type Review } from "./outdoor-recovery";
 import { z } from "zod";
 import { currentSourceWatch, outdoorWatchVersion, checkedSourceWatches, sourcePlanMaxAge, sourceWatchRunId, type WatchPlan } from "./outdoor-watch";
@@ -233,14 +233,15 @@ function currentPlans(plan:ReadonlyMap<string,WatchPlan>,courses:Current[]) {
 // only while both the previous schedule and individual receipts are current.
 // Never roll a deferral into another deferral or renew an original deadline.
 export async function deferredSourceSchedule(db:Store & Pick<Prisma.TransactionClient,"course">,
-    now:Date,runtime:string,overrun?:{start:number;first:number}) {
+    now:Date,runtime:string,overrun?:{start:number;report:OverrunReport|null;cohort:string}) {
   const last=await latestSchedule(db,now);
   if(!last || last.id.endsWith("-deferred") || !release.test(runtime))return null;
   if(overrun) {
-    // The observer already verified this task's first report and cohort.
-    // Only its original schedule can bridge the skipped Windows launch.
-    const {start,first}=overrun, planned=+last.startedAt;
-    if(last.runtimeVersion!==runtime || !inOverrunWindow(start,+now,first) || !inOverrunWindow(start,+now,planned) ||
+    // The report can be pinned to its launch slot. The source plan has
+    // its own clock and must still belong to that slot independently.
+    const {start,report,cohort}=overrun, planned=+last.startedAt;
+    if(last.runtimeVersion!==runtime || !overrunObservationAllowed(start,+now,runtime,report,cohort) ||
+      !inOverrunWindow(start,+now,planned) ||
       !last.completedAt || +last.completedAt!==planned ||
       ![sourceWatchRunId(planned,true),sourceWatchRunId(planned,false)].includes(last.id))return null;
   }
