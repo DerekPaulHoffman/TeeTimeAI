@@ -1,5 +1,22 @@
 # Course knowledge page operations
 
+## Stratford guide refresh, January 2, 2027
+
+[Short Beach Golf Course](https://teetimespot.com/courses/short-beach-golf-course-stratford-ct)
+now gives golfers a landmark at the park entrance and tips for playing short
+approaches. The [Connecticut Post](https://www.ctpost.com/printpromotion/article/Amenities-upgrade-coming-to-Short-Beach-7393668.php)
+places the clubhouse in the park. [Stratford Patch](https://patch.com/connecticut/stratford/golf-fees-to-increase-at-short-beach-course)
+documents the municipal par-three format and visitor access. The
+[town](https://www.stratfordct.gov/page/short-beach-golf-course) confirms seasonal
+play and [ForeUp](https://foreupsoftware.com/index.php/booking/19333/1450) confirms the course identity.
+
+The saved copy and three source records matched after URL normalization.
+At 390 and 1366 px the live page showed the revised guide, title, description,
+canonical URL and GolfCourse data. The directory, Connecticut and Fairfield
+County hubs, Orchards guide and sitemap included Short Beach. All 102 focused
+tests passed. Published profiles rose from 296 to 297, stale profiles fell
+from 25 to 24 and 321 guides remained visible.
+
 ## Madison guide, December 24, 2026
 
 [Monona Golf Course](https://teetimespot.com/courses/monona-golf-course-madison-wi)
